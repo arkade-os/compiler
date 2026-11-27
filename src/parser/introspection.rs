@@ -1,4 +1,10 @@
+use std::array;
+
+use super::expr;
+use super::expr::Suffix;
+use super::tapscript;
 use super::Rule;
+use crate::builtins;
 use crate::diagnostics::CompileError;
 #[allow(unused_imports)]
 use crate::diagnostics::Span;
@@ -8,13 +14,12 @@ use crate::models::ExprKind;
 use crate::models::Expression;
 use crate::models::Path;
 use crate::operators::BinaryOperator;
-use crate::parser::expr;
-use crate::parser::expr::Suffix;
-use crate::parser::tapscript;
 use crate::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
     TxProperty,
 };
+use crate::types;
+use crate::validator;
 use pest::iterators::Pair;
 use Suffix::{Call, Field, Index};
 
@@ -281,8 +286,7 @@ fn group_member<'s, 'a>(
             let kind = ExprKind::GroupIOAccess {
                 group: Box::new(group),
                 io_index: operand(index)?,
-                source: crate::types::group_io_source(source)
-                    .ok_or("Invalid asset group io source")?,
+                source: types::group_io_source(source).ok_or("Invalid asset group io source")?,
                 property,
             };
             (kind, end, rest)
@@ -409,7 +413,7 @@ fn tunnel(
             assets.ok_or("missing tunnel policy field 'assets'")?,
         ]
     } else {
-        std::array::from_fn(|_| Expression::new(ExprKind::Literal("true".to_string()), span))
+        array::from_fn(|_| Expression::new(ExprKind::Literal("true".to_string()), span))
     };
     let exceptions = exceptions
         .map(|list| {
@@ -458,8 +462,7 @@ pub(crate) fn parse_renewal(
         None => at(ExprKind::Literal(RENEWAL_WINDOW.to_string())),
     };
     let mut constant = |path: &Path| tapscript::constant_value(path, constants);
-    let range =
-        crate::validator::constant_domain_error("requireRenewal", 0, &window, &mut constant);
+    let range = validator::constant_domain_error("requireRenewal", 0, &window, &mut constant);
     if let Some(message) = range {
         return Err(CompileError::from(message).at(window.span));
     }
@@ -477,7 +480,7 @@ pub(crate) fn parse_renewal(
         binary(field, BinaryOperator::Eq, text(value))
     };
     let expiry = ExprKind::This(ThisProperty::Expiry);
-    let builtin = crate::builtins::find("checkTime").expect("checkTime is a builtin");
+    let builtin = builtins::find("checkTime").expect("checkTime is a builtin");
     let args = vec![binary(expiry, BinaryOperator::Sub, window)];
     // The output a proof pairs with the current input; at input 0 it is -1, and the tunnel fails
     // the spend.
@@ -493,7 +496,7 @@ pub(crate) fn parse_renewal(
 }
 
 /// `tx.inputs[this.activeInputIndex].<property>`, which `tx.input.current.*` spells.
-fn current_input(property: InputProperty, span: crate::diagnostics::Span) -> Expression {
+fn current_input(property: InputProperty, span: Span) -> Expression {
     let index = Expression::new(ExprKind::This(ThisProperty::ActiveInputIndex), span);
     Expression::new(
         ExprKind::InputIntrospection {

@@ -2,7 +2,7 @@ use crate::common::{
     arkade_asm, arkade_asm_tokens, arkade_inputs, compile_unoptimized, group, project,
     witness_names,
 };
-use arkade_compiler::compile;
+use arkade_compiler::{compile, diagnostics};
 
 #[test]
 fn arkade_script_opcodes_report_their_context_in_tapscript() {
@@ -556,9 +556,7 @@ fn renew_maps_its_checks_to_the_one_statement() {
     let output = compile(&source).unwrap();
     let script = output.functions[0].arkade.as_ref().unwrap();
     let range = &script.source_map[0];
-    let at = |[line, column]: [usize; 2]| {
-        arkade_compiler::diagnostics::offset(&source, line, column).unwrap()
-    };
+    let at = |[line, column]: [usize; 2]| diagnostics::offset(&source, line, column).unwrap();
     assert_eq!(&source[at(range.start)..at(range.end)], statement);
     assert_eq!(range.message, None);
     let tokens = &script.asm[range.asm[0]..range.asm[1]];
