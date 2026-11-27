@@ -1,9 +1,16 @@
 use super::Rule;
+use crate::diagnostics::CompileError;
 #[allow(unused_imports)]
-use super::*;
 use crate::diagnostics::Span;
-use crate::models::*;
+use crate::models::AssetLookupSource;
+use crate::models::Constant;
+use crate::models::ExprKind;
+use crate::models::Expression;
+use crate::models::Path;
 use crate::operators::BinaryOperator;
+use crate::parser::expr;
+use crate::parser::expr::Suffix;
+use crate::parser::tapscript;
 use crate::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
     TxProperty,
@@ -24,7 +31,7 @@ pub(crate) fn parse_this_chain(
 ) -> Result<Expression, String> {
     let start = this.span.start;
     let member = match suffixes {
-        [Index(..), ..] => return apply_suffixes(this, false, suffixes),
+        [Index(..), ..] => return expr::apply_suffixes(this, false, suffixes),
         [Call("tunnel", args, end), rest @ ..] => {
             let span = Span { start, end: *end };
             Some((parse_tunnel(args, span)?, *end, rest))
@@ -47,7 +54,7 @@ pub(crate) fn parse_tx_chain(
 ) -> Result<Expression, String> {
     let start = tx.span.start;
     let (kind, end, rest) = match suffixes {
-        [] | [Index(..), ..] => return apply_suffixes(tx, false, suffixes),
+        [] | [Index(..), ..] => return expr::apply_suffixes(tx, false, suffixes),
         // ponytail: `tx.intent` is the deprecated spelling of `tx.proof`; remove it in 0.2.
         [Field("proof" | "intent", _), Call(member @ ("field" | "has"), args, end), rest @ ..]
             if args.len() == 1 =>
@@ -142,7 +149,7 @@ pub(crate) fn parse_tx_chain(
                         .map(|property| property.name())
                         .collect::<Vec<_>>()
                         .join(", "),
-                    without_trivia(trim_trivia_end(text))
+                    super::without_trivia(super::trim_trivia_end(text))
                 ));
             };
             (current_input(property, Span { start, end }).kind, end, rest)
@@ -196,7 +203,7 @@ fn member_value(
     if rest.iter().any(|suffix| matches!(suffix, Call(..))) {
         return Ok(member_path(text, start));
     }
-    apply_suffixes(Expression::new(kind, Span { start, end }), false, rest)
+    expr::apply_suffixes(Expression::new(kind, Span { start, end }), false, rest)
 }
 
 /// The member read on the assets of input or output `index`, if `assets` spells one.
@@ -293,32 +300,35 @@ fn group_member<'s, 'a>(
 
 /// A member chain that spells no member, as the path its `text` spells.
 fn member_path(text: &str, start: usize) -> Expression {
-    let text = trim_trivia_end(text);
+    let text = super::trim_trivia_end(text);
     let span = Span {
         start,
         end: start + text.len(),
     };
-    Expression::new(ExprKind::Name(Path::from_key(&without_trivia(text))), span)
+    Expression::new(
+        ExprKind::Name(Path::from_key(&super::without_trivia(text))),
+        span,
+    )
 }
 
 fn operand(pair: &Pair<Rule>) -> Result<Box<Expression>, String> {
-    parse_general_expression(pair.clone()).map(Box::new)
+    expr::parse_general_expression(pair.clone()).map(Box::new)
 }
 
 /// A proof message path operand; a lone string literal is checked at compile time, any other
 /// bytes expression by the VM.
 fn parse_proof_path(operand: &Pair<Rule>) -> Result<Expression, String> {
-    let literal = lone(operand);
+    let literal = expr::lone(operand);
     if literal.as_rule() != Rule::string_literal {
-        return parse_general_expression(operand.clone());
+        return expr::parse_general_expression(operand.clone());
     }
-    let text = parse_string_literal(literal.as_str())?;
+    let text = expr::parse_string_literal(literal.as_str())?;
     if !is_proof_path(&text) {
         return Err(format!("invalid proof message path '{text}'"));
     }
     let span = literal.as_span().into();
     Ok(Expression::new(
-        ExprKind::Literal(parse_named_operand(literal)?),
+        ExprKind::Literal(expr::parse_named_operand(literal)?),
         span,
     ))
 }
@@ -348,16 +358,17 @@ fn parse_tunnel(args: &[Pair<Rule>], span: Span) -> Result<ExprKind, String> {
     let literals = tunnel_literals(args.get(1..).unwrap_or_default());
     let (Some(index), Some([policy, exceptions])) = (args.first(), literals) else {
         // Arguments no tunnel takes read as a call, which reports the signature.
-        return parse_call("this.tunnel".to_string(), args.to_vec(), span).map(|call| call.kind);
+        return expr::parse_call("this.tunnel".to_string(), args.to_vec(), span)
+            .map(|call| call.kind);
     };
-    let output_index = parse_general_expression(index.clone())?;
+    let output_index = expr::parse_general_expression(index.clone())?;
     tunnel(output_index, policy, exceptions, span)
 }
 
 /// The policy and the exceptions `literals` spell, a struct literal and then a list literal,
 /// each optional; `None` for any other arguments.
 fn tunnel_literals<'a>(literals: &[Pair<'a, Rule>]) -> Option<[Option<Pair<'a, Rule>>; 2]> {
-    let literal = |at: usize, rules: &[Rule]| match literals.get(at).map(lone) {
+    let literal = |at: usize, rules: &[Rule]| match literals.get(at).map(expr::lone) {
         Some(literal) if rules.contains(&literal.as_rule()) => Some(Some(literal)),
         Some(_) => None,
         None => Some(None),
@@ -376,7 +387,7 @@ fn tunnel(
     span: Span,
 ) -> Result<ExprKind, String> {
     let policy = if let Some(policy) = policy {
-        let ExprKind::StructLiteral { fields, .. } = parse_primary_expr(policy)?.kind else {
+        let ExprKind::StructLiteral { fields, .. } = expr::parse_primary_expr(policy)?.kind else {
             return Err("tunnel policy must be a struct literal".to_string());
         };
         let mut values = [None, None, None];
@@ -403,7 +414,7 @@ fn tunnel(
     let exceptions = exceptions
         .map(|list| {
             list.into_inner()
-                .map(parse_general_expression)
+                .map(expr::parse_general_expression)
                 .collect::<Result<Vec<_>, _>>()
         })
         .transpose()?
@@ -431,7 +442,7 @@ pub(crate) fn parse_renewal(
     // A struct or list literal is the tunnel's, so only another first argument is the window.
     let tunnel_rules = [Rule::struct_literal, Rule::array_literal, Rule::empty_list];
     let (window, literals) = match args.split_first() {
-        Some((window, literals)) if !tunnel_rules.contains(&lone(window).as_rule()) => {
+        Some((window, literals)) if !tunnel_rules.contains(&expr::lone(window).as_rule()) => {
             (Some(window), literals)
         }
         _ => (None, args),
@@ -443,10 +454,10 @@ pub(crate) fn parse_renewal(
     };
     let at = |kind| Expression::new(kind, span);
     let window = match window {
-        Some(window) => parse_general_expression(window.clone())?,
+        Some(window) => expr::parse_general_expression(window.clone())?,
         None => at(ExprKind::Literal(RENEWAL_WINDOW.to_string())),
     };
-    let mut constant = |path: &Path| constant_value(path, constants);
+    let mut constant = |path: &Path| tapscript::constant_value(path, constants);
     let range =
         crate::validator::constant_domain_error("requireRenewal", 0, &window, &mut constant);
     if let Some(message) = range {
@@ -456,7 +467,7 @@ pub(crate) fn parse_renewal(
         let (left, right) = (Box::new(at(left)), Box::new(right));
         at(ExprKind::BinaryOp { left, op, right })
     };
-    let text = |text: &str| at(ExprKind::Literal(bytes_literal(text)));
+    let text = |text: &str| at(ExprKind::Literal(expr::bytes_literal(text)));
     let field = |path: &str, value: &str| {
         let (path, presence_only) = (Box::new(text(path)), false);
         let field = ExprKind::IntentInspect {
