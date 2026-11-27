@@ -34,7 +34,6 @@ pub(crate) use functions::falls_through;
 pub(crate) use operands::constant_domain_error;
 pub(crate) use output::validate_output;
 
-/// A validation error: the contract cannot be safely emitted.
 #[derive(Debug, Clone)]
 pub struct ValidationIssue {
     pub kind: ValidationError,
