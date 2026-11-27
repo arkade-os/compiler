@@ -6,7 +6,6 @@ use super::tapscript;
 use super::Rule;
 use crate::builtins;
 use crate::diagnostics::CompileError;
-#[allow(unused_imports)]
 use crate::diagnostics::Span;
 use crate::models::AssetLookupSource;
 use crate::models::Constant;
