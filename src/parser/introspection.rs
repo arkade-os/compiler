@@ -9,6 +9,7 @@ use super::error::{ParseError, Result};
 use super::expr::{self, Suffix};
 use super::{tapscript, Rule};
 use crate::builtins;
+use crate::compiler::constants::ConstantError;
 use crate::diagnostics::{CompileError, Span};
 use crate::models::{AssetLookupSource, Constant, ExprKind, Expression, Path};
 use crate::operators::BinaryOperator;
@@ -449,11 +450,12 @@ pub(crate) fn parse_renewal(
         Some(window) => expr::parse_general_expression(window.clone())?,
         None => at(ExprKind::Literal(DEFAULT_RENEWAL_WINDOW.to_string())),
     };
-    let mut constant =
-        |path: &Path| tapscript::constant_value(path, constants).ok_or_else(String::new);
+    let mut constant = |path: &Path| {
+        tapscript::constant_value(path, constants).ok_or_else(|| ConstantError::unknown(path))
+    };
     let range = validator::constant_domain_error("requireRenewal", 0, &window, &mut constant);
-    if let Some(message) = range {
-        return Err(CompileError::from(message).at(window.span));
+    if let Some(error) = range {
+        return Err(CompileError::from(ParseError::OperandDomain(error)).at(window.span));
     }
     let binary = |left, op, right: Expression| {
         let (left, right) = (Box::new(at(left)), Box::new(right));

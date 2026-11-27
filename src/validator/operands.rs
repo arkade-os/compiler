@@ -3,8 +3,8 @@
 //! shares. Builtins with a non-positional check (`cast`, `tunnel`) are validated by hand.
 
 use crate::builtins;
-use crate::compiler::constants;
-use crate::models::{ExprKind, Expression, Path};
+use crate::compiler::constants::{self, ConstantError};
+use crate::models::{ExprKind, Expression, OperandDomainError, Path};
 
 pub(crate) const BUILTIN_SIGNATURES: &[(&str, &[&str])] = &[
     ("tx.packet", &["int"]),
@@ -48,9 +48,9 @@ pub(crate) fn constant_domain_error(
     name: &str,
     index: usize,
     operand: &Expression,
-    constant: &mut impl FnMut(&Path) -> Result<String, String>,
-) -> Option<String> {
-    let &(.., operand_name, ranges) = CONSTANT_DOMAINS
+    constant: &mut impl FnMut(&Path) -> Result<String, ConstantError>,
+) -> Option<OperandDomainError> {
+    let &(builtin, _, operand_name, ranges) = CONSTANT_DOMAINS
         .iter()
         .find(|(builtin, at, ..)| *builtin == name && *at == index)?;
     let value = constants::evaluate(operand, constant).ok()?;
@@ -65,21 +65,12 @@ pub(crate) fn constant_domain_error(
                 .any(|(low, high)| (*low..=*high).contains(&value))
         },
     );
-    if accepted {
-        return None;
-    }
-    let allowed = ranges
-        .iter()
-        .map(|(low, high)| match (*low, *high) {
-            (low, i128::MAX) => format!("at least {low}"),
-            (low, high) if low == high => low.to_string(),
-            (low, high) => format!("{low} to {high}"),
-        })
-        .collect::<Vec<_>>()
-        .join(" or ");
-    Some(format!(
-        "{name} {operand_name} must be {allowed}, got {value}"
-    ))
+    (!accepted).then_some(OperandDomainError {
+        builtin,
+        operand: operand_name,
+        ranges,
+        value,
+    })
 }
 
 pub(crate) fn find(name: &str) -> Option<Vec<&'static str>> {

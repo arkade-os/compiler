@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use super::{Parameter, StructDefinition, TypeName};
 use crate::builtins::Builtin;
+use crate::compiler::error::CompileErrorKind;
 use crate::diagnostics::Span;
 use crate::opcodes::Opcode;
 use crate::operators::{BinaryOperator, UnaryOperator};
@@ -332,18 +333,46 @@ impl Statement {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OperandDomainError {
+    pub(crate) builtin: &'static str,
+    pub(crate) operand: &'static str,
+    pub(crate) ranges: &'static [(i128, i128)],
+    pub(crate) value: String,
+}
+
+impl fmt::Display for OperandDomainError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {} must be ", self.builtin, self.operand)?;
+        for (index, range) in self.ranges.iter().enumerate() {
+            if index > 0 {
+                f.write_str(" or ")?;
+            }
+            match *range {
+                (low, i128::MAX) => write!(f, "at least {low}")?,
+                (low, high) if low == high => write!(f, "{low}")?,
+                (low, high) => write!(f, "{low} to {high}")?,
+            }
+        }
+        write!(f, ", got {}", self.value)
+    }
+}
+
 /// The indexes `for (i) in start..end` visits; both bounds must be non-negative integer
 /// literals with `start <= end`.
-pub(crate) fn loop_range(start: &Expression, end: &Expression) -> Result<Range<usize>, String> {
+pub(crate) fn loop_range(
+    start: &Expression,
+    end: &Expression,
+) -> Result<Range<usize>, CompileErrorKind> {
     let bound = |bound: &Expression| match &bound.kind {
         ExprKind::Literal(value) => value.parse::<usize>().ok(),
         _ => None,
     };
     let (Some(start), Some(end)) = (bound(start), bound(end)) else {
-        return Err("loop range bounds must be non-negative integer compile-time constants".into());
+        return Err(CompileErrorKind::LoopRangeNotConstant);
     };
     if start > end {
-        return Err(format!("loop range start {start} exceeds its end {end}"));
+        return Err(CompileErrorKind::LoopRangeReversed { start, end });
     }
     Ok(start..end)
 }

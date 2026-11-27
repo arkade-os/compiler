@@ -5,8 +5,7 @@ use std::{error, fmt, result};
 use pest::error::Error as PestError;
 
 use super::Rule;
-use crate::diagnostics::CompileError;
-use crate::models::Path;
+use crate::models::{OperandDomainError, Path};
 use crate::properties::InputProperty;
 
 pub(crate) type Result<T, E = ParseError> = result::Result<T, E>;
@@ -58,6 +57,7 @@ pub(crate) enum ParseError {
         name: String,
     },
     MisplacedEmptyList,
+    OperandDomain(OperandDomainError),
     UncallableSuffix {
         name: String,
     },
@@ -190,6 +190,7 @@ impl fmt::Display for ParseError {
                 "`[]` is an empty list, which only `this.tunnel` and `requireRenewal` take, for \
                  their exceptions",
             ),
+            ParseError::OperandDomain(error) => error.fmt(f),
             ParseError::UncallableSuffix { name } => write!(
                 f,
                 "cannot call `.{name}(...)` here; only library functions, `tx` and `this` \
@@ -327,9 +328,3 @@ impl fmt::Display for ParseError {
 }
 
 impl error::Error for ParseError {}
-
-impl From<ParseError> for CompileError {
-    fn from(error: ParseError) -> Self {
-        error.to_string().into()
-    }
-}
