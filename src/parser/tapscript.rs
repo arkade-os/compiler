@@ -178,7 +178,6 @@ fn arkade_script_member(pair: &Pair<Rule>) -> Option<String> {
     None
 }
 
-/// Interpret one `require(...)` inner expression as a tapscript item.
 pub(crate) fn parse_tap_item(pair: Pair<Rule>, constants: &[Constant]) -> Result<TapItem, String> {
     use crate::models::{HashFn, TapItem, TapOperand};
     match pair.as_rule() {
@@ -347,7 +346,6 @@ fn operand_path(operand: &Expression, constants: &[Constant]) -> Option<Path> {
     }
 }
 
-/// The literal value of the constant `path` names.
 pub(crate) fn constant_value(path: &Path, constants: &[Constant]) -> Result<String, String> {
     let key = path.key();
     match constants
@@ -360,7 +358,6 @@ pub(crate) fn constant_value(path: &Path, constants: &[Constant]) -> Result<Stri
     }
 }
 
-/// The binding a `named_binding` operand reads.
 fn parse_binding(pair: Pair<Rule>, constants: &[Constant]) -> Result<Path, String> {
     let binding = expr::parse_property_access(pair)?;
     operand_path(&binding, constants).ok_or_else(|| {
