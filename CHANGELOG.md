@@ -11,6 +11,10 @@ All notable changes to the Arkade Compiler are documented here. The format follo
 - The `requireRenewal(window?, policy?, exceptions?);` statement checks a delegated renewal path: the virtual output is within `window` seconds of its expiry (one day by default), the proof registers for a batch with no onchain output, and the paired output continues the input under a `this.tunnel` policy and exceptions. It compiles to the same Arkade Script as the four `require`s it replaces.
 - `codeHash` now hashes a name-free canonical copy of the artifact, so renaming the contract, a function, a parameter, a witness, a struct, a struct field or an instantiated contract keeps it, and a rename in an instantiated contract no longer breaks the `contracts` pin of the contracts that instantiate it. `structs` lists only the structs that constructor inputs, Arkade Script inputs and witness elements use, each after the structs its fields use, in order of first use, so renaming a struct, reordering struct declarations or imports, or declaring an unused struct leaves it alone. Every `codeHash` and `contracts` value changes, and clients that recompute `codeHash` must canonicalize the artifact first and reject one whose names do not rename one-to-one, as [docs/artifact.md](docs/artifact.md#verifying-artifacts) describes.
 
+**Breaking**
+
+- In Rust, `Lint::from_str` and `Levels::set_named` fail with `UnknownLint`, and `ErrorCode::from_str` with `UnknownErrorCode`, instead of `String`. Both implement `Display` with the same message and `std::error::Error`.
+
 ## [0.1.1] - 2026-11-25
 
 - `tx.intent.field(path)` and `tx.intent.has(path)` are now `tx.proof.field(path)` and `tx.proof.has(path)`, since "intent" names Arkade Intents. `tx.intent` remains a deprecated alias that compiles to the same script, and 0.2 removes it.
