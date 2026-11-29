@@ -637,8 +637,9 @@ fn parse_statements<'a>(
             attributes.push(parse_attribute(pair).map_err(|e| CompileError::from(e).at(span))?);
             continue;
         }
-        let statement = parse_statement(function_name, pair, constants).map_err(|e| e.at(span))?;
-        statements.extend(statement.map(|statement| LocatedStatement {
+        let parsed = parse_statement(function_name, pair, constants).map_err(|e| e.at(span))?;
+        // The attributes are in force over the span every statement of a pair shares.
+        statements.extend(parsed.into_iter().map(|statement| LocatedStatement {
             attributes: std::mem::take(&mut attributes),
             ..statement
         }));
@@ -646,12 +647,13 @@ fn parse_statements<'a>(
     Ok(statements)
 }
 
-/// Parse a statement in a function body (require, let binding, function call, variable declaration)
+/// Parse a statement in a function body (require, let binding, function call, variable
+/// declaration). `requireRenewal(...);` is one `require` for each check it makes, all at its span.
 fn parse_statement(
     function_name: &str,
     pair: Pair<Rule>,
     constants: &[Constant],
-) -> Result<Option<LocatedStatement>, CompileError> {
+) -> Result<Vec<LocatedStatement>, CompileError> {
     let mut span: crate::diagnostics::Span = pair.as_span().into();
     let mut names = Vec::new();
     let mut branches: Vec<crate::diagnostics::Span> = Vec::new();
@@ -838,11 +840,23 @@ fn parse_statement(
                     "`{name}(...)` cannot be a statement; use it inside require()"
                 )));
             }
-            let span = crate::diagnostics::Span {
+            let call = crate::diagnostics::Span {
                 start: span.start,
                 end: args.as_span().end(),
             };
-            Statement::Call(parse_call(name, args.into_inner().collect(), span)?)
+            let args: Vec<_> = args.into_inner().collect();
+            if name == "requireRenewal" {
+                let require = |condition| LocatedStatement {
+                    span,
+                    names: Vec::new(),
+                    branches: Vec::new(),
+                    message: None,
+                    statement: Statement::Require(condition),
+                    attributes: Vec::new(),
+                };
+                return Ok(parse_renewal(&args, call, constants)?.map(require).into());
+            }
+            Statement::Call(parse_call(name, args, call)?)
         }
         Rule::return_stmt => {
             let value = pair
@@ -876,16 +890,16 @@ fn parse_statement(
                 },
             }
         }
-        _ => return Ok(None),
+        _ => return Ok(Vec::new()),
     };
-    Ok(Some(LocatedStatement {
+    Ok(vec![LocatedStatement {
         span,
         names,
         branches,
         message,
         statement,
         attributes: Vec::new(),
-    }))
+    }])
 }
 
 fn parse_assignment_target(pair: Pair<Rule>) -> Result<AssignmentTarget, String> {

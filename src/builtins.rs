@@ -655,6 +655,19 @@ const SPELLED: &[Spelled] = &[
          the policy selects, apart from the excepted assets; otherwise fails the spend. Only in \
          Arkade Script functions.",
     ),
+    Spelled {
+        name: "requireRenewal",
+        params: Some(&["int window?", "TunnelPolicy policy?", "AssetId[] except?"]),
+        ty: None,
+        index: None,
+        tapscript: false,
+        doc: "A statement that fails the spend unless the virtual output being spent can be \
+              renewed: checkTime(this.expiry - window) holds, for a window of 86400 seconds when \
+              none is given; the proof registers for a batch with no onchain output; and \
+              tx.outputs[this.activeInputIndex - 1], the output the proof pairs with this input, \
+              keeps it as this.tunnel requires under the policy and excepted assets. Only in \
+              Arkade Script functions.",
+    },
 ];
 
 /// Every builtin function and `tx`/`this` member as pretty JSON: calls under

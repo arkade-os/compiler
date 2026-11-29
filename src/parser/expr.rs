@@ -51,6 +51,12 @@ pub(crate) fn parse_general_expression(pair: Pair<Rule>) -> Result<Expression, S
 }
 
 fn reject_reserved_call(name: &str, args: usize) -> Result<(), String> {
+    if name == "requireRenewal" {
+        return Err(
+            "`requireRenewal(...)` is a statement, not a value: write it as `requireRenewal(...);`"
+                .to_string(),
+        );
+    }
     if let Some(signature) = reserved_function_signature(name) {
         if crate::builtins::tapscript_params(name).is_some_and(|params| params.len() == args) {
             let hint = match name {
@@ -75,7 +81,11 @@ pub(crate) fn reserved_function_signature(name: &str) -> Option<String> {
     if let Some(params) = crate::builtins::tapscript_params(name) {
         return Some(format!("{name}({})", params.join(", ")));
     }
-    (name == "this.tunnel").then(|| "this.tunnel(outputIndex, policy?, exceptions?)".to_string())
+    match name {
+        "this.tunnel" => Some("this.tunnel(outputIndex, policy?, exceptions?)".to_string()),
+        "requireRenewal" => Some("requireRenewal(window?, policy?, exceptions?)".to_string()),
+        _ => None,
+    }
 }
 
 pub(crate) fn parse_string_literal(text: &str) -> Result<String, String> {
@@ -85,15 +95,20 @@ pub(crate) fn parse_string_literal(text: &str) -> Result<String, String> {
 pub(crate) fn parse_named_operand(pair: Pair<Rule>) -> Result<String, String> {
     let text = pair.as_str();
     if text.starts_with('"') {
-        use std::fmt::Write;
-        let mut hex = String::from("0x");
-        for byte in parse_string_literal(text)?.bytes() {
-            write!(hex, "{byte:02x}").expect("writing to String");
-        }
-        Ok(hex)
+        Ok(bytes_literal(&parse_string_literal(text)?))
     } else {
         Ok(text.to_ascii_lowercase())
     }
+}
+
+/// The hex literal of `text`'s UTF-8 bytes.
+pub(crate) fn bytes_literal(text: &str) -> String {
+    use std::fmt::Write;
+    let mut hex = String::from("0x");
+    for byte in text.bytes() {
+        write!(hex, "{byte:02x}").expect("writing to String");
+    }
+    hex
 }
 
 pub(crate) fn parse_primary_expr(pair: Pair<Rule>) -> Result<Expression, String> {
@@ -197,9 +212,11 @@ pub(crate) fn parse_primary_expr(pair: Pair<Rule>) -> Result<Expression, String>
             },
             span,
         )),
-        Rule::empty_list => {
-            Err("`[]` is an empty list, which only `this.tunnel` takes, for its exceptions".into())
-        }
+        Rule::empty_list => Err(
+            "`[]` is an empty list, which only `this.tunnel` and `requireRenewal` take, for \
+                 their exceptions"
+                .into(),
+        ),
         Rule::constructor => parse_constructor_to_expression(pair),
         _ => {
             // Default to treating as a property string
