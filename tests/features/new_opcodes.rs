@@ -14,9 +14,6 @@ fn arkade_script_opcodes_report_their_context_in_tapscript() {
         ("this.tunnel(0)", "this.tunnel(...)"),
         ("this.tunnel()", "this.tunnel(...)"),
         ("this.tunnel(0) == true", "this.tunnel(...)"),
-        ("this.renew()", "this.renew(...)"),
-        ("this.renew(1, {script: true})", "this.renew(...)"),
-        ("!this.renew()", "this.renew(...)"),
         ("substr(0x00, 0, 1) == 0x00", "substr(...)"),
         ("within(1, 0, 2)", "within(...)"),
         (
@@ -414,14 +411,14 @@ fn tunnel_validates_policy_shape_types_and_exceptions() {
     );
 }
 
-/// The requirements `require(this.renew(...), "renew")` stands for, for its window and for the
-/// policy and exceptions it gives its tunnel.
+/// The requirements `this.renew(...);` stands for, for its window and for the policy and
+/// exceptions it gives its tunnel.
 fn renewal(window: &str, tunnel: &str) -> String {
     format!(
-        r#"require(checkTime(this.expiry - {window}), "renew");
-        require(tx.proof.field("type") == "register", "renew");
-        require(tx.proof.field("onchain_output_indexes") == "[]", "renew");
-        require(this.tunnel(this.activeInputIndex - 1{tunnel}), "renew");"#
+        r#"require(checkTime(this.expiry - {window}));
+        require(tx.proof.field("type") == "register");
+        require(tx.proof.field("onchain_output_indexes") == "[]");
+        require(this.tunnel(this.activeInputIndex - 1{tunnel}));"#
     )
 }
 
@@ -482,7 +479,7 @@ fn renew_compiles_as_its_four_requirements() {
             String::new(),
         ),
     ] {
-        let call = format!("require(this . renew({arguments}), \"renew\");");
+        let call = format!("this . renew({arguments});");
         let written = renewal(window, &tunnel);
         for (before, after) in [
             ("", String::new()),
@@ -505,8 +502,7 @@ fn renew_compiles_as_its_four_requirements() {
 
 #[test]
 fn renew_defaults_to_a_day_and_keeps_its_checks_out_of_the_leaf() {
-    let output =
-        compile("contract Vault() { function renew() { require(this.renew()); } }").unwrap();
+    let output = compile("contract Vault() { function renew() { this.renew(); } }").unwrap();
     assert_eq!(
         arkade_asm_tokens(&output, "renew"),
         [
@@ -552,8 +548,8 @@ fn renew_defaults_to_a_day_and_keeps_its_checks_out_of_the_leaf() {
 }
 
 #[test]
-fn renew_maps_its_checks_to_the_one_statement_and_message() {
-    let statement = "require(this.renew(window), \"too early or no renewal\");";
+fn renew_maps_its_checks_to_the_one_statement() {
+    let statement = "this.renew(window);";
     let source = format!(
         "contract Vault(int window) {{\n    function renew() {{\n        {statement}\n        require(tx.outputs[this.activeInputIndex - 1].value > 0, \"fee\");\n    }}\n}}"
     );
@@ -564,7 +560,7 @@ fn renew_maps_its_checks_to_the_one_statement_and_message() {
         arkade_compiler::diagnostics::offset(&source, line, column).unwrap()
     };
     assert_eq!(&source[at(range.start)..at(range.end)], statement);
-    assert_eq!(range.message.as_deref(), Some("too early or no renewal"));
+    assert_eq!(range.message, None);
     let tokens = &script.asm[range.asm[0]..range.asm[1]];
     assert_eq!(tokens.first().map(String::as_str), Some("OP_PUSHEXPIRY"));
     assert_eq!(tokens.last().map(String::as_str), Some("OP_VERIFY"));
@@ -577,7 +573,7 @@ fn renew_maps_its_checks_to_the_one_statement_and_message() {
 fn renew_takes_the_lint_attributes_of_its_statement() {
     let warnings = |attribute: &str, window: &str| {
         let source = format!(
-            "contract Vault(int window) {{ function renew() {{\n{attribute}\nrequire(this.renew({window}, {RENEWAL_POLICY}, [tx.inputs[0].assets[0].assetId, tx.inputs[0].assets[0].assetId])); }} }}"
+            "contract Vault(int window) {{ function renew() {{\n{attribute}\nthis.renew({window}, {RENEWAL_POLICY}, [tx.inputs[0].assets[0].assetId, tx.inputs[0].assets[0].assetId]); }} }}"
         );
         compile(&source).map(|output| output.warnings.join("\n"))
     };
@@ -617,9 +613,7 @@ fn renew_works_in_private_helpers_and_imported_libraries() {
         arkade_asm_tokens(&compile(&source).unwrap(), "renew")
     };
     let tunnel = format!(", {RENEWAL_POLICY}, [feeAsset]");
-    let sugared = helper(&format!(
-        "require(this.renew(opens, {RENEWAL_POLICY}, [feeAsset]), \"renew\");"
-    ));
+    let sugared = helper(&format!("this.renew(opens, {RENEWAL_POLICY}, [feeAsset]);"));
     assert_eq!(sugared, helper(&renewal("opens", &tunnel)));
     assert!(sugared.contains(&"OP_TUNNEL".to_string()), "{sugared:?}");
 
@@ -631,19 +625,19 @@ fn renew_works_in_private_helpers_and_imported_libraries() {
         let output = project("main.ark", &[("main.ark", main), ("renewal.ark", &library)]);
         arkade_asm_tokens(&output.unwrap(), "renew")
     };
-    let sugared = library("require(this.renew(opens + MARGIN), \"renew\");");
+    let sugared = library("this.renew(opens + MARGIN);");
     assert_eq!(sugared, library(&renewal("(opens + MARGIN)", "")));
     assert!(sugared.contains(&"OP_CHECKTIME".to_string()), "{sugared:?}");
 }
 
 #[test]
 fn renew_validates_its_arguments_and_window() {
-    let error = |call: &str| {
+    let error = |statement: &str| {
         let source = format!(
-            "contract Bad(AssetId assetId, bool runtime, int window, bytes data) {{ const int ZERO = 0; const int DAY = 86400; function spend() {{ require({call}); }} }}"
+            "contract Bad(AssetId assetId, bool runtime, int window, bytes data) {{ const int ZERO = 0; const int DAY = 86400; function spend() {{ {statement} }} }}"
         );
         match compile(&source) {
-            Ok(_) => panic!("{call} compiles"),
+            Ok(_) => panic!("{statement} compiles"),
             Err(error) => error.to_string(),
         }
     };
@@ -659,7 +653,7 @@ fn renew_validates_its_arguments_and_window() {
         "{script: true, value: true, assets: true}, [assetId], window",
         "window, ({script: true, value: true, assets: true})",
     ] {
-        let error = error(&format!("this.renew({arguments})"));
+        let error = error(&format!("this.renew({arguments});"));
         assert!(
             error.contains(
                 "wrong arguments to `this.renew`: expected this.renew(window?, policy?, exceptions?)"
@@ -668,7 +662,7 @@ fn renew_validates_its_arguments_and_window() {
         );
     }
     for (window, ty) in [("true", "bool"), ("runtime", "bool"), ("data", "bytes")] {
-        let error = error(&format!("this.renew({window})"));
+        let error = error(&format!("this.renew({window});"));
         assert!(
             error.contains(&format!("operand has type '{ty}', expected 'int'")),
             "{window}: {error}"
@@ -681,7 +675,7 @@ fn renew_validates_its_arguments_and_window() {
         ("DAY - DAY - 5", "-5"),
         ("Bad.ZERO, {script: true, value: true, assets: true}", "0"),
     ] {
-        let error = error(&format!("this.renew({window})"));
+        let error = error(&format!("this.renew({window});"));
         assert!(
             error.contains(&format!(
                 "this.renew window must be at least 1, got {value}"
@@ -691,14 +685,14 @@ fn renew_validates_its_arguments_and_window() {
     }
     for arguments in ["1", "DAY", "DAY - 86399", "window", "window - window"] {
         let source = format!(
-            "contract C(int window) {{ const int DAY = 86400; function spend() {{ require(this.renew({arguments})); }} }}"
+            "contract C(int window) {{ const int DAY = 86400; function spend() {{ this.renew({arguments}); }} }}"
         );
         compile(&source).unwrap_or_else(|error| panic!("{arguments}: {error}"));
     }
     // An imported constant is in range or not as the contract's own are.
     let imported = |window: &str| {
         let main = format!(
-            "import \"lib.ark\"; contract C() {{ function spend() {{ require(this.renew({window})); }} }}"
+            "import \"lib.ark\"; contract C() {{ function spend() {{ this.renew({window}); }} }}"
         );
         let library = "library Lib { const int DAY = 86400; }";
         project("main.ark", &[("main.ark", &main), ("lib.ark", library)])
@@ -748,20 +742,22 @@ fn renew_validates_its_arguments_and_window() {
             "unknown",
         ),
     ] {
-        for call in [
-            format!("this.renew({literals})"),
-            format!("this.renew(window, {literals})"),
-            format!("this.tunnel(0, {literals})"),
+        for statement in [
+            format!("this.renew({literals});"),
+            format!("this.renew(window, {literals});"),
+            format!("require(this.tunnel(0, {literals}));"),
         ] {
-            let error = error(&call);
-            assert!(error.contains(message), "{call}: {error}");
+            let error = error(&statement);
+            assert!(error.contains(message), "{statement}: {error}");
         }
     }
 }
 
 #[test]
-fn renew_is_only_the_whole_condition_of_a_require() {
+fn renew_is_a_statement_not_a_value() {
     for body in [
+        "require(this.renew());",
+        "require(this.renew(window), \"renew\");",
         "let renewed = this.renew(); require(renewed);",
         "bool renewed = this.renew(window); require(renewed);",
         "bool renewed; renewed = this.renew(); require(renewed);",
@@ -785,22 +781,18 @@ fn renew_is_only_the_whole_condition_of_a_require() {
         let error = compile(&source).expect_err(body).to_string();
         assert!(
             error.contains("line 2, column ")
-                && error.contains("`this.renew(...)` must be the whole condition of a require"),
+                && error.contains("`this.renew(...)` is a statement, not a value"),
             "{body}: {error}"
         );
     }
     for (source, message) in [
         (
             "contract Bad() { private function renewed() bool { return this.renew(); } function spend() { require(renewed()); } }",
-            "`this.renew(...)` must be the whole condition of a require",
+            "`this.renew(...)` is a statement, not a value",
         ),
         (
             "contract Bad() { const bool RENEWED = this.renew(); function spend() { require(RENEWED); } }",
-            "`this.renew(...)` must be the whole condition of a require",
-        ),
-        (
-            "contract Bad() { function spend() { this.renew(); } }",
-            "`this.renew(...)` cannot be a statement; use it inside require()",
+            "`this.renew(...)` is a statement, not a value",
         ),
         (
             "contract Bad() { function spend() { require(this.renew); } }",

@@ -17,7 +17,7 @@ type Member<'s, 'a> = (ExprKind, usize, &'s [Suffix<'a>]);
 /// Resolve the member chain of `this`: `this.tunnel(...)`, `this.activeInputIndex` or
 /// `this.expiry`, then the suffixes after it. A chain that spells no member reads as the path
 /// it spells, which validation reports. `this.renew(...)` is no value: `parse_renew` reads it
-/// as a whole requirement.
+/// as a statement.
 pub(crate) fn parse_this_chain(
     this: Expression,
     suffixes: &[Suffix],
@@ -32,8 +32,7 @@ pub(crate) fn parse_this_chain(
         }
         [Call("renew", ..), ..] => {
             return Err(
-                "`this.renew(...)` must be the whole condition of a require, as in \
-                 `require(this.renew())`"
+                "`this.renew(...)` is a statement, not a value: write it as `this.renew(...);`"
                     .to_string(),
             )
         }
@@ -426,42 +425,28 @@ fn tunnel(
 /// Seconds before expiry at which `this.renew` opens when it names no window.
 const RENEWAL_WINDOW: &str = "86400";
 
-/// The requirements `this.renew(window?, policy?, exceptions?)` stands for when `condition` is
-/// that call alone: the window before expiry is open, the proof registers for a batch, it has no
-/// onchain output, and the output it pairs with the current input tunnels it under the policy
-/// and exceptions, which are `this.tunnel`'s. Each is a `require` of its own, since `&&` would
-/// branch around the later ones.
+/// The requirements the statement `this.renew(window?, policy?, exceptions?);` stands for: the
+/// window before expiry is open, the proof registers for a batch, it has no onchain output, and
+/// the output it pairs with the current input tunnels it under the policy and exceptions, which
+/// are `this.tunnel`'s. Each is a `require` of its own, since `&&` would branch around the later
+/// ones.
 pub(crate) fn parse_renew(
-    condition: &Pair<Rule>,
+    args: &[Pair<Rule>],
+    span: Span,
     constants: &[Constant],
-) -> Result<Option<[Expression; 4]>, CompileError> {
-    let call = lone(condition);
-    if call.as_rule() != Rule::primary_expr {
-        return Ok(None);
-    }
-    let mut chain = call.into_inner();
-    let this = chain.next().ok_or("Empty primary expression")?;
-    let suffixes = suffixes(chain)?;
-    let ("this", [Call("renew", args, end)]) = (this.as_str(), suffixes.as_slice()) else {
-        return Ok(None);
-    };
-    let span = Span {
-        start: this.as_span().start(),
-        end: *end,
-    };
+) -> Result<[Expression; 4], CompileError> {
     // A struct or list literal is the tunnel's, so only another first argument is the window.
     let tunnel_rules = [Rule::struct_literal, Rule::array_literal, Rule::empty_list];
     let (window, literals) = match args.split_first() {
         Some((window, literals)) if !tunnel_rules.contains(&lone(window).as_rule()) => {
             (Some(window), literals)
         }
-        _ => (None, args.as_slice()),
+        _ => (None, args),
     };
     let Some([policy, exceptions]) = tunnel_literals(literals) else {
-        // Arguments no renewal takes read as a call, which reports the signature.
-        return parse_call("this.renew".to_string(), args.clone(), span)
-            .map(|_| None)
-            .map_err(CompileError::from);
+        return Err("wrong arguments to `this.renew`: expected \
+             this.renew(window?, policy?, exceptions?)"
+            .into());
     };
     let at = |kind| Expression::new(kind, span);
     let window = match window {
@@ -489,23 +474,16 @@ pub(crate) fn parse_renew(
     let expiry = ExprKind::This(ThisProperty::Expiry);
     let builtin = crate::builtins::find("checkTime").expect("checkTime is a builtin");
     let args = vec![binary(expiry, BinaryOperator::Sub, window)];
-    Ok(Some([
+    // The output a proof pairs with the current input.
+    let one = at(ExprKind::Literal("1".to_string()));
+    let index = ExprKind::This(ThisProperty::ActiveInputIndex);
+    let index = binary(index, BinaryOperator::Sub, one);
+    Ok([
         at(ExprKind::Builtin { builtin, args }),
         field("type", "register"),
         field("onchain_output_indexes", "[]"),
-        at(tunnel(proof_output_index(span), policy, exceptions, span)?),
-    ]))
-}
-
-/// `this.activeInputIndex - 1`, the index of the output a proof pairs with the current input.
-fn proof_output_index(span: Span) -> Expression {
-    let at = |kind| Box::new(Expression::new(kind, span));
-    let kind = ExprKind::BinaryOp {
-        left: at(ExprKind::This(ThisProperty::ActiveInputIndex)),
-        op: BinaryOperator::Sub,
-        right: at(ExprKind::Literal("1".to_string())),
-    };
-    Expression::new(kind, span)
+        at(tunnel(index, policy, exceptions, span)?),
+    ])
 }
 
 /// `tx.inputs[this.activeInputIndex].<property>`, which `tx.input.current.*` spells.

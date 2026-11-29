@@ -75,12 +75,7 @@ pub(crate) fn reserved_function_signature(name: &str) -> Option<String> {
     if let Some(params) = crate::builtins::tapscript_params(name) {
         return Some(format!("{name}({})", params.join(", ")));
     }
-    let signature = match name {
-        "this.tunnel" => "this.tunnel(outputIndex, policy?, exceptions?)",
-        "this.renew" => "this.renew(window?, policy?, exceptions?)",
-        _ => return None,
-    };
-    Some(signature.to_string())
+    (name == "this.tunnel").then(|| "this.tunnel(outputIndex, policy?, exceptions?)".to_string())
 }
 
 pub(crate) fn parse_string_literal(text: &str) -> Result<String, String> {
@@ -243,9 +238,7 @@ pub(crate) enum Suffix<'a> {
 }
 
 /// The suffixes `postfix` or `binding_suffix` pairs spell.
-pub(crate) fn suffixes<'a>(
-    pairs: impl Iterator<Item = Pair<'a, Rule>>,
-) -> Result<Vec<Suffix<'a>>, String> {
+fn suffixes<'a>(pairs: impl Iterator<Item = Pair<'a, Rule>>) -> Result<Vec<Suffix<'a>>, String> {
     pairs
         .map(|pair| {
             // A pair's span can run past its last term over trailing whitespace.

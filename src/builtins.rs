@@ -661,12 +661,12 @@ const SPELLED: &[Spelled] = &[
         ty: None,
         index: None,
         tapscript: false,
-        doc: "Fails the spend unless the virtual output being spent can be renewed: \
-              checkTime(this.expiry - window) holds, for a window of 86400 seconds when none is \
-              given; the proof registers for a batch with no onchain output; and \
+        doc: "A statement that fails the spend unless the virtual output being spent can be \
+              renewed: checkTime(this.expiry - window) holds, for a window of 86400 seconds when \
+              none is given; the proof registers for a batch with no onchain output; and \
               tx.outputs[this.activeInputIndex - 1], the output the proof pairs with this input, \
-              keeps it as this.tunnel requires under the policy and excepted assets. Only as the \
-              whole condition of a require, in Arkade Script functions.",
+              keeps it as this.tunnel requires under the policy and excepted assets. Only in \
+              Arkade Script functions.",
     },
 ];
 

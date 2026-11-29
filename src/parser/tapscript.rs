@@ -141,8 +141,7 @@ fn witness_operands<'a>(expr: &Pair<'a, Rule>) -> Vec<Pair<'a, Rule>> {
 }
 
 /// The Arkade-Script-only member a `primary_expr` starts with: `this.expiry`, `this.tunnel(...)`,
-/// `this.renew(...)`, `tx.proof.field(...)` or `tx.proof.has(...)`, or either of the last two
-/// under the deprecated `tx.intent`.
+/// `tx.proof.field(...)` or `tx.proof.has(...)`, or the same under the deprecated `tx.intent`.
 fn arkade_script_member(pair: &Pair<Rule>) -> Option<String> {
     let mut inner = pair.clone().into_inner();
     let mut name = inner
@@ -158,8 +157,8 @@ fn arkade_script_member(pair: &Pair<Rule>) -> Option<String> {
             ("tx.proof" | "tx.intent", false) => continue,
             ("this.expiry", false) => return Some(name),
             (
-                "this.tunnel" | "this.renew" | "tx.proof.field" | "tx.proof.has"
-                | "tx.intent.field" | "tx.intent.has",
+                "this.tunnel" | "tx.proof.field" | "tx.proof.has" | "tx.intent.field"
+                | "tx.intent.has",
                 true,
             ) => return Some(format!("{name}(...)")),
             _ => return None,

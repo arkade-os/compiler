@@ -48,7 +48,7 @@ contract Continuation() {
     }
 
     function renew() {
-        require(this.renew());
+        this.renew();
     }
 
     function renewByHand() {
@@ -59,7 +59,7 @@ contract Continuation() {
     }
 
     function renewForFee() {
-        require(this.renew(7200, {script: true, value: false, assets: true}));
+        this.renew(7200, {script: true, value: false, assets: true});
         require(tx.outputs[this.activeInputIndex - 1].value + 100 >= tx.input.current.value);
     }
 

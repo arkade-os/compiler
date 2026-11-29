@@ -648,8 +648,7 @@ fn parse_statements<'a>(
 }
 
 /// Parse a statement in a function body (require, let binding, function call, variable
-/// declaration). `require(this.renew(...))` is one `require` for each check it makes, all at its
-/// span and with its message.
+/// declaration). `this.renew(...);` is one `require` for each check it makes, all at its span.
 fn parse_statement(
     function_name: &str,
     pair: Pair<Rule>,
@@ -658,6 +657,7 @@ fn parse_statement(
     let mut span: crate::diagnostics::Span = pair.as_span().into();
     let mut names = Vec::new();
     let mut branches: Vec<crate::diagnostics::Span> = Vec::new();
+    let mut message = None;
     let statement = match pair.as_rule() {
         Rule::require_stmt => {
             let mut inner = pair.into_inner();
@@ -670,24 +670,13 @@ fn parse_statement(
                     .into())
                 }
             };
-            let conditions = match parse_renew(&expr, constants)? {
-                Some(conditions) => conditions.into(),
-                None => vec![parse_general_expression(expr)?],
-            };
+            let condition = parse_general_expression(expr)?;
 
-            let message = inner
-                .next()
-                .map(|text| parse_string_literal(text.as_str()))
-                .transpose()?;
-            let require = |condition| LocatedStatement {
-                span,
-                names: Vec::new(),
-                branches: Vec::new(),
-                message: message.clone(),
-                statement: Statement::Require(condition),
-                attributes: Vec::new(),
-            };
-            return Ok(conditions.into_iter().map(require).collect());
+            if let Some(text) = inner.next() {
+                message = Some(parse_string_literal(text.as_str())?);
+            }
+
+            Statement::Require(condition)
         }
         Rule::let_binding => {
             let mut inner = pair.into_inner();
@@ -846,18 +835,28 @@ fn parse_statement(
                 name.push(part.as_str());
             };
             let name = name.join(".");
-            if matches!(name.as_str(), "this.tunnel" | "this.renew")
-                || crate::builtins::find(&name).is_some()
-            {
+            if name == "this.tunnel" || crate::builtins::find(&name).is_some() {
                 return Err(CompileError::from(format!(
                     "`{name}(...)` cannot be a statement; use it inside require()"
                 )));
             }
-            let span = crate::diagnostics::Span {
+            let call = crate::diagnostics::Span {
                 start: span.start,
                 end: args.as_span().end(),
             };
-            Statement::Call(parse_call(name, args.into_inner().collect(), span)?)
+            let args: Vec<_> = args.into_inner().collect();
+            if name == "this.renew" {
+                let require = |condition| LocatedStatement {
+                    span,
+                    names: Vec::new(),
+                    branches: Vec::new(),
+                    message: None,
+                    statement: Statement::Require(condition),
+                    attributes: Vec::new(),
+                };
+                return Ok(parse_renew(&args, call, constants)?.map(require).into());
+            }
+            Statement::Call(parse_call(name, args, call)?)
         }
         Rule::return_stmt => {
             let value = pair
@@ -897,7 +896,7 @@ fn parse_statement(
         span,
         names,
         branches,
-        message: None,
+        message,
         statement,
         attributes: Vec::new(),
     }])
@@ -1101,7 +1100,7 @@ mod tests {
             .unwrap_err()
             .contains("wrong arguments to `this.tunnel`"));
         let error = value("this.renew({script: true, value: true, assets: true})");
-        assert!(error.unwrap_err().contains("must be the whole condition"));
+        assert!(error.unwrap_err().contains("is a statement, not a value"));
         assert!(matches!(value("bytes32(x)"), Ok(ExprKind::Cast { .. })));
         assert!(matches!(value("int(0x0100)"), Ok(ExprKind::Literal(value)) if value == "256"));
         // Fields after a member apply to its value.

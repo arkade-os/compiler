@@ -266,7 +266,7 @@ this.tunnel(outputIndex, {script: true, value: true, assets: true}, [feeAsset])
 
 ## Renewal
 
-A long-lived contract needs a renewal path: an Arkade Script function without the owner's signature, by which anyone can move its virtual output into a new batch before it expires. `require(this.renew())` makes the checks every such path shares, so this function:
+A long-lived contract needs a renewal path: an Arkade Script function without the owner's signature, by which anyone can move its virtual output into a new batch before it expires. The `this.renew()` statement makes the checks every such path shares, so this function:
 
 ```solidity
 function renew() {
@@ -283,7 +283,7 @@ is written:
 
 ```solidity
 function renew() {
-    require(this.renew(renewalWindow, {script: true, value: false, assets: true}), "renew");
+    this.renew(renewalWindow, {script: true, value: false, assets: true});
     require(tx.outputs[this.activeInputIndex - 1].value + maxFee >= tx.input.current.value, "fee");
 }
 ```
@@ -296,18 +296,19 @@ function renew() {
 | `policy` | The [`this.tunnel`](#continuation) policy, with its three compile-time boolean fields | Script, value and assets are all preserved |
 | `exceptions` | The `this.tunnel` list of excepted `AssetId` values, allowed only after a policy | No asset is excepted |
 
-`require(this.renew(window, policy, exceptions), message)` compiles to the same Arkade Script as these four statements, in this order:
+`this.renew(window, policy, exceptions);` compiles to the same Arkade Script as these four statements, in this order:
 
 ```solidity
-require(checkTime(this.expiry - window), message);
-require(tx.proof.field("type") == "register", message);
-require(tx.proof.field("onchain_output_indexes") == "[]", message);
-require(this.tunnel(this.activeInputIndex - 1, policy, exceptions), message);
+require(checkTime(this.expiry - window));
+require(tx.proof.field("type") == "register");
+require(tx.proof.field("onchain_output_indexes") == "[]");
+require(this.tunnel(this.activeInputIndex - 1, policy, exceptions));
 ```
 
 So the spend fails unless the operator's clock is within `window` seconds of `this.expiry` or past it, the operator is checking a proof that registers for a batch with no onchain output, and output `this.activeInputIndex - 1`, which a proof pairs with the input being spent, continues that input as `this.tunnel` requires.
 
-- `this.renew(...)` is only the whole condition of a `require`. It is not a value, so it cannot be bound, negated, combined with `&&` or `||`, or passed to a function.
+- `this.renew(...);` is a statement, like a call to a void helper. It is not a value, so it cannot be a `require` condition, bound, negated, combined with `&&` or `||`, or passed to a function.
+- Its four checks share the statement's source location and carry no message, so a debug file maps a failure to the `this.renew(...);` statement without naming the check.
 - A constant `window` below 1 is a compile error, since such a path never opens before expiry.
 - The policy and exceptions follow the rules of `this.tunnel`.
 - Renewal is only available in Arkade Script functions and the helpers and library functions they call.
