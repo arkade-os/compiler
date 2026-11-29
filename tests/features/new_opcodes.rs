@@ -17,11 +17,6 @@ fn arkade_script_opcodes_report_their_context_in_tapscript() {
         ("this.renew()", "this.renew(...)"),
         ("this.renew(1, {script: true})", "this.renew(...)"),
         ("!this.renew()", "this.renew(...)"),
-        ("tx.proof.output.value > 0", "tx.proof.output"),
-        (
-            "tx . proof . output . script == tx.proof.output",
-            "tx.proof.output",
-        ),
         ("substr(0x00, 0, 1) == 0x00", "substr(...)"),
         ("within(1, 0, 2)", "within(...)"),
         (
@@ -451,7 +446,7 @@ fn renew_compiles_as_its_four_requirements() {
             )
         })
     };
-    let fee = "require(tx.proof.output.value + maxFee >= tx.input.current.value, \"fee\");";
+    let fee = "require(tx.outputs[this.activeInputIndex - 1].value + maxFee >= tx.input.current.value, \"fee\");";
     for (arguments, window, tunnel) in [
         (String::new(), "86400", String::new()),
         ("window".to_string(), "window", String::new()),
@@ -560,7 +555,7 @@ fn renew_defaults_to_a_day_and_keeps_its_checks_out_of_the_leaf() {
 fn renew_maps_its_checks_to_the_one_statement_and_message() {
     let statement = "require(this.renew(window), \"too early or no renewal\");";
     let source = format!(
-        "contract Vault(int window) {{\n    function renew() {{\n        {statement}\n        require(tx.proof.output.value > 0, \"fee\");\n    }}\n}}"
+        "contract Vault(int window) {{\n    function renew() {{\n        {statement}\n        require(tx.outputs[this.activeInputIndex - 1].value > 0, \"fee\");\n    }}\n}}"
     );
     let output = compile(&source).unwrap();
     let script = output.functions[0].arkade.as_ref().unwrap();
@@ -814,77 +809,6 @@ fn renew_is_only_the_whole_condition_of_a_require() {
     ] {
         let error = compile(source).expect_err(source).to_string();
         assert!(error.contains(message), "{source}: {error}");
-    }
-}
-
-#[test]
-fn proof_output_is_the_output_paired_with_the_current_input() {
-    let script = |output: &str| {
-        let source = format!(
-            r#"contract C(AssetId id, bytes32 program, int maxFee) {{
-                function spend() {{
-                    require({output}.value + maxFee >= tx.input.current.value);
-                    require({output}.witnessVersion == 1);
-                    require({output}.assets.lookup(id) > 0);
-                    require({output}.assets.has(id));
-                    require({output}.assets.tryLookup(id).found);
-                    require({output}.assets.length == 1);
-                    require({output}.assets[0].amount > 0);
-                    require({output}.assets[0].assetId == id);
-                    let script = {output}.script;
-                    require(script.program == program);
-                    require(script.version == 1);
-                }}
-            }}"#
-        );
-        [compile(&source), compile_unoptimized(&source)]
-            .map(|compiled| arkade_asm_tokens(&compiled.unwrap(), "spend"))
-    };
-    let written = script("tx.outputs[this.activeInputIndex - 1]");
-    assert_eq!(script("tx.proof.output"), written);
-    assert_eq!(script("tx . proof /* paired */ . output"), written);
-    let value = [
-        "OP_PUSHCURRENTINPUTINDEX",
-        "1",
-        "OP_SUB",
-        "OP_INSPECTOUTPUTVALUE",
-    ];
-    assert!(
-        written[0].windows(4).any(|tokens| tokens == value),
-        "{written:?}"
-    );
-
-    for (expression, message) in [
-        (
-            "tx.proof.output == tx.proof.output",
-            "'tx.proof.output' is not a value on its own",
-        ),
-        (
-            "tx.proof.output.missing > 0",
-            "unknown member 'missing' of 'tx.proof.output'; expected one of",
-        ),
-        (
-            "tx.proof.output.sequence > 0",
-            "unknown member 'sequence' of 'tx.proof.output'",
-        ),
-        ("tx.proof.output.value(0) > 0", "tx.proof.output.value(0)"),
-        ("tx.proof.output[0].value > 0", "tx.proof.output[0]"),
-        (
-            "tx.proof.outputs[0].value > 0",
-            "unknown member 'outputs' of 'tx.proof'",
-        ),
-        (
-            "tx.intent.output.value > 0",
-            "unknown member 'intent' of 'tx'",
-        ),
-        (
-            "tx.intent.output.assets.length > 0",
-            "unknown member 'intent' of 'tx'",
-        ),
-    ] {
-        let source = format!("contract Bad() {{ function spend() {{ require({expression}); }} }}");
-        let error = compile(&source).expect_err(expression).to_string();
-        assert!(error.contains(message), "{expression}: {error}");
     }
 }
 

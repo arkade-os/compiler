@@ -545,12 +545,6 @@ const SPELLED: &[Spelled] = &[
          malformed path or a value over 520 bytes fails the spend.",
     ),
     property(
-        "tx.proof.output",
-        "Output",
-        "The output a proof pairs with the input being spent, the same as \
-         tx.outputs[this.activeInputIndex - 1].",
-    ),
-    property(
         "tx.inputs[].assets",
         "AssetEntry[]",
         "Assets held by the input.",
@@ -669,9 +663,10 @@ const SPELLED: &[Spelled] = &[
         tapscript: false,
         doc: "Fails the spend unless the virtual output being spent can be renewed: \
               checkTime(this.expiry - window) holds, for a window of 86400 seconds when none is \
-              given; the proof registers for a batch with no onchain output; and tx.proof.output \
-              keeps this input as this.tunnel requires under the policy and excepted assets. Only \
-              as the whole condition of a require, in Arkade Script functions.",
+              given; the proof registers for a batch with no onchain output; and \
+              tx.outputs[this.activeInputIndex - 1], the output the proof pairs with this input, \
+              keeps it as this.tunnel requires under the policy and excepted assets. Only as the \
+              whole condition of a require, in Arkade Script functions.",
     },
 ];
 
@@ -683,12 +678,9 @@ pub(crate) fn docs() -> String {
 
 /// The names documented directly under `owner`, a member path with indexes written `[]`.
 pub(crate) fn members_of(owner: &str) -> Vec<String> {
-    // `tx.proof.output` is an output.
     // ponytail: output assets share the members documented on input assets; document them
     // separately if the two ever differ.
-    let owner = owner
-        .replace("tx.proof.output", "tx.outputs[]")
-        .replace("tx.outputs[].assets", "tx.inputs[].assets");
+    let owner = owner.replace("tx.outputs[].assets", "tx.inputs[].assets");
     let documented = documented();
     let members = documented["members"]
         .as_object()

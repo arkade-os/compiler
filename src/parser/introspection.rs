@@ -103,24 +103,6 @@ pub(crate) fn parse_tx_chain(
                 rest,
             )
         }
-        // The output a proof pairs with the current input, read by an output's members.
-        [Field("proof", _), Field("output", end), members @ ..] => {
-            let index = Box::new(proof_output_index(Span { start, end: *end }));
-            let member = match members {
-                [Field("assets", _), assets @ ..] => {
-                    asset_member(AssetLookupSource::Output, index, assets)?
-                }
-                [Field(name, end), rest @ ..] => OutputProperty::from_name(name).map(|property| {
-                    let kind = ExprKind::OutputIntrospection { index, property };
-                    (kind, *end, rest)
-                }),
-                _ => None,
-            };
-            match member {
-                Some(member) => member,
-                None => return Ok(member_path(text, start)),
-            }
-        }
         [Field(io @ ("inputs" | "outputs"), _), Field("length", end), rest @ ..] => {
             let property = match *io {
                 "inputs" => TxProperty::NumInputs,
@@ -134,7 +116,7 @@ pub(crate) fn parse_tx_chain(
                 "inputs" => AssetLookupSource::Input,
                 _ => AssetLookupSource::Output,
             };
-            match asset_member(source, operand(index)?, assets)? {
+            match asset_member(source, index, assets)? {
                 Some(member) => member,
                 None => return Ok(member_path(text, start)),
             }
@@ -228,9 +210,10 @@ fn member_value(
 /// The member read on the assets of input or output `index`, if `assets` spells one.
 fn asset_member<'s, 'a>(
     source: AssetLookupSource,
-    index: Box<Expression>,
+    index: &Pair<Rule>,
     assets: &'s [Suffix<'a>],
 ) -> Result<Option<Member<'s, 'a>>, String> {
+    let index = operand(index)?;
     Ok(Some(match assets {
         [Index(asset, end), rest @ ..] => {
             let read = match rest {

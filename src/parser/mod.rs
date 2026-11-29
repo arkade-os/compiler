@@ -1100,25 +1100,6 @@ mod tests {
         assert!(error
             .unwrap_err()
             .contains("wrong arguments to `this.tunnel`"));
-        // `tx.proof.output` reads an output at the index a proof pairs with the current input.
-        assert!(matches!(
-            value("tx . proof . output.script.program"),
-            Ok(ExprKind::FieldAccess { value, .. }) if matches!(
-                &value.kind,
-                ExprKind::OutputIntrospection { index, .. }
-                    if index.source_text() == "this.activeInputIndex - 1"
-            )
-        ));
-        assert!(matches!(
-            value("tx.proof.output.assets[1].amount"),
-            Ok(ExprKind::AssetAt {
-                property: Some(_),
-                ..
-            })
-        ));
-        assert!(
-            matches!(value("tx.intent.output.value"), Ok(ExprKind::Name(path)) if path.key() == "tx.intent.output.value")
-        );
         let error = value("this.renew({script: true, value: true, assets: true})");
         assert!(error.unwrap_err().contains("must be the whole condition"));
         assert!(matches!(value("bytes32(x)"), Ok(ExprKind::Cast { .. })));

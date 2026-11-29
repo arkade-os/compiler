@@ -60,7 +60,7 @@ contract Continuation() {
 
     function renewForFee() {
         require(this.renew(7200, {script: true, value: false, assets: true}));
-        require(tx.proof.output.value + 100 >= tx.input.current.value);
+        require(tx.outputs[this.activeInputIndex - 1].value + 100 >= tx.input.current.value);
     }
 
     function pairing(ECPoint[2] g1, G2Point[2] g2) {

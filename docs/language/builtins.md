@@ -117,7 +117,6 @@ The operator rejects block-based timelocks unless it is configured to allow them
 | `tx.inputs[i]` | `value`, `witnessVersion`, `sequence`, `outpoint`, `arkadeScriptHash`, `arkadeWitnessHash`, `script` |
 | `tx.input.current` (the input being spent) | `value`, `witnessVersion`, `sequence`, `outpoint`, `arkadeScriptHash`, `arkadeWitnessHash`, `script` |
 | `tx.outputs[o]` | `value`, `witnessVersion`, `script` |
-| `tx.proof.output` (the output a [proof](#proof-messages) pairs with the input being spent) | `value`, `witnessVersion`, `script` |
 
 `script` is a `ScriptPubKey {program, version}` holding both values from one inspection.
 
@@ -231,8 +230,6 @@ While the operator checks a proof, such as one that registers for a batch, an Ar
 
 `tx.intent.field` and `tx.intent.has` are deprecated aliases, and 0.2 removes them.
 
-In a proof, input `i` continues at output `i - 1`. `tx.proof.output` is that output for the input being spent, the same as `tx.outputs[this.activeInputIndex - 1]`, and has every member of an output: `value`, `witnessVersion`, `script` and `assets`. It has no `tx.intent` spelling.
-
 **Paths** use dot-separated lowercase keys or canonical decimal indexes, such as `"cosigners.0"`. Queries, wildcards, leading-zero indexes, and indexes at or above 1048576 are invalid:
 
 - for a quoted literal path, they are rejected at compile time;
@@ -287,7 +284,7 @@ is written:
 ```solidity
 function renew() {
     require(this.renew(renewalWindow, {script: true, value: false, assets: true}), "renew");
-    require(tx.proof.output.value + maxFee >= tx.input.current.value, "fee");
+    require(tx.outputs[this.activeInputIndex - 1].value + maxFee >= tx.input.current.value, "fee");
 }
 ```
 
@@ -308,13 +305,13 @@ require(tx.proof.field("onchain_output_indexes") == "[]", message);
 require(this.tunnel(this.activeInputIndex - 1, policy, exceptions), message);
 ```
 
-So the spend fails unless the operator's clock is within `window` seconds of `this.expiry` or past it, the operator is checking a proof that registers for a batch with no onchain output, and `tx.proof.output` continues the input being spent as `this.tunnel` requires.
+So the spend fails unless the operator's clock is within `window` seconds of `this.expiry` or past it, the operator is checking a proof that registers for a batch with no onchain output, and output `this.activeInputIndex - 1`, which a proof pairs with the input being spent, continues that input as `this.tunnel` requires.
 
 - `this.renew(...)` is only the whole condition of a `require`. It is not a value, so it cannot be bound, negated, combined with `&&` or `||`, or passed to a function.
 - A constant `window` below 1 is a compile error, since such a path never opens before expiry.
 - The policy and exceptions follow the rules of `this.tunnel`.
 - Renewal is only available in Arkade Script functions and the helpers and library functions they call.
-- It does not bound the fee: a policy that leaves out `value` needs a check of its own, such as the one on `tx.proof.output.value` above.
+- It does not bound the fee: a policy that leaves out `value` needs a check of its own, such as the fee check above.
 - The function checks no signature, so the [`unsigned-spend-path` lint](../lints.md) reports it.
 
 ## Arithmetic and curves

@@ -5,7 +5,6 @@ All notable changes to the Arkade Compiler are documented here. The format follo
 ## [Unreleased]
 
 - `require(this.renew(window?, policy?, exceptions?))` checks a delegated renewal path: the virtual output is within `window` seconds of its expiry (one day by default), the proof registers for a batch with no onchain output, and the paired output continues the input under a `this.tunnel` policy and exceptions. It compiles to the same Arkade Script as the four `require`s it replaces.
-- `tx.proof.output` is the output a proof pairs with the input being spent, `tx.outputs[this.activeInputIndex - 1]`, with every member of an output.
 
 ## [0.1.1] - 2026-11-25
 
