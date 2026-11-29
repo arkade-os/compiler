@@ -423,7 +423,7 @@ const RENEWAL_WINDOW: &str = "86400";
 /// the output it pairs with the current input tunnels it under the policy and exceptions, which
 /// are `this.tunnel`'s. Each is a `require` of its own, since `&&` would branch around the later
 /// ones.
-pub(crate) fn parse_renew(
+pub(crate) fn parse_renewal(
     args: &[Pair<Rule>],
     span: Span,
     constants: &[Constant],
@@ -468,7 +468,8 @@ pub(crate) fn parse_renew(
     let expiry = ExprKind::This(ThisProperty::Expiry);
     let builtin = crate::builtins::find("checkTime").expect("checkTime is a builtin");
     let args = vec![binary(expiry, BinaryOperator::Sub, window)];
-    // The output a proof pairs with the current input.
+    // The output a proof pairs with the current input; at input 0 it is -1, and the tunnel fails
+    // the spend.
     let one = at(ExprKind::Literal("1".to_string()));
     let index = ExprKind::This(ThisProperty::ActiveInputIndex);
     let index = binary(index, BinaryOperator::Sub, one);

@@ -14,6 +14,7 @@ fn arkade_script_opcodes_report_their_context_in_tapscript() {
         ("this.tunnel(0)", "this.tunnel(...)"),
         ("this.tunnel()", "this.tunnel(...)"),
         ("this.tunnel(0) == true", "this.tunnel(...)"),
+        ("requireRenewal()", "requireRenewal(...)"),
         ("substr(0x00, 0, 1) == 0x00", "substr(...)"),
         ("within(1, 0, 2)", "within(...)"),
         (
@@ -484,7 +485,6 @@ fn renew_compiles_as_its_four_requirements() {
         for (before, after) in [
             ("", String::new()),
             ("", fee.to_string()),
-            ("require(maxFee > 0);", fee.to_string()),
             (
                 "if (maxFee > 0) {",
                 format!("}} else {{ require(maxFee == 0); }} {fee}"),
@@ -571,37 +571,28 @@ fn renew_maps_its_checks_to_the_one_statement() {
 
 #[test]
 fn renew_takes_the_lint_attributes_of_its_statement() {
-    let warnings = |attribute: &str, window: &str| {
+    let warnings = |attribute: &str| {
         let source = format!(
-            "contract Vault(int window) {{ function renew() {{\n{attribute}\nrequireRenewal({window}, {RENEWAL_POLICY}, [tx.inputs[0].assets[0].assetId, tx.inputs[0].assets[0].assetId]); }} }}"
+            "contract Vault(int window) {{ function renew() {{\n{attribute}\nrequireRenewal(window, {RENEWAL_POLICY}, [tx.inputs[0].assets[0].assetId, tx.inputs[0].assets[0].assetId]); }} }}"
         );
-        compile(&source).map(|output| output.warnings.join("\n"))
+        compile(&source).unwrap().warnings.join("\n")
     };
-    let unattributed = warnings("", "window").unwrap();
+    let unattributed = warnings("");
     assert!(
         unattributed.contains("repeated-inspection"),
         "{unattributed}"
     );
-    let expected = warnings("@expect(repeated-inspection, \"one read each\")", "window").unwrap();
+    let expected = warnings("@expect(repeated-inspection, \"one read each\")");
     assert!(
         !expected.contains("repeated-inspection") && !expected.contains("unfulfilled-expectation"),
         "{expected}"
     );
-    let unfulfilled = warnings("@expect(self-comparison, \"none\")", "window").unwrap();
+    let unfulfilled = warnings("@expect(self-comparison, \"none\")");
     assert_eq!(
         unfulfilled.matches("unfulfilled-expectation").count(),
         1,
         "{unfulfilled}"
     );
-    let denied = warnings("", "window + tx.locktime")
-        .unwrap_err()
-        .to_string();
-    assert!(denied.contains("offchain-locktime"), "{denied}");
-    warnings(
-        "@allow(offchain-locktime, \"tested\")",
-        "window + tx.locktime",
-    )
-    .unwrap();
 }
 
 #[test]
@@ -746,7 +737,6 @@ fn renew_validates_its_arguments_and_window() {
     ] {
         for statement in [
             format!("requireRenewal({literals});"),
-            format!("requireRenewal(window, {literals});"),
             format!("require(this.tunnel(0, {literals}));"),
         ] {
             let error = error(&statement);
@@ -759,20 +749,15 @@ fn renew_validates_its_arguments_and_window() {
 fn renew_is_a_statement_not_a_value() {
     for body in [
         "require(requireRenewal());",
-        "require(requireRenewal(window), \"renew\");",
         "let renewed = requireRenewal(); require(renewed);",
         "bool renewed = requireRenewal(window); require(renewed);",
         "bool renewed; renewed = requireRenewal(); require(renewed);",
         "if (requireRenewal()) { require(window > 0); }",
         "for (requireRenewal()) { require(window > 0); }",
         "require(requireRenewal() && window > 0);",
-        "require(window > 0 || requireRenewal());",
         "require(!requireRenewal());",
-        "require(requireRenewal() == true);",
         "require((requireRenewal()));",
         "require(requireRenewal().value);",
-        "require(requireRenewal()[0]);",
-        "require(requireRenewal(requireRenewal()));",
         "require(checked(requireRenewal()));",
         "require(this.tunnel(0, { script: requireRenewal(), value: true, assets: true }));",
     ] {

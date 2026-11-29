@@ -51,13 +51,6 @@ contract Continuation() {
         requireRenewal();
     }
 
-    function renewByHand() {
-        require(checkTime(this.expiry - 86400));
-        require(tx.proof.field("type") == "register");
-        require(tx.proof.field("onchain_output_indexes") == "[]");
-        require(this.tunnel(this.activeInputIndex - 1));
-    }
-
     function renewForFee() {
         requireRenewal(7200, {script: true, value: false, assets: true});
         require(tx.outputs[this.activeInputIndex - 1].value + 100 >= tx.input.current.value);

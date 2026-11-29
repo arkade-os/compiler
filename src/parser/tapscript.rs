@@ -70,8 +70,9 @@ pub(crate) fn parse_named_tapscript(
                                 format!("a tapscript function can use `{callee}` only as {place}");
                             return Err(CompileError::from(message).at(part.as_span().into()));
                         }
-                        let tapscript_call = crate::builtins::find(callee)
-                            .is_none_or(|b| matches!(b.name, "checkSig" | "checkMultisig"));
+                        let tapscript_call = callee != "requireRenewal"
+                            && crate::builtins::find(callee)
+                                .is_none_or(|b| matches!(b.name, "checkSig" | "checkMultisig"));
                         if tapscript_call {
                             continue;
                         }

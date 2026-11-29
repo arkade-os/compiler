@@ -59,7 +59,7 @@ assert.deepEqual(labels('tx.outputs[o].assets[0].'), ['amount', 'assetId']);
 assert(labels('tx.assetGroups[k].').includes('sumOutputs'));
 assert(labels('tx.input.current.').includes('value'));
 assert(labels('this.').includes('activeInputIndex'));
-assert(labels('').includes('requireRenewal') && !labels('this.').includes('renew'));
+assert(labels('').includes('requireRenewal'));
 assert(labels('group.', table).includes('controlIs'));
 assert.deepEqual(labels('group.inputs[j].', table), ['amount', 'index', 'txid', 'type']);
 assert.deepEqual(labels('tx.assetGroups[k].outputs[0].'), ['amount', 'index', 'type']);

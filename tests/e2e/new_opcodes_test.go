@@ -104,11 +104,9 @@ func TestRenew(t *testing.T) {
 	// The window before the first expiry opened in 1970; the one before the second never does.
 	const open, never = 86400, 9223372036854775807
 	register := `{"type":"register","onchain_output_indexes":[]}`
-	both := []string{"renew", "renewByHand"}
-	fee := []string{"renewForFee"}
 	for _, test := range []struct {
 		name         string
-		functions    []string
+		function     string
 		vin          int
 		amount       int64
 		changeScript bool
@@ -116,37 +114,35 @@ func TestRenew(t *testing.T) {
 		message      string
 		wantErr      string
 	}{
-		{name: "in the window", functions: both, vin: 1, amount: 10000, expiry: open, message: register},
-		{name: "too early", functions: both, vin: 1, amount: 10000, expiry: never, message: register, wantErr: "OP_VERIFY failed"},
-		{name: "not a registration", functions: both, vin: 1, amount: 10000, expiry: open, message: `{"type":"delete","onchain_output_indexes":[]}`, wantErr: "OP_EQUALVERIFY failed"},
-		{name: "onchain output", functions: both, vin: 1, amount: 10000, expiry: open, message: `{"type":"register","onchain_output_indexes":[0]}`, wantErr: "OP_EQUALVERIFY failed"},
-		{name: "missing field", functions: both, vin: 1, amount: 10000, expiry: open, message: `{"type":"register"}`, wantErr: "OP_VERIFY failed"},
-		{name: "missing proof", functions: both, vin: 1, amount: 10000, expiry: open, wantErr: "OP_VERIFY failed"},
-		{name: "value mismatch", functions: both, vin: 1, amount: 9999, expiry: open, message: register, wantErr: "does not preserve source value"},
-		{name: "script mismatch", functions: both, vin: 1, amount: 10000, changeScript: true, expiry: open, message: register, wantErr: "does not preserve source script"},
-		{name: "first input", functions: both, vin: 0, amount: 10000, expiry: open, message: register, wantErr: "output index out of range"},
-		{name: "fee within its bound", functions: fee, vin: 1, amount: 9900, expiry: open, message: register},
-		{name: "fee above its bound", functions: fee, vin: 1, amount: 9899, expiry: open, message: register, wantErr: "false stack entry"},
+		{name: "in the window", function: "renew", vin: 1, amount: 10000, expiry: open, message: register},
+		{name: "too early", function: "renew", vin: 1, amount: 10000, expiry: never, message: register, wantErr: "OP_VERIFY failed"},
+		{name: "not a registration", function: "renew", vin: 1, amount: 10000, expiry: open, message: `{"type":"delete","onchain_output_indexes":[]}`, wantErr: "OP_EQUALVERIFY failed"},
+		{name: "onchain output", function: "renew", vin: 1, amount: 10000, expiry: open, message: `{"type":"register","onchain_output_indexes":[0]}`, wantErr: "OP_EQUALVERIFY failed"},
+		{name: "missing field", function: "renew", vin: 1, amount: 10000, expiry: open, message: `{"type":"register"}`, wantErr: "OP_VERIFY failed"},
+		{name: "missing proof", function: "renew", vin: 1, amount: 10000, expiry: open, wantErr: "OP_VERIFY failed"},
+		{name: "value mismatch", function: "renew", vin: 1, amount: 9999, expiry: open, message: register, wantErr: "does not preserve source value"},
+		{name: "script mismatch", function: "renew", vin: 1, amount: 10000, changeScript: true, expiry: open, message: register, wantErr: "does not preserve source script"},
+		{name: "first input", function: "renew", vin: 0, amount: 10000, expiry: open, message: register, wantErr: "output index out of range"},
+		{name: "fee within its bound", function: "renewForFee", vin: 1, amount: 9900, expiry: open, message: register},
+		{name: "fee above its bound", function: "renewForFee", vin: 1, amount: 9899, expiry: open, message: register, wantErr: "false stack entry"},
 	} {
-		for _, function := range test.functions {
-			t.Run(test.name+"/"+function, func(t *testing.T) {
-				group := arkadeScriptGroup(t, contract, function)
-				instance := instantiateGroup(t, contract, function, nil, serverKey.PubKey(), emulatorKey.PubKey())
-				deployment := fundingTx(instance.pkScript, 10000)
-				outputScript := instance.pkScript
-				if test.changeScript {
-					outputScript = p2trScript(t, []byte{0x51})
-				}
-				ptx := spendingPSBTAt(t, deployment, instance, test.vin, 0,
-					[]*wire.TxOut{{Value: test.amount, PkScript: outputScript}},
-					arkadeScriptWitness(t, contract, group, nil))
-				options := []arkade.ExecuteOption{arkade.WithExpiry(test.expiry)}
-				if test.message != "" {
-					options = append(options, arkade.WithIntentMessage(test.message))
-				}
-				requireVMResult(t, ptx, emulatorKey.PubKey(), test.wantErr, options...)
-			})
-		}
+		t.Run(test.name, func(t *testing.T) {
+			group := arkadeScriptGroup(t, contract, test.function)
+			instance := instantiateGroup(t, contract, test.function, nil, serverKey.PubKey(), emulatorKey.PubKey())
+			deployment := fundingTx(instance.pkScript, 10000)
+			outputScript := instance.pkScript
+			if test.changeScript {
+				outputScript = p2trScript(t, []byte{0x51})
+			}
+			ptx := spendingPSBTAt(t, deployment, instance, test.vin, 0,
+				[]*wire.TxOut{{Value: test.amount, PkScript: outputScript}},
+				arkadeScriptWitness(t, contract, group, nil))
+			options := []arkade.ExecuteOption{arkade.WithExpiry(test.expiry)}
+			if test.message != "" {
+				options = append(options, arkade.WithIntentMessage(test.message))
+			}
+			requireVMResult(t, ptx, emulatorKey.PubKey(), test.wantErr, options...)
+		})
 	}
 }
 

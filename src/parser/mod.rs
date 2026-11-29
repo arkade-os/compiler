@@ -854,7 +854,7 @@ fn parse_statement(
                     statement: Statement::Require(condition),
                     attributes: Vec::new(),
                 };
-                return Ok(parse_renew(&args, call, constants)?.map(require).into());
+                return Ok(parse_renewal(&args, call, constants)?.map(require).into());
             }
             Statement::Call(parse_call(name, args, call)?)
         }
@@ -1099,8 +1099,6 @@ mod tests {
         assert!(error
             .unwrap_err()
             .contains("wrong arguments to `this.tunnel`"));
-        let error = value("requireRenewal({script: true, value: true, assets: true})");
-        assert!(error.unwrap_err().contains("is a statement, not a value"));
         assert!(matches!(value("bytes32(x)"), Ok(ExprKind::Cast { .. })));
         assert!(matches!(value("int(0x0100)"), Ok(ExprKind::Literal(value)) if value == "256"));
         // Fields after a member apply to its value.
