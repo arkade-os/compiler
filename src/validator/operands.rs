@@ -49,7 +49,7 @@ pub(crate) const CONSTANT_DOMAINS: &[Domain] = &[
     ("tx.packet", 0, "packet type", &[(0, 255)]),
     ("tx.inputs[].packet", 1, "packet type", &[(0, 255)]),
     // The VM takes any window, but one below 1 never opens before expiry.
-    ("this.renew", 0, "window", &[(1, i128::MAX)]),
+    ("requireRenewal", 0, "window", &[(1, i128::MAX)]),
 ];
 
 /// Why `operand`, the one at `index` of builtin `name`, is outside its domain, when it has one

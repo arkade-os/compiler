@@ -59,7 +59,7 @@ assert.deepEqual(labels('tx.outputs[o].assets[0].'), ['amount', 'assetId']);
 assert(labels('tx.assetGroups[k].').includes('sumOutputs'));
 assert(labels('tx.input.current.').includes('value'));
 assert(labels('this.').includes('activeInputIndex'));
-assert(labels('this.').includes('renew'));
+assert(labels('').includes('requireRenewal') && !labels('this.').includes('renew'));
 assert(labels('group.', table).includes('controlIs'));
 assert.deepEqual(labels('group.inputs[j].', table), ['amount', 'index', 'txid', 'type']);
 assert.deepEqual(labels('tx.assetGroups[k].outputs[0].'), ['amount', 'index', 'type']);
@@ -111,7 +111,7 @@ assert.equal(describe('require(', 'sha256', null).declaration, 'function sha256(
 assert.equal(describe('tx.outputs[o].assets.', 'lookup', null).key, 'tx.inputs[].assets.lookup');
 assert.equal(describe('tx.assetGroups.', 'lookup', null).declaration, 'function tx.assetGroups.lookup(AssetId assetId) AssetGroup');
 assert.equal(describe('tx.input.current.', 'value', null).key, 'tx.inputs[].value');
-assert.equal(describe('this.', 'renew', null).declaration, 'function this.renew(int window?, TunnelPolicy policy?, AssetId[] except?)');
+assert.equal(describe('', 'requireRenewal', null).declaration, 'function requireRenewal(int window?, TunnelPolicy policy?, AssetId[] except?)');
 assert.equal(describe('tx.input.current.', 'assets', null), null);
 assert.equal(describe('tx.input.current.assets.', 'length', null), null);
 assert.deepEqual(labels('tx.input.current.assets.'), []);

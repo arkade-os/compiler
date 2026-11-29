@@ -656,7 +656,7 @@ const SPELLED: &[Spelled] = &[
          Arkade Script functions.",
     ),
     Spelled {
-        name: "this.renew",
+        name: "requireRenewal",
         params: Some(&["int window?", "TunnelPolicy policy?", "AssetId[] except?"]),
         ty: None,
         index: None,

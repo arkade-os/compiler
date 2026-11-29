@@ -648,7 +648,7 @@ fn parse_statements<'a>(
 }
 
 /// Parse a statement in a function body (require, let binding, function call, variable
-/// declaration). `this.renew(...);` is one `require` for each check it makes, all at its span.
+/// declaration). `requireRenewal(...);` is one `require` for each check it makes, all at its span.
 fn parse_statement(
     function_name: &str,
     pair: Pair<Rule>,
@@ -845,7 +845,7 @@ fn parse_statement(
                 end: args.as_span().end(),
             };
             let args: Vec<_> = args.into_inner().collect();
-            if name == "this.renew" {
+            if name == "requireRenewal" {
                 let require = |condition| LocatedStatement {
                     span,
                     names: Vec::new(),
@@ -1099,7 +1099,7 @@ mod tests {
         assert!(error
             .unwrap_err()
             .contains("wrong arguments to `this.tunnel`"));
-        let error = value("this.renew({script: true, value: true, assets: true})");
+        let error = value("requireRenewal({script: true, value: true, assets: true})");
         assert!(error.unwrap_err().contains("is a statement, not a value"));
         assert!(matches!(value("bytes32(x)"), Ok(ExprKind::Cast { .. })));
         assert!(matches!(value("int(0x0100)"), Ok(ExprKind::Literal(value)) if value == "256"));

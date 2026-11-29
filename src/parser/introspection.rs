@@ -16,8 +16,7 @@ type Member<'s, 'a> = (ExprKind, usize, &'s [Suffix<'a>]);
 
 /// Resolve the member chain of `this`: `this.tunnel(...)`, `this.activeInputIndex` or
 /// `this.expiry`, then the suffixes after it. A chain that spells no member reads as the path
-/// it spells, which validation reports. `this.renew(...)` is no value: `parse_renew` reads it
-/// as a statement.
+/// it spells, which validation reports.
 pub(crate) fn parse_this_chain(
     this: Expression,
     suffixes: &[Suffix],
@@ -29,12 +28,6 @@ pub(crate) fn parse_this_chain(
         [Call("tunnel", args, end), rest @ ..] => {
             let span = Span { start, end: *end };
             Some((parse_tunnel(args, span)?, *end, rest))
-        }
-        [Call("renew", ..), ..] => {
-            return Err(
-                "`this.renew(...)` is a statement, not a value: write it as `this.renew(...);`"
-                    .to_string(),
-            )
         }
         [Field(name, end), rest @ ..] => {
             ThisProperty::from_name(name).map(|property| (ExprKind::This(property), *end, rest))
@@ -422,10 +415,10 @@ fn tunnel(
     })
 }
 
-/// Seconds before expiry at which `this.renew` opens when it names no window.
+/// Seconds before expiry at which `requireRenewal` opens when it names no window.
 const RENEWAL_WINDOW: &str = "86400";
 
-/// The requirements the statement `this.renew(window?, policy?, exceptions?);` stands for: the
+/// The requirements the statement `requireRenewal(window?, policy?, exceptions?);` stands for: the
 /// window before expiry is open, the proof registers for a batch, it has no onchain output, and
 /// the output it pairs with the current input tunnels it under the policy and exceptions, which
 /// are `this.tunnel`'s. Each is a `require` of its own, since `&&` would branch around the later
@@ -444,8 +437,8 @@ pub(crate) fn parse_renew(
         _ => (None, args),
     };
     let Some([policy, exceptions]) = tunnel_literals(literals) else {
-        return Err("wrong arguments to `this.renew`: expected \
-             this.renew(window?, policy?, exceptions?)"
+        return Err("wrong arguments to `requireRenewal`: expected \
+             requireRenewal(window?, policy?, exceptions?)"
             .into());
     };
     let at = |kind| Expression::new(kind, span);
@@ -454,7 +447,8 @@ pub(crate) fn parse_renew(
         None => at(ExprKind::Literal(RENEWAL_WINDOW.to_string())),
     };
     let mut constant = |path: &Path| constant_value(path, constants);
-    let range = crate::validator::constant_domain_error("this.renew", 0, &window, &mut constant);
+    let range =
+        crate::validator::constant_domain_error("requireRenewal", 0, &window, &mut constant);
     if let Some(message) = range {
         return Err(CompileError::from(message).at(window.span));
     }
