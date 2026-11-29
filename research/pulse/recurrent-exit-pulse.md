@@ -1,11 +1,11 @@
 # PULSE — Recurrent Unilateral Exit for Emulator-Enforced Pools
 
-**Pooled Unilateral-exit via Lattice State Epochs. Revision 2.4.**
+**Pooled Unilateral-exit via Lattice State Epochs. Revision 2.5.**
 
 A protocol for giving open-membership pool contracts on Arkade a *standing* unilateral
 exit, enforced by recurrent state updates between the transacting parties. This document
 is a design specification: it defines the protocol lifecycle, the trust model, the
-attack analysis — thirty-two adversarial findings (A1–A32), detailed in §10 — that shaped
+attack analysis — thirty-eight adversarial findings (A1–A38), detailed in §10 — that shaped
 it, and the compiler surface that would standardize it. It proposes no code changes; the
 compiler-facing sections are future work.
 
@@ -203,7 +203,9 @@ share:
     displaces that broadcast only by paying them in full (§7.5). Silence is not a
     veto, and a false complaint withdraws only their own money, so the check is not
     a pool-wide DoS (§13.4). Missing the contest window accepts the new amount for
-    that member alone.
+    that member alone. The payout sentence overclaims: revision 2.5 corrects it
+    (A33). Once the shorting transition is signed, the last-good walk loses, and
+    §7.5 does not attach to a signature that already exists.
 
 **Revision 2.4** — the stale-state race, re-examined against what Bitcoin's timelock
 and miners actually enforce. Seven findings (A26–A32). Everything here uses Bitcoin as
@@ -283,6 +285,49 @@ rules; and of findings A27–A32 the model carries only A27's adversary and one
 witness for A31. Fees and bribery, the fee path, deposit inputs and their respend
 deadlines, time-based delays and a view of the chain that is behind have no formal
 counterpart.
+
+**Revision 2.5** — the holes that remain once the anchor-age rule is in force.
+Six findings (A33–A38). None is model-checked. Two of them (A37, A38) are closed
+by a constraint this revision states. The other four are limits, and §7.6 is
+rewritten so it no longer claims a remedy Bitcoin does not provide.
+
+35. **A33 — walking the last good epoch does not collect a short.** Revision 2.3
+    said a member who sees a short slot broadcasts the previous branch, and that
+    the Operator displaces that broadcast only by paying the old balance. Revision
+    2.4 then made the *newer* transition the side that wins the race on a young
+    anchor. A shorting transition is that newer spend. Once it is signed, confirming
+    it voids the old lattice and pays the short amount. §7.5 attaches only to a
+    notice the signing threshold saw *before* it signed. A passive member learns
+    the tree at publication, which is after that. §7.6 now says so.
+36. **A34 — the profitable theft is not an epoch-key equivocation.** The
+    cooperative transition is one signature by the Operator and the transacting
+    parties. It is not a second signature under `P_k`. §9.2's extractable nonce
+    covers attestations, commitments and seals, because those nonces are
+    pre-committed. A transaction nonce is not. Two `P_k` signatures under fresh
+    nonces are evidence for a referee, not a key anyone can finish a burn with.
+    In the primary model there is no capital bond behind this case, so a broken
+    enclave that has signed the short leaves the passive balances unbacked. The
+    §8 row and A5 said "equivocation proof" for this attack. That name was the
+    wrong mechanism.
+37. **A35 — a missed window rewrites the books.** After the short transition
+    confirms, the next attestation copies it. Carry-forward (§7.1 step 4b) then
+    preserves the short, and a later honest signer refuses to restore the old
+    balance. The theft becomes the baseline. Nothing rolls a confirmed short back.
+38. **A36 — a bare amount compare accepts a decoy.** A transaction that pays the
+    right number and spends some other output passes a check of "one number".
+    The check is the slot inside the sealed tree that spends the pool output
+    named by `h_k`, and the amount equals the last accepted balance plus only a
+    delta the member signed or can recompute from the published transition.
+39. **A37 — a hot band on the same output kills cold exits.** §7.1 offered
+    sharding without saying which output it spends. A hot pulse that spends the
+    pool output kills every cold member's pre-signed exit until the heartbeat,
+    by the same txid cascade as A1. The hot band is now a separate output. A
+    pulse that spends the pool output rebuilds the full lattice.
+40. **A38 — a watchtower cannot file the notice that forces a payout.** The
+    notice is a signature under the member's slot key. Holding the branch lets
+    the watchtower broadcast, which is the A33 race, not the payout. It files a
+    notice only when it holds that signature. The signature is a tagged message,
+    not a transaction signature, so holding it does not spend the slot.
 
 ---
 
@@ -374,14 +419,19 @@ without any math.
   forever; either your ticket cashes, or you're paid out on the spot. Both are exits.
 
 - **Checking your own number is not a vote.** You do not sign other people's moves, and
-  staying offline does not freeze the jar. Your node, or a watchdog, looks at one figure
-  on each new set of tickets: your share. If it is right, you keep the new ticket and
-  say nothing. If it is short, or the new ticket never arrives, you cash the last ticket
-  that was right. The clerk can stop that cash-out only by paying you your full balance
-  and taking you off the books. A made-up complaint just withdraws your own money. You
-  cannot hold the jar shut. You do have to look before the new paperwork is recorded
-  on the public ledger; missing that means you accept the new number, and nobody
-  else's ticket waits on you.
+  staying offline does not freeze the jar. Your node checks that the new ticket really
+  spends the jar the clerk just recorded, and that your share is the old share except
+  for a change you signed or can recompute. A ticket that merely shows the right number
+  and spends something else does not count. If the share is right, you keep the ticket
+  and say nothing. If you see a short share *before* the clerk signs the new paperwork,
+  you hand in notice, and an honest clerk must pay you in full or not sign. Once that
+  paperwork is signed, cashing the previous ticket loses: the new paperwork can be
+  recorded immediately, and a signature that already exists is not rewritten into the
+  old number. Missing that moment means the short number becomes the official one, and
+  later honest paperwork keeps it. A watchdog that only holds your ticket can warn you
+  and can try the race. It can demand the payout only with a notice you have signed.
+  A made-up complaint, filed before anything is signed, just withdraws your own money.
+  You cannot hold the jar shut.
 
 - **If the clerk lies, they lose a cash deposit** (optional backstop). Before running the
   jar, the Operator can put up a **security deposit** held by an independent referee
@@ -480,7 +530,7 @@ PULSE closes this gap.
 | **Transacting parties `M_k`** | The parties whose balances change in pulse `k` — whoever is depositing, withdrawing, or trading (online by definition; typically 1–2) |
 | **Transition tx `T_k`** | The plain, fully-signed, broadcastable transaction implementing pulse `k`. It carries one keyless fee anchor so that any holder can pay for its confirmation (§7.1 step 5) |
 | **Epoch key `P_k`** | MuSig2 aggregate of *ephemeral, sign-once* keys of `{Operator} ∪ M_k`. Passive members are **never** in the aggregate |
-| **Exit lattice `L_k`** | Fully pre-signed splitting tree spending `U_k`'s exit leaf into one slot per member, per `S_k` |
+| **Exit lattice `L_k`** | Fully pre-signed splitting tree spending `U_k`'s exit leaf into one slot per member, per `S_k`. A tree of Bitcoin transactions. The name is not lattice cryptography: the signatures are BIP340 Schnorr and MuSig2 on secp256k1 (§13.6) |
 | **Slot** | A lattice leaf output: `SingleSig(memberPk)` with the member's own exit CSV |
 | **Continuity attestation `A_k`** | Schnorr attestation over the Merkle root of the *full* state table `S_k` — Operator-signed; threshold-signed in the primary model (§9) |
 | **Pulse commitment `h_k`** | `H(h_{k-1} ‖ S_k ‖ txid(T_k) ‖ root(L_k) ‖ A_k)`, co-signed by Operator + threshold of `M_k` |
@@ -623,8 +673,11 @@ about which epoch clients *select*, not a guarantee that its input is still unsp
      re-invalidates every descendant, so the **whole O(N)-tx lattice is re-signed each
      pulse**. This is O(N) compute/bandwidth for the 2–3 signing parties (batchable in
      one network round) but **O(1) interactivity**. The scaling valve is two-tier
-     sharding: frequent pulses update a small "hot band" sub-pool; the periodic
-     heartbeat folds it back into the full lattice.
+   sharding: frequent pulses update a small "hot band" sub-pool; the periodic
+   heartbeat folds it back into the full lattice. The hot band is a **separate
+   output**. A pulse that spends the pool output rebuilds the full lattice. A
+   hot pulse that spent the pool output would kill every cold member's
+   pre-signed exit until that heartbeat, by the same txid cascade as A1 (A37).
 4. **Verification gate.** Each transacting party verifies, *before releasing anything*:
    - (a) its own slot value in `L_{k+1}`;
    - (b) **every passive slot equals the `S_k` carry-forward**, Merkle-checked against
@@ -861,8 +914,9 @@ A miner may put several transitions into one block, which relay policy would not
 the last of them still leaves a freshly confirmed output with a full Δ ahead of it.
 (A deposit input can put a deeper transition under a deadline of its own; see
 "Inputs from outside the pool" below. Under the two-tier sharding of §7.1 step 3
-the rule applies to every output that pulses spend, the hot band's as well as the
-pool's.)
+the rule applies to every output that pulses spend. The hot band is a distinct
+output from the cold pool (A37), so a hot pulse does not spend the output the
+cold lattice is signed against.)
 
 **Anchor deadline and `margin_a`.** The deadline is `H_a + Δ − margin_a`. The
 Operator broadcasts `T_{a+1}` before the chain reaches that height. If `T_{a+1}` is
@@ -1068,7 +1122,10 @@ Both directions are closed by one normative rule.
 > set**; a **sealed notice is objective, timestamped evidence**. (Mempool observation
 > deliberately confers no obligations — mempool state is not consensus and cannot be
 > proven after the fact. The notice exists precisely to make "an exit was in flight"
-> objective.)
+> objective.) The notice is a tagged hash under the slot key, not a Bitcoin
+> sighash, so holding it does not spend the slot (A38). A watchtower files one
+> only when it holds that signature. Holding the branch lets it broadcast, and
+> that broadcast is the race in §7.6, not this payout.
 >
 > **Eviction-with-payout.** From the moment `m` presents a validly signed `X_k(m)`
 > to the signing threshold, any transition consuming `U_k` — and any subsequent
@@ -1150,34 +1207,56 @@ victim to co-sign every pulse buys amount safety by dropping non-interactive
 membership. This section is the other corner, stated as an operation.
 
 The signing set (the Operator, or the enclave threshold in the primary model, plus
-the parties whose balances are changing) signs the new lattice without them. The
-member's node keeps the last branch whose slot matched the balance they accepted,
-and checks one number in each new lattice: their own slot.
+the parties whose balances are changing) signs the new lattice without them. What
+the member can do about a short slot depends on whether that signature already
+exists. Revision 2.3 said a live Operator displaces the last-good walk only by
+paying the old balance. That is not what Bitcoin does once the shorting transition
+is signed (A33).
 
-- **The number matches.** They store the new branch and send nothing.
-- **The number is short, or the branch never arrives.** They file an exit notice and
-  walk the last good epoch (§7.3): land its pool output if it is not on-chain yet,
-  then broadcast the root and their branch once that output is Δ blocks old (§6). A
-  live Operator displaces that exit only by an eviction pulse that pays their full
-  balance on-chain and removes them (§7.5). The next pulse continues for everyone
-  else, with that payout included.
+The member's node keeps the last branch it accepted and, for each new sealed pulse,
+checks three things (A36):
 
-Silence is not a veto. An offline node does not freeze the pool, and the ceremony
-has no signature of theirs to wait for. A false complaint only withdraws their own
-money: once the payout lands they have no balance left to dispute until they deposit
-again, so one member cannot hold the pool open. Re-entry is an ordinary deposit
-pulse (§7.5), which is what keeps a withdraw-and-rejoin loop from being a free
-repeated halt.
+- the branch is inside the sealed lattice whose root spends the pool output named
+  by `h_k`;
+- the amount equals the balance they last accepted, plus only a delta they signed
+  or a delta the published transition declares and they recompute — a fee, a
+  liquidation, a yield;
+- a transaction that shows the right amount and spends some other output fails the
+  first test. The deltas a transition may declare are not enumerated beyond those
+  three examples; an implementation has to list them before this check is complete.
 
-The remaining requirement is local. The member, or a watchtower holding that one
-branch, must notice a short slot before the transition that shortened it confirms
-on-chain. A heartbeat lands it less than Δ after the previous on-chain pool output
-(§7.4a), and a compromised signing set can land it sooner. Missing the window means
-they accept the new amount. It does not stop anyone else's pulse. This is amount
-enforcement by exit-or-payout of a single slot (§13.1). It does not prevent the
-signing set from producing the short tree; a fully compromised set can still win the
-race of §8a, because the displacing transition carries no CSV. What it does prevent
-is a member having to sit in the ceremony, and a pool having to stop when they don't.
+Three outcomes:
+
+- **The check passes.** They store the new branch and send nothing.
+- **The transition is not yet signed, and the check fails.** They present a notice
+  to the signing threshold. An honest threshold refuses to sign a short payout
+  (§7.5). This is the only moment their own balance is prevented rather than
+  detected. A threshold that is itself the shorting set signs anyway.
+- **The transition is already signed.** Walking the last good epoch is then the
+  stale-lattice race of §7.4a, and the shorting transition is the newer spend.
+  Confirming it voids the old lattice and pays the short amount. §7.5 does not
+  rewrite a signature that already exists. Recourse is the compensation ladder
+  (§8a), which in the primary model is unbacked once the enclave threshold is the
+  signer that lied (A34).
+
+A watchtower that holds the branch can show the member the short and can broadcast.
+It files a notice only with a signature under the member's slot key (A38). It
+cannot force the payout on its own.
+
+**A missed window rewrites the books (A35).** If the short transition confirms, the
+next attestation copies it. Carry-forward (§7.1 step 4b) then preserves the short,
+and a later honest signer will refuse to restore the old balance. The theft becomes
+the baseline. Nothing in the protocol rolls a confirmed short back.
+
+Silence is still not a veto. An offline node does not freeze the pool, and the
+ceremony has no signature of theirs to wait for. A false complaint, presented
+before the transition is signed, only withdraws their own money: once the payout
+lands they have no balance left to dispute until they deposit again, so one member
+cannot hold the pool open. Re-entry is an ordinary deposit pulse (§7.5).
+
+This section still does what it was for. The member does not sit in the ceremony,
+and the pool does not stop when they are offline. It does not give them coin
+recovery against a signer who has already signed the short.
 
 ## 8. Invalidation model
 
@@ -1187,11 +1266,15 @@ is a member having to sit in the ceremony, and a pool having to stop when they d
 | **Commitment withholding / forks** | Chained seal dependency + co-signed commitments: a missing seal stalls the pool visibly and trips auto-exit; a forked `h_k` carries a contradictory signature | Detection + liveness fallback |
 | **Spurious current-state exit broadcast** (griefing — A17) | No root can be mined while its pool output is younger than Δ, so with the anchor kept young (§7.4a) there is nothing to broadcast; a notice is met with a conforming eviction pulse: the member's slot is paid out in full and the pool continues (§7.5). On an anchor older than Δ a root confirms as soon as a miner has it, bumped or handed over directly — "unbumped roots cannot confirm" was relay policy, not consensus (A27) — and the pool unwinds (A31) | Priced, self-limiting; defense folds into heartbeat cadence — while the anchor is young. An unanswerable forced unwind on an aged one |
 | **Live-Operator exit denial** (A16) | Displacing a *noticed* exit without the payout is an unlawful eviction — non-final, unsealable, enclave-unsignable, bond-slashable; stalling instead is a visible liveness fault → auto-exit | Exit-or-payout guarantee (§7.5) |
-| **Fresh colluding theft** (Operator + all of `M_k`, resurrected keys) | **Not a race** — the theft tx has no CSV and beats the Δ-delayed lattice. Defense is the equivocation proof: the victim holds `L_k` (a `P_k` signature) and the theft tx is a *second* `P_k` signature on a conflicting spend → dispute halt + bond slash where bonded (§9) | Economic deterrent |
+| **Fresh colluding theft** (Operator + all of `M_k`) | The theft is the cooperative transition: one spend, no CSV, confirming before any older lattice is valid (§8a). It is not a second signature under `P_k`. The extractable nonce of §9.2 does not cover it, because a transaction nonce is not pre-committed. Two `P_k` signatures under fresh nonces are referee evidence, not an extracted key (A34) | Where the set is still honest, enclave refusal. Where it has signed, compensation if a bond exists; unbacked in the primary model |
 
-Because the equivocation proof requires the victim to *hold* the lattice, **local
-retention of `(lattice branch, root(L_k), A_k, h_k, σ_k, and any filed exit notices)`
-per epoch is a security-critical protocol invariant**, not a convenience. A member (or
+The fresh-theft row above is not an equivocation. Holding the exit tree does not
+turn the cooperative transition into a second signature under `P_k` (A34). Where
+the proof does apply — a second attestation, commitment or seal under a reused
+nonce, or a notice the threshold was shown before it signed — it still requires
+the victim to *hold* the artifacts. **Local retention** of `(lattice branch,
+root(L_k), A_k, h_k, σ_k, and any filed exit notices)` per epoch is a
+security-critical protocol invariant, not a convenience. A member (or
 their watchtower) that discards these has no fraud proof — though because the lattice
 is non-custodial, *any* surviving copy (the relay mesh, the seal set, an archival
 watchtower) lets anyone reconstruct and broadcast on the victim's behalf, so the data
@@ -1328,13 +1411,13 @@ every line depends on it:
 
 | Failure | What it is | Tag (determining condition) |
 |---|---|---|
-| **Wrong amount** | your slot pays less than your balance | Active signer: **POSITION-RECOVERABLE** (veto at the gate). Passive: **COMPENSATION-ONLY** via `A_k` contradiction |
+| **Wrong amount** | your slot pays less than your balance | Active signer: **POSITION-RECOVERABLE** (veto at the gate). Passive, notice before the transition is signed: an honest threshold refuses. Passive, transition already signed: the short confirms and the next attestation copies it (A35). Compensation only where a bond exists; unbacked in the primary model (A33, A34). A transaction that pays the right amount from another output is not this slot (A36) |
 | **Missing slot** | you are in `A_k` but absent from `L_k` (= wrong amount, slot 0) | Same as wrong amount; the fraud proof is the cleanest (Merkle inclusion in `A_k` vs absence in `root(L_k)`); doubles as a conservation alarm |
 | **Conservation failure — malicious** | `Σ(slots) > value(U_k)`, a theft structured as a race among victims | **LIVENESS-HALT** (§7.1a predicate; the inflated `A_k` also contradicts `value(U_k)`) → compensation residue |
 | **Conservation failure — buggy-honest** | ceremony bug; `A_k` matches the buggy lattice, so *no lie, no conflicting signature* | Without §7.1a: **UNBACKED-LOSS** (no slashable evidence). With §7.1a: **LIVENESS-HALT** at `k−1`. This is why §7.1a is a first-class rule |
 | **Missing / invalid branch** | signatures don't verify, or you never received a branch | Invalid sig, active: **POSITION-RECOVERABLE** (veto). Passive: **COMPENSATION-ONLY** if `A_k`+inclusion retained or mesh/seal-recoverable; **UNBACKED** only if the data is *globally* lost |
 | **Unlawful eviction** | your *noticed* exit was displaced by a transition that did not pay you (§7.5) | **LIVENESS-HALT** (sealers refuse; conforming clients treat the pool as disputed) + **COMPENSATION** on the objective notice/displacement pair where bonded |
-| **Stale-but-correct** | your `L_k` is correct but `U_k` was already consumed by a newer (bad) transition | With §7.5 and an intact enforcement stack: the displacement owed you a payout — **POSITION-RECOVERABLE** in value. Against a fully colluding stack: **COMPENSATION-ONLY** (the revision-1 analysis below still governs that floor) |
+| **Stale-but-correct** | your `L_k` is correct but `U_k` was already consumed by a newer (bad) transition | Payout under §7.5 only if the notice was presented before that transition was signed. After it was signed, confirming it voids the old lattice (A33). Compensation where a bond exists; unbacked in the primary model (A34) |
 | **Commitment fork** | Operator double-allocates `U_k` across two off-chain histories | **COMPENSATION-ONLY** (co-signed conflicting `h_k`) + **LIVENESS-HALT** for any observer of both |
 | **Sub-dust** | balance below the 330-sat floor, aggregated into the cooperative-only dust slot | **UNBACKED-LOSS**, bounded ≤ dust floor — a *permanent* no-unilateral-exit gap (see §12.1) |
 
@@ -1359,10 +1442,12 @@ every line depends on it:
    **Honest verdict: mechanically, this loses the race to an active thief and works
    only against a dark or stalled Operator** (see below). It is a freeze remedy, not a
    theft defense.
-5. **Equivocation fraud proof → bond compensation.** Two conflicting `P_k` signatures,
-   an `A_j` contradicted by a later lattice with no member-signed debit, or a sealed
-   notice displaced without payout. The federation pays victims — **money, not
-   position**, capped at the bond.
+5. **Fraud evidence → bond compensation, where a bond exists.** Two conflicting
+   `P_k` signatures extract a key only when they reuse a pre-committed nonce
+   (§9.2). A cooperative-path short is not that event (A34): those signatures are
+   referee evidence, and the primary model has no capital bond behind them. A
+   sealed notice displaced without payout is the case the bond does cover. The
+   federation pays victims — **money, not position**, capped at the bond.
 6. **Residual unbacked loss.** What actually falls here: buggy-honest conservation
    *absent rule §7.1a*; a branch whose data is *globally* lost; sub-dust balances
    (structurally no exit); the over-the-bond portion of any theft (`loss > bond`); and
@@ -1385,9 +1470,10 @@ to the attacker.
 
 This mechanical asymmetry is permanent — it is what A5 exists to prevent anyone from
 forgetting — and revision 2 does not repeal it; it **re-prices it**. Under §7.5 the
-displacement that wins the race is conforming only if it pays you, so "losing the
-race" and "losing the funds" are decoupled whenever the enforcement stack (enclave
-policy, seal set, client conformance, optional bond) holds. The bare race analysis
+displacement that wins the race is conforming only if it pays you, and only when
+the notice reached the threshold before it signed (A33). "Losing the race" and
+"losing the funds" are decoupled in that case, whenever the enforcement stack
+(enclave policy, seal set, client conformance, optional bond) holds. The bare race analysis
 above is the floor you land on when that entire stack fails simultaneously — and the
 dark/stalled-Operator case (nobody broadcasts a consuming transition; your `L_k`
 matures unopposed) remains the case pure mechanics handles with no trust at all.
@@ -1395,13 +1481,15 @@ matures unopposed) remains the case pure mechanics handles with no trust at all.
 > **Bottom line.** For an active, online party the gate is a true veto. For a member
 > *denied exit* by a live Operator, recourse is **exit-or-payout** (§7.5), degrading to
 > bonded compensation only under full-stack compromise. For a passive member *shorted*
-> by an actively-colluding Operator, recourse terminates at **bonded compensation, not
-> coin recovery** (this is the *amount* security model of §13.1) — because you cannot
-> broadcast a correct lattice that was never signed. That is the structural price of
-> pooling funds in one shared UTXO without a covenant; the protocol's job is to shrink
-> the set of cases that reach it (rules §7.1a and §7.5, the full-table attestation,
-> seal-set archival, TVL-tracking bond) and to make the compensation actually cover
-> the loss.
+> by an actively-colluding Operator who has already signed, recourse terminates at
+> **compensation where a bond exists, and unbacked loss in the primary model** — not
+> coin recovery (A33, A34). You hold a correct older lattice. You cannot confirm it
+> ahead of a signed transition that carries no CSV, and a later honest attestation
+> copies the short (A35). That is the structural price of pooling funds in one shared
+> UTXO without a covenant; the protocol's job is to shrink the set of cases that reach
+> it (rules §7.1a and §7.5, the full-table attestation, seal-set archival, and, where
+> one exists, a TVL-tracking bond) and to make the compensation actually cover the
+> loss.
 
 ## 9. Bond and enforcement layers
 
@@ -1818,13 +1906,16 @@ and threshold members rotate out without coverage ever dipping.
 
 ## 10. Attack analysis appendix
 
-Thirty-two adversarial findings shaped this spec — A1–A13 from the protocol
+Thirty-eight adversarial findings shaped this spec — A1–A13 from the protocol
 red-team, A14–A15 from the recourse analysis (§8a), A16–A17 from the revision-2
 current-state exit analysis (§7.5), A18–A23 from the revision-2.1 red-team of the
 self-enforcing bond and federation-hardening layers (§9.2–§9.4), A24–A25 from the
-revision-2.2 formal-verification passes (§0), and A26–A32 from the revision-2.4
+revision-2.2 formal-verification passes (§0), A26–A32 from the revision-2.4
 review of the stale-state race against Bitcoin's timelock and mining rules, and of
-the admission rule that answers it (§7.4a, §8). Severity:
+the admission rule that answers it (§7.4a, §8), and A33–A38 from the revision-2.5
+review of what a passive member can still do once a short is signed (§7.6).
+A33–A36 are limits, not fixes. A37 and A38 are constraints this revision states.
+None of A33–A38 is model-checked. Severity:
 **CRITICAL** (breaks the safety claim), **HIGH** (loses funds or bricks exit under a
 realistic adversary), **MED** (griefing/liveness/cost).
 
@@ -1834,7 +1925,7 @@ realistic adversary), **MED** (griefing/liveness/cost).
 | A2 | **Silent-majority gap** — lattice signers are only Operator + `M_k`; nothing structurally forces correct passive slots; for 1-party pulses this degrades to "trust the Operator" | CRITICAL | Continuity attestation `A_k` over the *full* table each epoch (threshold-signed in the primary model, §9) + carry-forward verification by every transacting party (§7.1 step 4b) + cross-epoch fraud proof slashable on the bond where bonded (§9) |
 | A3 | **"Publish the lattice" is unenforceable** — Operator signs last, can withhold mesh publication or the commitment selectively | HIGH | "No lattice *in my hands*, no pulse" (local possession gate, §7.1 step 4e); the epoch seal is a k-of-n **data-availability receipt** (§7.1 step 6); a withheld seal or batch commitment is a visible stall that trips auto-exit (§7.3) |
 | A4 | **MuSig2 N-of-N brittleness** — one signer aborts mid-ceremony ⇒ epoch key can never sign again ⇒ if the lattice were incomplete, the exit leaf is permanently unspendable | HIGH | Lattice signed *before* the transition (§7.1 order); abort ⇒ pulse abandoned on still-protected `U_k`; passive members excluded from the aggregate (minimal signer set) |
-| A5 | **Theft beats the race** — a colluding theft tx has no CSV; the lattice waits Δ; the defender is structurally slower | HIGH | Stated honestly: chain-extension dominance only kills *stale* lattices; anti-theft is the equivocation proof + enforcement stack (§8, §9), not a race. §7.5 re-prices the race for the *denial* case but does not repeal the mechanics (§8a) |
+| A5 | **Theft beats the race** — a colluding theft tx has no CSV; the lattice waits Δ; the defender is structurally slower | HIGH | Stated honestly: chain-extension dominance only kills *stale* lattices. The theft transaction is the cooperative transition, one signature by the Operator and `M_k`, not a second signature under `P_k` (A34). §9.2 does not extract a key from it. Where a bond exists, two fresh-nonce `P_k` signatures are referee evidence. In the primary model the short is unbacked once the signing set has signed. §7.5 re-prices the race for a notice presented *before* that signature, and does not repeal the mechanics (§8a, A33) |
 | A6 | **Anchor pinning on shared lattice nodes** — occupying a shared internal node's anchor grief-blocks every member exiting through it | HIGH | One **keyless P2A anchor per node** — anyone can bump, and TRUC **sibling eviction** makes an occupying low-fee child replaceable; per-claimant anchors at slot level only (per-claimant anchors on every node would be O(N log N) outputs). Claimant attribution via sealed exit notices (§7.5), not anchor provenance. Heartbeat-SLA compensation where bonded |
 | A7 | **Partial-lattice broadcast griefing** — broadcasting the root but only some branches leaves other members' subtrees unwalked | MED | Monotonically harmless: the tree is fully pre-signed; any member (or watchtower) pushes their own branch with CPFP; delays only. The *full current-root* case is **not** harmless and is A17 |
 | A8 | **"Deletion attestations" are unfalsifiable** — you cannot prove a key was deleted | HIGH | Deletion demoted to hygiene; the trust anchor is equivocation detection, which requires **mandatory artifact retention** (§8); a resurrected key that signs anything new creates the fraud proof |
@@ -1862,6 +1953,12 @@ realistic adversary), **MED** (griefing/liveness/cost).
 | A30 | **Time-denominated Δ** — a delay in 512-second units is measured on median-time-past, which miners producing six of eleven consecutive blocks can advance by about two hours, and it holds fewer blocks when blocks are slow | MED | Δ and `margin_a` are block counts; the validator rejects a time-based `exit` in a `pulse` leaf (§8, §11) |
 | A31 | **No eviction window on an aged anchor** — the §7.5 response to a broadcast root assumed the Operator can still spend the pool output first. A root can be broadcast only when it is already mature, so there is no such window: on an idle pool whose anchor is older than Δ, one fee-bumped root unwinds the pool. This is A17 again, by a path §7.5 did not close | MED | Stated in §7.5 and §8. Deployments choose: a keep-alive heartbeat inside every `Δ − margin_a` blocks keeps the window open at the cost of an on-chain pulse per interval, or the pool accepts that it can be unwound while idle (§7.4a). Balances are safe either way |
 | A32 | **A seal that does not say which kind of pulse it receipts** — `h_k` and the seal are the same for a pulse admitted in time and for one proposed late as on-chain. The kind is stated only in the proposal, which the Operator's host relays and which an outside settler never sees. A party whose view of the chain is behind — eclipsed, or taking its chain data from the Operator — sees the anchor as younger than it is and counts a late sealed pulse as final. If the anchor's lattice then confirms before the transition, the pulse is void and what that party released against it is lost | HIGH for a client whose view of the chain can be held back | **Not closed in this revision.** The rule is client-side: each client checks the anchor's age itself, on a view of the chain it knows to be current and does not take from the Operator, and counts nothing new as final when it cannot tell how far behind it is. Its own `v_max` check caps what it can lose (§7.1a, §7.4a duty 2). A client that is behind without knowing it is unprotected. Binding the kind of pulse into `h_k` would let that client rely on the seal set's view of the chain as well as its own; the alternative and its costs are recorded in §12.1 item 9 and not decided |
+| A33 | **The last-good walk does not collect a short** — revision 2.3 said a member who sees a short slot broadcasts the previous branch, and that the Operator displaces that broadcast only by paying the old balance. Revision 2.4 then made the newer transition the side that wins on a young anchor. A shorting transition is that newer spend. Once it is signed, confirming it voids the old lattice and pays the short amount. A passive member sees the tree at publication, which is after the signature | HIGH | Stated in §7.6. §7.5 attaches only to a notice the signing threshold saw before it signed. After that signature, recourse is the compensation ladder, which the primary model does not fund. The anti-DoS rule is unchanged: the member still does not join `P_k` |
+| A34 | **A cooperative-path short is not an epoch-key equivocation** — the profitable theft is one signature by the Operator and the transacting parties. It is not a second signature under `P_k`. §9.2 extracts a key from two signatures that reuse a pre-committed nonce. A transaction nonce is not pre-committed, so two `P_k` signatures under fresh nonces do not yield a key | HIGH | The §8 row and A5 no longer call this an equivocation proof. The two signatures are referee evidence. Where a bond exists they support a claim. In the primary model a broken enclave that has signed the short leaves the passive balances unbacked |
+| A35 | **A missed window rewrites the books** — once the short transition confirms, the next attestation copies it. Carry-forward then preserves the short, and a later honest signer refuses to restore the old balance | HIGH | Stated in §7.6. Nothing in the protocol rolls a confirmed short back. The theft becomes the baseline |
+| A36 | **A bare amount compare accepts a decoy** — a transaction that pays the right number and spends some other output passes a check of one number | MED | The check is the slot inside the sealed tree that spends the pool output named by `h_k`, and the amount equals the last accepted balance plus only a delta the member signed or can recompute (§7.6). The set of recomputable deltas is not enumerated past fee, liquidation and yield; an implementation has to list them before the check is complete. **Not closed** past that statement |
+| A37 | **A hot band on the pool output kills cold exits** — a hot pulse that spends the pool output voids every cold member's pre-signed exit until the heartbeat, by the same txid cascade as A1 | HIGH if the hot band spends the pool output | The hot band is a separate output (§7.1 step 3, §7.4a). A pulse that spends the pool output rebuilds the full lattice |
+| A38 | **A watchtower holding the branch cannot file the payout notice** — §7.5 lets "their delegated watchtower" file `X_k(m)`, which is a signature under the slot key. Holding the branch does not produce that signature, and a signature that is a transaction sighash could spend the slot | MED | The notice is a tagged hash, not a Bitcoin sighash (§7.5). A watchtower files one only when it holds that signature. Without it, the watchtower's broadcast is the A33 race |
 
 ## 11. Compiler surface (future work — gated zones)
 
@@ -2265,7 +2362,10 @@ covenant-free — so the construction is buildable on Bitcoin today with no soft
 **Verdict:** no Bitcoin-Script or transaction-structure reason the lattice cannot be
 built as described. Feasibility is bounded by *signing throughput*, not consensus rules.
 ("Lattice" is the splitting-tree nomenclature here — a radix/Merkle tree — unrelated to
-lattice *cryptography*.)
+lattice *cryptography*. Every signature in the tree is BIP340 Schnorr, and the epoch
+key is MuSig2, both on secp256k1. No module-lattice or learning-with-errors
+assumption is used. A break in a post-quantum scheme such as ML-KEM or ML-DSA does
+not apply to these signatures.)
 
 ## Trust statement
 
