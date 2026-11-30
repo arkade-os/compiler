@@ -1,4 +1,4 @@
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 
 // 30-second RFQ lock. Same shape as NonInteractiveSwap: the maker locks coins,
 // a taker finalizes by funding the named outputs, and the maker cancels once

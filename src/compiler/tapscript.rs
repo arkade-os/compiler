@@ -1605,7 +1605,7 @@ mod tests {
         let claim = |leaves: &str| {
             let src = format!(
                 r#"
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 contract Demo(pubkey insurer) {{
   function claim() {{ require(tx.input.current.value >= 1, "funded"); }}{leaves}
 }}
@@ -1673,7 +1673,7 @@ contract Demo(pubkey insurer) {{
     #[test]
     fn an_author_leaf_replaces_the_default_and_a_csv_tweak_joins_it() {
         let src = r#"
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 contract Demo(pubkey insurer) {
   function claim() {
     require(tx.input.current.value >= 1, "funded");
@@ -1713,7 +1713,7 @@ contract Demo(pubkey insurer) {
     #[test]
     fn constructor_tweak_rejects_an_unknown_base_or_function() {
         let unknown_base = r#"
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function race(signature ownerSig, signature insurerSig) tapscript {
@@ -1722,7 +1722,7 @@ contract Demo(pubkey insurer) {
 }
 "#;
         let no_emulator_role = r#"
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function race(signature operatorSig, signature emulatorSig) tapscript {
@@ -1731,7 +1731,7 @@ contract Demo(pubkey insurer) {
 }
 "#;
         let missing_fn = r#"
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function race(signature operatorSig, signature insurerSig) tapscript {
@@ -1740,7 +1740,7 @@ contract Demo(pubkey insurer) {
 }
 "#;
         let tapscript_fn = r#"
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function late(signature insurerSig) tapscript {
@@ -1750,7 +1750,7 @@ contract Demo(pubkey insurer) {
 }
 "#;
         let two_funcs = r#"
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function refund() { require(tx.input.current.value >= 1, "funded"); }
@@ -1778,7 +1778,7 @@ contract Demo(pubkey insurer) {
     #[test]
     fn a_tapscript_may_tweak_keys_to_only_one_function() {
         let two_keys = r#"
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 contract Demo(pubkey insurer, pubkey backup) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function refund() { require(tx.input.current.value >= 1, "funded"); }
@@ -1789,7 +1789,7 @@ contract Demo(pubkey insurer, pubkey backup) {
 }
 "#;
         let operator_and_constructor = r#"
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function refund() { require(tx.input.current.value >= 1, "funded"); }
@@ -1800,7 +1800,7 @@ contract Demo(pubkey insurer) {
 }
 "#;
         let name_matched = r#"
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function refund() { require(tx.input.current.value >= 1, "funded"); }
