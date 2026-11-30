@@ -2,6 +2,8 @@
 #[path = "common/mod.rs"]
 mod common;
 
+#[path = "features/abstract_contracts.rs"]
+mod abstract_contracts;
 #[path = "features/asset_id_explicit.rs"]
 mod asset_id_explicit;
 #[path = "features/asset_introspection.rs"]

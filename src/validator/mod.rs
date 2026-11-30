@@ -587,6 +587,9 @@ fn validate_source_identifier(name: &str, context: &str, issues: &mut Vec<Valida
         "tapscript",
         "private",
         "static",
+        "abstract",
+        "is",
+        "override",
         "new",
         "tx",
         "this",
@@ -604,7 +607,7 @@ fn validate_source_identifier(name: &str, context: &str, issues: &mut Vec<Valida
 /// value. An unread constructor parameter or local is itself only a lint, since neither
 /// can be malleated.
 fn check_unused(contract: &Contract, issues: &mut Vec<ValidationIssue>) {
-    for tapscript in &contract.tapscripts {
+    for tapscript in contract.tapscripts.iter().filter(|t| t.has_body) {
         let used = tapscript_reads(tapscript);
         for input in tapscript
             .inputs
@@ -620,7 +623,11 @@ fn check_unused(contract: &Contract, issues: &mut Vec<ValidationIssue>) {
             );
         }
     }
-    for function in contract.functions.iter().filter(|f| !f.is_imported()) {
+    for function in contract
+        .functions
+        .iter()
+        .filter(|f| !f.is_imported() && f.has_body)
+    {
         let (used, _) = references::live_reads(&function.statements);
         for parameter in function
             .parameters
@@ -846,6 +853,9 @@ contract Demo() {
             span: Default::default(),
             name: name.to_string(),
             is_library: false,
+            is_abstract: false,
+            bases: vec![],
+            inherited: vec![],
             declaration: Default::default(),
             attributes: vec![],
             structs: vec![],
@@ -883,6 +893,8 @@ contract Demo() {
                 is_private: false,
                 is_static: false,
                 is_exported: false,
+                has_body: true,
+                is_override: false,
                 return_type: None,
                 attributes: vec![],
             }],

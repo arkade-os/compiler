@@ -31,13 +31,18 @@ struct_definition = {
 
 struct_field = { data_type ~ identifier ~ ";" }
 
-// Contract definition
+// Contract definition. `is A, B(args)` extends abstract contracts; a base listed with arguments
+// is bound to them.
+abstract_keyword = @{ "abstract" ~ !(ASCII_ALPHANUMERIC | "_") }
 contract_keyword = @{ "contract" ~ !(ASCII_ALPHANUMERIC | "_") }
+is_keyword = @{ "is" ~ !(ASCII_ALPHANUMERIC | "_") }
 contract = {
-    &contract_keyword ~ "contract" ~ identifier ~
+    abstract_keyword? ~ &contract_keyword ~ "contract" ~ identifier ~
     "(" ~ param_list ~ ")" ~
+    (&is_keyword ~ "is" ~ base ~ ("," ~ base)* ~ ","?)? ~
     "{" ~ (const_decl | attribute* ~ function)* ~ "}"
 }
+base = { identifier ~ ("(" ~ constructor_args ~ ")")? }
 
 library_keyword = @{ "library" ~ !(ASCII_ALPHANUMERIC | "_") }
 library = {
@@ -63,17 +68,20 @@ parameter = { data_type ~ identifier }
 array_size = @{ !"0" ~ number_literal | qualified_name }
 data_type = { identifier ~ ("[" ~ array_size ~ "]")* }
 
-// A function without a modifier is public. Tapscript declarations have no return type.
+// A function without a modifier is public. Tapscript declarations have no return type. A
+// function declared without a body ends in `;`.
 function = {
-    function_visibility? ~ &function_keyword ~ "function" ~ identifier ~
+    override_keyword? ~ function_visibility? ~ &function_keyword ~ "function" ~ identifier ~
     "(" ~ param_list ~ ")" ~
     ( &tapscript_keyword ~ "tapscript" ~ tapscript_block
-    | data_type? ~ "{" ~ statement* ~ "}" )
+    | data_type? ~ ("{" ~ statement* ~ "}" | no_body) )
 }
+override_keyword = @{ "override" ~ !(ASCII_ALPHANUMERIC | "_") }
 function_visibility = @{ ("private" | "static") ~ !(ASCII_ALPHANUMERIC | "_") }
 function_keyword = @{ "function" ~ !(ASCII_ALPHANUMERIC | "_") }
 tapscript_keyword = @{ "tapscript" ~ !(ASCII_ALPHANUMERIC | "_") }
-tapscript_block = { "{" ~ tap_require_stmt* ~ "}" }
+tapscript_block = { "{" ~ tap_require_stmt* ~ "}" | no_body }
+no_body = { ";" }
 tap_require_stmt = { "require" ~ "(" ~ tap_require_expression ~ ("," ~ string_literal)? ~ ","? ~ ")" ~ ";" }
 tap_require_expression = _{
     ((check_sig | check_multisig | time_comparison | hash_comparison) ~ &("," | ")")) |

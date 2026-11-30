@@ -55,6 +55,14 @@ contract Vault(pubkey owner) {
 - A malformed attribute is an error.
 - An imported file's lints, attributes included, are at most warnings: only the file being compiled decides what fails it.
 
+### Inherited bodies
+
+A body inherited from an [abstract contract](language/modules.md#abstract-contracts) is part of the compiled contract's scripts, and a lint in it names the file that wrote it:
+
+- The compiled file's levels apply to it, from the command line and from the compiled contract's attributes.
+- Its own attributes, and those of the abstract contract that wrote it, still apply and are innermost. That contract's own `@expect` only allows there, since it is about that contract's text, which is not inherited whole.
+- A lint that fires both in the abstract contract, checked as an import, and in the body the compiled contract inherits is reported once, at the compiled contract's level.
+
 ## From the command line
 
 The CLI sets levels with `--allow <lint>`, `--warn <lint>` and `--deny <lint>`. `<lint>` is one of:

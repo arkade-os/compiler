@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
-use crate::diagnostics::{CompileError, Diagnostic, Severity};
+use crate::diagnostics::{CompileError, Diagnostic, Severity, Span};
 use crate::models::{
     self, Contract, ContractJson, ExprKind, Expression, LocatedStatement, SourceBundle, Statement,
 };
@@ -13,15 +13,22 @@ struct Module {
     structs: HashSet<String>,
     lints: crate::lint::Lints,
     leaves: Vec<compiler::tapscript::CheckedLeaf>,
+    source: String,
+    /// An abstract contract's own members, constants and `is` clause, before typing, for the
+    /// contracts extending it.
+    section: Option<Contract>,
+    /// The paths of the abstract contracts it extends directly, in `is` order.
+    bases: Vec<String>,
 }
 
 /// `load()`'s failure: one error, or the diagnostics `compiler::prepare` collected for one
-/// file, with that file's source.
+/// file and the files its inherited members came from.
 pub(crate) enum LoadError {
     /// An error `load` has yet to tie to the file it was loading.
     Message(crate::diagnostics::CompileError),
     /// A diagnostic, and the string the `compile_*` functions return.
     Located(Box<Diagnostic>, String),
+    /// Diagnostics, and the string the `compile_*` functions return.
     Diagnostics(Vec<Diagnostic>, String),
 }
 
@@ -95,15 +102,13 @@ impl Analysis {
     /// left out and denied ones are errors.
     pub fn diagnostics_with(&self, levels: &crate::lint::Levels) -> Vec<Diagnostic> {
         match &self.loaded {
-            Ok(loaded) => loaded
-                .warnings(&self.entry, levels)
-                .flat_map(|(_, warnings)| warnings)
-                .collect(),
+            Ok(loaded) => loaded.warnings(&self.entry, levels),
             Err(error) => error.diagnostics(&self.entry),
         }
     }
 
-    /// The entry file's typed AST, when it analyzed without errors.
+    /// The entry file's typed AST, when it analyzed without errors. The members it inherits from
+    /// abstract contracts are merged in, with spans past the end of the entry's text.
     pub fn contract(&self) -> Option<&Contract> {
         let loaded = self.loaded.as_ref().ok()?;
         Some(&loaded.modules[&self.entry].contract)
@@ -134,7 +139,8 @@ impl Analysis {
     ) -> Vec<Diagnostic> {
         let mut diagnostics = self.diagnostics_with(levels);
         let failed = diagnostics.iter().any(|d| d.severity == Severity::Error);
-        if !failed && self.contract().is_some_and(|contract| !contract.is_library) {
+        let deployable = |contract: &Contract| !contract.is_library && !contract.is_abstract;
+        if !failed && self.contract().is_some_and(deployable) {
             if let Err(errors) = self.compile_with(options, levels) {
                 diagnostics.extend(errors);
             }
@@ -168,18 +174,15 @@ impl Analysis {
                 &mut BTreeMap::new(),
             )
             .map_err(|error| match error {
-                EmitError::Library => vec![Diagnostic::error(&self.entry, LIBRARY_ENTRY)],
+                EmitError::Entry(message) => vec![Diagnostic::error(&self.entry, message)],
                 EmitError::Lints(errors) => errors,
-                EmitError::Code(error, _) => vec![error.diagnostic(&self.entry)],
+                EmitError::Code(error, file) => vec![error.diagnostic(&file)],
             })
     }
 
     /// `compile`, failing with the message the `compile_*` functions return.
     fn compile_message(&self, options: crate::CompileOptions) -> Result<ContractJson, String> {
-        let loaded = self
-            .loaded
-            .as_ref()
-            .map_err(|error| error.message(&self.entry))?;
+        let loaded = self.loaded.as_ref().map_err(LoadError::message)?;
         loaded
             .emit(
                 &self.entry,
@@ -190,14 +193,16 @@ impl Analysis {
                 &mut BTreeMap::new(),
             )
             .map_err(|error| match error {
-                EmitError::Library => format!("{}: {LIBRARY_ENTRY}", self.entry),
-                EmitError::Lints(errors) => format!(
-                    "{}: {}",
-                    self.entry,
-                    crate::diagnostics::render_errors(&errors, &self.sources[&self.entry])
-                ),
-                EmitError::Code(error, source) => {
-                    crate::diagnostics::located(&error.to_string(), error.span, &source)
+                EmitError::Entry(message) => format!("{}: {message}", self.entry),
+                EmitError::Lints(errors) => render(&errors, |file| &self.sources[file]),
+                EmitError::Code(error, file) => {
+                    let source = &self.sources[&file];
+                    let message =
+                        crate::diagnostics::located(&error.to_string(), error.span, source);
+                    match file == self.entry {
+                        true => message,
+                        false => format!("{file}: {message}"),
+                    }
                 }
             })
     }
@@ -213,15 +218,10 @@ impl LoadError {
         }
     }
 
-    fn message(&self, entry: &str) -> String {
+    fn message(&self) -> String {
         match self {
             LoadError::Message(error) => error.to_string(),
-            LoadError::Located(_, message) => message.clone(),
-            LoadError::Diagnostics(diagnostics, source) => format!(
-                "{}: {}",
-                diagnostics.first().map_or(entry, |d| d.file.as_str()),
-                crate::diagnostics::render_errors(diagnostics, source)
-            ),
+            LoadError::Located(_, message) | LoadError::Diagnostics(_, message) => message.clone(),
         }
     }
 }
@@ -342,6 +342,8 @@ fn import_path(importer: &str, import: &str) -> Result<String, String> {
 }
 
 const LIBRARY_ENTRY: &str = "entry file must declare a contract, not a library";
+const ABSTRACT_ENTRY: &str =
+    "entry file must declare a contract, not an abstract contract, which is only extended";
 
 /// Every module of a program, prepared.
 struct Loaded {
@@ -349,11 +351,31 @@ struct Loaded {
 }
 
 enum EmitError {
-    Library,
+    /// The entry declares no deployable contract.
+    Entry(&'static str),
     Lints(Vec<Diagnostic>),
+    /// A code generation error, and the file it is in.
     Code(crate::diagnostics::CompileError, String),
 }
 
+/// The errors of `diagnostics` as the `compile_*` functions report them: each run in one file
+/// after that file's name, located in its text from `source`.
+fn render<'a>(diagnostics: &[Diagnostic], source: impl Fn(&str) -> &'a str) -> String {
+    let errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    errors
+        .chunk_by(|a, b| a.file == b.file)
+        .map(|run| {
+            let file = &run[0].file;
+            let run: Vec<_> = run.iter().map(|d| (*d).clone()).collect();
+            let rendered = crate::diagnostics::render_errors(&run, source(file));
+            format!("{file}: {rendered}")
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
 impl Loaded {
     fn load(
         entry: &str,
@@ -375,15 +397,26 @@ impl Loaded {
         Ok(loaded)
     }
 
-    /// Each module's lint diagnostics at `levels`.
-    fn warnings<'a>(
-        &'a self,
-        entry: &'a str,
-        levels: &'a crate::lint::Levels,
-    ) -> impl Iterator<Item = (&'a String, Vec<Diagnostic>)> {
-        self.modules.iter().map(move |(path, module)| {
-            (path, module.lints.diagnostics(path, levels, path != entry))
-        })
+    /// Each module's lint diagnostics at `levels`. A file's lint can fire both in the file and
+    /// in each contract inheriting the member it is in, so it is reported once, at the entry's
+    /// level when the entry inherits it, and not at all when the entry allows it.
+    fn warnings(&self, entry: &str, levels: &crate::lint::Levels) -> Vec<Diagnostic> {
+        let lints = |path: &str| {
+            self.modules[path]
+                .lints
+                .diagnostics(path, levels, path != entry)
+        };
+        let key = |d: &Diagnostic| (d.file.clone(), d.span, d.code.clone());
+        let entry_lints = lints(entry);
+        let mut seen: HashSet<_> = self.modules[entry].lints.sites(entry).into_iter().collect();
+        let mut warnings = Vec::new();
+        for path in self.modules.keys() {
+            match path == entry {
+                true => warnings.extend(entry_lints.iter().cloned()),
+                false => warnings.extend(lints(path).into_iter().filter(|d| seen.insert(key(d)))),
+            }
+        }
+        warnings
     }
 
     /// `files` are the sources of every module, and `hashes` the `codeHash` of each contract
@@ -399,12 +432,14 @@ impl Loaded {
     ) -> Result<ContractJson, EmitError> {
         let root = &self.modules[entry];
         if root.contract.is_library {
-            return Err(EmitError::Library);
+            return Err(EmitError::Entry(LIBRARY_ENTRY));
         }
-        let lints: Vec<_> = self.warnings(entry, levels).collect();
+        if root.contract.is_abstract {
+            return Err(EmitError::Entry(ABSTRACT_ENTRY));
+        }
+        let lints = self.warnings(entry, levels);
         let denied: Vec<_> = lints
             .iter()
-            .flat_map(|(_, warnings)| warnings)
             .filter(|d| d.severity == Severity::Error)
             .cloned()
             .collect();
@@ -448,22 +483,18 @@ impl Loaded {
         }
         let warnings = lints
             .into_iter()
-            .flat_map(|(path, warnings)| {
-                let path = Path::new(path)
+            .map(|warning| {
+                let path = Path::new(&warning.file)
                     .strip_prefix(&base)
                     .expect("common root")
                     .to_string_lossy()
                     .replace('\\', "/");
                 let source = bundle.files.get(&path).map(String::as_str).unwrap_or("");
-                warnings.into_iter().map(move |warning| {
-                    let tag = warning.code.as_deref().unwrap_or("general");
-                    let message =
-                        crate::diagnostics::located(&warning.message, warning.span, source);
-                    format!("warning[{tag}]: {message} ({path})")
-                })
+                let tag = warning.code.as_deref().unwrap_or("general");
+                let message = crate::diagnostics::located(&warning.message, warning.span, source);
+                format!("warning[{tag}]: {message} ({path})")
             })
             .collect();
-        let source = bundle.files.get(&bundle.entry).cloned().unwrap_or_default();
         compiler::emit(
             &root.contract,
             &root.leaves,
@@ -478,7 +509,16 @@ impl Loaded {
                 })
             },
         )
-        .map_err(|error| EmitError::Code(error, source))
+        .map_err(|mut error| {
+            let span = error.span.and_then(|span| root.contract.origin(span));
+            match span {
+                Some((file, span)) => {
+                    error.span = Some(span);
+                    EmitError::Code(error, file.to_string())
+                }
+                None => EmitError::Code(error, entry.to_string()),
+            }
+        })
     }
 
     /// The `codeHash` of contract `name` compiled as the entry, failing where that compilation
@@ -501,28 +541,28 @@ impl Loaded {
             .iter()
             .find(|(_, module)| module.contract.name == name)
             .ok_or_else(|| CompileError::internal(format!("contract '{name}' is not loaded")))?;
-        let source = files.get(path).map_or("", String::as_str);
+        let source = |file: &str| files.get(file).map_or("", String::as_str);
         // Imported modules skip the checks only an entry gets.
         let compiled = match crate::validator::validate_ast(&module.contract, true).first() {
-            Some(issue) => Err(crate::diagnostics::located(
-                &issue.message,
-                issue.span,
-                source,
+            Some(issue) => Err(format!(
+                "{path}: {}",
+                crate::diagnostics::located(&issue.message, issue.span, source(path))
             )),
             None => self
                 .emit(path, files, filesystem, options, levels, hashes)
                 .map_err(|error| match error {
-                    EmitError::Library => LIBRARY_ENTRY.to_string(),
-                    EmitError::Lints(errors) => crate::diagnostics::render_errors(&errors, source),
-                    EmitError::Code(error, _) => {
-                        crate::diagnostics::located(&error.to_string(), error.span, source)
-                    }
+                    EmitError::Entry(message) => format!("{path}: {message}"),
+                    EmitError::Lints(errors) => render(&errors, source),
+                    EmitError::Code(error, file) => format!(
+                        "{file}: {}",
+                        crate::diagnostics::located(&error.to_string(), error.span, source(&file))
+                    ),
                 }),
         };
         let hash = compiled
             .map_err(|message| {
                 CompileError::from(format!(
-                    "contract '{name}' does not compile on its own: {path}: {message}"
+                    "contract '{name}' does not compile on its own: {message}"
                 ))
             })?
             .code_hash
@@ -628,6 +668,9 @@ fn load(
                 constants.push(constant);
             }
         }
+        let inherited = inherited_constants(&parser::bases(&pairs), &dependencies, loaded);
+        let inherited_names: HashSet<_> = inherited.iter().map(|c| c.name.clone()).collect();
+        constants.extend(inherited);
         let mut contract = match parser::build_ast(pairs, &constants) {
             Ok(contract) => contract,
             Err(error) => return Err(failed.unwrap_or_else(|| error.into())),
@@ -637,9 +680,16 @@ fn load(
             Some(error) => Err(error),
             None => declare(path, &contract, declarations).map_err(LoadError::from),
         };
+        // Inherited constants fold into this file's code and are then the defining file's.
+        let own_constants = |contract: &mut Contract| {
+            contract
+                .constants
+                .retain(|c| !inherited_names.contains(&c.name))
+        };
         if let Err(error) = declared {
             // Untyped, so a `let` without a declared type has no type.
             if let Some(symbols) = &mut symbols {
+                own_constants(&mut contract);
                 symbols.collect(path, source, &contract, &own_structs, &dependencies, &[]);
             }
             return Err(error);
@@ -687,6 +737,7 @@ fn load(
             Err(error) => {
                 // Untyped, so a `let` without a declared type has no type.
                 if let Some(symbols) = &mut symbols {
+                    own_constants(&mut contract);
                     symbols.collect(path, source, &contract, &own_structs, &dependencies, &[]);
                 }
                 return Err(error.into());
@@ -703,7 +754,14 @@ fn load(
                 .iter()
                 .filter(|s| seen.insert(s.name.clone()));
             contract.structs.extend(unseen.cloned());
-            for function in imported.functions.iter().filter(|f| f.is_static) {
+            // An abstract contract's inherited helpers are called through their own contract.
+            let own = |f: &&models::Function| f.is_imported() || imported.origin(f.span).is_none();
+            for function in imported
+                .functions
+                .iter()
+                .filter(|f| f.is_static)
+                .filter(own)
+            {
                 let mut function = function.clone();
                 if !function.is_imported() {
                     function.name = format!("{}.{}", imported.name, function.name);
@@ -731,8 +789,24 @@ fn load(
             })?;
         }
         contract.functions.extend(helpers.into_values());
-        let require_entrypoint = path == entry && !contract.is_library;
+        let section = contract.is_abstract.then(|| {
+            let mut section = contract.clone();
+            own_constants(&mut section);
+            section
+        });
+        let bases = match inherit(&mut contract, path, source.len(), &dependencies, loaded) {
+            Ok(bases) => bases,
+            Err(error) => {
+                if let Some(symbols) = &mut symbols {
+                    own_constants(&mut contract);
+                    symbols.collect(path, source, &contract, &own_structs, &dependencies, &[]);
+                }
+                return Err(error);
+            }
+        };
+        let require_entrypoint = path == entry && !contract.is_library && !contract.is_abstract;
         let prepared = compiler::prepare(&mut contract, require_entrypoint, path);
+        own_constants(&mut contract);
         if let Some(symbols) = &mut symbols {
             symbols.collect(
                 path,
@@ -743,8 +817,14 @@ fn load(
                 &constant_uses,
             );
         }
-        let prepared =
-            prepared.map_err(|diagnostics| LoadError::Diagnostics(diagnostics, source.clone()))?;
+        let prepared = prepared.map_err(|diagnostics| {
+            let text = |file: &str| match file == path {
+                true => source.as_str(),
+                false => loaded.modules[file].source.as_str(),
+            };
+            let message = render(&diagnostics, text);
+            LoadError::Diagnostics(diagnostics, message)
+        })?;
         loaded.modules.insert(
             path.to_string(),
             Module {
@@ -752,6 +832,9 @@ fn load(
                 structs: own_structs,
                 lints: prepared.lints,
                 leaves: prepared.leaves,
+                source: source.clone(),
+                section,
+                bases,
             },
         );
         Ok(())
@@ -804,6 +887,745 @@ fn declare(
         }
     }
     Ok(())
+}
+
+/// The constants of the abstract contracts `bases` names and of those they extend, which this
+/// file uses unqualified. Each is at the span of the base that brings it in; a base that names
+/// no abstract contract is reported by [`inherit`].
+fn inherited_constants(
+    bases: &[(String, Span)],
+    dependencies: &[String],
+    loaded: &Loaded,
+) -> Vec<models::Constant> {
+    let mut order = Vec::new();
+    let mut constants = Vec::new();
+    for (name, span) in bases {
+        let Some(base) = dependencies.iter().find(|d| {
+            let module = loaded.modules.get(*d);
+            module.is_some_and(|m| m.contract.name == *name && m.contract.is_abstract)
+        }) else {
+            continue;
+        };
+        let visited = order.len();
+        extension_order(base, loaded, &mut order);
+        for path in &order[visited..] {
+            let section = loaded.modules[path]
+                .section
+                .as_ref()
+                .expect("abstract section");
+            for constant in section.constants.iter().filter(|c| !c.name.contains('.')) {
+                let mut constant = constant.clone();
+                constant.span = *span;
+                constants.push(constant);
+            }
+        }
+    }
+    constants
+}
+
+/// Push the abstract contract at `path` after every contract it extends, each once.
+fn extension_order(path: &str, loaded: &Loaded, order: &mut Vec<String>) {
+    if order.iter().any(|p| p == path) {
+        return;
+    }
+    for base in &loaded.modules[path].bases {
+        extension_order(base, loaded, order);
+    }
+    order.push(path.to_string());
+}
+
+/// What a member is; one name can declare a member of each kind, as an Arkade Script function
+/// and a tapscript of one spend group do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Kind {
+    Function,
+    Helper,
+    Tapscript,
+}
+
+impl Kind {
+    fn describe(self) -> &'static str {
+        match self {
+            Kind::Function => "function",
+            Kind::Helper => "private function",
+            Kind::Tapscript => "tapscript",
+        }
+    }
+}
+
+/// A function or tapscript that one contract of a hierarchy declares.
+#[derive(Clone, Copy)]
+enum Member<'a> {
+    Function(&'a models::Function),
+    Tapscript(&'a models::NamedTapscript),
+}
+
+impl<'a> Member<'a> {
+    fn name(&self) -> &'a str {
+        match self {
+            Member::Function(f) => &f.name,
+            Member::Tapscript(t) => &t.name,
+        }
+    }
+
+    fn span(&self) -> Span {
+        match self {
+            Member::Function(f) => f.span,
+            Member::Tapscript(t) => t.span,
+        }
+    }
+
+    fn kind(&self) -> Kind {
+        match self {
+            Member::Function(f) if f.is_private => Kind::Helper,
+            Member::Function(_) => Kind::Function,
+            Member::Tapscript(_) => Kind::Tapscript,
+        }
+    }
+
+    fn has_body(&self) -> bool {
+        match self {
+            Member::Function(f) => f.has_body,
+            Member::Tapscript(t) => t.has_body,
+        }
+    }
+
+    fn is_override(&self) -> bool {
+        match self {
+            Member::Function(f) => f.is_override,
+            Member::Tapscript(t) => t.is_override,
+        }
+    }
+
+    /// Its parameter types and, for a helper, whether it is static and its result type.
+    fn signature(&self) -> String {
+        let types = |parameters: &[models::Parameter]| {
+            let types: Vec<_> = parameters
+                .iter()
+                .map(|p| p.param_type.to_string())
+                .collect();
+            format!("({})", types.join(", "))
+        };
+        match self {
+            Member::Function(f) => {
+                let modifier = if f.is_static { "static " } else { "" };
+                let result = f.return_type.as_ref().map(|ty| format!(" {ty}"));
+                format!(
+                    "{modifier}{}{}",
+                    types(&f.parameters),
+                    result.unwrap_or_default()
+                )
+            }
+            Member::Tapscript(t) => types(&t.inputs),
+        }
+    }
+}
+
+/// One contract of a hierarchy: an abstract contract's section, or the extending contract's own
+/// members.
+struct Section<'a> {
+    path: &'a str,
+    contract: &'a Contract,
+    /// The sections its `is` clause names, in order.
+    bases: Vec<usize>,
+    /// Every section it extends, directly or through another.
+    ancestors: HashSet<usize>,
+}
+
+/// What a base parameter is in the contract inheriting it.
+#[derive(Clone)]
+enum Bound {
+    Parameter(String),
+    Literal(String),
+}
+
+/// Merge into `contract` the members it inherits from the abstract contracts its `is` clause
+/// names, returning their paths. A contract that is not abstract inherits each winning body with
+/// every base parameter replaced by its argument; an abstract one inherits only declarations,
+/// since its bases may be unbound. `length` is the length of this file's text.
+fn inherit(
+    contract: &mut Contract,
+    path: &str,
+    length: usize,
+    dependencies: &[String],
+    loaded: &Loaded,
+) -> Result<Vec<String>, LoadError> {
+    let own = contract.clone();
+    let error = |message: String, span: Span| LoadError::from(CompileError::from(message).at(span));
+    if own.bases.is_empty() {
+        let functions = own.functions.iter().map(Member::Function);
+        let mut members = functions.chain(own.tapscripts.iter().map(Member::Tapscript));
+        return match members.find(Member::is_override) {
+            Some(m) => Err(error(
+                format!(
+                    "{} '{}' is marked `override` but inherits no body to replace",
+                    m.kind().describe(),
+                    m.name()
+                ),
+                m.span(),
+            )),
+            None => Ok(Vec::new()),
+        };
+    }
+    let mut direct: Vec<String> = Vec::new();
+    for base in &own.bases {
+        let name = &base.name;
+        let found = dependencies.iter().find(|d| {
+            let module = loaded.modules.get(*d);
+            module.is_some_and(|m| m.contract.name == *name)
+        });
+        let Some(found) = found else {
+            let message = format!("unknown contract '{name}'; import its defining file");
+            return Err(error(message, base.span));
+        };
+        let target = &loaded.modules[found].contract;
+        let problem = if target.is_library {
+            format!("library '{name}' cannot be extended; only an abstract contract can")
+        } else if !target.is_abstract {
+            format!("contract '{name}' is not abstract; only an abstract contract can be extended")
+        } else if direct.contains(found) {
+            format!("'{name}' is extended twice")
+        } else {
+            direct.push(found.clone());
+            continue;
+        };
+        return Err(error(problem, base.span));
+    }
+    let mut order = Vec::new();
+    for base in &direct {
+        extension_order(base, loaded, &mut order);
+    }
+    let index = |path: &String| order.iter().position(|p| p == path).expect("walked base");
+    let mut sections: Vec<_> = order
+        .iter()
+        .map(|path| {
+            let module = &loaded.modules[path];
+            Section {
+                path,
+                contract: module.section.as_ref().expect("abstract section"),
+                bases: module.bases.iter().map(index).collect(),
+                ancestors: HashSet::new(),
+            }
+        })
+        .collect();
+    sections.push(Section {
+        path,
+        contract: &own,
+        bases: direct.iter().map(index).collect(),
+        ancestors: HashSet::new(),
+    });
+    for i in 0..sections.len() {
+        let mut ancestors = HashSet::new();
+        for &j in &sections[i].bases {
+            ancestors.insert(j);
+            ancestors.extend(sections[j].ancestors.iter().copied());
+        }
+        sections[i].ancestors = ancestors;
+    }
+    let me = sections.len() - 1;
+    let name_of = |i: usize| &sections[i].contract.name;
+    // This file locates an error at its own member or clause, or else at its name.
+    let at = |i: usize, span: Span| if i == me { span } else { own.span };
+
+    let mut members = Vec::new();
+    for (i, section) in sections.iter().enumerate() {
+        let functions = section
+            .contract
+            .functions
+            .iter()
+            .filter(|f| !f.is_imported());
+        let tapscripts = section.contract.tapscripts.iter().map(Member::Tapscript);
+        members.extend(
+            functions
+                .map(Member::Function)
+                .chain(tapscripts)
+                .map(|m| (i, m)),
+        );
+    }
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut identities = HashMap::new();
+    for (k, (_, member)) in members.iter().enumerate() {
+        let group = *identities
+            .entry((member.name(), member.kind()))
+            .or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+        groups[group].push(k);
+    }
+    let mut chosen = HashSet::new();
+    for group in &groups {
+        let (first_owner, first) = members[group[0]];
+        let (kind, name) = (first.kind().describe(), first.name());
+        for (n, &k) in group.iter().enumerate() {
+            let (i, member) = members[k];
+            if group[..n].iter().any(|&other| members[other].0 == i) {
+                let message = match member.kind() {
+                    Kind::Tapscript => format!(
+                        "duplicate tapscript name '{name}'; each tapscript must have a unique name"
+                    ),
+                    _ => format!(
+                        "duplicate function name '{name}'; each function must have a unique name"
+                    ),
+                };
+                return Err(error(message, at(i, member.span())));
+            }
+            if member.signature() != first.signature() {
+                let message = format!(
+                    "{kind} '{name}' takes {} in '{}' but {} in '{}'",
+                    member.signature(),
+                    name_of(i),
+                    first.signature(),
+                    name_of(first_owner)
+                );
+                return Err(error(message, at(i, member.span())));
+            }
+            let replaces = group.iter().any(|&other| {
+                let (j, other) = members[other];
+                other.has_body() && sections[i].ancestors.contains(&j)
+            });
+            let problem = match (member.is_override(), replaces, member.has_body()) {
+                (true, false, _) => "is marked `override` but inherits no body to replace",
+                (false, true, true) => "replaces an inherited body; mark it `override`",
+                (false, true, false) => {
+                    "already has an inherited body, which a declaration cannot replace"
+                }
+                _ => continue,
+            };
+            return Err(error(
+                format!("{kind} '{name}' {problem}"),
+                at(i, member.span()),
+            ));
+        }
+        let bodies: Vec<_> = group
+            .iter()
+            .copied()
+            .filter(|&k| members[k].1.has_body())
+            .collect();
+        let extends = |i: usize, j: usize| sections[i].ancestors.contains(&j);
+        let winner = bodies.iter().copied().find(|&k| {
+            let i = members[k].0;
+            bodies
+                .iter()
+                .all(|&other| other == k || extends(i, members[other].0))
+        });
+        // An abstract contract leaves an unresolved choice to the contracts extending it.
+        if winner.is_none() && !own.is_abstract {
+            for (n, &a) in bodies.iter().enumerate() {
+                for &b in &bodies[n + 1..] {
+                    let (i, j) = (members[a].0, members[b].0);
+                    if !extends(i, j) && !extends(j, i) {
+                        let message = format!(
+                            "{kind} '{name}' has bodies in '{}' and '{}', and neither extends the other; override it in '{}'",
+                            name_of(i),
+                            name_of(j),
+                            own.name
+                        );
+                        return Err(error(message, own.span));
+                    }
+                }
+            }
+        }
+        if !own.is_abstract {
+            for &k in group.iter().filter(|&&k| !members[k].1.has_body()) {
+                let i = members[k].0;
+                if winner.is_some_and(|w| extends(members[w].0, i)) {
+                    continue;
+                }
+                let mut message = format!(
+                    "{kind} '{name}' declared in '{}' ({}) has no body",
+                    name_of(i),
+                    sections[i].path
+                );
+                if let Some(w) = winner {
+                    let owner = name_of(members[w].0);
+                    message.push_str(&format!(
+                        "; the body in '{owner}' does not extend '{}'",
+                        name_of(i)
+                    ));
+                }
+                return Err(error(message, own.span));
+            }
+        }
+        chosen.insert(winner.unwrap_or(group[0]));
+    }
+
+    // Inherited constants and helpers share one namespace with this contract's own names.
+    let mut functions: HashMap<&str, usize> = HashMap::new();
+    for (k, &(i, member)) in members.iter().enumerate() {
+        if !chosen.contains(&k) || member.kind() == Kind::Tapscript {
+            continue;
+        }
+        if let Some(&other) = functions.get(member.name()) {
+            let (j, other) = members[other];
+            if i != me || j != me {
+                let span = if i == me {
+                    member.span()
+                } else {
+                    at(j, other.span())
+                };
+                let message = format!(
+                    "'{}' is both a {} in '{}' and a {} in '{}'",
+                    member.name(),
+                    other.kind().describe(),
+                    name_of(j),
+                    member.kind().describe(),
+                    name_of(i)
+                );
+                return Err(error(message, span));
+            }
+        }
+        functions.insert(member.name(), k);
+    }
+    for constant in own.constants.iter().filter(|c| !c.name.contains('.')) {
+        let collision = members.iter().enumerate().find(|(k, (i, member))| {
+            chosen.contains(k) && *i != me && member.name() == constant.name
+        });
+        if let Some((_, &(i, member))) = collision {
+            let message = format!(
+                "constant '{}' collides with {} '{}' in '{}'",
+                constant.name,
+                member.kind().describe(),
+                member.name(),
+                name_of(i)
+            );
+            return Err(error(message, constant.span));
+        }
+    }
+
+    // Each base with parameters is bound once, by positional arguments that are this file's
+    // constructor parameters or literals, constants already folded.
+    let clauses: Vec<(usize, usize, &models::Base)> = sections
+        .iter()
+        .enumerate()
+        .flat_map(|(i, s)| {
+            let bases = s.bases.iter().zip(&s.contract.bases);
+            bases.map(move |(&j, base)| (i, j, base))
+        })
+        .collect();
+    let scope = types::build_scope_with_structs(&own.parameters, &own.structs);
+    for &(_, j, base) in clauses.iter().filter(|c| c.0 == me) {
+        let Some(args) = &base.args else {
+            continue;
+        };
+        let parameters = &sections[j].contract.parameters;
+        let name = &base.name;
+        if args.len() != parameters.len() {
+            let message = format!(
+                "base '{name}' expects {} arguments, got {}",
+                parameters.len(),
+                args.len()
+            );
+            return Err(error(message, base.span));
+        }
+        for (arg, parameter) in args.iter().zip(parameters) {
+            let bindable = match &arg.kind {
+                ExprKind::Literal(_) => true,
+                ExprKind::Name(path) => {
+                    path.segments.is_empty() && own.parameters.iter().any(|p| p.name == path.root)
+                }
+                _ => false,
+            };
+            let mut typed = arg.clone();
+            types::annotate_expression(&mut typed, &scope, &own.structs);
+            let message = if !bindable {
+                format!(
+                    "base '{name}' argument '{}' must be a constructor parameter, a constant or a literal",
+                    parameter.name
+                )
+            } else if typed.ty != types::ArkType::Unknown
+                && !crate::validator::binding_types_compatible(
+                    &parameter.param_type.ark_type(),
+                    &typed.ty,
+                )
+            {
+                format!(
+                    "base '{name}' argument '{}' expects {}, got {}",
+                    parameter.name,
+                    parameter.param_type,
+                    typed.ty.as_str()
+                )
+            } else {
+                continue;
+            };
+            return Err(error(message, arg.span));
+        }
+    }
+    for (j, section) in sections.iter().enumerate().take(me) {
+        if section.contract.parameters.is_empty() {
+            continue;
+        }
+        let name = &section.contract.name;
+        let binders = clauses
+            .iter()
+            .filter(|c| c.1 == j && c.2.args.is_some())
+            .count();
+        let named = clauses.iter().find(|c| c.0 == me && c.1 == j);
+        let span = named.map_or(own.span, |c| c.2.span);
+        if binders > 1 {
+            let message = format!("base '{name}' is bound more than once");
+            return Err(error(message, span));
+        }
+        if binders == 0 && !own.is_abstract {
+            let message =
+                format!("base '{name}' is never bound; pass its arguments, as in `{name}(...)`");
+            return Err(error(message, span));
+        }
+    }
+    let mut bound: Vec<HashMap<String, Bound>> = vec![HashMap::new(); sections.len()];
+    if !own.is_abstract {
+        // A binder extends what it binds, so it comes later in `order` and is resolved first.
+        for j in (0..me).rev() {
+            let Some(&(i, _, base)) = clauses.iter().find(|c| c.1 == j && c.2.args.is_some())
+            else {
+                continue;
+            };
+            let args = base.args.as_deref().unwrap_or_default();
+            for (parameter, arg) in sections[j].contract.parameters.iter().zip(args) {
+                let value = match &arg.kind {
+                    ExprKind::Literal(value) => Some(Bound::Literal(value.clone())),
+                    ExprKind::Name(name) if i == me => Some(Bound::Parameter(name.root.clone())),
+                    ExprKind::Name(name) => bound[i].get(&name.root).cloned(),
+                    _ => None,
+                };
+                let value = value.ok_or_else(|| {
+                    CompileError::internal(format!("unbound argument of base '{}'", base.name))
+                })?;
+                bound[j].insert(parameter.name.clone(), value);
+            }
+        }
+    }
+
+    // Each file's text follows this file's and the one before it, so a span names one file.
+    let mut offsets = vec![0; sections.len()];
+    let mut inherited = Vec::new();
+    let mut next = length + 1;
+    for (i, section) in sections.iter().enumerate().take(me) {
+        offsets[i] = next;
+        let mut declaration = section.contract.declaration;
+        shift(&mut declaration, next);
+        // An abstract contract inherits declarations only, which no attribute is about.
+        let mut attributes = match own.is_abstract {
+            true => Vec::new(),
+            false => section.contract.attributes.clone(),
+        };
+        // Its `@expect` is about its own text, which this contract does not inherit whole, such
+        // as its parameters, so here it only allows.
+        for attribute in attributes.iter_mut().filter(|a| a.name == "expect") {
+            attribute.name = "allow".to_string();
+        }
+        shift_attributes(&mut attributes, next);
+        inherited.push(models::Inherited {
+            offset: next,
+            file: section.path.to_string(),
+            declaration,
+            attributes,
+        });
+        next += loaded.modules[section.path].source.len() + 1;
+    }
+    let mut functions = Vec::new();
+    let mut tapscripts = Vec::new();
+    for (k, &(i, member)) in members.iter().enumerate() {
+        if !chosen.contains(&k) {
+            continue;
+        }
+        match member {
+            Member::Function(function) => {
+                let mut function = function.clone();
+                if i != me {
+                    inherit_function(&mut function, own.is_abstract, &bound[i], offsets[i])?;
+                }
+                functions.push(function);
+            }
+            Member::Tapscript(tapscript) => {
+                let mut tapscript = tapscript.clone();
+                if i != me {
+                    let inherited =
+                        inherit_tapscript(&mut tapscript, own.is_abstract, &bound[i], offsets[i]);
+                    if let Err(message) = inherited {
+                        let file = sections[i].path;
+                        let error = CompileError::from(message).at(member.span());
+                        let source = &loaded.modules[file].source;
+                        return Err(locate(file, source, error, Some("validation")));
+                    }
+                }
+                tapscripts.push(tapscript);
+            }
+        }
+    }
+    functions.extend(own.functions.iter().filter(|f| f.is_imported()).cloned());
+    if !own.is_abstract {
+        // The library helpers an inherited body calls.
+        for section in &sections[..me] {
+            for helper in section
+                .contract
+                .functions
+                .iter()
+                .filter(|f| f.is_imported())
+            {
+                if !functions.iter().any(|f| f.name == helper.name) {
+                    functions.push(helper.clone());
+                }
+            }
+        }
+    }
+    contract.functions = functions;
+    contract.tapscripts = tapscripts;
+    contract.inherited = inherited;
+    Ok(direct)
+}
+
+/// Make `function`, written in another file, a member of the contract inheriting it: a
+/// declaration when `declare`, else its body with each base parameter replaced as `bound` binds
+/// it. Its spans move by `offset`.
+fn inherit_function(
+    function: &mut models::Function,
+    declare: bool,
+    bound: &HashMap<String, Bound>,
+    offset: usize,
+) -> Result<(), CompileError> {
+    if declare {
+        function.statements.clear();
+        function.attributes.clear();
+        function.has_body = false;
+    }
+    let literals = bound
+        .iter()
+        .filter_map(|(name, bound)| match bound {
+            Bound::Literal(value) => Some((name.clone(), value.clone())),
+            Bound::Parameter(_) => None,
+        })
+        .collect();
+    compiler::constants::fold_statements(&mut function.statements, &literals, &mut Vec::new())?;
+    visit_statements(&mut function.statements, &mut |expression| {
+        if let ExprKind::Name(path) | ExprKind::ArrayIndex { array: path, .. } =
+            &mut expression.kind
+        {
+            if let Some(Bound::Parameter(name)) = bound.get(&path.root) {
+                path.root = name.clone();
+            }
+        }
+        shift(&mut expression.span, offset);
+        Ok(())
+    })?;
+    shift_statements(&mut function.statements, offset);
+    shift(&mut function.span, offset);
+    shift(&mut function.declaration, offset);
+    shift_attributes(&mut function.attributes, offset);
+    for parameter in &mut function.parameters {
+        shift(&mut parameter.span, offset);
+    }
+    Ok(())
+}
+
+/// [`inherit_function`] for a tapscript, failing when a key is bound to a value that is no
+/// x-only public key, or a tweak base to any value.
+fn inherit_tapscript(
+    tapscript: &mut models::NamedTapscript,
+    declare: bool,
+    bound: &HashMap<String, Bound>,
+    offset: usize,
+) -> Result<(), String> {
+    use models::{KeyExpr, TapItem, TapOperand};
+    if declare {
+        tapscript.items.clear();
+        tapscript.attributes.clear();
+        tapscript.has_body = false;
+    }
+    let operand = |operand: &mut TapOperand| {
+        let TapOperand::Name(path) = operand else {
+            return;
+        };
+        match bound.get(&path.root) {
+            Some(Bound::Parameter(name)) => path.root = name.clone(),
+            Some(Bound::Literal(value)) => *operand = TapOperand::Literal(value.clone()),
+            None => {}
+        }
+    };
+    for item in &mut tapscript.items {
+        match item {
+            TapItem::Hash { hash, .. } => operand(hash),
+            TapItem::Older { value, .. } | TapItem::After { value, .. } => operand(value),
+            TapItem::Sig { keys, .. } => {
+                for key in keys {
+                    match key {
+                        KeyExpr::Ident(path) => match bound.get(&path.root) {
+                            Some(Bound::Parameter(name)) => path.root = name.clone(),
+                            Some(Bound::Literal(value)) => {
+                                let width = value.strip_prefix("0x").map_or(0, |hex| hex.len() / 2);
+                                if width != 32 {
+                                    return Err(format!(
+                                        "tapscript key '{path}' is {width} bytes; tapscript keys are 32-byte x-only public keys"
+                                    ));
+                                }
+                                *key = KeyExpr::Literal(value.clone());
+                            }
+                            None => {}
+                        },
+                        KeyExpr::Tweak { base, .. } => match bound.get(base) {
+                            Some(Bound::Parameter(name)) => *base = name.clone(),
+                            Some(Bound::Literal(value)) => {
+                                return Err(format!(
+                                    "tweak base '{base}' is bound to {value}, not to a constructor pubkey"
+                                ));
+                            }
+                            None => {}
+                        },
+                        KeyExpr::Literal(_) => {}
+                    }
+                }
+            }
+        }
+    }
+    shift(&mut tapscript.span, offset);
+    shift(&mut tapscript.declaration, offset);
+    shift_attributes(&mut tapscript.attributes, offset);
+    for input in &mut tapscript.inputs {
+        shift(&mut input.span, offset);
+    }
+    Ok(())
+}
+
+fn shift(span: &mut Span, offset: usize) {
+    span.start += offset;
+    span.end += offset;
+}
+
+fn shift_attributes(attributes: &mut [models::Attribute], offset: usize) {
+    for attribute in attributes {
+        shift(&mut attribute.span, offset);
+        shift(&mut attribute.name_span, offset);
+        for arg in &mut attribute.args {
+            let (models::AttributeArg::Name(_, span) | models::AttributeArg::Text(_, span)) = arg;
+            shift(span, offset);
+        }
+    }
+}
+
+/// Move the spans `statements` and their nested blocks hold, but not their expressions', by
+/// `offset`.
+fn shift_statements(statements: &mut [LocatedStatement], offset: usize) {
+    for statement in statements {
+        shift(&mut statement.span, offset);
+        for span in statement.names.iter_mut().chain(&mut statement.branches) {
+            shift(span, offset);
+        }
+        shift_attributes(&mut statement.attributes, offset);
+        match &mut statement.statement {
+            Statement::IfElse {
+                then_body,
+                else_body,
+                ..
+            } => {
+                shift_statements(then_body, offset);
+                shift_statements(else_body.as_deref_mut().unwrap_or_default(), offset);
+            }
+            Statement::ForIn { body, .. }
+            | Statement::ForCount { body, .. }
+            | Statement::ForRange { body, .. } => shift_statements(body, offset),
+            _ => {}
+        }
+    }
 }
 
 fn validate_scope(
@@ -905,6 +1727,11 @@ fn validate_scope(
                     })?;
                     if target.is_library {
                         return Err(format!("library '{contract_name}' cannot be instantiated"));
+                    }
+                    if target.is_abstract {
+                        return Err(format!(
+                            "abstract contract '{contract_name}' cannot be instantiated; instantiate a contract that extends it"
+                        ));
                     }
                     if contract_name == &contract.name {
                         return Err(format!(

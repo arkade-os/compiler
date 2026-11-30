@@ -114,7 +114,7 @@ pub(super) fn check(contract: &Contract, findings: &mut Vec<Finding>) {
     for function in contract
         .functions
         .iter()
-        .filter(|f| !f.is_private && !f.is_imported())
+        .filter(|f| !f.is_private && !f.is_imported() && f.has_body)
     {
         let mut facts = Facts::default();
         let witness: HashSet<&str> = function

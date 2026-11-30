@@ -106,6 +106,10 @@ pub struct Contract {
     pub span: crate::diagnostics::Span,
     /// Whether this declaration is a library rather than an instantiable contract.
     pub is_library: bool,
+    /// Whether this contract is abstract: only extended, never deployed or instantiated.
+    pub is_abstract: bool,
+    /// The abstract contracts its `is` clause extends, in order.
+    pub bases: Vec<Base>,
     /// Struct types available to this contract.
     pub structs: Vec<StructDefinition>,
     /// Contract parameters
@@ -121,11 +125,52 @@ pub struct Contract {
     /// Byte range of the contract or library declaration, without its attributes.
     pub declaration: crate::diagnostics::Span,
     pub attributes: Vec<Attribute>,
+    /// Each file that wrote an inherited member, ascending by offset.
+    pub(crate) inherited: Vec<Inherited>,
+}
+
+/// A file that wrote inherited members. Their spans are offset past the end of the inheriting
+/// file's text and of each other file's, so a span still names one file.
+#[derive(Debug, Clone)]
+pub(crate) struct Inherited {
+    pub offset: usize,
+    pub file: String,
+    /// The declaration and attributes of the abstract contract there, which cover its members.
+    pub declaration: crate::diagnostics::Span,
+    pub attributes: Vec<Attribute>,
+}
+
+/// An abstract contract a contract extends: `Base`, or `Base(args)` binding its parameters.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Base {
+    pub name: String,
+    /// Byte range of the name.
+    pub span: crate::diagnostics::Span,
+    pub args: Option<Vec<Expression>>,
 }
 
 impl Contract {
-    /// Each node of this file that has attributes, with the node's declaration span: the
-    /// contract, its functions and tapscripts, and their statements.
+    /// The file that wrote `span` and the span in that file, when an inherited member holds it.
+    pub(crate) fn origin(
+        &self,
+        span: crate::diagnostics::Span,
+    ) -> Option<(&str, crate::diagnostics::Span)> {
+        let inherited = self
+            .inherited
+            .iter()
+            .rev()
+            .find(|i| i.offset <= span.start)?;
+        let span = crate::diagnostics::Span {
+            start: span.start - inherited.offset,
+            end: span.end - inherited.offset,
+        };
+        Some((&inherited.file, span))
+    }
+
+    /// Each node that has attributes, with the node's declaration span: the contract, each
+    /// abstract contract it inherits members from, their functions and tapscripts, and their
+    /// statements. Inherited members are part of this contract, so its own attributes cover them.
     pub(crate) fn attributed(&self) -> Vec<(crate::diagnostics::Span, &[Attribute])> {
         fn walk<'a>(
             statements: &'a [LocatedStatement],
@@ -149,7 +194,14 @@ impl Contract {
                 }
             }
         }
-        let mut out = vec![(self.declaration, &self.attributes[..])];
+        let mut declaration = self.declaration;
+        if !self.inherited.is_empty() {
+            declaration.end = usize::MAX;
+        }
+        let mut out = vec![(declaration, &self.attributes[..])];
+        for inherited in &self.inherited {
+            out.push((inherited.declaration, &inherited.attributes));
+        }
         for function in self.functions.iter().filter(|f| !f.is_imported()) {
             out.push((function.declaration, &function.attributes));
             walk(&function.statements, &mut out);
@@ -214,6 +266,10 @@ pub struct Function {
     /// Explicit result type; None means the function returns no value.
     pub return_type: Option<TypeName>,
     pub attributes: Vec<Attribute>,
+    /// Whether it has a body; an abstract contract declares a function without one.
+    pub has_body: bool,
+    /// Whether this body replaces one it inherits.
+    pub is_override: bool,
 }
 
 impl Function {
@@ -520,6 +576,10 @@ pub struct NamedTapscript {
     pub inputs: Vec<Parameter>,
     /// Ordered closure components.
     pub items: Vec<TapItem>,
+    /// Whether it has a body; an abstract contract declares a tapscript without one.
+    pub has_body: bool,
+    /// Whether this body replaces one it inherits.
+    pub is_override: bool,
 }
 
 /// Source of an asset lookup (input or output)

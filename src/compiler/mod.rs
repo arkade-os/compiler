@@ -487,23 +487,25 @@ pub(crate) fn prepare(
                         replacement: replacement.clone(),
                     })
                 });
-                Diagnostic::error(file, i.message.clone())
+                let diagnostic = Diagnostic::error(file, i.message.clone())
                     .with_code(i.code)
                     .with_span(i.span)
-                    .with_suggestions(suggestions.collect())
+                    .with_suggestions(suggestions.collect());
+                relocated(contract, diagnostic)
             })
             .collect());
     }
     let mut leaves = Vec::new();
     let mut leaf_errors = Vec::new();
-    for ts in &contract.tapscripts {
+    for ts in contract.tapscripts.iter().filter(|ts| ts.has_body) {
         match tapscript::check_tapscript(contract, ts) {
             Ok(leaf) => leaves.push(leaf),
-            Err(message) => leaf_errors.push(
+            Err(message) => leaf_errors.push(relocated(
+                contract,
                 Diagnostic::error(file, message)
                     .with_code("validation")
                     .with_span(ts.span),
-            ),
+            )),
         }
     }
     if !leaf_errors.is_empty() {
@@ -513,6 +515,20 @@ pub(crate) fn prepare(
         lints: crate::lint::check(contract),
         leaves,
     })
+}
+
+/// `diagnostic` in the file that wrote its span, which an inherited member's span names.
+fn relocated(contract: &Contract, mut diagnostic: Diagnostic) -> Diagnostic {
+    if let Some((file, span)) = diagnostic.span.and_then(|span| contract.origin(span)) {
+        diagnostic.file = file.to_string();
+        diagnostic.span = Some(span);
+        for suggestion in &mut diagnostic.suggestions {
+            if let Some((_, span)) = contract.origin(suggestion.span) {
+                suggestion.span = span;
+            }
+        }
+    }
+    diagnostic
 }
 
 pub(crate) fn emit(

@@ -47,6 +47,19 @@ pub(crate) fn imports(
         .collect()
 }
 
+/// The name and span of each contract the file's contract extends.
+pub(crate) fn bases(pairs: &Pairs<'_, Rule>) -> Vec<(String, crate::diagnostics::Span)> {
+    let main = pairs.clone().next().expect("main").into_inner();
+    main.filter(|p| p.as_rule() == Rule::contract)
+        .flat_map(Pair::into_inner)
+        .filter(|p| p.as_rule() == Rule::base)
+        .map(|p| {
+            let name = p.into_inner().next().expect("base name");
+            (name.as_str().to_string(), name.as_span().into())
+        })
+        .collect()
+}
+
 /// Fail at the leading pragma of `source` when compiler `version` satisfies none of its
 /// alternatives. Only `version`'s major.minor.patch counts, so a prerelease satisfies what its
 /// release does. The pragma is parsed on its own, so a file written for another compiler fails
@@ -311,6 +324,8 @@ fn rule_term(rule: &Rule) -> Option<String> {
         Rule::function_visibility | Rule::function => "a function",
         Rule::data_type => "a type",
         Rule::block => "a block",
+        // Expected where `;` declares a function instead, which the `';'` token names.
+        Rule::no_body => "a body",
         Rule::attribute => "an attribute",
         Rule::attribute_name => "a name",
         Rule::unary_expr
@@ -389,6 +404,9 @@ pub(crate) fn build_ast(
         name: String::new(),
         span: Default::default(),
         is_library: false,
+        is_abstract: false,
+        bases: Vec::new(),
+        inherited: Vec::new(),
         structs: Vec::new(),
         parameters: Vec::new(),
         functions: Vec::new(),
@@ -494,6 +512,9 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
     contract.is_library = pair.as_rule() == Rule::library;
     contract.declaration = pair.as_span().into();
     let mut inner_pairs = pair.into_inner().peekable();
+    contract.is_abstract = inner_pairs
+        .next_if(|p| p.as_rule() == Rule::abstract_keyword)
+        .is_some();
 
     // Contract name (required)
     let name = inner_pairs.next().ok_or("Missing contract name")?;
@@ -505,6 +526,15 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
         if let Some(param_list) = inner_pairs.next() {
             contract.parameters = parse_parameters(param_list)?;
         }
+    }
+    while let Some(base) = inner_pairs.next_if(|p| p.as_rule() == Rule::base) {
+        let mut inner = base.into_inner();
+        let name = inner.next().ok_or("Missing base name")?;
+        contract.bases.push(crate::models::Base {
+            name: name.as_str().to_string(),
+            span: name.as_span().into(),
+            args: inner.next().map(parse_constructor_args).transpose()?,
+        });
     }
 
     let constants = inner_pairs
@@ -551,15 +581,45 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
             }
             let ts = parse_named_tapscript(func_pair, &parsing_constants)
                 .map_err(|error| error.at(span))?;
+            check_declaration(contract, ts.has_body, ts.is_override, false, ts.span)?;
             contract
                 .tapscripts
                 .push(crate::models::NamedTapscript { attributes, ..ts });
         } else {
             let func = parse_function(func_pair, &parsing_constants, contract.is_library)?;
+            check_declaration(
+                contract,
+                func.has_body,
+                func.is_override,
+                func.is_static,
+                func.span,
+            )?;
             contract.functions.push(Function { attributes, ..func });
         }
     }
     Ok(())
+}
+
+/// Reject a member without a body that is no valid declaration: only an abstract contract
+/// declares one, and never one that is static or an override.
+fn check_declaration(
+    contract: &Contract,
+    has_body: bool,
+    is_override: bool,
+    is_static: bool,
+    span: crate::diagnostics::Span,
+) -> Result<(), CompileError> {
+    if has_body || contract.is_abstract && !is_override && !is_static {
+        return Ok(());
+    }
+    let message = if is_override {
+        "an override needs a body"
+    } else if is_static {
+        "a static function needs a body"
+    } else {
+        "only an abstract contract can declare a function without a body"
+    };
+    Err(CompileError::from(message).at(span))
 }
 
 fn parse_const_decl(pair: Pair<Rule>) -> Result<Constant, String> {
@@ -585,6 +645,9 @@ fn parse_function(
 ) -> Result<Function, CompileError> {
     let declaration = pair.as_span().into();
     let mut inner = pair.into_inner().peekable();
+    let is_override = inner
+        .next_if(|p| p.as_rule() == Rule::override_keyword)
+        .is_some();
     let modifier = inner.next_if(|p| p.as_rule() == Rule::function_visibility);
     let visibility = modifier.as_ref().map_or("", |p| p.as_str());
     if is_library && visibility == "static" {
@@ -608,7 +671,11 @@ fn parse_function(
     } else {
         None
     };
-    let statements = parse_statements(&name, inner, constants)?;
+    let has_body = inner.peek().is_none_or(|p| p.as_rule() != Rule::no_body);
+    let statements = match has_body {
+        true => parse_statements(&name, inner, constants)?,
+        false => Vec::new(),
+    };
     Ok(Function {
         name,
         span,
@@ -618,6 +685,8 @@ fn parse_function(
         is_private,
         is_static,
         is_exported,
+        has_body,
+        is_override,
         return_type,
         attributes: Vec::new(),
     })
@@ -1266,6 +1335,95 @@ mod tests {
                 Statement::LetBinding { name, declared_type: None, .. } if name == "alias"
             ));
             crate::compile(&source).unwrap();
+        }
+    }
+
+    #[test]
+    fn abstract_contracts_parse_bases_declarations_and_overrides() {
+        let contract = parse(
+            "abstract contract A(int x) is B, C(x, 1,), {
+                function f(int a);
+                function t(signature s) tapscript;
+                private function h(int a) bool;
+                override function g() { require(true); }
+                override private function k(int a) bool { return a > 0; }
+                override function u(signature s) tapscript { require(checkSig(s, operator)); }
+            }",
+        )
+        .unwrap();
+        assert!(contract.is_abstract);
+        let bases: Vec<_> = contract
+            .bases
+            .iter()
+            .map(|b| (b.name.as_str(), b.args.as_ref().map(Vec::len)))
+            .collect();
+        assert_eq!(bases, [("B", None), ("C", Some(2))]);
+        let functions: Vec<_> = contract
+            .functions
+            .iter()
+            .map(|f| (f.name.as_str(), f.has_body, f.is_override, f.is_private))
+            .collect();
+        assert_eq!(
+            functions,
+            [
+                ("f", false, false, false),
+                ("h", false, false, true),
+                ("g", true, true, false),
+                ("k", true, true, true),
+            ]
+        );
+        assert_eq!(contract.functions[1].return_type, Some("bool".into()));
+        let tapscripts: Vec<_> = contract
+            .tapscripts
+            .iter()
+            .map(|t| (t.name.as_str(), t.has_body, t.is_override))
+            .collect();
+        assert_eq!(tapscripts, [("t", false, false), ("u", true, true)]);
+
+        let plain = parse(
+            "contract abstraction(int island) { function overrides() { require(island > 0); } }",
+        )
+        .unwrap();
+        assert!(!plain.is_abstract && plain.bases.is_empty());
+        assert!(plain.functions[0].has_body && !plain.functions[0].is_override);
+
+        for (source, message) in [
+            ("abstractcontract A() {}", "Parse error"),
+            ("contract C() isB {}", "Parse error"),
+            ("contract C() is {}", "Parse error"),
+            ("abstract library L {}", "Parse error"),
+            ("library L is B {}", "Parse error"),
+            (
+                "contract C() { overridefunction f() { require(true); } }",
+                "Parse error",
+            ),
+            (
+                "abstract contract A() { private override function f() int; }",
+                "Parse error",
+            ),
+            (
+                "contract C() { function f(); }",
+                "only an abstract contract can declare",
+            ),
+            (
+                "contract C() { function t(signature s) tapscript; }",
+                "only an abstract contract can declare",
+            ),
+            (
+                "abstract contract A() { static function f(); }",
+                "a static function needs a body",
+            ),
+            (
+                "abstract contract A() { override function f(); }",
+                "an override needs a body",
+            ),
+            (
+                "abstract contract A() { override function t() tapscript; }",
+                "an override needs a body",
+            ),
+        ] {
+            let error = parse(source).unwrap_err();
+            assert!(error.contains(message), "{source}: {error}");
         }
     }
 

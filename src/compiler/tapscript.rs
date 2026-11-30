@@ -816,6 +816,8 @@ mod tests {
 
     fn ts(items: Vec<TapItem>) -> NamedTapscript {
         NamedTapscript {
+            has_body: true,
+            is_override: false,
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -954,6 +956,9 @@ mod tests {
             span: Default::default(),
             name: "C".into(),
             is_library: false,
+            is_abstract: false,
+            bases: vec![],
+            inherited: vec![],
             declaration: Default::default(),
             attributes: vec![],
             structs: vec![],
@@ -980,6 +985,8 @@ mod tests {
                     is_private: false,
                     is_static: false,
                     is_exported: false,
+                    has_body: true,
+                    is_override: false,
                     return_type: None,
                     attributes: vec![],
                 })
@@ -1012,6 +1019,8 @@ mod tests {
 
     fn named(name: &str, keys: Vec<KeyExpr>) -> NamedTapscript {
         NamedTapscript {
+            has_body: true,
+            is_override: false,
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1122,6 +1131,8 @@ mod tests {
     #[test]
     fn pure_standalone_tweaks_nothing() {
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1154,6 +1165,8 @@ mod tests {
     #[test]
     fn forfeit_without_operator_is_rejected() {
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1184,6 +1197,8 @@ mod tests {
     #[test]
     fn csv_exit_without_operator_is_accepted() {
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1206,6 +1221,8 @@ mod tests {
     #[test]
     fn unknown_key_is_rejected() {
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1322,6 +1339,8 @@ mod tests {
                 }
             };
             let leaf = NamedTapscript {
+                has_body: true,
+                is_override: false,
                 span: Default::default(),
                 declaration: Default::default(),
                 attributes: vec![],
@@ -1358,6 +1377,8 @@ mod tests {
     fn misaligned_sig_and_key_count_is_rejected() {
         // 2 keys but 1 declared signature → witness cannot satisfy the closure.
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1383,6 +1404,8 @@ mod tests {
     fn undeclared_signature_operand_is_rejected() {
         // sig operand `ghostSig` is not declared as a `signature` input.
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1407,6 +1430,8 @@ mod tests {
     fn undeclared_timelock_operand_is_rejected() {
         // after(typo) where `typo` is neither a literal nor a declared name.
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1431,6 +1456,8 @@ mod tests {
     fn undeclared_hash_value_is_rejected() {
         // hash160(preimage) == typoHash where typoHash is not declared.
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1475,6 +1502,8 @@ mod tests {
     fn emits_condition_multisig_like_golden_htlc_claim() {
         // ConditionMultisigClosure { HASH160 <preimageHash> EQUAL, [operator(claim)] }
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1526,6 +1555,8 @@ mod tests {
     #[test]
     fn emits_cltv_multisig_like_golden_htlc_refund() {
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1555,6 +1586,8 @@ mod tests {
     #[test]
     fn emits_csv_single_sig_exit() {
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],

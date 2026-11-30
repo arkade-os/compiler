@@ -1,0 +1,630 @@
+//! Abstract contracts: `abstract contract`, `is` clauses, declarations and `override`.
+
+use std::collections::BTreeMap;
+
+use crate::common::{arkade_asm, leaf_asm, witness_names};
+use arkade_compiler::diagnostics::Severity;
+use arkade_compiler::lint::{Level, Levels};
+use arkade_compiler::{analyze, check, compile_sources, ContractJson};
+
+const MUTUAL_EXIT: &str = r#"abstract contract MutualExit(pubkey keyA, pubkey keyB) {
+  function settle(signature aSig, signature bSig) {
+    require(checkSig(aSig, keyA));
+    require(checkSig(bSig, keyB));
+  }
+  function unilateral(signature aSig, signature bSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkMultisig([keyA, keyB], [aSig, bSig]));
+  }
+}
+"#;
+
+const TIMEOUT_REFUND: &str = r#"abstract contract TimeoutRefund(ScriptPubKey refundScript, int timeoutAt) {
+  function complete(bytes32 oracleMsg, signature oracleSig);
+  @allow(unsigned-spend-path, "anyone may refund after the timeout, and output 0 pays the refund script")
+  function cancel() {
+    require(tx.numInputs == 1, "single-input spend required");
+    require(checkTime(timeoutAt), "timeout not reached");
+    require(tx.outputs[0].value >= tx.input.current.value, "refund underpaid");
+    require(tx.outputs[0].script == refundScript, "output 0 not the refund script");
+  }
+}
+"#;
+
+const ESCROW: &str = r#"import "mutual_exit.ark";
+import "timeout_refund.ark";
+contract Escrow(
+  pubkey partyAPk, pubkey partyBPk, pubkey oraclePk, bytes32 oracleMessageHash,
+  ScriptPubKey partyAScript, ScriptPubKey partyBScript, int amount, int timeoutAt
+) is MutualExit(partyAPk, partyBPk), TimeoutRefund(partyAScript, timeoutAt) {
+  @allow(unsigned-spend-path, "the oracle attestation authorizes the release, and output 0 pays party B")
+  function complete(bytes32 oracleMsg, signature oracleSig) {
+    require(sha256(oracleMsg) == oracleMessageHash, "unexpected attestation");
+    require(checkSigFromStack(oracleSig, oraclePk, oracleMsg), "invalid oracle signature");
+    require(tx.outputs[0].value >= amount, "party B underpaid");
+    require(tx.outputs[0].script == partyBScript, "output 0 not party B");
+  }
+  override function settle(signature aSig, signature bSig) {
+    require(checkSig(aSig, partyAPk));
+    require(checkSig(bSig, partyBPk));
+    require(tx.outputs[0].value >= amount, "party B underpaid");
+  }
+}
+"#;
+
+fn files(sources: &[(&str, &str)]) -> BTreeMap<String, String> {
+    sources
+        .iter()
+        .map(|(path, source)| (path.to_string(), source.to_string()))
+        .collect()
+}
+
+fn compile(sources: &[(&str, &str)]) -> Result<ContractJson, String> {
+    compile_sources(sources[0].0, &files(sources)).map_err(|error| error.to_string())
+}
+
+fn escrow(escrow: &str) -> Result<ContractJson, String> {
+    compile(&[
+        ("escrow.ark", escrow),
+        ("mutual_exit.ark", MUTUAL_EXIT),
+        ("timeout_refund.ark", TIMEOUT_REFUND),
+    ])
+}
+
+#[test]
+fn escrow_inherits_its_spend_paths_in_walk_order() {
+    let output = escrow(ESCROW).unwrap();
+    let groups: Vec<_> = output.functions.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(groups, ["cancel", "complete", "settle", "unilateral"]);
+    let parameters: Vec<_> = output.parameters.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(
+        parameters,
+        [
+            "partyAPk",
+            "partyBPk",
+            "oraclePk",
+            "oracleMessageHash",
+            "partyAScript",
+            "partyBScript",
+            "amount",
+            "timeoutAt"
+        ]
+    );
+    assert_eq!(
+        leaf_asm(&output, "unilateral", "unilateral"),
+        "<OPERATOR_EXIT_DELAY> OP_CHECKSEQUENCEVERIFY OP_DROP <partyAPk> OP_CHECKSIGVERIFY <partyBPk> OP_CHECKSIG"
+    );
+    assert_eq!(
+        witness_names(&output, "unilateral", "unilateral"),
+        ["aSig", "bSig"]
+    );
+    let cancel = arkade_asm(&output, "cancel");
+    assert!(cancel.contains("<timeoutAt> OP_CHECKTIME"), "{cancel}");
+    assert!(cancel.contains("<partyAScript.program>"), "{cancel}");
+    // The override replaces the inherited body.
+    assert!(arkade_asm(&output, "settle").contains("<amount>"));
+    let json = serde_json::to_string(&output.functions).unwrap();
+    for base in ["keyA", "keyB", "refundScript"] {
+        assert!(!json.contains(&format!("<{base}")), "{base}: {json}");
+    }
+    // The inherited `cancel` keeps its own `@allow`.
+    assert!(
+        output.warnings.iter().all(|w| !w.contains("'cancel'")),
+        "{:?}",
+        output.warnings
+    );
+}
+
+#[test]
+fn escrow_inherited_members_stay_in_their_files() {
+    let files = files(&[
+        ("escrow.ark", ESCROW),
+        ("mutual_exit.ark", MUTUAL_EXIT),
+        ("timeout_refund.ark", TIMEOUT_REFUND),
+    ]);
+    let analysis = analyze("escrow.ark", &files);
+    let symbols = analysis.symbols();
+    let defined = |file: &str, name: &str| {
+        let definitions = symbols.definitions();
+        definitions.iter().any(|d| d.file == file && d.name == name)
+    };
+    assert!(defined("mutual_exit.ark", "unilateral") && defined("timeout_refund.ark", "cancel"));
+    for inherited in ["unilateral", "cancel", "refundScript"] {
+        assert!(!defined("escrow.ark", inherited), "{inherited}");
+    }
+    let debug = analysis.compile(Default::default()).unwrap().debug_info();
+    // An inherited function's statements are in another file, so the map leaves them out.
+    assert_eq!(
+        debug["functions"]["cancel"]["sourceMap"],
+        serde_json::json!([])
+    );
+    let complete = &debug["functions"]["complete"]["sourceMap"];
+    assert_eq!(complete[0]["message"], "unexpected attestation");
+    // An abstract contract is checked on its own, declarations included.
+    for abstract_file in ["mutual_exit.ark", "timeout_refund.ark"] {
+        assert_eq!(check(abstract_file, &files), vec![], "{abstract_file}");
+    }
+    let error = compile_sources("timeout_refund.ark", &files)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("not an abstract contract"), "{error}");
+}
+
+const ROOT: &str = "abstract contract Root(pubkey owner) {
+  function spend(signature sig) { require(checkSig(sig, owner)); }
+}";
+const LEFT: &str = "import \"root.ark\";
+abstract contract Left(pubkey l) is Root {
+  function west(signature sig) { require(checkSig(sig, l)); }
+}";
+const RIGHT: &str = "import \"root.ark\";
+abstract contract Right(pubkey r) is Root {
+  function east(signature sig) { require(checkSig(sig, r)); }
+}";
+const DIAMOND: &str = "import \"root.ark\"; import \"left.ark\"; import \"right.ark\";
+contract Main(pubkey a, pubkey b, pubkey c) is Left(b), Right(c), Root(a) {}";
+
+fn diamond(main: &str, left: &str) -> Result<ContractJson, String> {
+    compile(&[
+        ("main.ark", main),
+        ("root.ark", ROOT),
+        ("left.ark", left),
+        ("right.ark", RIGHT),
+    ])
+}
+
+#[test]
+fn a_diamond_inherits_its_shared_base_once() {
+    let output = diamond(DIAMOND, LEFT).unwrap();
+    let groups: Vec<_> = output.functions.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(groups, ["spend", "west", "east"]);
+    for (group, key) in [("spend", "<a>"), ("west", "<b>"), ("east", "<c>")] {
+        assert!(arkade_asm(&output, group).contains(key), "{group}");
+    }
+    for (main, left, message) in [
+        (
+            DIAMOND.replace(", Root(a)", ", Root"),
+            LEFT,
+            "base 'Root' is never bound; pass its arguments, as in `Root(...)`",
+        ),
+        (
+            DIAMOND.to_string(),
+            &LEFT.replace("is Root", "is Root(l)"),
+            "base 'Root' is bound more than once",
+        ),
+        (
+            DIAMOND.replace("is Left(b)", "is Root(a), Left(b)"),
+            LEFT,
+            "'Root' is extended twice",
+        ),
+        // Only a directly imported contract can be named.
+        (
+            "import \"left.ark\"; contract Main(pubkey a, pubkey b) is Left(b), Root(a) {}".into(),
+            LEFT,
+            "unknown contract 'Root'; import its defining file",
+        ),
+    ] {
+        let error = diamond(&main, left).unwrap_err();
+        assert!(error.contains(message), "{message}: {error}");
+    }
+}
+
+const DELAYED: &str = "abstract contract Delayed(pubkey owner, int delay) {
+  function exit(signature sig) tapscript {
+    require(older(delay));
+    require(checkSig(sig, owner));
+  }
+  function spend(signature sig, int n) {
+    require(checkSig(sig, owner));
+    require(n >= delay);
+  }
+}";
+
+#[test]
+fn a_constant_or_literal_argument_replaces_the_base_parameter() {
+    let delayed = |main: &str| {
+        let config = "library Config { const int DELAY = 144; }";
+        // An abstract contract may bind its own base, through its own parameters.
+        let mid =
+            "import \"delayed.ark\"; abstract contract Mid(pubkey key) is Delayed(key, 144) {}";
+        let sources = [
+            ("main.ark", main),
+            ("delayed.ark", DELAYED),
+            ("config.ark", config),
+            ("mid.ark", mid),
+        ];
+        let output = compile(&sources).unwrap();
+        // The literal makes `older(delay)` a raw sequence; `Mid` reads `key` by passing it on.
+        let [warning]: [_; 1] = check("main.ark", &files(&sources)).try_into().unwrap();
+        assert_eq!(
+            warning.code.as_deref(),
+            Some("timelock-without-unit"),
+            "{main}"
+        );
+        output
+    };
+    let literal = delayed(
+        "import \"delayed.ark\"; contract Main(pubkey owner) is Delayed(owner, blocks144) { const int blocks144 = 144; }",
+    );
+    assert_eq!(
+        leaf_asm(&literal, "exit", "exit"),
+        "144 OP_CHECKSEQUENCEVERIFY OP_DROP <owner> OP_CHECKSIG"
+    );
+    assert!(arkade_asm(&literal, "spend").contains("144"));
+    let parameters: Vec<_> = literal.parameters.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(parameters, ["owner"]);
+    for main in [
+        "import \"delayed.ark\"; contract Main(pubkey owner) is Delayed(owner, 144) {}",
+        "import \"delayed.ark\"; contract Main(pubkey owner) is Delayed(owner, 12 * 12) {}",
+        "import \"delayed.ark\"; import \"config.ark\"; contract Main(pubkey owner) is Delayed(owner, Config.DELAY) {}",
+        "import \"mid.ark\"; contract Main(pubkey owner) is Mid(owner) {}",
+    ] {
+        assert_eq!(
+            serde_json::to_value(&delayed(main).functions).unwrap(),
+            serde_json::to_value(&literal.functions).unwrap(),
+            "{main}"
+        );
+    }
+}
+
+#[test]
+fn a_diagnostic_in_an_inherited_body_is_located_in_its_file() {
+    let main = "import \"delayed.ark\";\ncontract Main(pubkey owner) is Delayed(owner, 144) {}";
+    let sources = files(&[("main.ark", main), ("delayed.ark", DELAYED)]);
+    // The literal makes the inherited `older(delay)` a raw sequence.
+    let [warning]: [_; 1] = check("main.ark", &sources).try_into().unwrap();
+    assert_eq!(warning.code.as_deref(), Some("timelock-without-unit"));
+    assert_eq!(warning.file, "delayed.ark");
+    let span = warning.span.unwrap();
+    assert_eq!(&DELAYED[span.start..span.end], "exit");
+    // The compiled file's levels apply to what it inherits.
+    let mut levels = Levels::default();
+    levels
+        .set_named("timelock-without-unit", Level::Deny)
+        .unwrap();
+    let [denied]: [_; 1] = analyze("main.ark", &sources)
+        .compile_with(Default::default(), &levels)
+        .unwrap_err()
+        .try_into()
+        .unwrap();
+    assert_eq!(
+        (denied.severity, denied.file.as_str()),
+        (Severity::Error, "delayed.ark")
+    );
+
+    // A validation error the merge causes is in the inherited body too: here a constructor
+    // parameter of Main shadows the inherited functions' `sig`.
+    let shadowing = main.replace(
+        "(pubkey owner) is Delayed(owner",
+        "(pubkey sig) is Delayed(sig",
+    );
+    let sources = files(&[("main.ark", &shadowing), ("delayed.ark", DELAYED)]);
+    let diagnostics = check("main.ark", &sources);
+    assert!(!diagnostics.is_empty());
+    for error in &diagnostics {
+        assert_eq!(error.file, "delayed.ark", "{error:?}");
+        assert!(
+            error
+                .message
+                .contains("shadows constructor parameter 'sig'"),
+            "{error:?}"
+        );
+    }
+    let span = diagnostics[0].span.unwrap();
+    assert_eq!(&DELAYED[span.start..span.end], "sig");
+    let message = compile_sources("main.ark", &sources)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.starts_with("delayed.ark: validation error: line "),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_literal_cannot_replace_a_tweak_base() {
+    let base = "abstract contract Base(pubkey enclave) {
+  function f(signature sig) { require(checkSig(sig, enclave)); }
+  function t(signature opSig, signature sig) tapscript {
+    require(checkMultisig([operator, tweak(enclave, f)], [opSig, sig]));
+  }
+}";
+    let key = "0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    // Main's own `enclave` must not stand in for the base's.
+    let main = format!("import \"base.ark\"; contract Main(pubkey enclave) is Base({key}) {{}}");
+    let sources = files(&[("main.ark", &main), ("base.ark", base)]);
+    let [error]: [_; 1] = check("main.ark", &sources).try_into().unwrap();
+    assert_eq!(error.file, "base.ark");
+    assert_eq!(
+        error.message,
+        format!("tweak base 'enclave' is bound to {key}, not to a constructor pubkey")
+    );
+    let span = error.span.unwrap();
+    assert_eq!(&base[span.start..span.end], "t");
+}
+
+#[test]
+fn a_declaration_binds_no_names() {
+    let base = "abstract contract Base() {
+  function pay(signature sig, int amount);
+  function exit(signature owner) tapscript;
+}";
+    let mid = "import \"base.ark\";
+abstract contract Mid(pubkey owner, int amount) is Base {
+  function refund(signature s) { require(checkSig(s, owner)); require(tx.outputs[0].value >= amount); }
+}";
+    let main = "import \"mid.ark\";
+contract Main(pubkey o, int a) is Mid(o, a) {
+  function pay(signature s, int value) { require(checkSig(s, o)); require(value >= a); }
+  function exit(signature sig) tapscript { require(older(operatorExitDelay)); require(checkSig(sig, o)); }
+}";
+    let sources = [("main.ark", main), ("mid.ark", mid), ("base.ark", base)];
+    assert_eq!(check("mid.ark", &files(&sources)), vec![]);
+    compile(&sources).unwrap();
+}
+
+#[test]
+fn a_lint_in_an_inherited_body_is_reported_once() {
+    let base = "abstract contract Base(pubkey owner) {
+  function spend(signature sig, int x) {
+    require(checkSig(sig, owner));
+    require(x == x);
+  }
+}";
+    let main = "import \"base.ark\"; contract Main(pubkey owner) is Base(owner) {}";
+    let sources = files(&[("main.ark", main), ("base.ark", base)]);
+    let [lint]: [_; 1] = check("main.ark", &sources).try_into().unwrap();
+    assert_eq!(lint.code.as_deref(), Some("self-comparison"));
+    assert_eq!(lint.file, "base.ark");
+    assert_eq!(check("base.ark", &sources).len(), 1);
+
+    // A contract's attributes cover its members wherever they are inherited, and the inheriting
+    // contract's cover everything it compiles.
+    let allowed = format!("@allow(self-comparison, \"a test\")\n{base}");
+    let sources = files(&[("main.ark", main), ("base.ark", &allowed)]);
+    assert_eq!(check("main.ark", &sources), vec![]);
+    let denied = main.replace("contract Main", "@deny(self-comparison)\ncontract Main");
+    let sources = files(&[("main.ark", &denied), ("base.ark", base)]);
+    let [lint]: [_; 1] = check("main.ark", &sources).try_into().unwrap();
+    assert_eq!(
+        (lint.severity, lint.file.as_str()),
+        (Severity::Error, "base.ark")
+    );
+    // What the compiled contract allows in a body it inherits is not reported from the base.
+    let allows = main.replace(
+        "contract Main",
+        "@allow(self-comparison, \"on purpose\")\ncontract Main",
+    );
+    let sources = files(&[("main.ark", &allows), ("base.ark", base)]);
+    assert_eq!(check("main.ark", &sources), vec![]);
+    // A base's `@expect` is about its own text, such as a parameter its extender binds.
+    let expects = "@expect(unused-parameter, \"reserved for a later version\")
+abstract contract Base(pubkey owner, int reserved) {
+  function spend(signature sig) { require(checkSig(sig, owner)); }
+}";
+    let main = "import \"base.ark\"; contract Main(pubkey owner) is Base(owner, 5) {}";
+    let sources = files(&[("main.ark", main), ("base.ark", expects)]);
+    assert_eq!(check("base.ark", &sources), vec![]);
+    assert_eq!(check("main.ark", &sources), vec![]);
+}
+
+#[test]
+fn an_inherited_body_keeps_the_imports_of_its_file() {
+    let fees = "library Fees { function atLeast(int value, int minimum) { require(value >= minimum, \"fee too low\"); } }";
+    let child = "contract Child(pubkey owner) { function spend(signature sig) { require(checkSig(sig, owner)); } }";
+    let types = "struct Cap { int maximum; }";
+    let paid = "import \"fees.ark\"; import \"child.ark\"; import \"types.ark\";
+abstract contract Paid(pubkey owner, int fee) {
+  function pay(signature sig) {
+    require(checkSig(sig, owner));
+    Fees.atLeast(tx.outputs[0].value, fee);
+    Cap cap = Cap { maximum: fee * 2 };
+    require(tx.outputs[0].value <= cap.maximum);
+    require(tx.outputs[0].script == new Child(owner));
+  }
+}";
+    let main =
+        "import \"paid.ark\"; contract Main(pubkey owner, int price) is Paid(owner, price) {}";
+    let sources = |main: &str| {
+        compile(&[
+            ("main.ark", main),
+            ("paid.ark", paid),
+            ("fees.ark", fees),
+            ("child.ark", child),
+            ("types.ark", types),
+        ])
+    };
+    let output = sources(main).unwrap();
+    let pay = arkade_asm(&output, "pay");
+    assert!(
+        pay.contains("<price>") && pay.contains("<CONTRACT:Child(<owner>)>"),
+        "{pay}"
+    );
+    assert!(output.contracts.contains_key("Child"));
+    // The base's parameters are its own.
+    let reads_base = main.replace(
+        "{}",
+        "{ function spend(signature sig) { require(checkSig(sig, owner)); require(fee > 0); } }",
+    );
+    let error = sources(&reads_base).unwrap_err();
+    assert!(
+        error.contains("main.ark") && error.contains("'fee'"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_base_body_calls_a_helper_its_extender_implements() {
+    let guarded = "abstract contract Guarded(pubkey owner) {
+  private function allowed(int value) bool;
+  function spend(signature sig, int value) {
+    require(checkSig(sig, owner));
+    require(allowed(value));
+  }
+}";
+    let main = "import \"guarded.ark\";
+contract Main(pubkey owner, int limit) is Guarded(owner) {
+  private function allowed(int value) bool { return value <= limit; }
+}";
+    let output = compile(&[("main.ark", main), ("guarded.ark", guarded)]).unwrap();
+    assert!(arkade_asm(&output, "spend").contains("<limit>"));
+    let sources = files(&[("guarded.ark", guarded)]);
+    assert_eq!(check("guarded.ark", &sources), vec![]);
+    // The extender names inherited constants and helpers unqualified.
+    let constant = guarded.replace("{\n  private", "{\n  const int CAP = 9;\n  private");
+    let uses = main.replace(
+        "{\n  private",
+        "{\n  function check(int value) { require(allowed(value) && value < CAP); }\n  private",
+    );
+    let output = compile(&[("main.ark", &uses), ("guarded.ark", &constant)]).unwrap();
+    let check = arkade_asm(&output, "check");
+    assert!(
+        check.contains("<limit>") && check.contains(" 9 "),
+        "{check}"
+    );
+}
+
+#[test]
+fn overrides_declarations_and_bindings_follow_the_rules() {
+    let allow = "  @allow(unsigned-spend-path, \"the oracle attestation authorizes the release, and output 0 pays party B\")\n";
+    for (from, to, message) in [
+        (
+            "function complete(",
+            "function completed(",
+            "function 'complete' declared in 'TimeoutRefund' (timeout_refund.ark) has no body",
+        ),
+        (
+            "override function settle",
+            "function settle",
+            "function 'settle' replaces an inherited body; mark it `override`",
+        ),
+        (
+            "  function complete(",
+            "  override function complete(",
+            "function 'complete' is marked `override` but inherits no body to replace",
+        ),
+        (
+            "override function settle",
+            "override function settles",
+            "function 'settles' is marked `override` but inherits no body to replace",
+        ),
+        (
+            "function complete(bytes32 oracleMsg",
+            "function complete(bytes oracleMsg",
+            "function 'complete' takes (bytes, signature) in 'Escrow' but (bytes32, signature) in 'TimeoutRefund'",
+        ),
+        (
+            "is MutualExit(partyAPk, partyBPk)",
+            "is MutualExit(partyAPk)",
+            "base 'MutualExit' expects 2 arguments, got 1",
+        ),
+        (
+            "is MutualExit(partyAPk, partyBPk)",
+            "is MutualExit(partyAPk, amount)",
+            "base 'MutualExit' argument 'keyB' expects pubkey, got int",
+        ),
+        (
+            "is MutualExit(partyAPk, partyBPk)",
+            "is MutualExit(partyAPk, tx.inputs[0].value)",
+            "base 'MutualExit' argument 'keyB' must be a constructor parameter, a constant or a literal",
+        ),
+        (
+            allow,
+            "  const int cancel = 1;\n",
+            "constant 'cancel' collides with function 'cancel' in 'TimeoutRefund'",
+        ),
+        (
+            allow,
+            "  private function cancel() bool { return true; }\n",
+            "'cancel' is both a function in 'TimeoutRefund' and a private function in 'Escrow'",
+        ),
+        (
+            "function complete(",
+            "function placeholder() { require(tx.outputs[0].script == new MutualExit(partyAPk, partyBPk)); }\n  function complete(",
+            "abstract contract 'MutualExit' cannot be instantiated",
+        ),
+    ] {
+        assert!(ESCROW.contains(from), "{from}");
+        let error = escrow(&ESCROW.replacen(from, to, 1)).unwrap_err();
+        assert!(error.contains(message), "{message}: {error}");
+    }
+}
+
+#[test]
+fn bodies_from_unrelated_bases_need_an_override() {
+    let a =
+        "abstract contract A(pubkey ka) { function f(signature s) { require(checkSig(s, ka)); } }";
+    let b =
+        "abstract contract B(pubkey kb) { function f(signature s) { require(checkSig(s, kb)); } }";
+    let declared = "abstract contract A(pubkey ka) { function f(signature s); }";
+    let main = "import \"a.ark\"; import \"b.ark\"; contract Main(pubkey x) is A(x), B(x) {}";
+    let error = compile(&[("main.ark", main), ("a.ark", a), ("b.ark", b)]).unwrap_err();
+    assert!(
+        error.contains("function 'f' has bodies in 'A' and 'B', and neither extends the other; override it in 'Main'"),
+        "{error}"
+    );
+    let resolved = main.replace(
+        "{}",
+        "{ override function f(signature s) { require(checkSig(s, x)); } }",
+    );
+    let output = compile(&[("main.ark", &resolved), ("a.ark", a), ("b.ark", b)]).unwrap();
+    assert_eq!(output.functions.len(), 1);
+    // An abstract contract leaves the choice to a contract extending it.
+    let mid =
+        "import \"a.ark\"; import \"b.ark\"; abstract contract Mid(pubkey k) is A(k), B(k) {}";
+    let through = "import \"mid.ark\"; contract Main(pubkey x) is Mid(x) { override function f(signature s) { require(checkSig(s, x)); } }";
+    let sources = [
+        ("main.ark", through),
+        ("mid.ark", mid),
+        ("a.ark", a),
+        ("b.ark", b),
+    ];
+    assert_eq!(compile(&sources).unwrap().functions.len(), 1);
+    assert_eq!(check("mid.ark", &files(&sources)), vec![]);
+    let unresolved = "import \"mid.ark\"; contract Main(pubkey x) is Mid(x) {}";
+    let error = compile(&[
+        ("main.ark", unresolved),
+        ("mid.ark", mid),
+        ("a.ark", a),
+        ("b.ark", b),
+    ])
+    .unwrap_err();
+    assert!(error.contains("override it in 'Main'"), "{error}");
+    // A sibling's body does not implement an unrelated declaration.
+    let error = compile(&[("main.ark", main), ("a.ark", declared), ("b.ark", b)]).unwrap_err();
+    assert!(
+        error.contains(
+            "function 'f' declared in 'A' (a.ark) has no body; the body in 'B' does not extend 'A'"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn only_an_abstract_contract_can_be_extended() {
+    let child = "contract Child(pubkey owner) { function spend(signature sig) { require(checkSig(sig, owner)); } }";
+    let fees = "library Fees { function positive(int value) { require(value > 0); } }";
+    for (base, message) in [
+        (
+            "Child",
+            "contract 'Child' is not abstract; only an abstract contract can be extended",
+        ),
+        (
+            "Fees",
+            "library 'Fees' cannot be extended; only an abstract contract can",
+        ),
+        (
+            "Missing",
+            "unknown contract 'Missing'; import its defining file",
+        ),
+    ] {
+        let main = format!("import \"child.ark\"; import \"fees.ark\"; contract Main(pubkey o) is {base} {{ function spend(signature s) {{ require(checkSig(s, o)); }} }}");
+        let error = compile(&[
+            ("main.ark", &main),
+            ("child.ark", child),
+            ("fees.ark", fees),
+        ])
+        .unwrap_err();
+        assert!(error.contains(message), "{message}: {error}");
+    }
+}

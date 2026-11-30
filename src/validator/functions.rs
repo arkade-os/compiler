@@ -44,7 +44,11 @@ pub(super) fn validate_functions(contract: &Contract, issues: &mut Vec<Validatio
     for function in contract.functions.iter().filter(|f| !f.is_imported()) {
         unrolled_function(function, contract, &mut unrolled, issues);
     }
-    for function in contract.functions.iter().filter(|f| !f.is_imported()) {
+    for function in contract
+        .functions
+        .iter()
+        .filter(|f| !f.is_imported() && f.has_body)
+    {
         let flow = flow_block(&function.statements, 1, &guarantees);
         if function.is_private && function.return_type.is_some() && flow.fallthrough != 0 {
             issues.push(

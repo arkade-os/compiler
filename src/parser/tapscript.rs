@@ -17,6 +17,9 @@ pub(crate) fn parse_named_tapscript(
 ) -> Result<crate::models::NamedTapscript, CompileError> {
     let declaration = pair.as_span().into();
     let mut inner = pair.into_inner().peekable();
+    let is_override = inner
+        .next_if(|p| p.as_rule() == Rule::override_keyword)
+        .is_some();
     if let Some(visibility) = inner.next_if(|p| p.as_rule() == Rule::function_visibility) {
         return Err(format!("tapscript functions cannot be {}", visibility.as_str()).into());
     }
@@ -26,6 +29,7 @@ pub(crate) fn parse_named_tapscript(
     let params = inner.next().ok_or("Missing tapscript parameter list")?;
     let inputs = parse_parameters(params)?;
     let block = inner.next().ok_or("Missing tapscript body")?;
+    let has_body = block.as_str() != ";";
     let mut items = Vec::new();
     let mut consumed = std::collections::HashSet::new();
     for stmt in block.into_inner() {
@@ -118,6 +122,8 @@ pub(crate) fn parse_named_tapscript(
         attributes: Vec::new(),
         inputs,
         items,
+        has_body,
+        is_override,
     })
 }
 
