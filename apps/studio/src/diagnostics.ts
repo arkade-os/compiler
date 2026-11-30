@@ -14,7 +14,7 @@ function affectedIds(graph: GraphIR, path: GraphIssue["path"]): readonly string[
   const [collection, index, part, slot] = path;
   if (collection === "actors" && typeof index === "number") {
     const actor = graph.actors[index];
-    if (actor) return [actor.id, ...(part === "exit" && actor.exit ? [actor.exit.id] : [])];
+    if (actor) return part === "exit" ? [actor.exit.id, actor.id] : [actor.id];
   }
   if (collection === "destinations" && typeof index === "number") {
     const destination = graph.destinations[index];
@@ -60,8 +60,6 @@ export function compilerDiagnostic(graph: GraphIR, project: ArkProject, issue: D
   const file = issue.file.split(/[/\\]/).pop() ?? issue.file;
   const line = issue.start?.line;
   const ids = new Set<string>();
-  const actor = graph.actors.find(({ name }) => `${name}.ark` === file);
-  if (actor) ids.add(actor.id);
   const source = project.files[file];
   if (source && line !== undefined) {
     const lines = source.split("\n").slice(0, line);
@@ -73,6 +71,8 @@ export function compilerDiagnostic(graph: GraphIR, project: ArkProject, issue: D
       }
     }
   }
+  const actor = graph.actors.find(({ name }) => `${name}.ark` === file);
+  if (actor) ids.add(actor.id);
   return {
     severity: issue.severity,
     code: issue.code ?? undefined,

@@ -1,5 +1,6 @@
-import { lowerGraphToArk, PubkeyDestinationSchema } from "@arkade-os/compiler-ir";
+import { PubkeyDestinationSchema } from "@arkade-os/compiler-ir";
 import type { AssetAllocation, GraphIR, TransitionEdge, Value } from "@arkade-os/compiler-ir";
+import { initialValue } from "./primitives";
 
 type Literal = Extract<Value, { kind: "literal" }>["value"];
 type Actor = GraphIR["actors"][number];
@@ -45,7 +46,9 @@ export interface MockExit {
   signature: boolean;
 }
 
-const mockKey = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+// The UI validates GraphIR first. This dry run mirrors slot, asset, state and timelock checks.
+// Scripts are symbolic, signatures are approvals, and the extension and anchor use canonical order.
+const mockKey = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"; // Generator point, with public scalar 1.
 const mockPreimage = "61726b6164652d73747564696f";
 const mockDigest = "aa5a3e8c8b685cd4f1e8db5e99aebee3440d28adfc4e3abb1cc625facccefec5";
 const mockTime = 1_800_000_000;
@@ -75,14 +78,9 @@ function sampleValue(graph: GraphIR, type: string, depth = 0): Literal {
     return Object.fromEntries(struct.fields.map((field) =>
       [field.name, sampleValue(graph, field.type, depth + 1)]));
   }
-  switch (type) {
-    case "int": return "0";
-    case "bool": return false;
-    case "pubkey": return mockKey;
-    case "bytes20": return "00".repeat(20);
-    case "bytes32": return "00".repeat(32);
-    default: return "";
-  }
+  if (type === "pubkey") return mockKey;
+  const initial = initialValue(type, []);
+  return initial.kind === "literal" ? initial.value : "";
 }
 
 function typedValue(graph: GraphIR, type: string, value: unknown): Literal | undefined {
@@ -126,13 +124,13 @@ function instantiate(graph: GraphIR, actor: Actor, values: Value[], source: Mock
   return { kind: "actor", id: actor.id, arguments: args as Literal[] };
 }
 
-function outputScript(graph: GraphIR, target: Target, edge: TransitionEdge, mock: MockSpend, verifier: MockInput) {
+function outputScript(graph: GraphIR, target: Target, edge: TransitionEdge, inputs: MockInput[], verifier: MockInput) {
   if (target.kind === "destination") {
     const destination = graph.destinations.find(({ id }) => id === target.id);
     return destination && { kind: "destination" as const, outputKey: destination.outputKey.toLowerCase() };
   }
   if (target.kind === "preserve") {
-    return mock.inputs[edge.inputs.findIndex(({ actor }) => actor === target.actor)]?.script;
+    return inputs[edge.inputs.findIndex(({ actor }) => actor === target.actor)]?.script;
   }
   const actor = graph.actors.find(({ id }) => id === target.id);
   return actor && instantiate(graph, actor, target.arguments, verifier.script);
@@ -154,31 +152,42 @@ function sameScript(graph: GraphIR, actual: MockScript | undefined, expected: Mo
 }
 
 export function createMockSpend(graph: GraphIR, edge: TransitionEdge): MockSpend {
-  const inputs = edge.inputs.map((slot, index): MockInput => {
-    const actor = graph.actors.find(({ id }) => id === slot.actor);
-    const state = actor?.state ?? [];
-    const script: MockScript = {
+  const inputs = edge.inputs.map((slot, index): MockInput => ({
+    sats: slot.sats, assets: structuredClone(slot.assets), activeIndex: String(index), witness: {},
+    script: {
       kind: "actor",
       id: slot.actor,
-      arguments: state.map(({ type, name }) => {
+      arguments: graph.actors.find(({ id }) => id === slot.actor)!.state.map(({ type, name }) => {
         if (slot.hashlock?.digest === name) return mockDigest;
         if (typeof edge.notBefore === "object" && edge.notBefore.field === name) return String(mockTime);
         return sampleValue(graph, type);
       }),
-    };
-    const witness = Object.fromEntries(slot.witness.map(({ name, type }) => {
+    },
+  }));
+  edge.inputs.forEach(({ actor, peer }, index) => {
+    if (peer?.kind !== "contract" || inputs.length < 2) return;
+    const template = graph.actors.find(({ id }) => id === actor)!;
+    const verifier = inputs[index === 0 ? 1 : 0];
+    const expected = instantiate(graph, template, peer.arguments, verifier.script);
+    if (expected) inputs[index].script = expected;
+  });
+  edge.inputs.forEach((slot, index) => {
+    const input = inputs[index];
+    input.witness = Object.fromEntries(slot.witness.map(({ name, type }) => {
       if (name === slot.authorization.signature) return [name, true];
       if (name === slot.hashlock?.preimage) return [name, mockPreimage];
       const equals = slot.equals?.find((guard) => guard.witness === name);
-      const value = equals ? readState(graph, script, equals.state) : sampleValue(graph, type);
+      const value = equals ? readState(graph, input.script, equals.state) : sampleValue(graph, type);
       return [name, typeof value === "string" ? value : JSON.stringify(value ?? null)];
     }));
-    return { sats: slot.sats, assets: structuredClone(slot.assets), script, activeIndex: String(index), witness };
   });
 
-  const mock: MockSpend = {
+  return {
     inputs,
-    outputs: [],
+    outputs: edge.outputs.map(({ target, sats, assets }) => ({
+      sats, assets: structuredClone(assets),
+      script: outputScript(graph, target, edge, inputs, inputs[0]) ?? { kind: "destination", outputKey: "" },
+    })),
     now: String(Math.max(mockTime, typeof edge.notBefore === "number" ? edge.notBefore : 0)),
     anchor: true,
     extension: true,
@@ -188,19 +197,6 @@ export function createMockSpend(graph: GraphIR, edge: TransitionEdge): MockSpend
     localAssetInputs: true,
     existingAssets: true,
   };
-  edge.inputs.forEach(({ actor, peer }, index) => {
-    if (peer?.kind !== "contract" || inputs.length < 2) return;
-    const template = graph.actors.find(({ id }) => id === actor);
-    const verifier = inputs[index === 0 ? 1 : 0];
-    const expected = template && instantiate(graph, template, peer.arguments, verifier.script);
-    if (expected) inputs[index].script = expected;
-  });
-  mock.outputs = edge.outputs.map(({ target, sats, assets }) => ({
-    sats,
-    assets: structuredClone(assets),
-    script: outputScript(graph, target, edge, mock, inputs[0]) ?? { kind: "destination", outputKey: "" },
-  }));
-  return mock;
 }
 
 function allocations(slots: { assets: AssetAllocation[] }[], asset: string) {
@@ -208,8 +204,17 @@ function allocations(slots: { assets: AssetAllocation[] }[], asset: string) {
 }
 
 function exactAmount(actual: unknown, expected: string) {
-  const actualInt = integer(actual);
-  return actualInt !== undefined && actualInt === integer(expected);
+  return integer(actual)?.toString() === expected;
+}
+
+function assetTotal(items: AssetAllocation[]) {
+  let total = 0n;
+  for (const { amount } of items) {
+    const value = integer(amount);
+    if (value === undefined || value <= 0n) return;
+    total += value;
+  }
+  return total;
 }
 
 async function sha256(input: string) {
@@ -219,10 +224,7 @@ async function sha256(input: string) {
   return Array.from(new Uint8Array(output), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export async function simulateSpend(graph: GraphIR, transitionId: string, mock: MockSpend): Promise<SimulationCheck[]> {
-  lowerGraphToArk(graph);
-  const edge = graph.transitions.find(({ id }) => id === transitionId);
-  if (!edge) throw new Error("Select an existing Arkade spend.");
+export async function simulateSpend(graph: GraphIR, edge: TransitionEdge, mock: MockSpend): Promise<SimulationCheck[]> {
   const checks: SimulationCheck[] = [];
   const check = (label: string, passed: boolean, detail: string) => checks.push({ label, passed, detail });
   const transfer = edge.inputs.some(({ assets }) => assets.length > 0);
@@ -300,7 +302,7 @@ export async function simulateSpend(graph: GraphIR, transitionId: string, mock: 
     }
 
     edge.outputs.forEach(({ target }, outputIndex) => {
-      const expected = actual && outputScript(graph, target, edge, mock, actual);
+      const expected = actual && outputScript(graph, target, edge, mock.inputs, actual);
       check(`${label} → output ${outputIndex}`, sameScript(graph, mock.outputs[outputIndex]?.script, expected),
         target.kind === "destination" ? `Pinned destination ${target.id}`
           : target.kind === "actor" ? `Successor ${target.id} with committed constructor state`
@@ -319,11 +321,10 @@ export async function simulateSpend(graph: GraphIR, transitionId: string, mock: 
       const output = allocations(mock.outputs, asset);
       const expectedInput = allocations(edge.inputs, asset);
       const expectedOutputRecords = allocations(edge.outputs, asset).length;
-      const expectedTotal = expectedInput.reduce((sum, { amount }) => sum + BigInt(amount), 0n);
-      const total = (items: AssetAllocation[]) => items.reduce((sum, { amount }) => sum + (integer(amount) ?? -1n), 0n);
+      const expectedTotal = assetTotal(expectedInput)!;
       check(`Asset conservation · ${asset}`, mock.assetPacket && mock.localAssetInputs && mock.existingAssets &&
         input.length === expectedInput.length && output.length === expectedOutputRecords &&
-        total(input) === expectedTotal && total(output) === expectedTotal,
+        assetTotal(input) === expectedTotal && assetTotal(output) === expectedTotal,
         `${expectedTotal} units in and out using local inputs`);
     }
   }
@@ -331,10 +332,7 @@ export async function simulateSpend(graph: GraphIR, transitionId: string, mock: 
   return checks;
 }
 
-export function simulateExit(graph: GraphIR, exitId: string, mock: MockExit): SimulationCheck[] {
-  lowerGraphToArk(graph);
-  const actor = graph.actors.find(({ exit }) => exit.id === exitId);
-  if (!actor) throw new Error("Select an existing Bitcoin exit.");
+export function simulateExit(actor: Actor, mock: MockExit): SimulationCheck[] {
   const elapsed = integer(mock.elapsedSeconds);
   const delay = actor.exit.delay.kind === "seconds" ? BigInt(actor.exit.delay.seconds) : integer(mock.operatorDelaySeconds);
   const validDelay = delay !== undefined && delay >= 512n && delay % 512n === 0n && delay <= 33_553_920n;

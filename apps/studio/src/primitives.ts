@@ -1,8 +1,6 @@
 import type { ContractActorNode, GraphIR, TransitionInput, Value } from "@arkade-os/compiler-ir";
 import type { Primitive, Selection } from "./model";
 
-export const demoOutputKey = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
-
 export function unusedName(prefix: string, names: readonly string[]) {
   let index = 1;
   while (names.includes(`${prefix}${index}`)) index += 1;
@@ -28,21 +26,24 @@ export function initialValue(type: string, sources: readonly ContractActorNode[]
     )),
   );
   if (shared) return { kind: "state", field: shared.name };
-  if (type === "pubkey") return { kind: "literal", value: demoOutputKey };
+  if (type === "pubkey" || type === "bytes") return { kind: "literal", value: "" };
   if (type === "int") return { kind: "literal", value: "0" };
   if (type === "bool") return { kind: "literal", value: false };
   if (type === "bytes20") return { kind: "literal", value: "00".repeat(20) };
   if (type === "bytes32") return { kind: "literal", value: "00".repeat(32) };
-  if (type === "bytes") return { kind: "literal", value: "" };
   return { kind: "state", field: "" };
 }
 
 export function applyPrimitive(graph: GraphIR, primitive: Primitive, selection: Selection | null):
   { graph: GraphIR; selection: Selection; addedId?: string } {
   const next = structuredClone(graph);
-  const actor = next.actors.find(({ id, exit }) => id === selection?.id || exit.id === selection?.id)
-    ?? next.actors[0];
-  const edge = next.transitions.find(({ id }) => id === selection?.id)
+  const selectedEdge = selection?.kind === "transition" ? next.transitions.find(({ id }) => id === selection.id) : undefined;
+  const selectedActor = next.actors.find(({ id, exit }) =>
+    id === selection?.id || exit.id === selection?.id ||
+    (selectedEdge?.inputs.length === 1 && selectedEdge.inputs[0].actor === id),
+  );
+  const actor = selectedActor ?? next.actors[0];
+  const edge = selectedEdge
     ?? next.transitions.find(({ inputs }) => inputs.some(({ actor: id }) => id === actor?.id))
     ?? next.transitions[0];
   const ids = [
@@ -62,7 +63,7 @@ export function applyPrimitive(graph: GraphIR, primitive: Primitive, selection: 
   }
   if (primitive === "destination") {
     const id = unusedName("payout-", ids);
-    next.destinations.push({ id, outputKey: demoOutputKey });
+    next.destinations.push({ id, outputKey: "" });
     return { graph: next, selection: { kind: "destination", id }, addedId: id };
   }
   if (primitive === "transition") {
@@ -76,8 +77,9 @@ export function applyPrimitive(graph: GraphIR, primitive: Primitive, selection: 
     return { graph: next, selection: { kind: "transition", id }, addedId: id };
   }
   if (primitive === "exit") {
-    if (!actor) throw new Error("Add a contract actor before editing its exit.");
-    return { graph: next, selection: { kind: "exit", id: actor.exit.id }, addedId: actor.exit.id };
+    if (!selectedActor) throw new Error("Select a contract actor to edit its exit.");
+    const id = selectedActor.exit.id;
+    return { graph, selection: { kind: "exit", id }, addedId: id };
   }
   if (primitive === "timelock") {
     if (!edge) throw new Error("Add a spend transition before setting its timelock.");

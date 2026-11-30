@@ -21,6 +21,8 @@ Use **Studio** in the Playground header to draw contract actors, atomic spends, 
 
 **Open in source editor** puts the generated source files in the Explorer and opens the selected contract in the existing editor. Switching tabs keeps both workspaces open. **Export project** saves the graph, source files, and JSON artifacts together. Use the exported `graph.json` to reopen an editable graph in Studio.
 
+From the source editor, use **Open in Studio** for the active file or Explorer project. From the graph designer, choose **Open .ark project** to load files or a folder from disk. Studio restores an editable graph when the sources match a graph it knows. Other projects open for source-backed inspection of constructor state, spend paths, and compiler diagnostics.
+
 The path simulator checks the graph with mock transaction data and signatures. It supports the existing-asset Escrow and OrderBook example and the actors' Bitcoin CSV exits.
 
 ## Output tabs

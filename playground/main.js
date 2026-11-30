@@ -88,6 +88,7 @@ let studioLoading = null;
 let studioCompilerError = null;
 let sourceReady = false;
 let pendingStudioBundle = null;
+let pendingStudioSource = null;
 
 // ── localStorage persistence ──────────────────────────────────────
 const STORAGE_KEY = 'arkade-playground';
@@ -847,6 +848,16 @@ function openStudioProject(bundle) {
     else pendingStudioBundle = bundle;
 }
 
+function openEditorInStudio() {
+    if (!sourceReady) return;
+    const { entry, files } = compilationSources();
+    const entries = currentProject ? Object.keys(projects[currentProject].files).map(name => `${currentProject}/${name}`) : [entry];
+    const source = { entry, files, entries };
+    setWorkspace('studio');
+    if (studio) studio.openSource(source);
+    else pendingStudioSource = source;
+}
+
 function loadStudio() {
     if (studio || studioLoading) return;
     const message = document.getElementById('studio-message');
@@ -859,6 +870,10 @@ function loadStudio() {
             openInEditor: openStudioProject,
         });
         if (studioCompilerError) syncStudioCompiler();
+        if (pendingStudioSource) {
+            studio.openSource(pendingStudioSource);
+            pendingStudioSource = null;
+        }
         message.hidden = true;
     }).catch(error => {
         message.textContent = `Could not load Studio. ${error.message}`;
@@ -887,6 +902,7 @@ function setWorkspace(view, updateUrl = true) {
 }
 
 function initWorkspaces() {
+    document.getElementById('open-in-studio-btn').addEventListener('click', openEditorInStudio);
     const tabs = [...document.querySelectorAll('[data-workspace]')];
     for (const [index, tab] of tabs.entries()) {
         tab.addEventListener('click', () => setWorkspace(tab.dataset.workspace));
@@ -1510,10 +1526,11 @@ function initMonaco() {
         // Load shared contract from URL hash if present
         window._urlCodePromise.then(bundle => {
             if (bundle) {
-                if (!pendingStudioBundle) openSharedBundle(bundle);
+                openSharedBundle(bundle);
                 history.replaceState(null, '', location.pathname + location.search);
             }
             sourceReady = true;
+            document.getElementById('open-in-studio-btn').disabled = false;
             if (pendingStudioBundle) {
                 const generated = pendingStudioBundle;
                 pendingStudioBundle = null;

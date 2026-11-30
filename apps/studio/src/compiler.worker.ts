@@ -13,7 +13,7 @@ export interface CompileSnapshot {
 export interface CompileRequest {
   revision: number;
   graph: GraphIR;
-  compiler?: StudioCompilerSettings;
+  compiler: StudioCompilerSettings;
 }
 
 export interface CompileResponse {
@@ -46,13 +46,10 @@ async function compileGraph({ graph, revision, compiler }: CompileRequest) {
     const lowered = lowerGraphToArk(graph);
     project = lowered;
     publish("compiling");
-    const engine = compiler
-      ? await import(/* @vite-ignore */ compiler.url) as typeof import("@arkade-os/compiler")
-      : import.meta.env.MODE !== "playground" ? await import("@arkade-os/compiler") : undefined;
-    if (!engine) throw Error("Select a compiler in the Playground.");
+    const engine: typeof import("@arkade-os/compiler") = await import(/* @vite-ignore */ compiler.url);
     for (const entry of lowered.entries) {
       if (latestRevision !== revision) return;
-      const output = await engine.compile({ entry, files: lowered.files }, { debug: false, optimize: compiler?.optimize });
+      const output = await engine.compile({ entry, files: lowered.files }, { debug: false, optimize: compiler.optimize });
       if (latestRevision !== revision) return;
       issues.push(...output.diagnostics.map((issue) => compilerDiagnostic(graph, lowered, issue)));
       if (output.artifact) {

@@ -1,9 +1,11 @@
 import type { StateField, Value } from "./schema.js";
 
-const scalarTypes = new Set(["int", "bool", "bytes", "bytes20", "bytes32", "pubkey"]);
+export const scalarTypes = new Set(["int", "bool", "bytes", "bytes20", "bytes32", "pubkey"]);
+export const typePattern = /^([A-Za-z][A-Za-z0-9_]*)((?:\[[1-9][0-9]*\])*)(?![\s\S])/;
 const hex = /^(?:[A-Fa-f0-9]{2})*(?![\s\S])/;
-const maxInt = 9_223_372_036_854_775_807n;
+export const maxInt = 9_223_372_036_854_775_807n;
 const fieldPrime = 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2fn;
+const maxStackItems = 1_000;
 
 export function isXOnlyPublicKey(value: string): boolean {
   if (value.length !== 64 || !hex.test(value)) return false;
@@ -28,17 +30,29 @@ export function isType(
   allowSignature = false,
 ): boolean {
   if (type === "signature") return allowSignature;
+  return typeWidth(type, structs, new Set()) <= maxStackItems;
+}
 
-  const match = /^([A-Za-z][A-Za-z0-9_]*)((?:\[[1-9][0-9]*\])*)(?![\s\S])/.exec(type);
-  if (!match) return false;
-
+function typeWidth(type: string, structs: ReadonlyMap<string, readonly StateField[]>, visiting: Set<string>): number {
+  const match = typePattern.exec(type);
+  if (!match) return Infinity;
   const [, name, dimensions] = match;
-  if (!name || dimensions === undefined || !(scalarTypes.has(name) || structs.has(name))) return false;
-
-  const cardinality = [...dimensions.matchAll(/\[([0-9]+)\]/g)]
-    .reduce((count, dimension) => count * Number(dimension[1]), 1);
-  // Each member expands to a stack value. Cap array cardinality at the script stack limit.
-  return cardinality <= 1_000;
+  let count = 1;
+  for (const [, dimension] of dimensions.matchAll(/\[([0-9]+)\]/g)) {
+    count *= Number(dimension);
+    if (count > maxStackItems) return Infinity;
+  }
+  if (scalarTypes.has(name)) return count;
+  const fields = structs.get(name);
+  if (!fields || visiting.has(name)) return Infinity;
+  visiting.add(name);
+  let width = 0;
+  for (const field of fields) {
+    width += count * typeWidth(field.type, structs, visiting);
+    if (width > maxStackItems) break;
+  }
+  visiting.delete(name);
+  return width;
 }
 
 export function renderValue(
@@ -47,8 +61,6 @@ export function renderValue(
   state: readonly StateField[],
   structs: ReadonlyMap<string, readonly StateField[]>,
 ): string {
-  if (!isType(type, structs)) throw new Error(`Unknown or unsupported type '${type}'`);
-
   if (value.kind === "state") {
     const field = state.find((candidate) => candidate.name === value.field);
     if (!field) throw new Error(`Missing committed state field '${value.field}'`);

@@ -5,11 +5,7 @@
   "type": "module",
   "engines": { "node": ">=22.12.0" },
   "scripts": {
-    "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "build:playground": "tsc --noEmit && vite build --mode playground",
-    "preview": "vite preview",
-    "test:e2e": "node --test test/studio.test.mjs",
     "test:playground": "node --test test/playground.test.mjs"
   },
   "dependencies": {
@@ -25,7 +21,6 @@
     "@tailwindcss/vite": "4.3.5",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "6.3.0",
     "playwright": "1.65.1",
     "tailwindcss": "4.3.5",
     "typescript": "7.0.2",

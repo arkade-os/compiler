@@ -7,31 +7,21 @@ import { initialValue, newInput } from "./primitives";
 const storageKey = "arkade-studio-v1";
 export const sampleGraph = () => GraphIRSchema.parse(fixture);
 
-export function loadGraph(): GraphIR {
+export function loadGraph() {
   try {
     const content = localStorage.getItem(storageKey);
-    if (content) return GraphIRSchema.parse(JSON.parse(content));
+    return { graph: content === null ? sampleGraph() : GraphIRSchema.parse(JSON.parse(content)) };
   } catch {
-    return sampleGraph();
+    return { graph: sampleGraph(), problem: "The previous draft could not be read. Import a graph or reset the sample to replace it." };
   }
-  return sampleGraph();
 }
 
 export function saveGraph(graph: GraphIR) {
-  if (!GraphIRSchema.safeParse(graph).success) return;
+  if (!GraphIRSchema.safeParse(graph).success) return "Fix invalid graph fields to save it.";
   try {
     localStorage.setItem(storageKey, JSON.stringify(graph));
   } catch {
-    // The workspace stays editable when storage is disabled.
-  }
-}
-
-export function itemLabel(graph: GraphIR, selection: Selection) {
-  switch (selection.kind) {
-    case "actor": return graph.actors.find(({ id }) => id === selection.id)?.name ?? selection.id;
-    case "transition": return graph.transitions.find(({ id }) => id === selection.id)?.name ?? selection.id;
-    case "exit": return graph.actors.find(({ exit }) => exit.id === selection.id)?.name ?? selection.id;
-    case "destination": return selection.id;
+    return "The browser could not write to local storage.";
   }
 }
 

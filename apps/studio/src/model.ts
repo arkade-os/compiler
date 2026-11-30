@@ -1,3 +1,6 @@
+import type { SourceBundle } from "@arkade-os/compiler";
+import type { GraphIR } from "@arkade-os/compiler-ir";
+
 export type Selection = { kind: "actor" | "transition" | "exit" | "destination"; id: string };
 export type Primitive = "actor" | "transition" | "exit" | "asset" | "timelock" | "destination";
 
@@ -8,8 +11,11 @@ export interface StudioCompilerSettings {
 
 export interface StudioHost {
   compiler: StudioCompilerSettings | null;
-  openInEditor(bundle: { entry: string; files: Record<string, string> }): void;
+  openInEditor(bundle: SourceBundle, graph?: GraphIR): void;
+  openSource(): void;
 }
+
+export type SourceProjectInput = SourceBundle & { entries: string[] };
 
 export interface StudioIssue {
   severity: "error" | "warning";

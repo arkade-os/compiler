@@ -1,10 +1,8 @@
 import { GraphIRSchema } from "./schema.js";
-import type { ContractActorNode, GraphIR, StateField, Value } from "./schema.js";
-import { isType, renderValue } from "./values.js";
+import type { AssetAllocation, ContractActorNode, GraphIR, StateField, Value } from "./schema.js";
+import { isType, maxInt, renderValue } from "./values.js";
 
 type Path = readonly (string | number)[];
-type Actor = ContractActorNode;
-type Allocation = GraphIR["transitions"][number]["inputs"][number]["assets"][number];
 
 export interface GraphIssue {
   code: string;
@@ -20,7 +18,6 @@ export class GraphLoweringError extends Error {
 }
 
 const maxSats = 2_100_000_000_000_000n;
-const maxAsset = 9_223_372_036_854_775_807n;
 const exitName = "unilateralExit";
 const typesFile = "Types.ark";
 
@@ -64,7 +61,6 @@ export function validateGraph(input: GraphIR) {
         fail("invalid-type", [...path, i, "type"], `Unsupported type "${field.type}".`);
       }
     });
-    return names;
   }
 
   function validateCycles(edges: ReadonlyMap<string, ReadonlySet<string>>, path: Path, code: string) {
@@ -119,7 +115,7 @@ export function validateGraph(input: GraphIR) {
     });
   });
 
-  function checkInstance(target: Actor, args: readonly Value[], source: Actor, path: Path) {
+  function checkInstance(target: ContractActorNode, args: readonly Value[], source: ContractActorNode, path: Path) {
     dependencies.get(source.id)?.add(target.id);
     if (args.length !== target.state.length) {
       fail("invalid-constructor", path, `${target.name} expects ${target.state.length} constructor arguments.`);
@@ -144,9 +140,9 @@ export function validateGraph(input: GraphIR) {
   }
 
   function addAssets(
-    allocations: readonly Allocation[],
+    allocations: readonly AssetAllocation[],
     totals: Map<string, bigint>,
-    actor: Actor | undefined,
+    actor: ContractActorNode | undefined,
     path: Path,
   ) {
     const seen = new Set<string>();
@@ -156,7 +152,7 @@ export function validateGraph(input: GraphIR) {
         fail("unbound-asset", [...path, i, "asset"], `Asset "${asset}" is not bound to this slot.`);
       }
       const total = (totals.get(asset) ?? 0n) + BigInt(amount);
-      if (total > maxAsset) fail("invalid-value", [...path, i, "amount"], "Asset total exceeds the signed integer limit.");
+      if (total > maxInt) fail("invalid-value", [...path, i, "amount"], "Asset total exceeds the signed integer limit.");
       totals.set(asset, total);
     });
   }
@@ -185,9 +181,11 @@ export function validateGraph(input: GraphIR) {
       validateFields(slot.witness, [...at, "witness"], true);
       const used = new Set<string>();
       const uses = committed.get(actor.id)!;
-      function checkGuard(witnessName: string, stateName: string, type: string, guardPath: Path) {
-        if (witness.get(witnessName) !== type || !state.has(stateName)) {
-          fail("invalid-guard", guardPath, "Guard operands must reference matching declared witness and constructor fields.");
+      function checkGuard(witnessName: string, stateName: string, witnessType: string | undefined, guardPath: Path, stateType = witnessType) {
+        if (!witnessType || witness.get(witnessName) !== witnessType || state.get(stateName) !== stateType) {
+          fail("invalid-guard", guardPath, witnessType
+            ? `Guard requires a ${witnessType} witness and a ${stateType} constructor field.`
+            : "Guard must reference a declared constructor field.");
           return;
         }
         used.add(witnessName);
@@ -197,25 +195,13 @@ export function validateGraph(input: GraphIR) {
         if (state.has(name)) fail("duplicate-name", [...at, "witness"], `Witness "${name}" shadows constructor state.`);
       }
       const { signature, key } = slot.authorization;
-      checkGuard(signature, key, "signature", [...at, "authorization"]);
-      if (state.get(key) !== "pubkey") {
-        fail("invalid-guard", [...at, "authorization", "key"], "Authorization key must be a constructor pubkey.");
-      }
+      checkGuard(signature, key, "signature", [...at, "authorization"], "pubkey");
       if (slot.hashlock) {
         const { preimage, digest } = slot.hashlock;
-        checkGuard(preimage, digest, "bytes", [...at, "hashlock"]);
-        if (state.get(digest) !== "bytes32") {
-          fail("invalid-guard", [...at, "hashlock", "digest"], "SHA-256 digest must be constructor bytes32.");
-        }
+        checkGuard(preimage, digest, "bytes", [...at, "hashlock"], "bytes32");
       }
-      slot.equals?.forEach((guard, j) => {
-        const type = state.get(guard.state);
-        if (type === undefined) {
-          fail("invalid-guard", [...at, "equals", j], "Equality must reference constructor state.");
-          return;
-        }
-        checkGuard(guard.witness, guard.state, type, [...at, "equals", j]);
-      });
+      slot.equals?.forEach((guard, j) =>
+        checkGuard(guard.witness, guard.state, state.get(guard.state), [...at, "equals", j]));
       slot.witness.forEach(({ name }, j) => {
         if (!used.has(name)) fail("unused-witness", [...at, "witness", j], `No guard uses witness "${name}".`);
       });
@@ -230,6 +216,7 @@ export function validateGraph(input: GraphIR) {
       if (!slot.peer && edge.inputs.length > 1) {
         fail("invalid-peer", [...at, "peer"], "Every input in a multi-actor transition needs a peer identity.");
       } else if (slot.peer?.kind === "asset") {
+        // The exact holding at this slot is the credential for an asset peer.
         const { asset } = slot.peer;
         if (!slot.assets.some((allocation) => allocation.asset === asset) ||
             edge.inputs.some((other, j) => j !== i && other.assets.some((allocation) => allocation.asset === asset))) {
@@ -247,23 +234,18 @@ export function validateGraph(input: GraphIR) {
     edge.outputs.forEach(({ target, sats, assets: allocations }, i) => {
       const at = [...path, "outputs", i];
       satsOut += checkSats(sats, [...at, "sats"]);
-      let actor: Actor | undefined;
-      switch (target.kind) {
-        case "destination":
-          if (!destinations.has(target.id)) fail("unknown-destination", [...at, "target"], `Unknown destination "${target.id}".`);
-          break;
-        case "actor":
-          actor = actors.get(target.id);
-          if (!actor) fail("unknown-actor", [...at, "target"], `Unknown actor "${target.id}".`);
-          else for (const id of inputs) {
-            const verifier = actors.get(id);
-            if (verifier) checkInstance(actor, target.arguments, verifier, [...at, "target", "arguments"]);
-          }
-          break;
-        case "preserve":
-          actor = actors.get(target.actor);
-          if (!inputs.has(target.actor)) fail("unknown-input", [...at, "target"], `No such input actor "${target.actor}".`);
-          break;
+      const actor = target.kind === "destination" ? undefined : actors.get(target.kind === "actor" ? target.id : target.actor);
+      if (target.kind === "destination") {
+        if (!destinations.has(target.id)) fail("unknown-destination", [...at, "target"], `Unknown destination "${target.id}".`);
+      } else if (target.kind === "preserve") {
+        if (!inputs.has(target.actor)) fail("unknown-input", [...at, "target"], `No such input actor "${target.actor}".`);
+      } else if (!actor) {
+        fail("unknown-actor", [...at, "target"], `Unknown actor "${target.id}".`);
+      } else {
+        for (const id of inputs) {
+          const verifier = actors.get(id);
+          if (verifier) checkInstance(actor, target.arguments, verifier, [...at, "target", "arguments"]);
+        }
       }
       addAssets(allocations, assetOut, actor, [...at, "assets"]);
     });

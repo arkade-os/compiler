@@ -19,7 +19,7 @@ import {
   type XYPosition,
 } from "@xyflow/react";
 import { Box, GitMerge, Maximize, Minus, Plus, ShieldAlert, ShieldCheck, Wallet } from "lucide-react";
-import type { ContractActorNode, GraphIR } from "@arkade-os/compiler-ir";
+import { UnilateralExitNodeSchema, type ContractActorNode, type GraphIR } from "@arkade-os/compiler-ir";
 import type { Primitive, Selection } from "./model";
 
 interface CanvasProps {
@@ -28,14 +28,13 @@ interface CanvasProps {
   onSelect: (selection: Selection | null) => void;
   issueIds: ReadonlySet<string>;
   warningIds: ReadonlySet<string>;
-  embedded?: boolean;
   activeTransition?: string;
   onDropPrimitive: (primitive: Primitive, position?: XYPosition) => void;
   placements: Readonly<Record<string, XYPosition>>;
-  onWire?: (source: string, target: string) => void;
+  onWire: (source: string, target: string) => void;
 }
 
-type CardData = Record<string, unknown> & {
+type CardData = {
   kind: Selection["kind"];
   role: string;
   title: string;
@@ -53,7 +52,6 @@ type FlowNode = Node<CardData, "card">;
 type FlowEdge = Edge<{
   kind: "transition" | "exit";
   selectionId: string;
-  active: boolean;
   dimmed: boolean;
   issue: boolean;
   warning: boolean;
@@ -73,10 +71,8 @@ function amount(value: string) {
 }
 
 function hasExit(actor: ContractActorNode) {
-  const exit = actor.exit;
-  return Boolean(exit && actor.state.some(({ name, type }) => name === exit.key && type === "pubkey") &&
-    (exit.delay.kind === "operator" ||
-      (exit.delay.seconds >= 512 && exit.delay.seconds <= 33_553_920 && exit.delay.seconds % 512 === 0)));
+  return UnilateralExitNodeSchema.safeParse(actor.exit).success &&
+    actor.state.some(({ name, type }) => name === actor.exit.key && type === "pubkey");
 }
 
 function FlowCard({ data, selected }: NodeProps<FlowNode>) {
@@ -199,7 +195,7 @@ function getFlow({ graph, selection, issueIds, warningIds, activeTransition, pla
       data: {
         ...data, kind, issue: issueIds.has(id), warning: warningIds.has(id) && !issueIds.has(id),
         active, dimmed: Boolean(activeTransition) && !active,
-      } as CardData,
+      },
     });
   }
 
@@ -227,7 +223,7 @@ function getFlow({ graph, selection, issueIds, warningIds, activeTransition, pla
         opacity: dimmed ? 0.27 : 1,
       },
       markerEnd: { type: MarkerType.ArrowClosed, color: stroke, width: 15, height: 15 },
-      data: { kind, selectionId: id, active, dimmed, issue, warning },
+      data: { kind, selectionId: id, dimmed, issue, warning },
     });
   }
 
@@ -272,7 +268,7 @@ function getFlow({ graph, selection, issueIds, warningIds, activeTransition, pla
 
   for (const [index, edge] of graph.transitions.entries()) {
     addNode("transition", edge.id, { x: 322, y: 102 + index * 140 }, {
-      title: words(edge.id),
+      title: edge.name || words(edge.id),
       role: "Arkade spend",
       detail: `${edge.inputs.length} in / ${edge.outputs.length} out`,
     });
@@ -306,7 +302,7 @@ function FlowControls() {
 
 function Canvas(props: CanvasProps) {
   const { screenToFlowPosition, setNodes } = useReactFlow<FlowNode, FlowEdge>();
-  const { graph, selection, issueIds, warningIds, placements, activeTransition, embedded, onSelect, onDropPrimitive, onWire } = props;
+  const { graph, selection, issueIds, warningIds, placements, activeTransition, onSelect, onDropPrimitive, onWire } = props;
   const { nodes, edges } = useMemo(
     () => getFlow(props),
     [graph, selection, issueIds, warningIds, placements, activeTransition],
@@ -340,14 +336,10 @@ function Canvas(props: CanvasProps) {
     }
   };
 
-  // Shadow DOM retargets mouseup outside React Flow, so select on pointer down in the Playground.
-  const nodeDragThreshold = embedded ? 0 : 1;
-
   return (
     <div
       className="studio-flow"
       data-theme="dark"
-      style={{ width: "100%", height: "100%", minHeight: 320 }}
       onDragOver={(event) => {
         if (event.dataTransfer.types.includes(mime)) {
           event.preventDefault();
@@ -362,6 +354,7 @@ function Canvas(props: CanvasProps) {
         }
       }}
     >
+      {/* Start selection on pointer down before Shadow DOM retargets mouseup. */}
       <ReactFlow
         defaultNodes={nodes}
         edges={edges}
@@ -376,15 +369,14 @@ function Canvas(props: CanvasProps) {
           if (data) onSelect({ kind: data.kind, id: data.selectionId });
         }}
         onPaneClick={() => onSelect(null)}
-        onConnect={({ source, target }) => onWire?.(source, target)}
+        onConnect={({ source, target }) => onWire(source, target)}
         isValidConnection={({ source, target }) => {
           const from = nodes.find(({ id }) => id === source)?.data.kind;
           const to = nodes.find(({ id }) => id === target)?.data.kind;
           return (from === "actor" && to === "transition") ||
             (from === "transition" && (to === "actor" || to === "destination"));
         }}
-        nodesConnectable={Boolean(onWire)}
-        nodeDragThreshold={nodeDragThreshold}
+        nodeDragThreshold={0}
         connectOnClick={false}
         fitView
         fitViewOptions={{ padding: "8%", maxZoom: 1.15 }}

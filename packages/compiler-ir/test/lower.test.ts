@@ -52,6 +52,13 @@ test('lowers an atomic escrow and order book fill with identical routing on both
     assert.match(source, /tx\.outputs\[0\]\.assets\.lookup\([^)]+\) == 9/);
     assert.match(source, /tx\.outputs\[1\]\.value == 1200/);
     assert.match(source, /tx\.outputs\[1\]\.assets\.lookup\([^)]+\) == 12/);
+    assert.deepEqual(source.split('\n').map(line => line.trim()).filter(line =>
+      /^require\(tx\.outputs\[[23]\]\.(witnessVersion|script|value)/.test(line)), [
+      'require(tx.outputs[2].witnessVersion == -1);',
+      'require(tx.outputs[2].value == 0);',
+      'require(tx.outputs[3].script == ScriptPubKey { program: 0x4e73, version: 1 });',
+      'require(tx.outputs[3].value == 0);',
+    ]);
     assert.match(source, /79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798/);
     assert.match(source, /tx\.assetGroups\.length == 2/);
   }
@@ -130,6 +137,17 @@ test('rejects a displayed state field that does not affect the output key', () =
   const graph = fixture();
   graph.actors[0]!.state.push({ name: 'unusedSequence', type: 'int' });
   rejects(graph, 'uncommitted-state', 'actors');
+});
+
+test('bounds the expanded width of nested types and reports cycles', () => {
+  const graph = fixture();
+  const outer = { name: 'Outer', fields: [{ name: 'items', type: 'Inner[500]' }] };
+  graph.structs = [{ name: 'Inner', fields: [{ name: 'values', type: 'int[2]' }] }, outer];
+  assert.doesNotThrow(() => lowerGraphToArk(graph));
+  outer.fields[0].type = 'Inner[501]';
+  rejects(graph, 'invalid-type', 'structs');
+  outer.fields[0].type = 'Outer';
+  rejects(graph, 'cyclic-types', 'structs');
 });
 
 test('preserves a funded actor on a BTC-only path without rebuilding its own address', () => {

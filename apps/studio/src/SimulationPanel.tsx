@@ -1,7 +1,8 @@
 import { Check, Play, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { lowerGraphToArk } from "@arkade-os/compiler-ir";
 import type { GraphIR, TransitionEdge } from "@arkade-os/compiler-ir";
+import { Field } from "./Inspector";
 import { createMockSpend, simulateExit, simulateSpend } from "./simulate";
 import type { MockExit, MockSpend, SimulationCheck } from "./simulate";
 
@@ -35,7 +36,35 @@ function CheckList({ result }: { result: SimulationCheck[] }) {
   );
 }
 
-function SimulationForm({ graph, edge }: { graph: GraphIR; edge: TransitionEdge }) {
+function Toggle({ children, checked, inputLabel, onChange }: {
+  children: ReactNode; checked: boolean; inputLabel?: string; onChange: (checked: boolean) => void;
+}) {
+  return <label className="simulation-toggle">
+    <input type="checkbox" aria-label={inputLabel} checked={checked} onChange={(event) => onChange(event.target.checked)} />
+    {children}
+  </label>;
+}
+
+function RunForm({ children, run, result, running, error }: {
+  children: ReactNode; run: () => void; result?: SimulationCheck[]; running?: boolean; error?: string;
+}) {
+  return <>
+    <form onSubmit={(event) => { event.preventDefault(); run(); }}>
+      <fieldset className="simulation-fields" disabled={running}>{children}</fieldset>
+      <div className="inspector-section simulation-actions">
+        <button className="button primary" type="submit" disabled={running}>
+          <Play size={14} aria-hidden="true" />
+          {running ? "Running simulation" : "Run simulation"}
+        </button>
+        {error && <p className="inline-issue" role="alert">{error}</p>}
+        {result && <SimulationOutcome result={result} />}
+      </div>
+    </form>
+    {result && <CheckList result={result} />}
+  </>;
+}
+
+function SpendForm({ graph, edge }: { graph: GraphIR; edge: TransitionEdge }) {
   const [mock, setMock] = useState(() => createMockSpend(graph, edge));
   const [result, setResult] = useState<SimulationCheck[]>();
   const [error, setError] = useState<string>();
@@ -53,7 +82,7 @@ function SimulationForm({ graph, edge }: { graph: GraphIR; edge: TransitionEdge 
     setRunning(true);
     setError(undefined);
     try {
-      setResult(await simulateSpend(graph, edge.id, mock));
+      setResult(await simulateSpend(graph, edge, mock));
     } catch (error) {
       setResult(undefined);
       setError(error instanceof Error ? error.message : "The simulation could not finish.");
@@ -62,140 +91,65 @@ function SimulationForm({ graph, edge }: { graph: GraphIR; edge: TransitionEdge 
     }
   }
 
-  const slotControls = (kind: "inputs" | "outputs", index: number) => {
-    const label = kind === "inputs" ? "Input" : "Output";
-    const slot = mock[kind][index];
-    return (
-      <>
-        <label className="field">
-          {label} {index} mock satoshis
-          <input className="control" inputMode="numeric" value={slot.sats}
-            onChange={(event) => edit((draft) => { draft[kind][index].sats = event.target.value; })} />
-        </label>
-        {slot.assets.map(({ asset, amount }, assetIndex) => (
-          <label className="field" key={asset}>
-            Mock {asset} units
-            <input className="control" aria-label={`${label} ${index} mock ${asset} units`}
-              inputMode="numeric" value={amount}
-              onChange={(event) => edit((draft) => { draft[kind][index].assets[assetIndex].amount = event.target.value; })} />
-          </label>
-        ))}
-      </>
-    );
-  };
+  const flag = (field: "anchor" | "extension" | "assetPacket" | "localAssetInputs" | "existingAssets", label: string) =>
+    <Toggle checked={mock[field]} onChange={(checked) => edit((draft) => { draft[field] = checked; })}>{label}</Toggle>;
+  const number = (field: "now" | "anchorSats" | "extensionSats", label: string) =>
+    <Field numeric label={label} value={mock[field]} onChange={(value) => edit((draft) => { draft[field] = value; })} />;
 
-  const setFlag = (field: "anchor" | "extension" | "assetPacket" | "localAssetInputs" | "existingAssets",
-    label: string) => (
-    <label className="simulation-toggle">
-      <input type="checkbox" checked={mock[field]}
-        onChange={(event) => edit((draft) => { draft[field] = event.target.checked; })} />
-      {label}
-    </label>
-  );
-
-  return (
-    <>
-      <form onSubmit={(event) => { event.preventDefault(); void run(); }}>
-        <fieldset className="simulation-fields" disabled={running}>
-          <div className="inspector-section simulation-section">
-            <div className="simulation-section-heading">Witness inputs</div>
-            {edge.inputs.map(({ actor, witness, authorization, hashlock }, index) => {
-              const name = graph.actors.find(({ id }) => id === actor)?.name ?? actor;
-              const actual = mock.inputs[index];
-              return (
-                <div className="simulation-slot" key={actor}>
-                  <div className="simulation-slot-label"><span>Input {index}</span><strong>{name}</strong></div>
-                  {witness.map(({ name, type }) => name === authorization.signature ? (
-                    <label className="simulation-toggle" key={name}>
-                      <input type="checkbox" aria-label={`Input ${index} ${name}`} checked={actual.witness[name] === true}
-                        onChange={(event) => edit((draft) => { draft.inputs[index].witness[name] = event.target.checked; })} />
-                      <span>{name} <small>Mock signature</small></span>
-                    </label>
-                  ) : (
-                    <label className="field" key={name}>
-                      <span>{name} <small>{hashlock?.preimage === name ? "Hex bytes" : type}</small></span>
-                      <input className="control" aria-label={`Input ${index} ${name}`}
-                        value={String(actual.witness[name] ?? "")} autoComplete="off" spellCheck={false}
-                        onChange={(event) => edit((draft) => { draft.inputs[index].witness[name] = event.target.value; })} />
-                    </label>
-                  ))}
-                </div>
-              );
-            })}
-            {edge.notBefore !== undefined && (
-              <label className="field">
-                Mock operator time in Unix seconds
-                <input className="control" inputMode="numeric" value={mock.now}
-                  onChange={(event) => edit((draft) => { draft.now = event.target.value; })} />
-              </label>
-            )}
-          </div>
-          <details className="inspector-section simulation-section simulation-options">
-            <summary>Mock transaction</summary>
-            <div className="simulation-section-body">
-              {mock.inputs.map((_slot, index) => (
-                <div className="simulation-slot" key={`in-${index}`}>
-                  <div className="simulation-slot-label"><span>Input {index}</span></div>
-                  {slotControls("inputs", index)}
-                  <label className="field">
-                    Input {index} active index
-                    <input className="control" inputMode="numeric" value={mock.inputs[index].activeIndex}
-                      onChange={(event) => edit((draft) => { draft.inputs[index].activeIndex = event.target.value; })} />
-                  </label>
-                </div>
-              ))}
-              {mock.outputs.map(({ script }, index) => (
-                <div className="simulation-slot" key={`out-${index}`}>
-                  <div className="simulation-slot-label"><span>Output {index}</span></div>
-                  {slotControls("outputs", index)}
-                  {script.kind === "destination" && (
-                    <label className="field">
-                      Output {index} mock output key
-                      <input className="control" value={script.outputKey} autoComplete="off" spellCheck={false}
-                        onChange={(event) => edit((draft) => {
-                          draft.outputs[index].script = { kind: "destination", outputKey: event.target.value };
-                        })} />
-                    </label>
-                  )}
-                </div>
-              ))}
-              {setFlag("anchor", "P2A anchor output")}
-              {mock.anchor && (
-                <label className="field">
-                  Mock anchor satoshis
-                  <input className="control" inputMode="numeric" value={mock.anchorSats}
-                    onChange={(event) => edit((draft) => { draft.anchorSats = event.target.value; })} />
-                </label>
-              )}
-              {setFlag("extension", "Extension output")}
-              {mock.extension && (
-                <label className="field">
-                  Mock extension satoshis
-                  <input className="control" inputMode="numeric" value={mock.extensionSats}
-                    onChange={(event) => edit((draft) => { draft.extensionSats = event.target.value; })} />
-                </label>
-              )}
-              {setFlag("assetPacket", "Asset packet")}
-              {mock.assetPacket && setFlag("localAssetInputs", "Local asset input records")}
-              {mock.assetPacket && setFlag("existingAssets", "Existing asset groups")}
-            </div>
-          </details>
-        </fieldset>
-        <div className="inspector-section simulation-actions">
-          <button className="button primary" type="submit" disabled={running}>
-            <Play size={14} aria-hidden="true" />
-            {running ? "Running simulation" : "Run simulation"}
-          </button>
-          {error && <p className="inline-issue" role="alert">{error}</p>}
-          {result && <SimulationOutcome result={result} />}
-        </div>
-      </form>
-      {result && <CheckList result={result} />}
-    </>
-  );
+  return <RunForm run={() => void run()} result={result} running={running} error={error}>
+    <div className="inspector-section simulation-section">
+      <div className="simulation-section-heading">Witness inputs</div>
+      {edge.inputs.map(({ actor, witness, authorization, hashlock }, index) => {
+        const name = graph.actors.find(({ id }) => id === actor)?.name ?? actor;
+        const actual = mock.inputs[index];
+        return <div className="simulation-slot" key={actor}>
+          <div className="simulation-slot-label"><span>Input {index}</span><strong>{name}</strong></div>
+          {witness.map(({ name, type }) => name === authorization.signature ? (
+            <Toggle key={name} inputLabel={`Input ${index} ${name}`} checked={actual.witness[name] === true}
+              onChange={(checked) => edit((draft) => { draft.inputs[index].witness[name] = checked; })}>
+              <span>{name} <small>Mock signature</small></span>
+            </Toggle>
+          ) : (
+            <Field key={name} label={<>{name} <small>{hashlock?.preimage === name ? "Hex bytes" : type}</small></>}
+              inputLabel={`Input ${index} ${name}`} value={String(actual.witness[name] ?? "")}
+              onChange={(value) => edit((draft) => { draft.inputs[index].witness[name] = value; })} />
+          ))}
+        </div>;
+      })}
+      {edge.notBefore !== undefined && number("now", "Mock operator time in Unix seconds")}
+    </div>
+    <details className="inspector-section simulation-section simulation-options">
+      <summary>Mock transaction</summary>
+      <div className="simulation-section-body">
+        {(["inputs", "outputs"] as const).flatMap((kind) => mock[kind].map(({ script, sats, assets }, index) => {
+          const label = `${kind === "inputs" ? "Input" : "Output"} ${index}`;
+          return <div className="simulation-slot" key={label}>
+            <div className="simulation-slot-label"><span>{label}</span></div>
+            <Field numeric label={`${label} mock satoshis`} value={sats}
+              onChange={(value) => edit((draft) => { draft[kind][index].sats = value; })} />
+            {assets.map(({ asset, amount }, assetIndex) => (
+              <Field key={asset} numeric label={`Mock ${asset} units`} inputLabel={`${label} mock ${asset} units`} value={amount}
+                onChange={(value) => edit((draft) => { draft[kind][index].assets[assetIndex].amount = value; })} />
+            ))}
+            {kind === "inputs" && <Field numeric label={`${label} active index`} value={mock.inputs[index].activeIndex}
+              onChange={(value) => edit((draft) => { draft.inputs[index].activeIndex = value; })} />}
+            {kind === "outputs" && script.kind === "destination" && <Field label={`${label} mock output key`} value={script.outputKey}
+              onChange={(value) => edit((draft) => { draft.outputs[index].script = { kind: "destination", outputKey: value }; })} />}
+          </div>;
+        }))}
+        {flag("anchor", "P2A anchor output")}
+        {mock.anchor && number("anchorSats", "Mock anchor satoshis")}
+        {flag("extension", "Extension output")}
+        {mock.extension && number("extensionSats", "Mock extension satoshis")}
+        {flag("assetPacket", "Asset packet")}
+        {mock.assetPacket && flag("localAssetInputs", "Local asset input records")}
+        {mock.assetPacket && flag("existingAssets", "Existing asset groups")}
+      </div>
+    </details>
+  </RunForm>;
 }
 
-function ExitForm({ graph, actor }: { graph: GraphIR; actor: GraphIR["actors"][number] }) {
+function ExitForm({ actor }: { actor: GraphIR["actors"][number] }) {
   const operatorDelay = actor.exit.delay.kind === "operator";
   const [mock, setMock] = useState<MockExit>({
     elapsedSeconds: String(actor.exit.delay.kind === "seconds" ? actor.exit.delay.seconds : 1024),
@@ -209,37 +163,18 @@ function ExitForm({ graph, actor }: { graph: GraphIR; actor: GraphIR["actors"][n
     setResult(undefined);
   }
 
-  return (
-    <>
-      <form onSubmit={(event) => { event.preventDefault(); setResult(simulateExit(graph, actor.exit.id, mock)); }}>
-        <div className="inspector-section simulation-section">
-          <div className="simulation-section-heading">Exit witness</div>
-          <label className="field">
-            Seconds since mock confirmation
-            <input className="control" inputMode="numeric" value={mock.elapsedSeconds}
-              onChange={(event) => update("elapsedSeconds", event.target.value)} />
-          </label>
-          {operatorDelay && (
-            <label className="field">
-              Mock operator CSV delay in seconds
-              <input className="control" inputMode="numeric" value={mock.operatorDelaySeconds}
-                onChange={(event) => update("operatorDelaySeconds", event.target.value)} />
-            </label>
-          )}
-          <label className="simulation-toggle">
-            <input type="checkbox" checked={mock.signature}
-              onChange={(event) => update("signature", event.target.checked)} />
-            <span>{actor.exit.key} <small>Mock owner signature</small></span>
-          </label>
-        </div>
-        <div className="inspector-section simulation-actions">
-          <button className="button primary" type="submit"><Play size={14} aria-hidden="true" />Run simulation</button>
-          {result && <SimulationOutcome result={result} />}
-        </div>
-      </form>
-      {result && <CheckList result={result} />}
-    </>
-  );
+  return <RunForm run={() => setResult(simulateExit(actor, mock))} result={result}>
+    <div className="inspector-section simulation-section">
+      <div className="simulation-section-heading">Exit witness</div>
+      <Field numeric label="Seconds since mock confirmation" value={mock.elapsedSeconds}
+        onChange={(value) => update("elapsedSeconds", value)} />
+      {operatorDelay && <Field numeric label="Mock operator CSV delay in seconds" value={mock.operatorDelaySeconds}
+        onChange={(value) => update("operatorDelaySeconds", value)} />}
+      <Toggle checked={mock.signature} onChange={(checked) => update("signature", checked)}>
+        <span>{actor.exit.key} <small>Mock owner signature</small></span>
+      </Toggle>
+    </div>
+  </RunForm>;
 }
 
 export function SimulationPanel({ graph, transitionId, onClose }: SimulationPanelProps) {
@@ -264,8 +199,8 @@ export function SimulationPanel({ graph, transitionId, onClose }: SimulationPane
         </button>
       </header>
       <p className="inspector-section simulation-text muted">Dry-run the selected spend with mock signatures and transaction data.</p>
-      {prepared.edge && <SimulationForm key={`${transitionId}:${prepared.key}`} graph={graph} edge={prepared.edge} />}
-      {prepared.actor && <ExitForm key={`${transitionId}:${prepared.key}`} graph={graph} actor={prepared.actor} />}
+      {prepared.edge && <SpendForm key={`${transitionId}:${prepared.key}`} graph={graph} edge={prepared.edge} />}
+      {prepared.actor && <ExitForm key={`${transitionId}:${prepared.key}`} actor={prepared.actor} />}
       {prepared.error && <p className="inspector-section inline-issue" role="alert">{prepared.error}</p>}
     </div>
   );

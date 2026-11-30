@@ -1,13 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import {
-  Activity, ArrowDownToLine, Boxes, CircleDot, Clock3, CodeXml, Coins, FileCode2, GitBranch, GripVertical,
-  Layers3, Play, RotateCcw, ShieldCheck, TriangleAlert, Upload, Wallet, X,
+  ArrowDownToLine, Boxes, CircleDot, Clock3, Coins, FileCode2, FolderOpen, GitBranch, GripVertical,
+  Play, RotateCcw, ShieldCheck, TriangleAlert, Upload, Wallet, X,
 } from "lucide-react";
 import { strToU8, zipSync } from "fflate";
 import { GraphIRSchema } from "@arkade-os/compiler-ir";
 import type { GraphIR } from "@arkade-os/compiler-ir";
-import logo from "../../../playground/brand/arkade-logo-white.svg?url";
 import { CodePanel } from "./CodePanel";
 import type { DrawerTab } from "./CodePanel";
 import { Inspector } from "./Inspector";
@@ -16,7 +15,7 @@ import { applyPrimitive } from "./primitives";
 import { SimulationPanel } from "./SimulationPanel";
 import { StudioCanvas } from "./StudioCanvas";
 import { useLiveCompiler } from "./useLiveCompiler";
-import { connectGraph, fileForSelection, itemLabel, loadGraph, sampleGraph, saveGraph, selectionForId } from "./workspace";
+import { connectGraph, fileForSelection, loadGraph, sampleGraph, saveGraph, selectionForId } from "./workspace";
 
 const primitives = [
   { kind: "actor", label: "Contract actor", description: "State & spending paths", icon: Boxes, color: "blue" },
@@ -46,8 +45,12 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function App({ host, compilerError }: { host?: StudioHost; compilerError?: string } = {}) {
-  const [graph, setGraph] = useState(loadGraph);
+export function App({ host, compilerError, initialGraph }: {
+  host: StudioHost; compilerError?: string; initialGraph?: GraphIR;
+}) {
+  const [{ graph: originalGraph, problem }] = useState(() => initialGraph ? { graph: initialGraph } : loadGraph());
+  const [graph, setGraph] = useState(originalGraph);
+  const [saveProblem, setSaveProblem] = useState(problem);
   const [selection, setSelection] = useState<Selection | null>(() => defaultSelection(graph));
   const [tab, setTab] = useState<DrawerTab>("source");
   const [drawerOpen, setDrawerOpen] = useState(true);
@@ -57,18 +60,19 @@ export function App({ host, compilerError }: { host?: StudioHost; compilerError?
   const [canvasVersion, setCanvasVersion] = useState(0);
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
   const importFile = useRef<HTMLInputElement>(null);
-  const { status, project, artifacts, issues } = useLiveCompiler(graph, host?.compiler, compilerError);
+  const importRevision = useRef(0);
+  const protectedDraft = useRef(problem);
+  const { status, project, artifacts, issues } = useLiveCompiler(graph, host.compiler, compilerError);
   const issueIds = useMemo(() => new Set(issues.filter((issue) => issue.severity === "error").flatMap(({ ids }) => ids)), [issues]);
   const warningIds = useMemo(() => new Set(issues.filter((issue) => issue.severity === "warning").flatMap(({ ids }) => ids)), [issues]);
   const selectedFile = manualFile ?? fileForSelection(graph, selection);
-  const selectedTransition = graph.transitions.find(({ id }) => id === (selection?.kind === "transition" ? selection.id : undefined))
-    ?? graph.transitions.find((edge) => selection?.kind === "actor" && edge.inputs.some(({ actor }) => actor === selection.id))
-    ?? graph.transitions[0];
-  const simulatedId = selection?.kind === "exit" ? selection.id : selectedTransition?.id;
+  const simulatedId = selection?.kind === "actor"
+    ? graph.transitions.find(({ inputs }) => inputs.some(({ actor }) => actor === selection.id))?.id
+    : selection?.kind === "destination" ? undefined : selection?.id;
   const errors = issues.filter(({ severity }) => severity === "error").length;
   const statusLabel = status === "ready" ? "Compiled" : status === "invalid" ? "Graph has errors" : status === "error" ? "Compiler unavailable" : "Compiling";
 
-  useEffect(() => { saveGraph(graph); }, [graph]);
+  useEffect(() => { setSaveProblem(protectedDraft.current ?? saveGraph(graph)); }, [graph]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(undefined), 5_000);
@@ -82,6 +86,8 @@ export function App({ host, compilerError }: { host?: StudioHost; compilerError?
   }
 
   function replaceGraph(next: GraphIR) {
+    importRevision.current += 1;
+    protectedDraft.current = undefined;
     setGraph(next);
     select(defaultSelection(next));
     setSimulation(undefined);
@@ -90,9 +96,18 @@ export function App({ host, compilerError }: { host?: StudioHost; compilerError?
     setTab("source");
   }
 
-  function addPrimitive(primitive: Primitive, position?: { x: number; y: number }) {
+  function editGraph(next: GraphIR) {
+    setGraph(next);
+    setPlacements((previous) => {
+      const entries = Object.entries(previous);
+      const kept = entries.filter(([id]) => selectionForId(next, id));
+      return kept.length === entries.length ? previous : Object.fromEntries(kept);
+    });
+  }
+
+  function editCanvas(edit: () => ReturnType<typeof applyPrimitive>, position?: { x: number; y: number }) {
     try {
-      const next = applyPrimitive(graph, primitive, selection);
+      const next = edit();
       setGraph(next.graph);
       select(next.selection);
       if (next.addedId && position) {
@@ -104,14 +119,8 @@ export function App({ host, compilerError }: { host?: StudioHost; compilerError?
     }
   }
 
-  function wire(source: string, target: string) {
-    try {
-      const next = connectGraph(graph, source, target);
-      setGraph(next.graph);
-      select(next.selection);
-    } catch (error) {
-      setNotice({ text: errorMessage(error), error: true });
-    }
+  function addPrimitive(primitive: Primitive, position?: { x: number; y: number }) {
+    editCanvas(() => applyPrimitive(graph, primitive, selection), position);
   }
 
   function openSimulation(pathId: string) {
@@ -125,8 +134,11 @@ export function App({ host, compilerError }: { host?: StudioHost; compilerError?
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
+    const revision = ++importRevision.current;
     try {
-      const imported = GraphIRSchema.safeParse(JSON.parse(await file.text()));
+      const text = await file.text();
+      if (revision !== importRevision.current) return;
+      const imported = GraphIRSchema.safeParse(JSON.parse(text));
       if (!imported.success) {
         const issue = imported.error.issues[0];
         throw Error([issue.path.join("."), issue.message].filter(Boolean).join(" — "));
@@ -134,7 +146,9 @@ export function App({ host, compilerError }: { host?: StudioHost; compilerError?
       replaceGraph(imported.data);
       setNotice({ text: "Graph imported", error: false });
     } catch (error) {
-      setNotice({ text: `Could not import graph. ${errorMessage(error)}`, error: true });
+      if (revision === importRevision.current) {
+        setNotice({ text: `Could not import graph. ${errorMessage(error)}`, error: true });
+      }
     }
   }
 
@@ -158,41 +172,19 @@ export function App({ host, compilerError }: { host?: StudioHost; compilerError?
   }
 
   function openInEditor() {
-    if (!host || !project || status !== "ready") return;
+    if (!project || status !== "ready") return;
     const entry = project.entries.includes(selectedFile ?? "") ? selectedFile! : project.entries[0];
-    if (entry) host.openInEditor({ entry, files: project.files });
+    if (entry) host.openInEditor({ entry, files: project.files }, graph);
   }
 
-  const outline: Selection[] = [
-    ...graph.actors.map(({ id }) => ({ kind: "actor", id } as const)),
-    ...graph.transitions.map(({ id }) => ({ kind: "transition", id } as const)),
-    ...graph.destinations.map(({ id }) => ({ kind: "destination", id } as const)),
+  const outline = [
+    ...graph.actors.map(({ id, name }) => ({ kind: "actor", id, name } as const)),
+    ...graph.transitions.map(({ id, name }) => ({ kind: "transition", id, name } as const)),
+    ...graph.destinations.map(({ id }) => ({ kind: "destination", id, name: id } as const)),
   ];
 
-  const compilerStatus = <span role="status" className={`compiler-status ${status}`}>
-    <i />{statusLabel}{errors > 0 && <span>{errors}</span>}
-  </span>;
-  const importButton = <button className="button top-import" type="button" aria-label="Import graph" title="Import graph"
-    onClick={() => importFile.current?.click()}><Upload size={16} /> <span>Import graph</span></button>;
-  const exportButton = <button className="button primary" type="button" onClick={exportProject} disabled={status !== "ready"}>
-    <ArrowDownToLine size={16} /> <span>Export project</span>
-  </button>;
-  const simulateButton = <button type="button" className="button run-button" disabled={!simulatedId || status !== "ready"}
-    onClick={() => simulatedId && openSimulation(simulatedId)}>
-    <Play size={16} /> {selection?.kind === "exit" ? "Simulate exit" : "Simulate path"}
-  </button>;
-
   return (
-    <div className={`studio ${host ? "is-embedded" : ""}`}>
-      {!host && <header className="topbar">
-        <div className="brand">
-          <img className="brand-logo" src={logo} alt="Arkade" />
-          <strong>Studio</strong>
-        </div>
-        <span className="header-rule" />
-        <span className="workspace-name"><Layers3 size={16} /> Contract workspace</span>
-        <div className="top-actions">{compilerStatus}{importButton}{exportButton}</div>
-      </header>}
+    <div className="studio">
       <input ref={importFile} type="file" accept=".json,application/json" hidden onChange={readGraph} />
 
       <main className="workspace">
@@ -218,16 +210,16 @@ export function App({ host, compilerError }: { host?: StudioHost; compilerError?
               <button type="button" key={item.id} className={`outline-item ${selection?.id === item.id ? "is-selected" : ""}`}
                 aria-pressed={selection?.id === item.id} onClick={() => select(item)}>
                 {item.kind === "transition" ? <GitBranch size={14} /> : item.kind === "destination" ? <CircleDot size={14} /> : <Boxes size={14} />}
-                <span>{itemLabel(graph, item)}</span>
+                <span>{item.name || item.id}</span>
                 {issueIds.has(item.id) ? <TriangleAlert className="error-icon" size={14} aria-label="Has errors" />
                   : warningIds.has(item.id) && <TriangleAlert className="warning-icon" size={14} aria-label="Has warnings" />}
               </button>
             ))}
           </section>
           <div className="palette-footer">
-            <button type="button" className="button subtle" onClick={() => {
+            <button type="button" className="button subtle" aria-label="Reset sample" title="Reset sample" onClick={() => {
               if (window.confirm("Replace the current graph with the Escrow + OrderBook sample?")) replaceGraph(sampleGraph());
-            }}><RotateCcw size={15} /> Reset sample</button>
+            }}><RotateCcw size={15} /><span>Reset<span className="reset-detail"> sample</span></span></button>
           </div>
         </aside>
 
@@ -239,20 +231,29 @@ export function App({ host, compilerError }: { host?: StudioHost; compilerError?
                 <div className="graph-meta">
                   <span>{graph.actors.length} actors</span><span>{graph.transitions.length} {graph.transitions.length === 1 ? "transition" : "transitions"}</span>
                 </div>
+                {saveProblem && <p role="status" className="unsaved-status">Draft not saved. {saveProblem}</p>}
               </div>
-              {host ? <div className="graph-actions">
-                {compilerStatus}
-                {simulateButton}
-                {importButton}
-                {exportButton}
+              <div className="graph-actions">
+                <span role="status" className={`compiler-status ${status}`}><i />{statusLabel}{errors > 0 && <span>{errors}</span>}</span>
+                <button className="button run-button" type="button" disabled={!simulatedId || status !== "ready"}
+                  onClick={() => simulatedId && openSimulation(simulatedId)}>
+                  <Play size={16} /> {selection?.kind === "exit" ? "Simulate exit" : "Simulate path"}
+                </button>
+                <button className="button" type="button" onClick={host.openSource}><FolderOpen size={16} /> Open .ark project</button>
+                <button className="button top-import" type="button" aria-label="Import graph" title="Import graph"
+                  onClick={() => importFile.current?.click()}><Upload size={16} /> <span>Import graph</span></button>
+                <button className="button primary" type="button" onClick={exportProject} disabled={status !== "ready"}>
+                  <ArrowDownToLine size={16} /> Export project
+                </button>
                 <button className="button" type="button" onClick={openInEditor} disabled={status !== "ready"}>
                   <FileCode2 size={16} /> Open in source editor
                 </button>
-              </div> : simulateButton}
+              </div>
             </div>
             <div className="canvas-body">
-              <StudioCanvas key={canvasVersion} graph={graph} selection={selection} onSelect={select} issueIds={issueIds} warningIds={warningIds} embedded={Boolean(host)}
-                activeTransition={simulation} onDropPrimitive={addPrimitive} placements={placements} onWire={wire} />
+              <StudioCanvas key={canvasVersion} graph={graph} selection={selection} onSelect={select} issueIds={issueIds} warningIds={warningIds}
+                activeTransition={simulation} onDropPrimitive={addPrimitive} placements={placements}
+                onWire={(source, target) => editCanvas(() => connectGraph(graph, source, target))} />
               <div className="canvas-legend">
                 <span><i />Operator-enforced</span><span><i />Bitcoin exit</span>
               </div>
@@ -272,16 +273,12 @@ export function App({ host, compilerError }: { host?: StudioHost; compilerError?
           {simulation ? (
             <SimulationPanel key={simulation} graph={graph} transitionId={simulation} onClose={() => setSimulation(undefined)} />
           ) : (
-            <Inspector graph={graph} selection={selection} onChange={setGraph} onSelect={select} issues={issues}
+            <Inspector graph={graph} selection={selection} onChange={editGraph} onSelect={select} issues={issues}
               onSimulate={openSimulation} />
           )}
         </aside>
       </main>
 
-      {!host && <footer className="workspace-status">
-        <span><Activity size={13} /> Live graph compiler</span>
-        <span><CodeXml size={13} /> Arkade Language</span>
-      </footer>}
       {notice && <div role={notice.error ? "alert" : "status"} className={`notice ${notice.error ? "error" : ""}`}>
         {notice.error ? <TriangleAlert size={17} /> : <ShieldCheck size={17} />}
         <span>{notice.text}</span>

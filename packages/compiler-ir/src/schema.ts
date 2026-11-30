@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { isXOnlyPublicKey } from "./values.js";
+import { isXOnlyPublicKey, scalarTypes, typePattern } from "./values.js";
 
 const reservedIdentifiers = new Set([
-  "int", "bool", "bytes", "bytes20", "bytes32", "pubkey", "signature",
+  ...scalarTypes, "signature",
   "contract", "library", "function", "struct", "require", "if", "else", "for",
   "in", "return", "const", "let", "import", "pragma", "true", "false", "tapscript",
   "private", "static", "new", "tx", "this", "operator", "operatorExitDelay",
@@ -39,7 +39,7 @@ const assetTxid = hex32.refine((value) => !/^0+$/.test(value), "Asset transactio
 
 const StateFieldSchema = z.strictObject({
   name: identifier,
-  type: z.string().regex(/^[A-Za-z][A-Za-z0-9_]*(?:\[[1-9][0-9]*\])*(?![\s\S])/),
+  type: z.string().regex(typePattern),
 });
 
 const StateReferenceSchema = z.strictObject({ kind: z.literal("state"), field: identifier });

@@ -37,7 +37,7 @@ cd "$PROJECT_DIR"
 npm --prefix packages/compiler-ir ci --include=dev
 npm --prefix packages/compiler-ir run build
 npm --prefix apps/studio ci --include=dev
-npm --prefix apps/studio run build:playground
+npm --prefix apps/studio run build
 STUDIO_DIST="$PROJECT_DIR/apps/studio/dist-playground"
 test -f "$STUDIO_DIST/studio.js"
 rm -rf "$SCRIPT_DIR/studio"
