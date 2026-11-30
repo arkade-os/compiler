@@ -17,6 +17,9 @@ pub(super) trait Visitor<'a> {
     /// the call at `call` in the walked file.
     fn enter_import(&mut self, _call: crate::diagnostics::Span) {}
     fn exit_import(&mut self) {}
+    /// At a call to a helper an abstract contract declares without a body, which may check
+    /// anything.
+    fn bodiless_call(&mut self) {}
 }
 
 #[derive(Default)]
@@ -74,6 +77,9 @@ impl<'a> Walk<'a> {
         visitor.expression(expression);
         if let (Some(contract), ExprKind::Call { name, .. }) = (self.helpers, &expression.kind) {
             if let Some(helper) = contract.functions.iter().find(|f| f.name == *name) {
+                if !helper.has_body {
+                    visitor.bodiless_call();
+                }
                 if helper.is_imported() {
                     visitor.enter_import(expression.span);
                 }

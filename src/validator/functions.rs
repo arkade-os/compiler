@@ -384,9 +384,11 @@ fn analyze_function(
     visiting.push(function.name.clone());
     analyze_calls(&function.statements, contract, visiting, guarantees)?;
     let flow = flow_block(&function.statements, 1, guarantees);
+    // A declaration's body is checked in each contract that implements it, so a call to it
+    // counts as one that requires.
     guarantees.insert(
         function.name.clone(),
-        (flow.fallthrough | flow.returned) & 1 == 0,
+        !function.has_body || (flow.fallthrough | flow.returned) & 1 == 0,
     );
     visiting.pop();
     Ok(())

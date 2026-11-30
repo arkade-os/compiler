@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::common::{arkade_asm, leaf_asm, witness_names};
-use arkade_compiler::diagnostics::Severity;
+use arkade_compiler::diagnostics::{Diagnostic, Severity};
 use arkade_compiler::lint::{Level, Levels};
 use arkade_compiler::{analyze, check, compile_sources, ContractJson};
 
@@ -482,6 +482,72 @@ contract Main(pubkey owner, int limit) is Guarded(owner) {
         check.contains("<limit>") && check.contains(" 9 "),
         "{check}"
     );
+}
+
+#[test]
+fn a_path_may_require_through_a_helper_without_a_body() {
+    let delegating = "abstract contract A() {
+  private function check(signature s);
+  function spend(signature s) { check(s); }
+}";
+    let main = "import \"a.ark\";
+contract M(pubkey k) is A {
+  private function check(signature s) { require(checkSig(s, k)); }
+}";
+    let sources = [("main.ark", main), ("a.ark", delegating)];
+    assert_eq!(check("a.ark", &files(&sources)), vec![]);
+    let flat = "contract M(pubkey k) {
+  private function check(signature s) { require(checkSig(s, k)); }
+  function spend(signature s) { check(s); }
+}";
+    let flat = compile(&[("main.ark", flat)]).unwrap();
+    assert_eq!(compile(&sources).unwrap().code_hash, flat.code_hash);
+    // An abstract contract between the body and the call sees only a declaration.
+    let root = "abstract contract Root(pubkey k) {
+  private function check(signature s) { require(checkSig(s, k)); }
+}";
+    let mid = "import \"root.ark\"; abstract contract Mid() is Root { function spend(signature s) { check(s); } }";
+    let main = "import \"mid.ark\"; import \"root.ark\"; contract M(pubkey k) is Mid, Root(k) {}";
+    let sources = [("main.ark", main), ("mid.ark", mid), ("root.ark", root)];
+    assert_eq!(compile(&sources).unwrap().code_hash, flat.code_hash);
+    // The merged body is checked as written.
+    let unchecked = root.replace(
+        "require(checkSig(s, k));",
+        "if (checkSig(s, k)) { return; }",
+    );
+    let error = compile(&[
+        ("main.ark", main),
+        ("mid.ark", mid),
+        ("root.ark", &unchecked),
+    ])
+    .unwrap_err();
+    assert!(
+        error.contains("mid.ark") && error.contains("has a spend path with no require()"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_lint_does_not_judge_a_helper_without_a_body() {
+    let guarded = "abstract contract G() {
+  private function authorized(signature s) bool;
+  function spend(signature sig) { require(authorized(sig)); }
+}";
+    let main = "import \"g.ark\";
+contract M(pubkey owner) is G {
+  private function authorized(signature s) bool { return checkSig(s, owner); }
+}";
+    let mid = "import \"g.ark\"; abstract contract Mid() is G {}";
+    let sources = files(&[("main.ark", main), ("g.ark", guarded), ("mid.ark", mid)]);
+    for file in ["g.ark", "mid.ark", "main.ark"] {
+        assert_eq!(check(file, &sources), vec![], "{file}");
+    }
+    // The merged body is linted as written.
+    let unsigned = main.replace("return checkSig(s, owner);", "return size(s) == 64;");
+    let sources = files(&[("main.ark", &unsigned), ("g.ark", guarded)]);
+    let lints = check("main.ark", &sources);
+    let unsigned = |d: &&Diagnostic| d.code.as_deref() == Some("unsigned-spend-path");
+    assert_eq!(lints.iter().filter(unsigned).count(), 1, "{lints:?}");
 }
 
 #[test]

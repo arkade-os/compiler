@@ -317,6 +317,13 @@ impl<'a> Visitor<'a> for Facts {
         };
     }
 
+    // A helper without a body may check a signature, so the findings that need an unsigned
+    // function do not fire; each contract implementing it is linted on its body.
+    fn bodiless_call(&mut self) {
+        self.signed = true;
+        self.path.signed = true;
+    }
+
     fn expression(&mut self, expression: &'a Expression) {
         let facts = self;
         match &expression.kind {
