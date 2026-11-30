@@ -108,7 +108,9 @@ impl Analysis {
     }
 
     /// The entry file's typed AST, when it analyzed without errors. The members it inherits from
-    /// abstract contracts are merged in, with spans past the end of the entry's text.
+    /// abstract contracts are merged in, with spans past the end of the entry's text. A local,
+    /// loop variable or helper parameter of theirs named like one of the entry's constructor
+    /// parameters ends in U+FDD0 there, which keeps the two apart; diagnostics drop it.
     pub fn contract(&self) -> Option<&Contract> {
         let loaded = self.loaded.as_ref().ok()?;
         Some(&loaded.modules[&self.entry].contract)
