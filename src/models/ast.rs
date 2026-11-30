@@ -581,6 +581,8 @@ pub struct NamedTapscript {
     pub inputs: Vec<Parameter>,
     /// Ordered closure components.
     pub items: Vec<TapItem>,
+    /// Byte range of the `require` expression each item comes from, in item order.
+    pub item_spans: Vec<crate::diagnostics::Span>,
     /// Whether it has a body; an abstract contract declares a tapscript without one.
     pub has_body: bool,
     /// Whether this body replaces one it inherits.

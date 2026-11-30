@@ -1573,6 +1573,7 @@ fn inherit_tapscript(
     use models::{KeyExpr, TapItem, TapOperand};
     if declare {
         tapscript.items.clear();
+        tapscript.item_spans.clear();
         tapscript.attributes.clear();
         tapscript.has_body = false;
     }
@@ -1616,8 +1617,13 @@ fn inherit_tapscript(
     shift(&mut tapscript.span, offset);
     shift(&mut tapscript.declaration, offset);
     shift_attributes(&mut tapscript.attributes, offset);
-    for input in &mut tapscript.inputs {
-        shift(&mut input.span, offset);
+    for span in tapscript
+        .inputs
+        .iter_mut()
+        .map(|i| &mut i.span)
+        .chain(&mut tapscript.item_spans)
+    {
+        shift(span, offset);
     }
     Ok(())
 }

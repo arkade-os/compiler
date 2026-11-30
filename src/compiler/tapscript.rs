@@ -323,18 +323,7 @@ pub fn validate_arkd_rules(
     for k in &c.keys {
         keys.push(match k {
             KeyExpr::Ident(id) if id == OPERATOR => Pushed::Operator("OPERATOR_KEY"),
-            KeyExpr::Literal(key) => {
-                // BIP-342 checks accept any signature for a key of another non-zero length.
-                let width = key.len().saturating_sub(2) / 2;
-                if width != 32 {
-                    return Err(format!(
-                        "tapscript `{}`: key {key} is {width} bytes; tapscript keys are 32-byte \
-                         x-only public keys",
-                        ts.name
-                    ));
-                }
-                Pushed::Literal(key.clone())
-            }
+            KeyExpr::Literal(key) => Pushed::Literal(key.clone()),
             KeyExpr::Ident(id) => {
                 if fixed(&id.key(), "key")? != Some(ArkType::Bytes) {
                     return Err(format!("unknown key `{id}` in tapscript `{}`", ts.name));
@@ -694,6 +683,32 @@ pub(crate) struct CheckedLeaf {
     group_key: String,
 }
 
+/// A key of `ts` that is no 32-byte x-only public key once constants and base arguments fold,
+/// and the `require` it is in. BIP-342 checks accept any signature for a key of another
+/// non-zero length.
+pub(crate) fn key_width_error(ts: &NamedTapscript) -> Option<(String, crate::diagnostics::Span)> {
+    ts.items
+        .iter()
+        .zip(&ts.item_spans)
+        .find_map(|(item, span)| {
+            let TapItem::Sig { keys, .. } = item else {
+                return None;
+            };
+            keys.iter().find_map(|key| match key {
+                KeyExpr::Literal(key) if key.len().saturating_sub(2) / 2 != 32 => Some((
+                    format!(
+                        "tapscript `{}`: key {key} is {} bytes; tapscript keys are 32-byte x-only \
+                     public keys",
+                        ts.name,
+                        key.len().saturating_sub(2) / 2
+                    ),
+                    *span,
+                )),
+                _ => None,
+            })
+        })
+}
+
 /// Every check on one author-written leaf: closure shape, function binding, arkd
 /// rules and its spend group.
 pub(crate) fn check_tapscript(
@@ -829,6 +844,7 @@ mod tests {
         NamedTapscript {
             has_body: true,
             is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1032,6 +1048,7 @@ mod tests {
         NamedTapscript {
             has_body: true,
             is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1144,6 +1161,7 @@ mod tests {
         let leaf = NamedTapscript {
             has_body: true,
             is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1178,6 +1196,7 @@ mod tests {
         let leaf = NamedTapscript {
             has_body: true,
             is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1210,6 +1229,7 @@ mod tests {
         let leaf = NamedTapscript {
             has_body: true,
             is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1234,6 +1254,7 @@ mod tests {
         let leaf = NamedTapscript {
             has_body: true,
             is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1352,6 +1373,7 @@ mod tests {
             let leaf = NamedTapscript {
                 has_body: true,
                 is_override: false,
+                item_spans: vec![],
                 span: Default::default(),
                 declaration: Default::default(),
                 attributes: vec![],
@@ -1390,6 +1412,7 @@ mod tests {
         let leaf = NamedTapscript {
             has_body: true,
             is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1417,6 +1440,7 @@ mod tests {
         let leaf = NamedTapscript {
             has_body: true,
             is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1443,6 +1467,7 @@ mod tests {
         let leaf = NamedTapscript {
             has_body: true,
             is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1469,6 +1494,7 @@ mod tests {
         let leaf = NamedTapscript {
             has_body: true,
             is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1515,6 +1541,7 @@ mod tests {
         let leaf = NamedTapscript {
             has_body: true,
             is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1568,6 +1595,7 @@ mod tests {
         let leaf = NamedTapscript {
             has_body: true,
             is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1599,6 +1627,7 @@ mod tests {
         let leaf = NamedTapscript {
             has_body: true,
             is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],

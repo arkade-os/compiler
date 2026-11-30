@@ -498,13 +498,17 @@ pub(crate) fn prepare(
     let mut leaves = Vec::new();
     let mut leaf_errors = Vec::new();
     for ts in contract.tapscripts.iter().filter(|ts| ts.has_body) {
-        match tapscript::check_tapscript(contract, ts) {
+        let checked = match tapscript::key_width_error(ts) {
+            Some(error) => Err(error),
+            None => tapscript::check_tapscript(contract, ts).map_err(|e| (e, ts.span)),
+        };
+        match checked {
             Ok(leaf) => leaves.push(leaf),
-            Err(message) => leaf_errors.push(relocated(
+            Err((message, span)) => leaf_errors.push(relocated(
                 contract,
                 Diagnostic::error(file, message)
                     .with_code("validation")
-                    .with_span(ts.span),
+                    .with_span(span),
             )),
         }
     }

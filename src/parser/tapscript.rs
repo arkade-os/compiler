@@ -30,7 +30,7 @@ pub(crate) fn parse_named_tapscript(
     let inputs = parse_parameters(params)?;
     let block = inner.next().ok_or("Missing tapscript body")?;
     let has_body = block.as_str() != ";";
-    let mut items = Vec::new();
+    let (mut items, mut item_spans) = (Vec::new(), Vec::new());
     let mut consumed = std::collections::HashSet::new();
     for stmt in block.into_inner() {
         if stmt.as_rule() == Rule::tap_require_stmt {
@@ -110,6 +110,7 @@ pub(crate) fn parse_named_tapscript(
                 }
             }
             items.push(item);
+            item_spans.push(at);
             if let Some(message) = inner.next() {
                 parse_string_literal(message.as_str())?;
             }
@@ -122,6 +123,7 @@ pub(crate) fn parse_named_tapscript(
         attributes: Vec::new(),
         inputs,
         items,
+        item_spans,
         has_body,
         is_override,
     })

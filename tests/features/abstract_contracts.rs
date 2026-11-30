@@ -466,6 +466,14 @@ fn a_base_argument_meets_the_checks_of_the_builtins_it_reaches() {
             )),
         "{error}"
     );
+    // At the require that uses the key, in the file that wrote it.
+    let sources = files(&[("main.ark", &main), ("k.ark", keyed)]);
+    let [error]: [_; 1] = check("main.ark", &sources).try_into().unwrap();
+    let span = error.span.unwrap();
+    assert_eq!(
+        (error.file.as_str(), &keyed[span.start..span.end]),
+        ("k.ark", "checkSig(s, key)")
+    );
 }
 
 #[test]
