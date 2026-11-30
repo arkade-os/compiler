@@ -487,10 +487,11 @@ pub(crate) const OPERATOR_EXIT_DELAY: &str = "operatorExitDelay";
 pub(crate) const RESERVED_NAMES: [&str; 2] = [OPERATOR, OPERATOR_EXIT_DELAY];
 /// Artifact placeholders the SDK fills; reserved as source identifiers.
 pub(crate) const RESERVED_PLACEHOLDERS: [&str; 2] = ["OPERATOR_KEY", "OPERATOR_EXIT_DELAY"];
-/// Marks a name an inherited body binds that the inheriting contract's constructor parameters
-/// also use, so neither captures the other. No source name contains it, and the artifact drops
-/// it from witness names.
-pub(crate) const RENAMED: char = '\'';
+/// Marks a name an inherited body binds, a local, loop variable or helper parameter, that the
+/// inheriting contract's constructor parameters also use, so neither captures the other. It is
+/// a Unicode noncharacter, for internal use, which no source name contains and every
+/// diagnostic drops.
+pub(crate) const RENAMED: char = '\u{FDD0}';
 
 impl KeyExpr {
     /// The operator key, bare or tweaked: the operator supplies its signature.

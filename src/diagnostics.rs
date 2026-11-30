@@ -122,12 +122,18 @@ pub struct Suggestion {
     pub replacement: String,
 }
 
+/// `text` as users read it, without the mark that keeps a name an inherited body binds apart
+/// from the inheriting contract's own. Every diagnostic and error message passes through here.
+fn visible(text: impl Into<String>) -> String {
+    text.into().replace(crate::models::RENAMED, "")
+}
+
 impl Diagnostic {
     pub(crate) fn error(file: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             severity: Severity::Error,
             code: None,
-            message: message.into(),
+            message: visible(message),
             file: file.into(),
             span: None,
             lint: None,
@@ -138,12 +144,7 @@ impl Diagnostic {
     pub(crate) fn warning(file: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             severity: Severity::Warning,
-            code: None,
-            message: message.into(),
-            file: file.into(),
-            span: None,
-            lint: None,
-            suggestions: Vec::new(),
+            ..Self::error(file, message)
         }
     }
 
@@ -158,7 +159,12 @@ impl Diagnostic {
     }
 
     pub(crate) fn with_suggestions(mut self, suggestions: Vec<Suggestion>) -> Self {
-        self.suggestions = suggestions;
+        let visible = |suggestion: Suggestion| Suggestion {
+            message: visible(suggestion.message),
+            replacement: visible(suggestion.replacement),
+            ..suggestion
+        };
+        self.suggestions = suggestions.into_iter().map(visible).collect();
         self
     }
 
@@ -180,9 +186,8 @@ pub(crate) struct CompileError {
 impl CompileError {
     pub(crate) fn internal(message: impl Into<String>) -> Self {
         Self {
-            message: message.into(),
-            span: None,
             internal: true,
+            ..message.into().into()
         }
     }
 
@@ -215,7 +220,7 @@ impl std::fmt::Display for CompileError {
 impl From<String> for CompileError {
     fn from(message: String) -> Self {
         Self {
-            message,
+            message: visible(message),
             span: None,
             internal: false,
         }

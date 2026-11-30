@@ -1432,6 +1432,28 @@ fn inherit(
         if !chosen.contains(&k) {
             continue;
         }
+        // The inputs of a spend path reach the artifact beside the constructor's, which share no
+        // name, as shadowing ensures in one file.
+        let inputs = match member {
+            _ if i == me || own.is_abstract => &[][..],
+            Member::Function(function) if !function.is_private => &function.parameters[..],
+            Member::Tapscript(tapscript) => &tapscript.inputs[..],
+            Member::Function(_) => &[],
+        };
+        let clash = inputs
+            .iter()
+            .find_map(|input| own.parameters.iter().find(|p| p.name == input.name));
+        if let Some(parameter) = clash {
+            let message = format!(
+                "constructor parameter '{name}' shadows input '{name}' of {} '{}', inherited from '{}' ({})",
+                member.kind().describe(),
+                member.name(),
+                name_of(i),
+                sections[i].path,
+                name = parameter.name,
+            );
+            return Err(error(message, parameter.span));
+        }
         match member {
             Member::Function(function) => {
                 let mut function = function.clone();
@@ -1444,9 +1466,8 @@ fn inherit(
             Member::Tapscript(tapscript) => {
                 let mut tapscript = tapscript.clone();
                 if i != me {
-                    let (declare, bound) = (own.is_abstract, &bound[i]);
                     let inherited =
-                        inherit_tapscript(&mut tapscript, declare, bound, &reserved, offsets[i]);
+                        inherit_tapscript(&mut tapscript, own.is_abstract, &bound[i], offsets[i]);
                     if let Err(message) = inherited {
                         let file = sections[i].path;
                         let error = CompileError::from(message).at(member.span());
@@ -1547,7 +1568,6 @@ fn inherit_tapscript(
     tapscript: &mut models::NamedTapscript,
     declare: bool,
     bound: &HashMap<String, Bound>,
-    reserved: &HashSet<&str>,
     offset: usize,
 ) -> Result<(), String> {
     use models::{KeyExpr, TapItem, TapOperand};
@@ -1556,17 +1576,6 @@ fn inherit_tapscript(
         tapscript.attributes.clear();
         tapscript.has_body = false;
     }
-    let inputs = tapscript.inputs.iter().map(|input| input.name.clone());
-    let names: HashSet<String> = inputs.filter(|n| reserved.contains(n.as_str())).collect();
-    let mark = |name: &mut String| {
-        if names.contains(name.as_str()) {
-            name.push(models::RENAMED);
-        }
-    };
-    tapscript
-        .inputs
-        .iter_mut()
-        .for_each(|input| mark(&mut input.name));
     let operand = |operand: &mut TapOperand| {
         let TapOperand::Name(path) = operand else {
             return;
@@ -1579,13 +1588,9 @@ fn inherit_tapscript(
     };
     for item in &mut tapscript.items {
         match item {
-            TapItem::Hash { preimage, hash, .. } => {
-                mark(&mut preimage.root);
-                operand(hash);
-            }
+            TapItem::Hash { hash, .. } => operand(hash),
             TapItem::Older { value, .. } | TapItem::After { value, .. } => operand(value),
-            TapItem::Sig { keys, sigs } => {
-                sigs.iter_mut().for_each(|sig| mark(&mut sig.root));
+            TapItem::Sig { keys, .. } => {
                 for key in keys {
                     match key {
                         KeyExpr::Ident(path) => match bound.get(&path.root) {

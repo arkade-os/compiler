@@ -326,18 +326,15 @@ fn an_inherited_body_resolves_names_in_its_own_file() {
         "import \"a.ark\"; import \"b.ark\"; contract M(pubkey x, pubkey y) is A(x), B(y) {}";
     let output = compile(&[("main.ark", main), ("a.ark", a), ("b.ark", b)]).unwrap();
     assert_eq!(output.functions.len(), 2);
-    // The argument replacing a base parameter is never captured by a name the body binds, and
-    // the artifact keeps the names as written.
+    // The argument replacing a base parameter is never captured by a local or helper parameter
+    // of the body.
     let root = "abstract contract Root(pubkey owner) {
-  function spend(signature sig, int amount) {
+  function spend(signature sig, int n) {
     require(checkSig(sig, owner));
-    int total = amount;
-    require(total > 0);
+    int total = n;
+    require(positive(total));
   }
-  function exit(signature amount) tapscript {
-    require(older(operatorExitDelay));
-    require(checkSig(amount, owner));
-  }
+  private function positive(int amount) bool { return amount > 0; }
 }";
     let main = "import \"root.ark\"; contract M(pubkey amount, pubkey total) is Root(amount) {
   function other(signature s) { require(checkSig(s, total)); }
@@ -345,28 +342,96 @@ fn an_inherited_body_resolves_names_in_its_own_file() {
     let output = compile(&[("main.ark", main), ("root.ark", root)]).unwrap();
     let spend = arkade_asm(&output, "spend");
     assert!(spend.contains("<amount> OP_CHECKSIGVERIFY"), "{spend}");
-    let inputs = &output.functions[0].arkade.as_ref().unwrap().inputs;
-    let names: Vec<_> = inputs.iter().map(|input| input.name.as_str()).collect();
-    assert_eq!(names, ["sig", "amount"]);
-    assert_eq!(witness_names(&output, "exit", "exit"), ["amount"]);
-    assert_eq!(
-        leaf_asm(&output, "exit", "exit"),
-        "<OPERATOR_EXIT_DELAY> OP_CHECKSEQUENCEVERIFY OP_DROP <amount> OP_CHECKSIG"
-    );
     let flat = "contract M(pubkey owner, pubkey total) {
-  function spend(signature sig, int amount) {
+  function spend(signature sig, int n) {
     require(checkSig(sig, owner));
-    int sum = amount;
-    require(sum > 0);
+    int sum = n;
+    require(positive(sum));
   }
-  function exit(signature amount) tapscript {
-    require(older(operatorExitDelay));
-    require(checkSig(amount, owner));
-  }
+  private function positive(int value) bool { return value > 0; }
   function other(signature s) { require(checkSig(s, total)); }
 }";
     let flat = compile(&[("main.ark", flat)]).unwrap();
     assert_eq!(output.code_hash, flat.code_hash);
+}
+
+#[test]
+fn a_constructor_parameter_cannot_share_a_name_with_an_inherited_input() {
+    let root = "abstract contract Root(pubkey owner) {
+  function spend(signature sig, int amount) { require(checkSig(sig, owner)); require(amount > 0); }
+  function exit(signature k) tapscript { require(older(operatorExitDelay)); require(checkSig(k, owner)); }
+}";
+    for (parameter, message) in [
+        (
+            "amount",
+            "constructor parameter 'amount' shadows input 'amount' of function 'spend', inherited from 'Root' (root.ark)",
+        ),
+        (
+            "k",
+            "constructor parameter 'k' shadows input 'k' of tapscript 'exit', inherited from 'Root' (root.ark)",
+        ),
+    ] {
+        let main = format!("import \"root.ark\"; contract M(pubkey {parameter}) is Root({parameter}) {{}}");
+        let sources = files(&[("main.ark", &main), ("root.ark", root)]);
+        let [error]: [_; 1] = check("main.ark", &sources).try_into().unwrap();
+        assert_eq!((error.file.as_str(), error.message.as_str()), ("main.ark", message));
+        let span = error.span.unwrap();
+        assert_eq!(&main[span.start..span.end], parameter);
+    }
+}
+
+#[test]
+fn no_diagnostic_shows_how_inherited_names_are_kept_apart() {
+    // Each local and helper parameter here is also a parameter of the contract extending it.
+    let indexed = "abstract contract B(pubkey owner, int a, int idx) {
+  function f(signature sig) {
+    require(checkSig(sig, owner));
+    int[2] k = [a, a + 1];
+    require(k[idx] > 0);
+  }
+}";
+    let linted = "abstract contract B(pubkey owner, int a) {
+  function g(signature sig) {
+    require(checkSig(sig, owner));
+    int unused = 1;
+    require(check(a));
+  }
+  private function check(int a2) bool { return a2 == a2; }
+}";
+    let mut texts = Vec::new();
+    for (base, main) in [
+        (
+            indexed,
+            "import \"b.ark\"; contract M(pubkey owner, int k) is B(owner, k, 5) {}",
+        ),
+        (
+            linted,
+            "import \"b.ark\"; contract M(pubkey owner, int unused, int a2) is B(owner, unused) {
+  function h(signature s) { require(checkSig(s, owner) && a2 > 0); }
+}",
+        ),
+    ] {
+        let sources = files(&[("main.ark", main), ("b.ark", base)]);
+        texts.extend(check("main.ark", &sources).into_iter().map(|d| d.message));
+        texts.push(
+            compile_sources("main.ark", &sources)
+                .unwrap_err()
+                .to_string(),
+        );
+    }
+    for expected in [
+        "array index '5' is out of range for 'k[2]'",
+        "variable 'unused' in function 'g' is never used",
+        "both sides of this comparison are the same",
+    ] {
+        assert!(
+            texts.iter().any(|t| t.contains(expected)),
+            "{expected}: {texts:?}"
+        );
+    }
+    for text in &texts {
+        assert!(text.is_ascii() && !text.contains("''"), "{text}");
+    }
 }
 
 #[test]
