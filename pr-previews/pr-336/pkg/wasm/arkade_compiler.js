@@ -19,8 +19,8 @@ export function builtin_docs() {
 
 /**
  * The diagnostics of a virtual project, in the form `compile_sources_with_diagnostics` gives
- * them, without an artifact; a library entry gets its own diagnostics, not the error compiling
- * it as an entry would give. For diagnosing sources while they are edited.
+ * them, without an artifact; a library or abstract contract entry gets its own diagnostics, not
+ * the error compiling it as an entry would give. For diagnosing sources while they are edited.
  * @param {string} entry
  * @param {string} files
  * @param {boolean | null} [optimize]

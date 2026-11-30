@@ -8,8 +8,8 @@ export function builtin_docs(): string;
 
 /**
  * The diagnostics of a virtual project, in the form `compile_sources_with_diagnostics` gives
- * them, without an artifact; a library entry gets its own diagnostics, not the error compiling
- * it as an entry would give. For diagnosing sources while they are edited.
+ * them, without an artifact; a library or abstract contract entry gets its own diagnostics, not
+ * the error compiling it as an entry would give. For diagnosing sources while they are edited.
  */
 export function check_sources(entry: string, files: string, optimize?: boolean | null): string;
 

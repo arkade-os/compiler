@@ -46,7 +46,7 @@ export async function compile(input, options) {
         ? { artifact: null, debug: null, diagnostics }
         : { artifact: JSON.parse(artifact), debug: debug === null ? null : JSON.parse(debug), diagnostics };
 }
-/** Every diagnostic of a project without generating an artifact; a library entry is not an error. */
+/** Every diagnostic of a project without generating an artifact; a library or abstract contract entry is not an error. */
 export async function check(input, options) {
     const { entry, files } = serializeInput(input);
     const optimize = options?.optimize;

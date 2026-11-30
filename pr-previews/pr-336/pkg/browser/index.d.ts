@@ -25,7 +25,7 @@ export interface Diagnostic {
     /**
      * A lint's id, such as `"unused-variable"`, an error code's id, such as `"unknown-name"`, or else the pass that
      * raised it: `"validation"`, `"type"`, `"emission"` or `"internal"`; `null` for file, pragma, parse and import errors,
-     * and for a library compiled as the entry.
+     * and for a library or abstract contract compiled as the entry.
      */
     code: string | null;
     message: string;
@@ -167,7 +167,7 @@ export type CompileResult = {
 };
 /** Compile a virtual source project using the installed compiler. */
 export declare function compile(input: CompileInput, options?: CompileOptions): Promise<CompileResult>;
-/** Every diagnostic of a project without generating an artifact; a library entry is not an error. */
+/** Every diagnostic of a project without generating an artifact; a library or abstract contract entry is not an error. */
 export declare function check(input: CompileInput, options?: CompileOptions): Promise<Diagnostic[]>;
 /** The symbol at a position of the entry file, for hover, go to definition and highlighting. */
 export declare function symbolAt(input: CompileInput, position: Position): Promise<SymbolInfo | null>;
