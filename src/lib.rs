@@ -168,7 +168,7 @@ pub fn analyze_file(path: impl AsRef<std::path::Path>) -> Analysis {
 /// first error: independent problems in `entry` each get their own entry.
 /// Code generation, which runs only when those pass, reports its first error.
 /// Diagnostics from imports name the imported file. `entry` may be a library
-/// file.
+/// or abstract contract file.
 pub fn check(entry: &str, files: &std::collections::BTreeMap<String, String>) -> Vec<Diagnostic> {
     imports::check_sources(entry, files)
 }
