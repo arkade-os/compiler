@@ -292,33 +292,81 @@ fn a_diagnostic_in_an_inherited_body_is_located_in_its_file() {
         (Severity::Error, "delayed.ark")
     );
 
-    // A validation error the merge causes is in the inherited body too: here a constructor
-    // parameter of Main shadows the inherited functions' `sig`.
-    let shadowing = main.replace(
-        "(pubkey owner) is Delayed(owner",
-        "(pubkey sig) is Delayed(sig",
+    // An error the merge causes is in the inherited body too: here the argument makes the
+    // inherited leaf's timelock negative.
+    let negative = main.replace("Delayed(owner, 144)", "Delayed(owner, -1)");
+    let sources = files(&[("main.ark", &negative), ("delayed.ark", DELAYED)]);
+    let [error]: [_; 1] = check("main.ark", &sources).try_into().unwrap();
+    assert_eq!(
+        (error.severity, error.file.as_str()),
+        (Severity::Error, "delayed.ark")
     );
-    let sources = files(&[("main.ark", &shadowing), ("delayed.ark", DELAYED)]);
-    let diagnostics = check("main.ark", &sources);
-    assert!(!diagnostics.is_empty());
-    for error in &diagnostics {
-        assert_eq!(error.file, "delayed.ark", "{error:?}");
-        assert!(
-            error
-                .message
-                .contains("shadows constructor parameter 'sig'"),
-            "{error:?}"
-        );
-    }
-    let span = diagnostics[0].span.unwrap();
-    assert_eq!(&DELAYED[span.start..span.end], "sig");
+    let span = error.span.unwrap();
+    assert_eq!(&DELAYED[span.start..span.end], "exit");
     let message = compile_sources("main.ark", &sources)
         .unwrap_err()
         .to_string();
     assert!(
-        message.starts_with("delayed.ark: validation error: line "),
+        message.starts_with("delayed.ark: validation error: line 2, column 12: "),
         "{message}"
     );
+}
+
+#[test]
+fn an_inherited_body_resolves_names_in_its_own_file() {
+    // A base's constant does not reach another base's body.
+    let a = "abstract contract A(pubkey ka) {
+  function pay(signature s, int fee) { require(checkSig(s, ka)); require(tx.outputs[0].value >= fee); }
+}";
+    let b = "abstract contract B(pubkey kb) {
+  const int fee = 9;
+  function take(signature s, int v) { require(checkSig(s, kb)); require(v > fee); }
+}";
+    let main =
+        "import \"a.ark\"; import \"b.ark\"; contract M(pubkey x, pubkey y) is A(x), B(y) {}";
+    let output = compile(&[("main.ark", main), ("a.ark", a), ("b.ark", b)]).unwrap();
+    assert_eq!(output.functions.len(), 2);
+    // The argument replacing a base parameter is never captured by a name the body binds, and
+    // the artifact keeps the names as written.
+    let root = "abstract contract Root(pubkey owner) {
+  function spend(signature sig, int amount) {
+    require(checkSig(sig, owner));
+    int total = amount;
+    require(total > 0);
+  }
+  function exit(signature amount) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(amount, owner));
+  }
+}";
+    let main = "import \"root.ark\"; contract M(pubkey amount, pubkey total) is Root(amount) {
+  function other(signature s) { require(checkSig(s, total)); }
+}";
+    let output = compile(&[("main.ark", main), ("root.ark", root)]).unwrap();
+    let spend = arkade_asm(&output, "spend");
+    assert!(spend.contains("<amount> OP_CHECKSIGVERIFY"), "{spend}");
+    let inputs = &output.functions[0].arkade.as_ref().unwrap().inputs;
+    let names: Vec<_> = inputs.iter().map(|input| input.name.as_str()).collect();
+    assert_eq!(names, ["sig", "amount"]);
+    assert_eq!(witness_names(&output, "exit", "exit"), ["amount"]);
+    assert_eq!(
+        leaf_asm(&output, "exit", "exit"),
+        "<OPERATOR_EXIT_DELAY> OP_CHECKSEQUENCEVERIFY OP_DROP <amount> OP_CHECKSIG"
+    );
+    let flat = "contract M(pubkey owner, pubkey total) {
+  function spend(signature sig, int amount) {
+    require(checkSig(sig, owner));
+    int sum = amount;
+    require(sum > 0);
+  }
+  function exit(signature amount) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(amount, owner));
+  }
+  function other(signature s) { require(checkSig(s, total)); }
+}";
+    let flat = compile(&[("main.ark", flat)]).unwrap();
+    assert_eq!(output.code_hash, flat.code_hash);
 }
 
 #[test]

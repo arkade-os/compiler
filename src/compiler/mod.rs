@@ -1024,7 +1024,10 @@ fn function_inputs(params: &[Parameter]) -> Vec<FunctionInput> {
     params
         .iter()
         .map(|param| FunctionInput {
-            name: param.name.clone(),
+            name: param
+                .name
+                .trim_end_matches(crate::models::RENAMED)
+                .to_string(),
             param_type: param.param_type.to_string(),
         })
         .collect()

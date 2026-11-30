@@ -148,7 +148,7 @@ override function name(<params>) { ... }    // replaces an inherited body
 
 The members merge in a depth-first walk over `is` clauses, left to right, each abstract contract once, with every contract after the contracts it extends and the compiled contract last. Each contract contributes the bodies that win, in its declaration order. The [spend group order](../artifact.md#spend-group-order) then applies to the merged functions and tapscripts.
 
-- An inherited body keeps its own file's scope: its constants, helpers and structs, and the libraries and contracts that file imports, including contracts it instantiates with `new`.
+- An inherited body keeps its own file's scope: its constants, helpers and structs, and the libraries and contracts that file imports, including contracts it instantiates with `new`. Other files' constants do not reach it, and its parameters and locals never capture the compiled contract's constructor parameters, even where they share a name; the artifact keeps the names as written.
 - A contract uses the constants and helpers it inherits unqualified. They share one namespace with its own names, so a duplicate is an error unless it implements or overrides a function.
 - A base's parameters are not visible to the contract extending it.
 - Diagnostics from an inherited body name the file that wrote it, and [lint attributes](../lints.md#inherited-bodies) travel with it.

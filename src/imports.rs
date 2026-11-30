@@ -1423,6 +1423,9 @@ fn inherit(
         });
         next += loaded.modules[section.path].source.len() + 1;
     }
+    // An inherited body resolves names in its own file's scope, so none it binds may be one of
+    // this contract's constructor parameters.
+    let reserved: HashSet<&str> = own.parameters.iter().map(|p| p.name.as_str()).collect();
     let mut functions = Vec::new();
     let mut tapscripts = Vec::new();
     for (k, &(i, member)) in members.iter().enumerate() {
@@ -1433,15 +1436,17 @@ fn inherit(
             Member::Function(function) => {
                 let mut function = function.clone();
                 if i != me {
-                    inherit_function(&mut function, own.is_abstract, &bound[i], offsets[i])?;
+                    let declare = own.is_abstract;
+                    inherit_function(&mut function, declare, &bound[i], &reserved, offsets[i])?;
                 }
                 functions.push(function);
             }
             Member::Tapscript(tapscript) => {
                 let mut tapscript = tapscript.clone();
                 if i != me {
+                    let (declare, bound) = (own.is_abstract, &bound[i]);
                     let inherited =
-                        inherit_tapscript(&mut tapscript, own.is_abstract, &bound[i], offsets[i]);
+                        inherit_tapscript(&mut tapscript, declare, bound, &reserved, offsets[i]);
                     if let Err(message) = inherited {
                         let file = sections[i].path;
                         let error = CompileError::from(message).at(member.span());
@@ -1476,12 +1481,13 @@ fn inherit(
 }
 
 /// Make `function`, written in another file, a member of the contract inheriting it: a
-/// declaration when `declare`, else its body with each base parameter replaced as `bound` binds
-/// it. Its spans move by `offset`.
+/// declaration when `declare`, else its body with each name it binds that `reserved` holds
+/// marked, then each base parameter replaced as `bound` binds it. Its spans move by `offset`.
 fn inherit_function(
     function: &mut models::Function,
     declare: bool,
     bound: &HashMap<String, Bound>,
+    reserved: &HashSet<&str>,
     offset: usize,
 ) -> Result<(), CompileError> {
     if declare {
@@ -1489,6 +1495,21 @@ fn inherit_function(
         function.attributes.clear();
         function.has_body = false;
     }
+    let mut names: HashSet<String> = function.parameters.iter().map(|p| p.name.clone()).collect();
+    for_each_binding(&mut function.statements, &mut |name| {
+        names.insert(name.clone());
+    });
+    names.retain(|name| reserved.contains(name.as_str()));
+    let mark = |name: &mut String| {
+        if names.contains(name.as_str()) {
+            name.push(models::RENAMED);
+        }
+    };
+    function
+        .parameters
+        .iter_mut()
+        .for_each(|p| mark(&mut p.name));
+    for_each_binding(&mut function.statements, &mut |name| mark(name));
     let literals = bound
         .iter()
         .filter_map(|(name, bound)| match bound {
@@ -1501,6 +1522,8 @@ fn inherit_function(
         if let ExprKind::Name(path) | ExprKind::ArrayIndex { array: path, .. } =
             &mut expression.kind
         {
+            // A name the body binds is never a base parameter, so this marks only its own.
+            mark(&mut path.root);
             if let Some(Bound::Parameter(name)) = bound.get(&path.root) {
                 path.root = name.clone();
             }
@@ -1524,6 +1547,7 @@ fn inherit_tapscript(
     tapscript: &mut models::NamedTapscript,
     declare: bool,
     bound: &HashMap<String, Bound>,
+    reserved: &HashSet<&str>,
     offset: usize,
 ) -> Result<(), String> {
     use models::{KeyExpr, TapItem, TapOperand};
@@ -1532,6 +1556,17 @@ fn inherit_tapscript(
         tapscript.attributes.clear();
         tapscript.has_body = false;
     }
+    let inputs = tapscript.inputs.iter().map(|input| input.name.clone());
+    let names: HashSet<String> = inputs.filter(|n| reserved.contains(n.as_str())).collect();
+    let mark = |name: &mut String| {
+        if names.contains(name.as_str()) {
+            name.push(models::RENAMED);
+        }
+    };
+    tapscript
+        .inputs
+        .iter_mut()
+        .for_each(|input| mark(&mut input.name));
     let operand = |operand: &mut TapOperand| {
         let TapOperand::Name(path) = operand else {
             return;
@@ -1544,9 +1579,13 @@ fn inherit_tapscript(
     };
     for item in &mut tapscript.items {
         match item {
-            TapItem::Hash { hash, .. } => operand(hash),
+            TapItem::Hash { preimage, hash, .. } => {
+                mark(&mut preimage.root);
+                operand(hash);
+            }
             TapItem::Older { value, .. } | TapItem::After { value, .. } => operand(value),
-            TapItem::Sig { keys, .. } => {
+            TapItem::Sig { keys, sigs } => {
+                sigs.iter_mut().for_each(|sig| mark(&mut sig.root));
                 for key in keys {
                     match key {
                         KeyExpr::Ident(path) => match bound.get(&path.root) {
@@ -1576,6 +1615,47 @@ fn inherit_tapscript(
         shift(&mut input.span, offset);
     }
     Ok(())
+}
+
+/// Apply `f` to each name `statements` bind, and to each name they assign to, which a local or
+/// parameter binds.
+fn for_each_binding(statements: &mut [LocatedStatement], f: &mut impl FnMut(&mut String)) {
+    use models::AssignmentTarget::{ArrayIndex, Binding};
+    for statement in statements {
+        match &mut statement.statement {
+            Statement::LetBinding { name, .. } | Statement::Declaration { name, .. } => f(name),
+            Statement::VarAssign {
+                target: Binding(path) | ArrayIndex { array: path, .. },
+                ..
+            } => f(&mut path.root),
+            Statement::IfElse {
+                then_body,
+                else_body,
+                ..
+            } => {
+                for_each_binding(then_body, f);
+                for_each_binding(else_body.as_deref_mut().unwrap_or_default(), f);
+            }
+            Statement::ForIn {
+                index_var,
+                value_var,
+                body,
+                ..
+            } => {
+                f(index_var);
+                f(value_var);
+                for_each_binding(body, f);
+            }
+            Statement::ForRange {
+                index_var, body, ..
+            } => {
+                f(index_var);
+                for_each_binding(body, f);
+            }
+            Statement::ForCount { body, .. } => for_each_binding(body, f),
+            _ => {}
+        }
+    }
 }
 
 fn shift(span: &mut Span, offset: usize) {

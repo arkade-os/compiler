@@ -681,7 +681,7 @@ fn injected_signature_names(ts: &NamedTapscript) -> std::collections::HashSet<St
 
 fn push_witness_param(p: &Parameter, injected: bool, out: &mut Vec<WitnessElement>) {
     out.push(WitnessElement {
-        name: p.name.clone(),
+        name: p.name.trim_end_matches(crate::models::RENAMED).to_string(),
         elem_type: p.param_type.to_string(),
         encoding: p.param_type.ark_type().encoding().to_string(),
         injected,
