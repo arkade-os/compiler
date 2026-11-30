@@ -350,6 +350,13 @@ contract ZeroArgUser(pubkey ownerPk) {
         spend_asm.contains("<CONTRACT:RandomNum()>"),
         "Expected <CONTRACT:RandomNum()> placeholder in {spend_asm:?}"
     );
+    // The canonical copy `codeHash` hashes keeps them too, naming the child by its `codeHash`.
+    let canonical = r#"{"formatVersion":1,"contractName":"","constructorInputs":[{"name":"$0","type":"pubkey"}],"functions":[{"name":"$0","arkade":{"inputs":[],"asm":["0","OP_INSPECTOUTPUTSCRIPTPUBKEY","OP_SWAP","<CONTRACT:CHILD()>","OP_1","OP_SWAP","OP_2","OP_ROLL","OP_EQUALVERIFY","OP_NUMEQUALVERIFY","OP_1"]},"leaves":[{"name":"$0","witness":[{"name":"$0","type":"signature","encoding":"schnorr-64","injected":true}],"asm":["<OPERATOR_KEY:$0>","OP_CHECKSIG"]}]}]}"#
+        .replace("CHILD", &result.contracts["RandomNum"]);
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(canonical);
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(result.code_hash, Some(format!("sha256:{hex}")));
 }
 
 // ─── Literal argument in constructor ─────────────────────────────────────────

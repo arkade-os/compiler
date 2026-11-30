@@ -688,6 +688,7 @@ fn canonical(json: &ContractJson) -> Result<ContractJson> {
         let child = inner.strip_prefix("CONTRACT:");
         if let Some((name, args)) = child.and_then(|t| t.strip_suffix(')')?.split_once('(')) {
             let hash = json.contracts.get(name).ok_or_else(|| unknown(name))?;
+            // A parameterless child's "" splits into one empty arg, which maps to itself: `()`.
             let args = args
                 .split(',')
                 .map(|arg| {
