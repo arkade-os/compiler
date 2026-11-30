@@ -1,21 +1,42 @@
-//! Builtin operand values known only along a path: through a local, a helper's argument or
-//! return value, or a loop's index. Each builtin's value checks apply to them as to a literal
-//! operand, whatever their width. Statically dead branches and operands are skipped, as code
-//! generation drops them.
+//! Builtin operand values known only along paths: through a local, a helper's argument or
+//! return value, or a loop's index. Each builtin's value checks apply to every value that may
+//! reach it on some path, as to a literal operand, whatever its width. Statically dead branches
+//! and operands are skipped, as code generation drops them.
 
 use super::*;
 use crate::diagnostics::Span;
-use crate::models::{child_exprs_mut, Function};
-use std::collections::BTreeMap;
+use crate::models::{child_exprs_mut, AssignmentTarget, Function, Path};
+use std::collections::{BTreeMap, BTreeSet};
 
-/// The literal value of each local or parameter path known at a point, such as `x`, `k[1]` or
-/// `p.amount`.
-type Known = BTreeMap<String, String>;
+/// The literal values an expression may take on the paths walked; `None` when it may take any.
+type Values = Option<BTreeSet<String>>;
 
-/// Report each builtin operand value that a function's paths make known and that its checks
-/// reject.
+/// The values each local or parameter path may hold, such as `x`, `k[1]` or `p.amount`, where
+/// they are known.
+type Known = BTreeMap<String, BTreeSet<String>>;
+
+// ponytail: a binding keeps up to 8 possible values and may take any beyond them, so a bad one
+// among more alternatives goes unchecked; raise it if contracts pass builtins more alternatives.
+const MAX_VALUES: usize = 8;
+
+fn capped(values: BTreeSet<String>) -> Values {
+    (values.len() <= MAX_VALUES).then_some(values)
+}
+
+fn one(value: &str) -> Values {
+    Some(BTreeSet::from([value.to_string()]))
+}
+
+/// The value `values` holds when it holds exactly one.
+fn single(values: &Values) -> Option<&str> {
+    let values = values.as_ref().filter(|values| values.len() == 1)?;
+    values.iter().next().map(String::as_str)
+}
+
+/// Report each builtin operand value that some path of a function makes known and that its
+/// checks reject.
 pub(super) fn check_values(contract: &Contract, issues: &mut Vec<ValidationIssue>) {
-    let mut values = Values {
+    let mut walk = Walk {
         contract,
         returns: HashMap::new(),
         at: None,
@@ -26,145 +47,212 @@ pub(super) fn check_values(contract: &Contract, issues: &mut Vec<ValidationIssue
         .iter()
         .filter(|f| !f.is_imported() && f.has_body)
     {
-        values.call(function, Known::new());
+        walk.call(function, Known::new());
     }
     let mut seen = HashSet::new();
-    for (message, span) in values.errors {
+    for (message, span) in walk.errors {
         if seen.insert((message.clone(), span)) {
             issues.push(ValidationIssue::error(message).at(span));
         }
     }
 }
 
-struct Values<'a> {
+/// What is known at a point of a walk.
+#[derive(Clone, Default)]
+struct Env {
+    known: Known,
+    /// Each `for (i, item) in array` element binding, and the element of `array` it reads at
+    /// each use.
+    aliases: BTreeMap<String, String>,
+}
+
+impl Env {
+    /// The key `path` reads, through the element an alias names.
+    fn key(&self, path: &Path) -> String {
+        let key = path.key();
+        match self.aliases.get(&path.root) {
+            Some(element) => format!("{element}{}", &key[path.root.len()..]),
+            None => key,
+        }
+    }
+
+    fn get(&self, key: &str) -> Values {
+        self.known.get(key).cloned()
+    }
+
+    /// Forget what is known of `path` and its elements and fields.
+    fn forget(&mut self, path: &str) {
+        self.known.retain(|key, _| !within(key, path));
+    }
+
+    /// `path` now holds `values`, keyed relative to it.
+    fn assign(&mut self, path: &str, values: &[(String, BTreeSet<String>)]) {
+        self.forget(path);
+        let values = values
+            .iter()
+            .map(|(k, v)| (format!("{path}{k}"), v.clone()));
+        self.known.extend(values);
+    }
+
+    /// `path` may now hold `values`, keyed relative to it, or what it held.
+    fn assign_either(&mut self, path: &str, values: &[(String, BTreeSet<String>)]) {
+        let values: BTreeMap<_, _> = values
+            .iter()
+            .map(|(k, v)| (format!("{path}{k}"), v))
+            .collect();
+        self.known.retain(|key, old| {
+            !within(key, path)
+                || values.get(key).is_some_and(|new| {
+                    old.extend(new.iter().cloned());
+                    old.len() <= MAX_VALUES
+                })
+        });
+    }
+
+    /// What `self` or `other` may hold, after paths that rejoin.
+    fn join(&mut self, other: &Env) {
+        self.known.retain(|key, values| {
+            other.known.get(key).is_some_and(|others| {
+                values.extend(others.iter().cloned());
+                values.len() <= MAX_VALUES
+            })
+        });
+    }
+}
+
+/// Whether `key` is `path` or one of its elements or fields.
+fn within(key: &str, path: &str) -> bool {
+    key.strip_prefix(path)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['[', '.']))
+}
+
+struct Walk<'a> {
     contract: &'a Contract,
-    /// The value each helper returns, when known, for each set of known parameter values it was
-    /// walked with.
-    returns: HashMap<(String, Known), Option<String>>,
+    /// The values each helper may return for each set of parameter values it was walked with.
+    returns: HashMap<(String, Known), Values>,
     /// The outermost call into an imported helper, whose spans index another file.
     at: Option<Span>,
     errors: Vec<(String, Span)>,
 }
 
-impl Values<'_> {
-    /// Walk `function` with its parameters' `known` values, once for each set of them, and
-    /// return the value it returns when every path returns the same known one.
-    fn call(&mut self, function: &Function, mut known: Known) -> Option<String> {
+impl Walk<'_> {
+    /// Walk `function` with the values its parameters may hold, once for each set of them, and
+    /// return the values it may return.
+    fn call(&mut self, function: &Function, known: Known) -> Values {
         let key = (function.name.clone(), known.clone());
-        if let Some(value) = self.returns.get(&key) {
-            return value.clone();
+        if let Some(values) = self.returns.get(&key) {
+            return values.clone();
         }
-        let mut returns = Vec::new();
-        self.statements(&function.statements, &mut known, &mut returns);
-        let value = match returns.split_first() {
-            Some((first, rest)) if rest.iter().all(|value| value == first) => first.clone(),
-            _ => None,
+        let mut env = Env {
+            known,
+            aliases: BTreeMap::new(),
         };
-        self.returns.insert(key, value.clone());
-        value
+        let mut returns = Vec::new();
+        self.statements(&function.statements, &mut env, &mut returns);
+        let values = returns
+            .into_iter()
+            .try_fold(BTreeSet::new(), |mut all, values| {
+                all.extend(values?);
+                Some(all)
+            })
+            .filter(|all| !all.is_empty())
+            .and_then(capped);
+        self.returns.insert(key, values.clone());
+        values
     }
 
-    /// The value the call to helper `name` returns, after walking it with its arguments.
-    fn call_site(
-        &mut self,
-        name: &str,
-        args: &[Expression],
-        span: Span,
-        known: &Known,
-    ) -> Option<String> {
+    /// Walk the helper a call names with its arguments, each evaluated once, and return the
+    /// values it may return.
+    fn call_site(&mut self, name: &str, args: &[Expression], span: Span, env: &Env) -> Values {
         let contract = self.contract;
-        let helper = contract.functions.iter().find(|f| f.name == name)?;
+        let Some(helper) = contract.functions.iter().find(|f| f.name == name) else {
+            for arg in args {
+                self.eval(arg, env);
+            }
+            return None;
+        };
         let mut parameters = Known::new();
         for (parameter, arg) in helper.parameters.iter().zip(args) {
-            parameters.extend(self.bind(&parameter.name, arg, known));
+            let bound = self.bind(arg, env);
+            let bound = bound
+                .into_iter()
+                .map(|(k, v)| (format!("{}{k}", parameter.name), v));
+            parameters.extend(bound);
         }
         let outer = self.at;
         if helper.is_imported() {
             self.at.get_or_insert(span);
         }
-        let value = self.call(helper, parameters);
+        let values = self.call(helper, parameters);
         self.at = outer;
-        value
+        values
     }
 
-    /// Walk `statements`, collecting what each `return` returns, and tell whether every path
-    /// through them returns.
+    /// Walk `statements`, collecting the values each `return` may return, and tell whether
+    /// every path through them returns.
     fn statements(
         &mut self,
         statements: &[LocatedStatement],
-        known: &mut Known,
-        returns: &mut Vec<Option<String>>,
+        env: &mut Env,
+        returns: &mut Vec<Values>,
     ) -> bool {
         statements
             .iter()
-            .any(|statement| self.statement(statement, known, returns))
+            .any(|statement| self.statement(&statement.statement, env, returns))
     }
 
     fn statement(
         &mut self,
-        located: &LocatedStatement,
-        known: &mut Known,
-        returns: &mut Vec<Option<String>>,
+        statement: &Statement,
+        env: &mut Env,
+        returns: &mut Vec<Values>,
     ) -> bool {
-        use crate::models::AssignmentTarget::{Access, ArrayIndex, Binding};
-        let statement = &located.statement;
-        for expression in statement.expressions() {
-            self.expression(expression, known);
-        }
         match statement {
+            Statement::Call(value) | Statement::Require(value) => {
+                self.eval(value, env);
+            }
             Statement::Return(value) => {
                 if let Some(value) = value {
-                    returns.push(self.value(value, known));
+                    let values = self.eval(value, env);
+                    returns.push(values);
                 }
                 return true;
             }
             Statement::LetBinding { name, value, .. } => {
-                let bound = self.bind(name, value, known);
-                forget(known, name);
-                known.extend(bound);
+                let bound = self.bind(value, env);
+                env.assign(name, &bound);
             }
-            Statement::Declaration { name, .. } => forget(known, name),
-            Statement::VarAssign { target, value } => {
-                let path = match target {
-                    Binding(path) => Some(path.key()),
-                    ArrayIndex { array, index } => self
-                        .value(index, known)
-                        .map(|index| format!("{array}[{index}]")),
-                    Access(_) => None,
-                };
-                let root = match target {
-                    Binding(path) | ArrayIndex { array: path, .. } => path.root.clone(),
-                    Access(access) => access.binding_path().map_or_else(String::new, |p| p.root),
-                };
-                let bound = path.map(|path| self.bind(&path, value, known));
-                // An element at an unknown index, or an access, may be any of the binding's.
-                forget(known, &root);
-                known.extend(bound.into_iter().flatten());
-            }
+            Statement::Declaration { name, .. } => env.forget(name),
+            Statement::VarAssign { target, value } => self.assign(target, value, env),
             Statement::IfElse {
                 condition,
                 then_body,
                 else_body,
             } => {
                 let else_body = else_body.as_deref().unwrap_or_default();
-                return match self.value(condition, known).as_deref() {
-                    Some("true") => self.statements(then_body, known, returns),
-                    Some("false") => self.statements(else_body, known, returns),
+                let condition = self.eval(condition, env);
+                return match single(&condition) {
+                    Some("true") => self.statements(then_body, env, returns),
+                    Some("false") => self.statements(else_body, env, returns),
                     _ => {
-                        let mut other = known.clone();
-                        let then = self.statements(then_body, known, returns);
+                        let mut other = env.clone();
+                        let then = self.statements(then_body, env, returns);
                         let otherwise = self.statements(else_body, &mut other, returns);
-                        known.retain(|path, value| other.get(path) == Some(value));
+                        // A path that returns does not reach what follows.
+                        match (then, otherwise) {
+                            (true, _) => *env = other,
+                            (false, true) => {}
+                            (false, false) => env.join(&other),
+                        }
                         then && otherwise
                     }
                 };
             }
             Statement::ForCount { count, body } => {
-                let count = self
-                    .value(count, known)
-                    .and_then(|c| c.parse::<usize>().ok());
+                let count = self.eval(count, env);
+                let count = single(&count).and_then(|count| count.parse().ok());
                 for _ in 0..count.unwrap_or(1) {
-                    if self.statements(body, known, returns) {
+                    if self.statements(body, env, returns) {
                         return true;
                     }
                 }
@@ -175,16 +263,16 @@ impl Values<'_> {
                 end,
                 body,
             } => {
-                let bound = |value: Option<String>| value.and_then(|v| v.parse::<usize>().ok());
-                let (start, end) = (self.value(start, known), self.value(end, known));
-                let indexes: Vec<_> = match (bound(start), bound(end)) {
+                let (start, end) = (self.eval(start, env), self.eval(end, env));
+                let bound = |values: &Values| single(values).and_then(|v| v.parse::<usize>().ok());
+                let indexes: Vec<_> = match (bound(&start), bound(&end)) {
                     (Some(start), Some(end)) => (start..end).map(Some).collect(),
                     _ => vec![None],
                 };
                 for index in indexes {
-                    forget(known, index_var);
-                    known.extend(index.map(|index| (index_var.clone(), index.to_string())));
-                    if self.statements(body, known, returns) {
+                    let index = index.map(|index| (String::new(), [index.to_string()].into()));
+                    env.assign(index_var, &Vec::from_iter(index));
+                    if self.statements(body, env, returns) {
                         return true;
                     }
                 }
@@ -195,130 +283,194 @@ impl Values<'_> {
                 iterable,
                 body,
             } => {
+                // The element binding reads the array's element at each use; a computed array
+                // is bound once, where nothing writes to it.
+                let array = match &iterable.kind {
+                    ExprKind::Name(path) => env.key(path),
+                    _ => {
+                        let hidden = format!("$iterable:{}", iterable.span.start);
+                        let bound = self.bind(iterable, env);
+                        env.assign(&hidden, &bound);
+                        hidden
+                    }
+                };
                 let length = match &iterable.ty {
                     ArkType::Array(_, length) => *length,
                     _ => 1,
                 };
+                let mut returned = false;
                 for index in 0..length {
-                    let element = match &iterable.kind {
-                        ExprKind::ArrayLiteral(elements) => elements.get(index).cloned(),
-                        ExprKind::Name(path) => {
-                            Some(iterable.with_kind(ExprKind::Name(path.clone().index(index))))
-                        }
-                        _ => None,
-                    };
-                    let bound = match element {
-                        Some(element) => self.bind(value_var, &element, known),
-                        None => Vec::new(),
-                    };
-                    forget(known, value_var);
-                    forget(known, index_var);
-                    known.insert(index_var.clone(), index.to_string());
-                    known.extend(bound);
-                    if self.statements(body, known, returns) {
-                        return true;
+                    env.assign(index_var, &[(String::new(), [index.to_string()].into())]);
+                    env.aliases
+                        .insert(value_var.clone(), format!("{array}[{index}]"));
+                    returned = self.statements(body, env, returns);
+                    if returned {
+                        break;
                     }
                 }
+                env.aliases.remove(value_var);
+                return returned;
             }
-            Statement::Call(_) | Statement::Require(_) => {}
         }
         false
     }
 
-    /// Check the builtins `expression` evaluates on a live path, with the operand values known.
-    fn expression(&mut self, expression: &Expression, known: &Known) {
-        if let ExprKind::BinaryOp { left, op, right } = &expression.kind {
-            if matches!(op, BinaryOperator::And | BinaryOperator::Or) {
-                self.expression(left, known);
-                // The right operand never runs when the left one decides.
-                let decisive = (*op == BinaryOperator::Or).to_string();
-                if self.value(left, known) != Some(decisive) {
-                    self.expression(right, known);
-                }
-                return;
+    /// Assign `value`, evaluated once, to `target`: an element at one known index replaces only
+    /// that element, one at several may be any of them, and one at an unknown index or through
+    /// a computed access may be any element of the binding.
+    fn assign(&mut self, target: &AssignmentTarget, value: &Expression, env: &mut Env) {
+        let bound = self.bind(value, env);
+        let (root, targets) = match target {
+            AssignmentTarget::Binding(path) => (env.key(path), Some(vec![env.key(path)])),
+            AssignmentTarget::ArrayIndex { array, index } => {
+                let array = env.key(array);
+                let indexes = self.eval(index, env);
+                let targets = indexes.map(|indexes| {
+                    let element = |index: &String| format!("{array}[{index}]");
+                    indexes.iter().map(element).collect()
+                });
+                (array, targets)
             }
-        }
-        for child in child_exprs(expression) {
-            self.expression(child, known);
-        }
-        if let ExprKind::Call { name, args, .. } = &expression.kind {
-            self.call_site(name, args, expression.span, known);
-        }
-        if operands::operands(expression).is_some() {
-            let mut checked = expression.clone();
-            for operand in child_exprs_mut(&mut checked) {
-                if let Some(value) = self.value(operand, known) {
-                    operand.kind = ExprKind::Literal(value);
-                }
+            AssignmentTarget::Access(access) => {
+                self.eval(access, env);
+                let path = access.binding_path().map(|p| env.key(&p));
+                let target = access.static_path().map(|p| vec![env.key(&p)]);
+                (path.unwrap_or_default(), target)
             }
-            for (message, span) in value_errors(&checked) {
-                self.errors.push((message, self.at.unwrap_or(span)));
-            }
+        };
+        match targets.as_deref() {
+            Some([target]) => env.assign(target, &bound),
+            Some(targets) => targets.iter().for_each(|t| env.assign_either(t, &bound)),
+            None => env.forget(&root),
         }
     }
 
-    /// The literal value of `expression` when `known` determines it.
-    fn value(&mut self, expression: &Expression, known: &Known) -> Option<String> {
-        match &expression.kind {
-            ExprKind::Literal(value) => Some(value.clone()),
-            ExprKind::Name(path) => known.get(&path.key()).cloned(),
-            ExprKind::ArrayIndex { array, index } => {
-                let index = self.value(index, known)?;
-                known.get(&format!("{array}[{index}]")).cloned()
-            }
-            ExprKind::IndexAccess { .. } | ExprKind::FieldAccess { .. } => {
-                known.get(&expression.static_path()?.key()).cloned()
-            }
-            ExprKind::Call { name, args, .. } => self.call_site(name, args, expression.span, known),
-            ExprKind::BinaryOp { left, op, .. }
-                if matches!(op, BinaryOperator::And | BinaryOperator::Or)
-                    && self.value(left, known) == Some((*op == BinaryOperator::Or).to_string()) =>
-            {
-                self.value(left, known)
-            }
-            ExprKind::Unary { .. } | ExprKind::BinaryOp { .. } => {
-                let mut folded = expression.clone();
-                for operand in child_exprs_mut(&mut folded) {
-                    operand.kind = ExprKind::Literal(self.value(operand, known)?);
-                }
-                crate::compiler::constants::evaluate(&folded, &mut |path| Err(path.key())).ok()
-            }
-            _ => None,
-        }
-    }
-
-    /// The known values `value` gives the path `path`, element by element and field by field.
-    fn bind(&mut self, path: &str, value: &Expression, known: &Known) -> Vec<(String, String)> {
+    /// The values `value` may give a binding, keyed relative to it element by element and field
+    /// by field, its expressions each evaluated once.
+    fn bind(&mut self, value: &Expression, env: &Env) -> Vec<(String, BTreeSet<String>)> {
         match &value.kind {
-            ExprKind::ArrayLiteral(elements) => (elements.iter().enumerate())
-                .flat_map(|(i, element)| self.bind(&format!("{path}[{i}]"), element, known))
-                .collect(),
-            ExprKind::StructLiteral { fields, .. } => (fields.iter())
-                .flat_map(|(field, value)| self.bind(&format!("{path}.{field}"), value, known))
-                .collect(),
-            ExprKind::Name(source) if known.keys().any(|k| within(k, &source.key())) => {
-                let source = source.key();
-                (known.iter())
-                    .filter(|(k, _)| within(k, &source))
-                    .map(|(k, v)| (format!("{path}{}", &k[source.len()..]), v.clone()))
+            ExprKind::ArrayLiteral(elements) => {
+                let mut bound = Vec::new();
+                for (index, element) in elements.iter().enumerate() {
+                    let element = self.bind(element, env);
+                    bound.extend(
+                        element
+                            .into_iter()
+                            .map(|(k, v)| (format!("[{index}]{k}"), v)),
+                    );
+                }
+                bound
+            }
+            ExprKind::StructLiteral { fields, .. } => {
+                let mut bound = Vec::new();
+                for (field, value) in fields {
+                    let value = self.bind(value, env);
+                    bound.extend(value.into_iter().map(|(k, v)| (format!(".{field}{k}"), v)));
+                }
+                bound
+            }
+            ExprKind::Name(path) => {
+                let source = env.key(path);
+                (env.known.iter())
+                    .filter(|(key, _)| within(key, &source))
+                    .map(|(key, values)| (key[source.len()..].to_string(), values.clone()))
                     .collect()
             }
-            _ => self
-                .value(value, known)
-                .map(|v| (path.to_string(), v))
-                .into_iter()
-                .collect(),
+            _ => Vec::from_iter(self.eval(value, env).map(|values| (String::new(), values))),
         }
     }
-}
 
-/// Whether `key` is `path` or one of its elements or fields.
-fn within(key: &str, path: &str) -> bool {
-    key.strip_prefix(path)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['[', '.']))
-}
+    /// Check the builtins `expression` evaluates on the live paths, each subexpression once,
+    /// and return the values it may take.
+    fn eval(&mut self, expression: &Expression, env: &Env) -> Values {
+        match &expression.kind {
+            ExprKind::Literal(value) => one(value),
+            ExprKind::Name(path) => env.get(&env.key(path)),
+            ExprKind::Call { name, args, .. } => self.call_site(name, args, expression.span, env),
+            ExprKind::BinaryOp { left, op, right }
+                if matches!(op, BinaryOperator::And | BinaryOperator::Or) =>
+            {
+                let decisive = (*op == BinaryOperator::Or).to_string();
+                let left = self.eval(left, env);
+                // The right operand never runs when the left one decides.
+                if single(&left) == Some(decisive.as_str()) {
+                    return left;
+                }
+                let right = self.eval(right, env);
+                let mut values = BTreeSet::new();
+                for value in left? {
+                    match value == decisive {
+                        true => {
+                            values.insert(value);
+                        }
+                        false => values.extend(right.clone()?),
+                    }
+                }
+                capped(values)
+            }
+            _ => {
+                let operands: Vec<Values> = child_exprs(expression)
+                    .into_iter()
+                    .map(|child| self.eval(child, env))
+                    .collect();
+                if operands::operands(expression).is_some() {
+                    self.check(expression, &operands);
+                }
+                self.fold(expression, &operands, env)
+            }
+        }
+    }
 
-/// Forget what is known of `path` and its elements and fields.
-fn forget(known: &mut Known, path: &str) {
-    known.retain(|key, _| !within(key, path));
+    /// Check builtin `expression` with each value each of its `operands` may take.
+    fn check(&mut self, expression: &Expression, operands: &[Values]) {
+        for (index, values) in operands.iter().enumerate() {
+            for value in values.iter().flatten() {
+                let mut checked = expression.clone();
+                child_exprs_mut(&mut checked)[index].kind = ExprKind::Literal(value.clone());
+                for (message, span) in value_errors(&checked) {
+                    self.errors.push((message, self.at.unwrap_or(span)));
+                }
+            }
+        }
+    }
+
+    /// The values an operator or element read may take, from those its `operands` may.
+    fn fold(&self, expression: &Expression, operands: &[Values], env: &Env) -> Values {
+        let literal =
+            |value: &String| Box::new(expression.with_kind(ExprKind::Literal(value.clone())));
+        let evaluate = |kind| {
+            crate::compiler::constants::evaluate(&expression.with_kind(kind), &mut |p| Err(p.key()))
+                .ok()
+        };
+        let mut values = BTreeSet::new();
+        match (&expression.kind, operands) {
+            (ExprKind::Unary { op, .. }, [Some(operand)]) => {
+                for value in operand {
+                    let value = literal(value);
+                    values.insert(evaluate(ExprKind::Unary { op: *op, value })?);
+                }
+            }
+            (ExprKind::BinaryOp { op, .. }, [Some(left), Some(right)]) => {
+                for (left, right) in left.iter().flat_map(|l| right.iter().map(move |r| (l, r))) {
+                    let (left, right) = (literal(left), literal(right));
+                    values.insert(evaluate(ExprKind::BinaryOp {
+                        left,
+                        op: *op,
+                        right,
+                    })?);
+                }
+            }
+            (ExprKind::ArrayIndex { array, .. }, [Some(indexes)]) => {
+                let array = env.key(array);
+                for index in indexes {
+                    values.extend(env.get(&format!("{array}[{index}]"))?);
+                }
+            }
+            (ExprKind::IndexAccess { .. } | ExprKind::FieldAccess { .. }, _) => {
+                return env.get(&env.key(&expression.static_path()?));
+            }
+            _ => return None,
+        }
+        capped(values)
+    }
 }

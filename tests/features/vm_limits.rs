@@ -151,6 +151,50 @@ fn operands_known_along_a_path_are_checked() {
 }
 
 #[test]
+fn a_value_that_may_reach_a_builtin_is_checked() {
+    let helpers = "private function g(int p) int { if (p > 0) { return 1; } return -5; }
+        private function h(int p) { int x = 1; if (p > 0) { x = -5; return; } require(checkTime(x)); }";
+    for compile in [compile, crate::common::compile_unoptimized] {
+        for body in [
+            // Any path's value is checked.
+            "int x = 1; if (v > 0) { x = -5; } require(checkTime(x));",
+            "int x = -5; if (v > 0) { x = 5; } require(checkTime(x));",
+            "require(checkTime(g(v)));",
+            // An element binding reads the element at each use.
+            "int[2] a = [1, 1]; for (i, item) in a { a[i] = -5; require(checkTime(item)); }",
+            // A write at a known index keeps the other elements.
+            "int[2] a = [-5, 1]; a[1] = 2; require(checkTime(a[0]));",
+        ] {
+            let source = format!(
+                "contract C(pubkey k) {{ {helpers} function f(signature s, int v) {{ require(checkSig(s, k) && v != 0); {body} }} }}"
+            );
+            let error = compile(&source).expect_err(body).to_string();
+            assert!(
+                error.contains("checkTime timestamp must be at least 0, got -5"),
+                "{body}: {error}"
+            );
+        }
+        for body in [
+            "int x = 1; if (v > 0) { x = 2; } require(checkTime(x));",
+            "h(v);",
+            "int[2] a = [-5, -5]; for (i, item) in a { a[i] = 1; require(checkTime(item)); }",
+        ] {
+            let source = format!(
+                "contract C(pubkey k) {{ {helpers} function f(signature s, int v) {{ require(checkSig(s, k) && v != 0 && g(v) != 0); {body} }} }}"
+            );
+            compile(&source).unwrap_or_else(|error| panic!("{body}: {error}"));
+        }
+    }
+    // Each subexpression is evaluated once, so a long chain checks in linear time.
+    let chain: Vec<_> = (1..=64).map(|n| format!("v == {n}")).collect();
+    let source = format!(
+        "contract C() {{ function f(int v) {{ require({}); }} }}",
+        chain.join(" || ")
+    );
+    compile(&source).unwrap();
+}
+
+#[test]
 fn nonnegative_operand_domains_accept_integers_beyond_i128() {
     let large = "170141183460469231731687303715884105728";
     for compile in [compile, crate::common::compile_unoptimized] {
