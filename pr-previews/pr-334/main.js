@@ -86,6 +86,7 @@ let workspace = 'source';
 let studio = null;
 let studioLoading = null;
 let studioCompilerError = null;
+let studioExplorerTimer;
 let sourceReady = false;
 let pendingStudioBundle = null;
 let pendingStudioSource = null;
@@ -106,6 +107,7 @@ function saveToStorage() {
         data.examples[id] = { name: ex.name, code: ex.code };
     }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    scheduleStudioExplorerRefresh();
 }
 
 function loadFromStorage() {
@@ -835,6 +837,17 @@ function syncStudioCompiler() {
     studio?.updateCompiler(studioCompilerSettings(), studioCompilerError);
 }
 
+function refreshStudioExplorer() {
+    clearTimeout(studioExplorerTimer);
+    studio?.refreshExplorer?.();
+}
+
+function scheduleStudioExplorerRefresh() {
+    if (!studio) return;
+    clearTimeout(studioExplorerTimer);
+    studioExplorerTimer = setTimeout(refreshStudioExplorer, 160);
+}
+
 function installStudioProject(bundle) {
     saveCurrentFile();
     openSharedBundle(bundle, 'Studio');
@@ -848,11 +861,18 @@ function openStudioProject(bundle) {
     else pendingStudioBundle = bundle;
 }
 
+function explorerSources() {
+    const { entry, files } = sourceFiles();
+    const entries = Object.keys(workspaceIndex().locations).sort();
+    return { entry, files, entries, fromEditor: true, explorer: true };
+}
+
 function openEditorInStudio() {
     if (!sourceReady) return;
-    const { entry, files } = compilationSources();
+    saveCurrentFile();
+    const { entry, files, entries: availableEntries } = explorerSources();
     const entries = currentProject ? Object.keys(projects[currentProject].files).map(name => `${currentProject}/${name}`) : [entry];
-    const source = { entry, files, entries };
+    const source = { entry, files, entries, availableEntries, fromEditor: true };
     setWorkspace('studio');
     if (studio) studio.openSource(source);
     else pendingStudioSource = source;
@@ -868,6 +888,13 @@ function loadStudio() {
         studio = mountStudio(document.getElementById('studio-host'), {
             compiler: studioCompilerSettings(),
             openInEditor: openStudioProject,
+            explorerSources,
+            revealSource(path) {
+                if (!sourceReady || (currentSourceEntry() !== path && !openSourcePath(path))) return false;
+                setWorkspace('source');
+                editor.focus();
+                return true;
+            },
         });
         if (studioCompilerError) syncStudioCompiler();
         if (pendingStudioSource) {
@@ -898,6 +925,7 @@ function setWorkspace(view, updateUrl = true) {
         history.replaceState(null, '', url);
     }
     if (source) editor?.layout();
+    else if (studio) refreshStudioExplorer();
     else loadStudio();
 }
 
@@ -1268,6 +1296,22 @@ function openSourcePath(path) {
     return Boolean(location);
 }
 
+function selectDefaultFile() {
+    const example = examples.single_sig ? 'single_sig' : Object.keys(examples)[0];
+    if (example) {
+        selectExample(example);
+        return;
+    }
+    const entry = Object.keys(workspaceIndex().locations)[0];
+    if (entry && openSourcePath(entry)) return;
+    currentProject = null;
+    currentFile = null;
+    editor?.setValue('');
+    document.getElementById('current-file').textContent = 'No file open';
+    updateFileTabs();
+    renderFileTree();
+}
+
 // Keep `source` as the text of the playground file `sourceFiles()` names `path`, one the editor
 // does not show.
 function storeSourcePath(path, source) {
@@ -1416,7 +1460,7 @@ function closeTab(tabId) {
             return;
         } else {
             // No tabs left, load default
-            selectExample('single_sig');
+            selectDefaultFile();
             return;
         }
     }
@@ -1488,7 +1532,7 @@ function initMonaco() {
 
         // Create editor
         editor = monaco.editor.create(document.getElementById('editor'), {
-            value: examples.single_sig.code,
+            value: workspaceIndex().files[currentSourceEntry()] ?? '',
             language: 'arkade',
             theme: 'arkade-dark',
             automaticLayout: true,
@@ -1521,6 +1565,7 @@ function initMonaco() {
                 markDirty();
             }
             lint();
+            scheduleStudioExplorerRefresh();
         });
 
         // Load shared contract from URL hash if present
@@ -1536,6 +1581,7 @@ function initMonaco() {
                 pendingStudioBundle = null;
                 installStudioProject(generated);
             }
+            scheduleStudioExplorerRefresh();
         });
 
         markDirty();
@@ -1568,6 +1614,11 @@ function compilationSources() {
     return sourceFiles();
 }
 
+function currentSourceEntry() {
+    return currentProject ? `${currentProject}/${currentFile}`
+        : examplePaths[currentFile] || `_examples/${currentFile || 'main'}.ark`;
+}
+
 // Every playground source, with the editor's text as the current entry.
 function sourceFiles() {
     const files = {};
@@ -1584,9 +1635,8 @@ function sourceFiles() {
     for (const [path, source] of Object.entries(bundledExamples)) {
         if (!Object.hasOwn(files, path)) files[path] = source;
     }
-    const entry = currentProject ? `${currentProject}/${currentFile}`
-        : examplePaths[currentFile] || `_examples/${currentFile || 'main'}.ark`;
-    files[entry] = editor.getValue();
+    const entry = currentSourceEntry();
+    if (editor) files[entry] = editor.getValue();
     return { entry, files };
 }
 
@@ -2178,14 +2228,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Expand Examples folder by default
     expandedFolders.add('_examples');
 
-    // Render file tree
-    renderFileTree();
-
-    // Set initial file state
-    currentFile = 'single_sig';
-    openTabs.push({ id: 'single_sig', project: null, file: 'single_sig', name: 'SingleSig.ark' });
-    fileContents['single_sig'] = examples.single_sig.code;
-    updateFileTabs();
+    selectDefaultFile();
 
     initWorkspaces();
     void initCompiler();
