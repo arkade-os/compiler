@@ -692,8 +692,6 @@ fn load(
                 return Err(error.into());
             }
         };
-        // Own types in declaration order, then each dependency's in import order: `codeHash`
-        // names a type by its position, so a rename must never move it.
         let mut seen: HashSet<_> = contract.structs.iter().map(|s| s.name.clone()).collect();
         let mut helpers = BTreeMap::new();
         for dependency in &dependencies {

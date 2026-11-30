@@ -799,3 +799,29 @@ fn code_hash_tells_a_parameter_from_a_literal() {
     let read_second = arkade_compiler::compile(&contract("0", "min")).unwrap();
     assert_ne!(read_first.code_hash, read_second.code_hash);
 }
+
+#[test]
+fn code_hash_ignores_import_order_and_unused_structs() {
+    // `Window` reaches `main.ark` directly and through `policy.ark`; `Unused` and `Spare` are unused.
+    let types = "struct Window { int start; }\nstruct Unused { int u; }\n";
+    let policy = "import \"types.ark\";\nstruct Policy { int maximum; Window w; }\n";
+    let compile = |head: &str| {
+        let main = format!("{head}contract C(Policy p, pubkey k) {{\n  function spend(signature s) {{\n    require(tx.input.current.value >= p.w.start);\n    require(checkSig(s, k));\n  }}\n}}\n");
+        let files = [
+            ("types.ark", types),
+            ("policy.ark", policy),
+            ("main.ark", &main),
+        ]
+        .map(|(path, source)| (path.to_string(), source.to_string()))
+        .into();
+        arkade_compiler::compile_sources("main.ark", &files).unwrap()
+    };
+    let first = compile("import \"types.ark\";\nimport \"policy.ark\";\n");
+    let swapped = compile("import \"policy.ark\";\nimport \"types.ark\";\n");
+    let spare = compile("import \"policy.ark\";\nstruct Spare { int x; }\n");
+    assert_eq!(first.code_hash, swapped.code_hash);
+    assert_eq!(first.code_hash, spare.code_hash);
+    // The structs the ABI uses, each after the structs its fields use.
+    let names: Vec<_> = spare.structs.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Window", "Policy"]);
+}
