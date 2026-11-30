@@ -3,6 +3,68 @@ use super::bindings::{
 };
 use super::*;
 
+/// Each error, and where, in the values of builtin `expression`'s operands that are constant: a
+/// value outside the VM's domain for the operand, a `modExp` operand above 64 bytes, a multisig
+/// threshold outside 1 to the key count, and a message or proof of the wrong width. Validation
+/// checks them once constants and base arguments fold, and code generation once helper
+/// arguments and loop indexes do too.
+pub(crate) fn value_errors(expression: &Expression) -> Vec<(String, crate::diagnostics::Span)> {
+    let Some((name, operands)) = operands::operands(expression) else {
+        return Vec::new();
+    };
+    let constant = |operand: &Expression| {
+        crate::compiler::constants::evaluate(operand, &mut |path| Err(path.key())).ok()
+    };
+    let mut errors = Vec::new();
+    for (index, operand) in operands.iter().enumerate() {
+        let mut runtime = |path: &crate::models::Path| Err(path.key());
+        if let Some(message) = operands::constant_domain_error(name, index, operand, &mut runtime) {
+            errors.push((message, operand.span));
+        }
+    }
+    if name == "modExp" {
+        for (operand, label) in operands.iter().zip(["base", "exponent", "modulus"]) {
+            let value = constant(operand).filter(|_| operand.ty == ArkType::Int);
+            if value.is_some_and(|value| crate::compiler::Op::Push(value).pushes_more_than(64)) {
+                let message = format!("modExp {label} must fit in 64 Script-number bytes");
+                errors.push((message, operand.span));
+            }
+        }
+    }
+    if let ("checkMultisig", Some(ArkType::Array(_, count)), Some(threshold)) =
+        (name, operands.first().map(|keys| &keys.ty), operands.get(2))
+    {
+        if let Some(value) = constant(threshold) {
+            if value
+                .parse::<usize>()
+                .map_or(true, |t| t == 0 || t > *count)
+            {
+                errors.push((format!(
+                    "checkMultisig threshold must be between 1 and the number of public keys, got {value}"
+                ), threshold.span));
+            }
+        }
+    }
+    let width = |index: usize| {
+        operands
+            .get(index)
+            .and_then(|o| crate::types::static_byte_width(o))
+    };
+    let byte_rule = match name {
+        "checkSigFromStack" | "checkSigFromStackVerify" => width(2)
+            .filter(|&width| width != 32)
+            .map(|width| format!("message must be 32 bytes, got {width}")),
+        "merkleRoot" => width(2)
+            .filter(|width| width % 32 != 0)
+            .map(|width| format!("proof must be a multiple of 32 bytes, got {width}")),
+        _ => None,
+    };
+    if let Some(rule) = byte_rule {
+        errors.push((format!("{name} {rule}"), expression.span));
+    }
+    errors
+}
+
 pub(super) fn validate_binding_requirement(
     expression: &Expression,
     scopes: &BindingScopes,
@@ -378,65 +440,9 @@ pub(super) fn validate_binding_expression(
                     );
                 }
             }
-            for (index, operand) in operands.iter().enumerate() {
-                let mut constant = |path: &crate::models::Path| Err(path.key());
-                let error = operands::constant_domain_error(name, index, operand, &mut constant);
-                if let Some(message) = error {
-                    issues.push(ValidationIssue::error(message).at(operand.span));
-                }
-            }
-            if name == "modExp" {
-                for (operand, label) in operands.iter().zip(["base", "exponent", "modulus"]) {
-                    if operand.ty != ArkType::Int {
-                        continue;
-                    }
-                    if let Ok(value) =
-                        crate::compiler::constants::evaluate(operand, &mut |path| Err(path.key()))
-                    {
-                        if crate::compiler::Op::Push(value).pushes_more_than(64) {
-                            issues.push(
-                                ValidationIssue::error(format!(
-                                    "modExp {label} must fit in 64 Script-number bytes"
-                                ))
-                                .at(operand.span),
-                            );
-                        }
-                    }
-                }
-            }
-            // Checked here rather than in emission, which folding can skip.
-            if let ("checkMultisig", Some(ArkType::Array(_, count)), Some(threshold)) =
-                (name, operands.first().map(|keys| &keys.ty), operands.get(2))
-            {
-                if let Ok(value) =
-                    crate::compiler::constants::evaluate(threshold, &mut |path| Err(path.key()))
-                {
-                    if value
-                        .parse::<usize>()
-                        .map_or(true, |t| t == 0 || t > *count)
-                    {
-                        issues.push(ValidationIssue::error(format!(
-                            "checkMultisig threshold must be between 1 and the number of public keys, got {value}"
-                        )).at(threshold.span));
-                    }
-                }
-            }
-            let width = |index: usize| {
-                operands
-                    .get(index)
-                    .and_then(|o| crate::types::static_byte_width(o))
-            };
-            let byte_rule = match name {
-                "checkSigFromStack" | "checkSigFromStackVerify" => width(2)
-                    .filter(|&width| width != 32)
-                    .map(|width| format!("message must be 32 bytes, got {width}")),
-                "merkleRoot" => width(2)
-                    .filter(|width| width % 32 != 0)
-                    .map(|width| format!("proof must be a multiple of 32 bytes, got {width}")),
-                _ => None,
-            };
-            if let Some(rule) = byte_rule {
-                issues.push(ValidationIssue::error(format!("{name} {rule}")).at(expression.span));
+            // Checked here rather than only in emission, which folding can skip.
+            for (message, span) in value_errors(expression) {
+                issues.push(ValidationIssue::error(message).at(span));
             }
             // OP_ECPAIRING bounds its work at 16 pairs.
             if let Some(pairs) = length.filter(|&pairs| name == "ecPairing" && pairs > 16) {

@@ -586,7 +586,7 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
                 .tapscripts
                 .push(crate::models::NamedTapscript { attributes, ..ts });
         } else {
-            let func = parse_function(func_pair, &parsing_constants, contract.is_library)?;
+            let func = parse_function(func_pair, contract.is_library)?;
             check_declaration(
                 contract,
                 func.has_body,
@@ -638,11 +638,7 @@ fn parse_const_decl(pair: Pair<Rule>) -> Result<Constant, String> {
 }
 
 /// Parse a function definition
-fn parse_function(
-    pair: Pair<Rule>,
-    constants: &[Constant],
-    is_library: bool,
-) -> Result<Function, CompileError> {
+fn parse_function(pair: Pair<Rule>, is_library: bool) -> Result<Function, CompileError> {
     let declaration = pair.as_span().into();
     let mut inner = pair.into_inner().peekable();
     let is_override = inner
@@ -673,7 +669,7 @@ fn parse_function(
     };
     let has_body = inner.peek().is_none_or(|p| p.as_rule() != Rule::no_body);
     let statements = match has_body {
-        true => parse_statements(&name, inner, constants)?,
+        true => parse_statements(&name, inner)?,
         false => Vec::new(),
     };
     Ok(Function {
@@ -696,7 +692,6 @@ fn parse_function(
 fn parse_statements<'a>(
     function_name: &str,
     pairs: impl Iterator<Item = Pair<'a, Rule>>,
-    constants: &[Constant],
 ) -> Result<Vec<LocatedStatement>, CompileError> {
     let mut statements = Vec::new();
     let mut attributes = Vec::new();
@@ -706,7 +701,7 @@ fn parse_statements<'a>(
             attributes.push(parse_attribute(pair).map_err(|e| CompileError::from(e).at(span))?);
             continue;
         }
-        let parsed = parse_statement(function_name, pair, constants).map_err(|e| e.at(span))?;
+        let parsed = parse_statement(function_name, pair).map_err(|e| e.at(span))?;
         // The attributes are in force over the span every statement of a pair shares.
         statements.extend(parsed.into_iter().map(|statement| LocatedStatement {
             attributes: std::mem::take(&mut attributes),
@@ -721,7 +716,6 @@ fn parse_statements<'a>(
 fn parse_statement(
     function_name: &str,
     pair: Pair<Rule>,
-    constants: &[Constant],
 ) -> Result<Vec<LocatedStatement>, CompileError> {
     let mut span: crate::diagnostics::Span = pair.as_span().into();
     let mut names = Vec::new();
@@ -790,22 +784,21 @@ fn parse_statement(
                 .next()
                 .ok_or_else(|| "Parse error: Missing then block in if statement".to_string())?;
             branches.push(then_block.as_span().into());
-            let then_body = parse_block(function_name, then_block, constants)?;
+            let then_body = parse_block(function_name, then_block)?;
 
-            let else_body =
-                if let Some(else_block) = inner.find(|p| p.as_rule() != Rule::else_keyword) {
-                    branches.push(else_block.as_span().into());
-                    Some(match else_block.as_rule() {
-                        Rule::if_stmt => {
-                            parse_statements(function_name, std::iter::once(else_block), constants)?
-                        }
-                        _ => parse_block(function_name, else_block, constants)?,
-                    })
-                } else {
-                    // The pair also takes the whitespace and comments before where an `else` would be.
-                    span.end = branches[0].end;
-                    None
-                };
+            let else_body = if let Some(else_block) =
+                inner.find(|p| p.as_rule() != Rule::else_keyword)
+            {
+                branches.push(else_block.as_span().into());
+                Some(match else_block.as_rule() {
+                    Rule::if_stmt => parse_statements(function_name, std::iter::once(else_block))?,
+                    _ => parse_block(function_name, else_block)?,
+                })
+            } else {
+                // The pair also takes the whitespace and comments before where an `else` would be.
+                span.end = branches[0].end;
+                None
+            };
 
             Statement::IfElse {
                 condition,
@@ -845,7 +838,6 @@ fn parse_statement(
                         inner
                             .next()
                             .ok_or_else(|| "Parse error: Missing body in for loop".to_string())?,
-                        constants,
                     )?;
                     Statement::ForIn {
                         index_var,
@@ -864,7 +856,6 @@ fn parse_statement(
                         inner
                             .next()
                             .ok_or_else(|| "Parse error: Missing body in for loop".to_string())?,
-                        constants,
                     )?;
                     Statement::ForCount { count, body }
                 }
@@ -887,7 +878,7 @@ fn parse_statement(
                         index_var: index_var.as_str().to_string(),
                         start: Box::new(parse_general_expression(start)?),
                         end: Box::new(parse_general_expression(end)?),
-                        body: parse_block(function_name, body, constants)?,
+                        body: parse_block(function_name, body)?,
                     }
                 }
                 _ => return Err("Parse error: Invalid for loop".into()),
@@ -923,7 +914,7 @@ fn parse_statement(
                     statement: Statement::Require(condition),
                     attributes: Vec::new(),
                 };
-                return Ok(parse_renewal(&args, call, constants)?.map(require).into());
+                return Ok(parse_renewal(&args, call)?.map(require).into());
             }
             Statement::Call(parse_call(name, args, call)?)
         }
@@ -991,9 +982,8 @@ fn parse_assignment_target(pair: Pair<Rule>) -> Result<AssignmentTarget, String>
 fn parse_block(
     function_name: &str,
     pair: Pair<Rule>,
-    constants: &[Constant],
 ) -> Result<Vec<LocatedStatement>, CompileError> {
-    parse_statements(function_name, pair.into_inner(), constants)
+    parse_statements(function_name, pair.into_inner())
 }
 
 pub(crate) fn parse_data_type(type_pair: Pair<Rule>) -> TypeName {

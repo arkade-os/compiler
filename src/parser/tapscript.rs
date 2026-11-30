@@ -421,14 +421,7 @@ pub(crate) fn parse_key_expr(
             if !pubkey {
                 return Ok(KeyExpr::Ident(path));
             }
-            // BIP-342 checks accept any signature for a key of another non-zero length.
-            let value = constant_value(&path, constants)?;
-            match (value.len() - 2) / 2 {
-                32 => Ok(KeyExpr::Literal(value)),
-                width => Err(format!(
-                    "tapscript key '{path}' is {width} bytes; tapscript keys are 32-byte x-only public keys"
-                )),
-            }
+            Ok(KeyExpr::Literal(constant_value(&path, constants)?))
         }
         Rule::key_expr => {
             let inner = pair.into_inner().next().ok_or("Empty key expression")?;

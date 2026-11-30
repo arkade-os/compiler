@@ -393,7 +393,7 @@ fn pubkey_constants_are_x_only_tapscript_keys() {
     for (members, message) in [
         (
             "function exit(signature sig) tapscript { require(older(10)); require(checkSig(sig, Keys.WIDE)); }",
-            "tapscript key 'Keys.WIDE' is 33 bytes; tapscript keys are 32-byte x-only public keys",
+            "is 33 bytes; tapscript keys are 32-byte x-only public keys",
         ),
         (
             "function exit(signature sig) tapscript { require(older(10)); require(checkSig(sig, tweak(LOCAL, spend))); }",

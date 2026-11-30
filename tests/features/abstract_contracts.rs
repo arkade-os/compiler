@@ -322,6 +322,40 @@ fn a_diagnostic_in_an_inherited_body_is_located_in_its_file() {
 }
 
 #[test]
+fn a_base_argument_meets_the_checks_of_the_builtins_it_reaches() {
+    let renewal = "abstract contract B(int window) {
+  @allow(unsigned-spend-path, \"renewal\")
+  function renew() { requireRenewal(window); }
+}";
+    let main = "import \"b.ark\"; contract M() is B(0) {}";
+    let sources = files(&[("main.ark", main), ("b.ark", renewal)]);
+    let error = compile_sources("main.ark", &sources)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.starts_with("b.ark: ")
+            && error.contains("requireRenewal window must be at least 1, got 0"),
+        "{error}"
+    );
+    let keyed = "abstract contract K(pubkey key) {
+  function exit(signature s) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(s, key));
+  }
+}";
+    let wide = format!("0x02{}", "ef".repeat(32));
+    let main = format!("import \"k.ark\"; contract M() is K({wide}) {{}}");
+    let error = compile(&[("main.ark", &main), ("k.ark", keyed)]).unwrap_err();
+    assert!(
+        error.starts_with("k.ark: ")
+            && error.contains(&format!(
+                "key {wide} is 33 bytes; tapscript keys are 32-byte"
+            )),
+        "{error}"
+    );
+}
+
+#[test]
 fn a_literal_cannot_replace_a_tweak_base() {
     let base = "abstract contract Base(pubkey enclave) {
   function f(signature sig) { require(checkSig(sig, enclave)); }

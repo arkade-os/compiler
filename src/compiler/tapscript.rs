@@ -323,7 +323,18 @@ pub fn validate_arkd_rules(
     for k in &c.keys {
         keys.push(match k {
             KeyExpr::Ident(id) if id == OPERATOR => Pushed::Operator("OPERATOR_KEY"),
-            KeyExpr::Literal(key) => Pushed::Literal(key.clone()),
+            KeyExpr::Literal(key) => {
+                // BIP-342 checks accept any signature for a key of another non-zero length.
+                let width = key.len().saturating_sub(2) / 2;
+                if width != 32 {
+                    return Err(format!(
+                        "tapscript `{}`: key {key} is {width} bytes; tapscript keys are 32-byte \
+                         x-only public keys",
+                        ts.name
+                    ));
+                }
+                Pushed::Literal(key.clone())
+            }
             KeyExpr::Ident(id) => {
                 if fixed(&id.key(), "key")? != Some(ArkType::Bytes) {
                     return Err(format!("unknown key `{id}` in tapscript `{}`", ts.name));

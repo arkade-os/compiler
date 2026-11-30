@@ -69,6 +69,37 @@ fn constant_operands_inside_the_vm_domain_compile() {
 }
 
 #[test]
+fn operands_constant_once_helpers_inline_or_loops_unroll_are_checked() {
+    for compile in [compile, crate::common::compile_unoptimized] {
+        for (body, expected) in [
+            (
+                "wait(-5);",
+                "checkTime timestamp must be at least 0, got -5",
+            ),
+            ("pack(n, 521);", "int2bytes size must be 0 to 520, got 521"),
+            (
+                "for (i) in 0..2 { requireRenewal(i); }",
+                "requireRenewal window must be at least 1, got 0",
+            ),
+            (
+                "for (i) in 0..2 { require(size(digest(d, 5 + i)) > 0); }",
+                "digest hashType must be 1 to 5, got 6",
+            ),
+        ] {
+            let source = format!(
+                "contract C(pubkey k) {{
+                    private function wait(int t) {{ require(checkTime(t)); }}
+                    private function pack(int v, int width) {{ require(size(int2bytes(v, width)) > 0); }}
+                    function f(signature s, bytes d, int n) {{ require(checkSig(s, k) && size(d) + n > 0); {body} }}
+                }}"
+            );
+            let error = compile(&source).expect_err(body).to_string();
+            assert!(error.contains(expected), "{body}: {error}");
+        }
+    }
+}
+
+#[test]
 fn nonnegative_operand_domains_accept_integers_beyond_i128() {
     let large = "170141183460469231731687303715884105728";
     for compile in [compile, crate::common::compile_unoptimized] {

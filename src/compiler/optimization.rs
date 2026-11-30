@@ -1,3 +1,4 @@
+use crate::diagnostics::CompileError;
 use crate::models::{AssignmentTarget, ExprKind, Expression, Statement};
 use crate::opcodes::Opcode::{self, *};
 
@@ -8,7 +9,7 @@ use super::{Op, Spanned};
 
 const MAX_SCRIPT_ELEMENT_SIZE: usize = 520;
 
-pub(super) fn fold_statement(statement: &mut Statement, scope: &Scope) -> Result<(), String> {
+pub(super) fn fold_statement(statement: &mut Statement, scope: &Scope) -> Result<(), CompileError> {
     match statement {
         Statement::Call(value)
         | Statement::Return(Some(value))
@@ -70,7 +71,7 @@ pub(super) fn known_bool(condition: &Expression) -> Option<bool> {
     }
 }
 
-fn fold_expression(expression: &mut Expression, scope: &Scope) -> Result<(), String> {
+fn fold_expression(expression: &mut Expression, scope: &Scope) -> Result<(), CompileError> {
     if let ExprKind::BinaryOp { left, op, right } = &mut expression.kind {
         if matches!(op, BinaryOperator::And | BinaryOperator::Or) {
             fold_expression(left, scope)?;
@@ -95,14 +96,13 @@ fn fold_expression(expression: &mut Expression, scope: &Scope) -> Result<(), Str
     for child in crate::models::child_exprs_mut(expression) {
         fold_expression(child, scope)?;
     }
-    // A threshold that is constant only once loops unroll fails here; unoptimized builds fold
-    // only to check.
-    if let ExprKind::Builtin { builtin, args } = &expression.kind {
-        if let (crate::builtins::Lowering::Multisig, Some(ArkType::Array(_, count))) =
-            (&builtin.lowering, args.first().map(|keys| &keys.ty))
-        {
-            super::access::multisig_threshold(args.get(2), *count)?;
-        }
+    // An operand that is constant only once helper arguments and loop indexes fold fails here;
+    // unoptimized builds fold only to check.
+    if let Some((message, span)) = crate::validator::value_errors(expression)
+        .into_iter()
+        .next()
+    {
+        return Err(CompileError::from(message).at(span));
     }
     let access = match &expression.kind {
         ExprKind::ArrayIndex { array, index } => {
@@ -120,9 +120,7 @@ fn fold_expression(expression: &mut Expression, scope: &Scope) -> Result<(), Str
             if !index.parse::<usize>().is_ok_and(|index| index < *length) {
                 // A computed array is spelled by its type, as in 'int[2]'.
                 let array = array.map_or_else(|| ty.as_str(), |array| format!("{array}[{length}]"));
-                return Err(format!(
-                    "array index '{index}' is out of range for '{array}'"
-                ));
+                return Err(format!("array index '{index}' is out of range for '{array}'").into());
             }
         }
     }

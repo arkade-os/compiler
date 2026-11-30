@@ -1518,8 +1518,8 @@ fn inherit_function(
     Ok(())
 }
 
-/// [`inherit_function`] for a tapscript, failing when a key is bound to a value that is no
-/// x-only public key, or a tweak base to any value.
+/// [`inherit_function`] for a tapscript, failing when a tweak base is bound to a value, since
+/// only a constructor pubkey can be one.
 fn inherit_tapscript(
     tapscript: &mut models::NamedTapscript,
     declare: bool,
@@ -1551,15 +1551,7 @@ fn inherit_tapscript(
                     match key {
                         KeyExpr::Ident(path) => match bound.get(&path.root) {
                             Some(Bound::Parameter(name)) => path.root = name.clone(),
-                            Some(Bound::Literal(value)) => {
-                                let width = value.strip_prefix("0x").map_or(0, |hex| hex.len() / 2);
-                                if width != 32 {
-                                    return Err(format!(
-                                        "tapscript key '{path}' is {width} bytes; tapscript keys are 32-byte x-only public keys"
-                                    ));
-                                }
-                                *key = KeyExpr::Literal(value.clone());
-                            }
+                            Some(Bound::Literal(value)) => *key = KeyExpr::Literal(value.clone()),
                             None => {}
                         },
                         KeyExpr::Tweak { base, .. } => match bound.get(base) {

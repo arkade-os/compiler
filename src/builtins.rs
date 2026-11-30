@@ -349,6 +349,12 @@ pub(crate) const BUILTINS: &[Builtin] = &[
     ),
 ];
 
+/// The window of a `requireRenewal`, which it pushes as it is. The statement checks
+/// `checkTime(this.expiry - requireRenewal(window))`, so the window's domain is checked wherever
+/// its value becomes known. Source code cannot call it.
+pub(crate) static RENEWAL_WINDOW: Builtin =
+    builtin("requireRenewal", &[("window", "int")], "int", &[], "");
+
 impl Builtin {
     /// Whether a call with `count` arguments matches; multisig's threshold is optional.
     pub(crate) fn accepts_arity(&self, count: usize) -> bool {

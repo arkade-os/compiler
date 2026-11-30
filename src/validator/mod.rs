@@ -40,8 +40,8 @@ use bindings::check_binding_semantics;
 use shadowing::check_shadowing;
 
 pub(crate) use bindings::binding_types_compatible;
+pub(crate) use expressions::value_errors;
 pub(crate) use functions::falls_through;
-pub(crate) use operands::constant_domain_error;
 pub(crate) use output::validate_output;
 
 // ─── Issue types ──────────────────────────────────────────────────────────────
