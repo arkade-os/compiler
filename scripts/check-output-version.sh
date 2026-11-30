@@ -66,7 +66,7 @@ echo "$changed of $total compilations differ from $last"
 
 # arkadec rejects this pragma before reading the contract, and only when its version leaves the
 # range; any other outcome, a crash included, fails.
-echo "pragma arkade ^${last#v}; contract C() {}" >"$work/probe.ark"
+echo "pragma arkade ^${last#v} || <${last#v}; contract C() {}" >"$work/probe.ark"
 if ! "$head" --check "$work/probe.ark" | grep 'pragma requires arkade' >/dev/null; then
   echo "::error::Compiled contracts differ from $last (listed above). Bump the version in Cargo.toml [workspace.package] and npm/package.json out of ^${last#v}, then raise \`pragma arkade\` in examples/ and tests/e2e/contracts/."
   exit 1
