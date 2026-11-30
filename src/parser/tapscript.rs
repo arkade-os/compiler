@@ -70,8 +70,9 @@ pub(crate) fn parse_named_tapscript(
                                 format!("a tapscript function can use `{callee}` only as {place}");
                             return Err(CompileError::from(message).at(part.as_span().into()));
                         }
-                        let tapscript_call = crate::builtins::find(callee)
-                            .is_none_or(|b| matches!(b.name, "checkSig" | "checkMultisig"));
+                        let tapscript_call = callee != "requireRenewal"
+                            && crate::builtins::find(callee)
+                                .is_none_or(|b| matches!(b.name, "checkSig" | "checkMultisig"));
                         if tapscript_call {
                             continue;
                         }
@@ -347,7 +348,10 @@ fn operand_path(operand: &Expression, constants: &[Constant]) -> Option<crate::m
 }
 
 /// The literal value of the constant `path` names.
-fn constant_value(path: &crate::models::Path, constants: &[Constant]) -> Result<String, String> {
+pub(crate) fn constant_value(
+    path: &crate::models::Path,
+    constants: &[Constant],
+) -> Result<String, String> {
     let key = path.key();
     match constants
         .iter()

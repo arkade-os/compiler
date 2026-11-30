@@ -3,6 +3,7 @@ use super::Rule;
 use super::*;
 use crate::diagnostics::Span;
 use crate::models::*;
+use crate::operators::BinaryOperator;
 use crate::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
     TxProperty,
@@ -344,20 +345,36 @@ fn is_proof_path(path: &str) -> bool {
 /// `this.tunnel(outputIndex, policy?, exceptions?)`, its policy a struct literal and its
 /// exceptions a list literal.
 fn parse_tunnel(args: &[Pair<Rule>], span: Span) -> Result<ExprKind, String> {
-    let literal = |at: usize, rules: &[Rule]| match args.get(at).map(lone) {
-        Some(arg) if rules.contains(&arg.as_rule()) => Ok(Some(arg)),
-        Some(_) => Err(()),
-        None => Ok(None),
-    };
-    let (Some(index), Ok(policy), Ok(exceptions)) = (
-        args.first().filter(|_| args.len() <= 3),
-        literal(1, &[Rule::struct_literal]),
-        literal(2, &[Rule::array_literal, Rule::empty_list]),
-    ) else {
+    let literals = tunnel_literals(args.get(1..).unwrap_or_default());
+    let (Some(index), Some([policy, exceptions])) = (args.first(), literals) else {
         // Arguments no tunnel takes read as a call, which reports the signature.
         return parse_call("this.tunnel".to_string(), args.to_vec(), span).map(|call| call.kind);
     };
     let output_index = parse_general_expression(index.clone())?;
+    tunnel(output_index, policy, exceptions, span)
+}
+
+/// The policy and the exceptions `literals` spell, a struct literal and then a list literal,
+/// each optional; `None` for any other arguments.
+fn tunnel_literals<'a>(literals: &[Pair<'a, Rule>]) -> Option<[Option<Pair<'a, Rule>>; 2]> {
+    let literal = |at: usize, rules: &[Rule]| match literals.get(at).map(lone) {
+        Some(literal) if rules.contains(&literal.as_rule()) => Some(Some(literal)),
+        Some(_) => None,
+        None => Some(None),
+    };
+    let policy = literal(0, &[Rule::struct_literal])?;
+    let exceptions = literal(1, &[Rule::array_literal, Rule::empty_list])?;
+    (literals.len() <= 2).then_some([policy, exceptions])
+}
+
+/// The tunnel that continues the current input at `output_index`, preserving what the `policy`
+/// literal selects, or everything without one, apart from the `exceptions` literal's assets.
+fn tunnel(
+    output_index: Expression,
+    policy: Option<Pair<Rule>>,
+    exceptions: Option<Pair<Rule>>,
+    span: Span,
+) -> Result<ExprKind, String> {
     let policy = if let Some(policy) = policy {
         let ExprKind::StructLiteral { fields, .. } = parse_primary_expr(policy)?.kind else {
             return Err("tunnel policy must be a struct literal".to_string());
@@ -396,6 +413,72 @@ fn parse_tunnel(args: &[Pair<Rule>], span: Span) -> Result<ExprKind, String> {
         policy: Box::new(policy),
         exceptions,
     })
+}
+
+/// Seconds before expiry at which `requireRenewal` opens when it names no window.
+const RENEWAL_WINDOW: &str = "86400";
+
+/// The requirements the statement `requireRenewal(window?, policy?, exceptions?);` stands for: the
+/// window before expiry is open, the proof registers for a batch, it has no onchain output, and
+/// the output it pairs with the current input tunnels it under the policy and exceptions, which
+/// are `this.tunnel`'s. Each is a `require` of its own, since `&&` would branch around the later
+/// ones.
+pub(crate) fn parse_renewal(
+    args: &[Pair<Rule>],
+    span: Span,
+    constants: &[Constant],
+) -> Result<[Expression; 4], CompileError> {
+    // A struct or list literal is the tunnel's, so only another first argument is the window.
+    let tunnel_rules = [Rule::struct_literal, Rule::array_literal, Rule::empty_list];
+    let (window, literals) = match args.split_first() {
+        Some((window, literals)) if !tunnel_rules.contains(&lone(window).as_rule()) => {
+            (Some(window), literals)
+        }
+        _ => (None, args),
+    };
+    let Some([policy, exceptions]) = tunnel_literals(literals) else {
+        return Err("wrong arguments to `requireRenewal`: expected \
+             requireRenewal(window?, policy?, exceptions?)"
+            .into());
+    };
+    let at = |kind| Expression::new(kind, span);
+    let window = match window {
+        Some(window) => parse_general_expression(window.clone())?,
+        None => at(ExprKind::Literal(RENEWAL_WINDOW.to_string())),
+    };
+    let mut constant = |path: &Path| constant_value(path, constants);
+    let range =
+        crate::validator::constant_domain_error("requireRenewal", 0, &window, &mut constant);
+    if let Some(message) = range {
+        return Err(CompileError::from(message).at(window.span));
+    }
+    let binary = |left, op, right: Expression| {
+        let (left, right) = (Box::new(at(left)), Box::new(right));
+        at(ExprKind::BinaryOp { left, op, right })
+    };
+    let text = |text: &str| at(ExprKind::Literal(bytes_literal(text)));
+    let field = |path: &str, value: &str| {
+        let (path, presence_only) = (Box::new(text(path)), false);
+        let field = ExprKind::IntentInspect {
+            path,
+            presence_only,
+        };
+        binary(field, BinaryOperator::Eq, text(value))
+    };
+    let expiry = ExprKind::This(ThisProperty::Expiry);
+    let builtin = crate::builtins::find("checkTime").expect("checkTime is a builtin");
+    let args = vec![binary(expiry, BinaryOperator::Sub, window)];
+    // The output a proof pairs with the current input; at input 0 it is -1, and the tunnel fails
+    // the spend.
+    let one = at(ExprKind::Literal("1".to_string()));
+    let index = ExprKind::This(ThisProperty::ActiveInputIndex);
+    let index = binary(index, BinaryOperator::Sub, one);
+    Ok([
+        at(ExprKind::Builtin { builtin, args }),
+        field("type", "register"),
+        field("onchain_output_indexes", "[]"),
+        at(tunnel(index, policy, exceptions, span)?),
+    ])
 }
 
 /// `tx.inputs[this.activeInputIndex].<property>`, which `tx.input.current.*` spells.
