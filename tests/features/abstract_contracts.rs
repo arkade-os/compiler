@@ -717,6 +717,17 @@ fn bodies_from_unrelated_bases_need_an_override() {
     );
     let output = compile(&[("main.ark", &resolved), ("a.ark", a), ("b.ark", b)]).unwrap();
     assert_eq!(output.functions.len(), 1);
+    // Passing `x` to `A` would read it only in the body `f` this override replaces.
+    let overriding = "import \"a.ark\"; import \"b.ark\";
+contract Main(pubkey x, pubkey y) is A(x), B(y) {
+  override function f(signature s) { require(checkSig(s, y)); }
+}";
+    let sources = files(&[("main.ark", overriding), ("a.ark", a), ("b.ark", b)]);
+    let [unused]: [_; 1] = check("main.ark", &sources).try_into().unwrap();
+    assert_eq!(
+        (unused.file.as_str(), unused.message.as_str()),
+        ("main.ark", "constructor parameter 'x' is never used")
+    );
     // An abstract contract leaves the choice to a contract extending it.
     let mid =
         "import \"a.ark\"; import \"b.ark\"; abstract contract Mid(pubkey k) is A(k), B(k) {}";

@@ -13,10 +13,14 @@ pub(super) fn check(contract: &Contract, findings: &mut Vec<Finding>) {
         .iter()
         .flat_map(crate::validator::tapscript_reads)
         .collect();
-    // Passing a parameter to a base reads it there.
+    // A contract that is not abstract reads a parameter it passes to a base only in the
+    // inherited bodies it keeps. An abstract one keeps only declarations, so passing it counts.
+    // ponytail: that holds even when its own bodies override every body reading the base
+    // parameter; follow the bindings to the surviving bodies if that matters.
     let arguments = contract
         .bases
         .iter()
+        .filter(|_| contract.is_abstract)
         .flat_map(|base| base.args.iter().flatten());
     used.extend(arguments.filter_map(|arg| match &arg.kind {
         ExprKind::Name(path) => Some(path.root.as_str()),
