@@ -112,7 +112,7 @@ pub(super) fn lower(
         }
         if fold {
             optimization::fold_statement(&mut statement.statement, scope)
-                .map_err(|error| error.at(span))?;
+                .map_err(|error| CompileError::from(error).at(span))?;
             if let Statement::LetBinding {
                 name,
                 value:

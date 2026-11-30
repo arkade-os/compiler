@@ -34,6 +34,7 @@ mod operands;
 mod output;
 pub(crate) mod references;
 mod shadowing;
+mod values;
 
 use assets::check_asset_id_operands;
 use bindings::check_binding_semantics;
@@ -327,6 +328,10 @@ pub(crate) fn validate_ast(contract: &Contract, require_entrypoint: bool) -> Vec
         for function in contract.functions.iter().filter(|f| !f.is_imported()) {
             check_typed(&function.statements, &mut issues);
         }
+    }
+    // Walks helpers and unrolls loops, which needs a well-formed, typed contract.
+    if issues.is_empty() {
+        values::check_values(contract, &mut issues);
     }
 
     issues

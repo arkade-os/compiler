@@ -69,33 +69,84 @@ fn constant_operands_inside_the_vm_domain_compile() {
 }
 
 #[test]
-fn operands_constant_once_helpers_inline_or_loops_unroll_are_checked() {
+fn operands_known_along_a_path_are_checked() {
+    let short = format!("0x{}", "ab".repeat(31));
+    let helpers = "
+        private function wait(int t) { require(checkTime(t)); }
+        private function pack(int v, int width) { require(size(int2bytes(v, width)) > 0); }
+        private function renew(int window) { requireRenewal(window); }
+        private function power(int b, int e) { require(modExp(b, e, 7) == 1); }
+        private function packet(int kind) { require(size(tx.packet(kind)) > 0); }
+        private function both(signature x, signature y, int t) { require(checkMultisig([k, k], [x, y], t)); }
+        private function attest(signature x, bytes m) { require(checkSigFromStack(x, k, m)); }
+        private function neg() int { return -5; }
+        private function wide() int { return -100000; }";
     for compile in [compile, crate::common::compile_unoptimized] {
         for (body, expected) in [
-            (
-                "wait(-5);",
-                "checkTime timestamp must be at least 0, got -5",
-            ),
-            ("pack(n, 521);", "int2bytes size must be 0 to 520, got 521"),
-            (
-                "for (i) in 0..2 { requireRenewal(i); }",
-                "requireRenewal window must be at least 1, got 0",
-            ),
-            (
-                "for (i) in 0..2 { require(size(digest(d, 5 + i)) > 0); }",
-                "digest hashType must be 1 to 5, got 6",
-            ),
+            // A helper's argument, of any width.
+            ("wait(-5);", "checkTime timestamp must be at least 0, got -5"),
+            ("wait(-100000);", "checkTime timestamp must be at least 0, got -100000"),
+            ("pack(n, 100000);", "int2bytes size must be 0 to 520, got 100000"),
+            ("renew(-100000);", "requireRenewal window must be at least 1, got -100000"),
+            ("power(n, -100000);", "modExp exponent must be at least 0, got -100000"),
+            ("packet(100000);", "tx.packet packet type must be 0 to 255, got 100000"),
+            ("both(s, s2, 100000);", "checkMultisig threshold must be between 1 and the number of public keys, got 100000"),
+            (&format!("attest(s2, {short});"), "checkSigFromStack message must be 32 bytes, got 31"),
+            // A local.
+            ("int p = -100000; require(checkTime(p));", "checkTime timestamp must be at least 0, got -100000"),
+            (&format!("bytes m = {short}; require(checkSigFromStack(s2, k, m));"), "checkSigFromStack message must be 32 bytes, got 31"),
+            ("int[2] w = [1, -100000]; require(checkTime(w[1]));", "checkTime timestamp must be at least 0, got -100000"),
+            // A helper's return value.
+            ("require(checkTime(neg()));", "checkTime timestamp must be at least 0, got -5"),
+            ("wait(wide());", "checkTime timestamp must be at least 0, got -100000"),
+            // A loop's index.
+            ("for (i) in 0..2 { requireRenewal(i); }", "requireRenewal window must be at least 1, got 0"),
+            ("for (i) in 0..2 { require(size(digest(d, 5 + i)) > 0); }", "digest hashType must be 1 to 5, got 6"),
         ] {
             let source = format!(
-                "contract C(pubkey k) {{
-                    private function wait(int t) {{ require(checkTime(t)); }}
-                    private function pack(int v, int width) {{ require(size(int2bytes(v, width)) > 0); }}
-                    function f(signature s, bytes d, int n) {{ require(checkSig(s, k) && size(d) + n > 0); {body} }}
+                "contract C(pubkey k) {{ {helpers}
+                    function f(signature s, signature s2, bytes d, int n) {{ require(checkSig(s, k) && checkSig(s2, k) && size(d) + n > 0); {body} }}
                 }}"
             );
             let error = compile(&source).expect_err(body).to_string();
             assert!(error.contains(expected), "{body}: {error}");
         }
+        // A branch or operand that never runs is not checked.
+        for body in [
+            "int m = 0; if (m > 0) { require(modExp(n, 2, m) == 1); }",
+            "for (i) in 0..2 { if (i > 0) { require(modExp(n, 2, i) == 0); } }",
+            "int t = -5; int z = 1; require(z > 0 || checkTime(t) || n > 0);",
+        ] {
+            let source = format!(
+                "contract C(pubkey k) {{ function f(signature s, int n) {{ require(checkSig(s, k)); {body} }} }}"
+            );
+            compile(&source).unwrap_or_else(|error| panic!("{body}: {error}"));
+        }
+    }
+    // A library helper's argument and return value.
+    let library = "library Cfg {
+        function window() int { return 0; }
+        function wait(int t) { require(checkTime(t)); }
+    }";
+    for (body, expected) in [
+        (
+            "requireRenewal(Cfg.window());",
+            "requireRenewal window must be at least 1, got 0",
+        ),
+        (
+            "Cfg.wait(-100000);",
+            "checkTime timestamp must be at least 0, got -100000",
+        ),
+    ] {
+        let main = format!("import \"cfg.ark\"; contract C(pubkey k) {{ function f(signature s) {{ require(checkSig(s, k)); {body} }} }}");
+        let error =
+            crate::common::project("main.ark", &[("main.ark", &main), ("cfg.ark", library)])
+                .expect_err(body)
+                .to_string();
+        assert!(
+            error.contains(expected) && error.contains("main.ark"),
+            "{body}: {error}"
+        );
     }
 }
 
