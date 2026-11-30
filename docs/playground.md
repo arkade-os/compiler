@@ -4,7 +4,7 @@
 
 The playground runs the real compiler as WebAssembly. Nothing is installed and nothing leaves your browser. The picker in the header switches between the compiler built with the page and the npm releases, and a link can choose one with `?compiler=master` or `?compiler=0.1.0`. The site starts with the latest release, or its `master` build when no release loads, and the header and footer show the compiler loaded. The editor and examples come from the page's build, so newer syntax may not compile with an older release.
 
-## Editing
+## Source editor
 
 Pick a contract from the Explorer and edit it. Errors and warnings appear as you type.
 
@@ -14,6 +14,14 @@ Pick a contract from the Explorer and edit it. Errors and warnings appear as you
 - **Completion** offers the names in scope at the cursor, builtins, library members after `Lib.`, and struct fields along a path such as `policy.primary.`.
 - **Ctrl+Enter** or **Ctrl+S** compiles; on macOS, use **Cmd**.
 - The **Optimize** switch applies to both compiling and the as-you-type check.
+
+## Studio
+
+Use **Studio** in the Playground header to draw contract actors, atomic spends, and Bitcoin exit paths. The canvas generates Arkade Language source and compiles it as you edit using the compiler version and **Optimize** setting in the same header.
+
+**Open in source editor** puts the generated source files in the Explorer and opens the selected contract in the existing editor. Switching tabs keeps both workspaces open. **Export project** saves the graph, source files, and JSON artifacts together. Use the exported `graph.json` to reopen an editable graph in Studio.
+
+The path simulator checks the graph with mock transaction data and signatures. It supports the existing-asset Escrow and OrderBook example and the actors' Bitcoin CSV exits.
 
 ## Output tabs
 
@@ -52,12 +60,12 @@ Every pull request to `master` from a branch of this repository gets its own bui
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo install wasm-pack
-./playground/build.sh     # generates examples and installs packed compiler browser assets
+./playground/build.sh     # generates examples and builds both Playground views
 ./playground/serve.sh     # http://localhost:8080, pass a port to override
 ```
 
 - Node.js 22.12 or newer is required, and `serve.sh` needs `python3`.
-- The build script installs locked npm development dependencies and packs `@arkade-os/compiler` locally. It needs no npm publishing credentials. The playground starts with this local build, labelled `local`.
-- `playground/contracts.js` and `playground/pkg/` are generated and git-ignored.
+- The build script installs locked npm development dependencies, packs `@arkade-os/compiler` locally, and builds the Studio module. It needs no npm publishing credentials. The Playground starts with this local compiler, labelled `local`.
+- `playground/contracts.js`, `playground/pkg/`, and `playground/studio/` are generated and git-ignored.
 
 To add a contract to the playground, add a `.ark` file under `examples/` and register it in `playground/main.js`: a single-file example needs entries in both `examples` and `examplePaths`. `contracts.js` exports each file by its basename, so the basename must be unique and a valid JavaScript identifier.

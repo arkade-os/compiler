@@ -1,0 +1,32 @@
+@font-face {
+  font-family: Geist;
+  src: url("./Geist-Variable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("./GeistMono-Variable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  --arkade-purple: #381993;
+  --arkade-purple-deep: #2b1176;
+  --arkade-purple-screen: #23105f;
+  --arkade-cream: #fffdf8;
+  --arkade-lavender: #d9d2ff;
+  --arkade-mauve: #9987e5;
+  --arkade-coral: #eb583c;
+  --arkade-coral-soft: #ff8a70;
+  --arkade-ink: #151219;
+  --arkade-ink-2: #3d3846;
+  --arkade-dark-ui: #121016;
+  --arkade-dark-ui-text: #efedf3;
+  --arkade-font-text: Geist, system-ui, -apple-system, sans-serif;
+  --arkade-font-mono: "Geist Mono", ui-monospace, monospace;
+}

@@ -4,33 +4,39 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Arkade Playground</title>
+    <link rel="icon" href="./brand/arkade-mark-purple.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="./brand/brand.css">
     <link rel="stylesheet" href="style.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/7.3.1/css/all.min.css">
 </head>
 <body>
-    <header>
+    <header class="playground-header">
         <div class="header-left">
-            <h1>Arkade Playground</h1>
-            <span class="version" id="compiler-version"></span>
-            <select id="compiler-select" title="Compiler version" aria-label="Compiler version"></select>
+            <h1 class="app-identity"><img src="./brand/arkade-logo-white.svg" alt="Arkade"><span>Playground</span></h1>
+            <nav class="workspace-tabs" role="tablist" aria-label="Contract workspace">
+                <button type="button" id="source-tab" role="tab" aria-selected="true" aria-controls="source-workspace" data-workspace="source">Source editor</button>
+                <button type="button" id="studio-tab" role="tab" aria-selected="false" aria-controls="studio-workspace" tabindex="-1" data-workspace="studio">Studio</button>
+            </nav>
         </div>
         <div class="header-right">
+            <span class="version" id="compiler-version"></span>
+            <select id="compiler-select" title="Compiler version" aria-label="Compiler version"></select>
             <label class="toggle" title="Apply assembly optimizations to Arkade Scripts">
-                <input type="checkbox" role="switch" id="optimize-toggle" checked> Optimize
+                <input type="checkbox" role="switch" id="optimize-toggle" aria-label="Optimize" checked> <span>Optimize</span>
             </label>
-            <button id="compile-btn" class="btn-primary">
-                <i class="fas fa-play"></i> Compile
+            <button id="compile-btn" class="btn-primary" data-source-only title="Compile" aria-label="Compile">
+                <i class="fas fa-play"></i><span>Compile</span>
             </button>
-            <button id="share-btn" class="btn-icon" title="Copy share link">
+            <button id="share-btn" class="btn-icon" data-source-only title="Copy share link" aria-label="Copy share link">
                 <i class="fas fa-link"></i>
             </button>
-            <a href="https://github.com/ArkadeOS/compiler" target="_blank" class="btn-icon">
+            <a href="https://github.com/arkade-os/compiler" target="_blank" rel="noopener noreferrer" class="btn-icon github-link" aria-label="Compiler repository">
                 <i class="fab fa-github"></i>
             </a>
         </div>
     </header>
 
-    <main>
+    <main id="source-workspace" role="tabpanel" aria-labelledby="source-tab">
         <!-- File Explorer Sidebar -->
         <div class="sidebar" id="sidebar">
             <div class="sidebar-header">
@@ -94,10 +100,15 @@
         </div>
     </main>
 
+    <section id="studio-workspace" role="tabpanel" aria-labelledby="studio-tab" hidden>
+        <div id="studio-message" role="status" hidden></div>
+        <div id="studio-host"></div>
+    </section>
+
     <footer>
         <span>Arkade Compiler <span id="footer-version"></span></span>
-        <span class="separator">|</span>
-        <span>Press <kbd>Ctrl</kbd>+<kbd>Enter</kbd> or <kbd>Ctrl</kbd>+<kbd>S</kbd> to compile</span>
+        <span class="separator" data-source-only>|</span>
+        <span data-source-only>Press <kbd>Ctrl</kbd>+<kbd>Enter</kbd> or <kbd>Ctrl</kbd>+<kbd>S</kbd> to compile</span>
     </footer>
 
     <!-- Monaco Editor -->

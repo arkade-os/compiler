@@ -1,0 +1,15 @@
+:host, .studio-root { display: block; height: 100%; min-height: 0; min-width: 0; }
+.studio.is-embedded { height: 100%; grid-template-rows: minmax(0, 1fr); background: var(--inset); }
+.graph-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+.graph-actions .compiler-status { min-height: 32px; }
+.graph-actions .button { min-height: 31px; }
+.studio.is-embedded .canvas-header { flex-wrap: wrap; }
+@media (max-width: 1080px) {
+  .graph-actions .top-import span { display: none; }
+  .graph-actions .top-import { padding-inline: 8px; }
+}
+@media (max-width: 700px) {
+  .studio.is-embedded { display: block; height: auto; min-height: 100%; }
+  .studio.is-embedded .canvas-header { flex-wrap: wrap; }
+  .graph-actions { justify-content: flex-start; }
+}
