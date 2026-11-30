@@ -2,17 +2,20 @@ import { GraphIRSchema } from "@arkade-os/compiler-ir";
 import type { GraphIR, TransitionOutput } from "@arkade-os/compiler-ir";
 import fixture from "../../../packages/compiler-ir/examples/escrow-orderbook.json";
 import type { Selection } from "./model";
-import { initialValue, newInput } from "./primitives";
+import { applyPrimitive, initialValue, newInput } from "./primitives";
 
 const storageKey = "arkade-studio-v1";
 export const sampleGraph = () => GraphIRSchema.parse(fixture);
+export const newGraph = () => applyPrimitive(
+  { version: 1, actors: [], transitions: [], destinations: [], assets: [] }, "actor", null,
+).graph;
 
-export function loadGraph() {
+export function loadGraph(): { graph: GraphIR; firstRun?: boolean; problem?: string } {
   try {
     const content = localStorage.getItem(storageKey);
-    return { graph: content === null ? sampleGraph() : GraphIRSchema.parse(JSON.parse(content)) };
+    return content === null ? { graph: newGraph(), firstRun: true } : { graph: GraphIRSchema.parse(JSON.parse(content)) };
   } catch {
-    return { graph: sampleGraph(), problem: "The previous draft could not be read. Import a graph or reset the sample to replace it." };
+    return { graph: sampleGraph(), problem: "The previous draft could not be read. Open Project to create, import or load a graph." };
   }
 }
 

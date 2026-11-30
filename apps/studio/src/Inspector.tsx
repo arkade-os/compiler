@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ArrowDownRight, ChevronRight, CircleAlert, FlaskConical, Plus, Shield, Trash2 } from "lucide-react";
+import { ChevronRight, CircleAlert, Plus, Shield, Trash2 } from "lucide-react";
 import type {
   AssetAllocation, ContractActorNode, GraphIR, StateField, TransitionEdge,
   TransitionInput, TransitionOutput, Value,
@@ -15,7 +15,6 @@ type InspectorProps = {
   onChange: (graph: GraphIR) => void;
   onSelect: (selection: Selection) => void;
   issues: readonly StudioIssue[];
-  onSimulate: (transitionId: string) => void;
 };
 
 export function Field({ label, inputLabel, value, onChange, multiline, numeric }: {
@@ -126,8 +125,9 @@ function ActorEditor({ graph, index, edit, onSelect }: {
   ]);
   const remainingAssets = graph.assets.filter(({ id }) => !actor.assetBindings.includes(id));
   return <>
-    <Header title={actor.name || "Unnamed actor"} context="Contract actor" id={actor.id} />
+    <Header title={actor.name || "Unnamed actor"} context="Graph contract template" id={actor.id} />
     <Section title="Constructor">
+      <p className="muted">Define the fields each contract instance commits to. An owner’s <code>pubkey</code> value is supplied when creating the instance.</p>
       <Field label="Contract name" value={actor.name} onChange={(name) => update((next) => { next.name = name; })} />
       <TypedFields fields={actor.state} label="State" removeLabel="state field"
         change={(i, field) => update((next) => Object.assign(next.state[i], field))}
@@ -173,12 +173,13 @@ function ActorEditor({ graph, index, edit, onSelect }: {
   </>;
 }
 
-function ExitEditor({ actor, onChange, onSimulate }: {
-  actor: ContractActorNode; onChange: (value: ContractActorNode["exit"]) => void; onSimulate: InspectorProps["onSimulate"];
+function ExitEditor({ actor, onChange }: {
+  actor: ContractActorNode; onChange: (value: ContractActorNode["exit"]) => void;
 }) {
   return <>
     <Header title="Unilateral exit" context={actor.name} id={actor.exit.id} />
     <Section title="Bitcoin-enforced conditions">
+      <p className="muted">Choose the constructor key that can sign the Bitcoin exit after the delay.</p>
       <Pick label="Exit key" value={actor.exit.key} values={actor.state.filter(({ type }) => type === "pubkey").map(({ name }) => name)}
         onChange={(key) => onChange({ ...actor.exit, key })} />
       <Pick label="Exit delay source" value={actor.exit.delay.kind}
@@ -186,13 +187,8 @@ function ExitEditor({ actor, onChange, onSimulate }: {
         onChange={(kind) => onChange({ ...actor.exit, delay: kind === "seconds" ? { kind, seconds: 1024 } : { kind: "operator" } })} />
       {actor.exit.delay.kind === "seconds" && <Field label="Exit delay in seconds" value={actor.exit.delay.seconds} numeric
         onChange={(value) => onChange({ ...actor.exit, delay: { kind: "seconds", seconds: Number(value) } })} />}
-      <p className="muted">Use a constructor key controlled by the intended signer. Fixed delays use 512-second increments.</p>
+      {actor.exit.delay.kind === "seconds" && <p className="muted">Fixed delays use 512-second increments.</p>}
     </Section>
-    <div className="inspector-actions">
-      <button className="button inspector-simulate" type="button" onClick={() => onSimulate(actor.exit.id)}>
-        <FlaskConical size={15} aria-hidden="true" /> Simulate exit <ArrowDownRight size={13} aria-hidden="true" />
-      </button>
-    </div>
   </>;
 }
 
@@ -323,6 +319,7 @@ function InputEditor({ graph, edge, index, update, edit }: {
       args={slot.peer.arguments} onChange={(args) => patch({ peer: { kind: "contract", arguments: args } })} />}
     <details className="inspector-subsection">
       <summary>Witness and guards</summary>
+      <p className="muted">Choose the constructor key that authorizes this input. The signer supplies its signature when spending.</p>
       <div className="field-row">
         <Pick label={`${label} signing key`} value={slot.authorization.key}
           values={keyNames} onChange={(key) => patch({ authorization: { ...slot.authorization, key } })} />
@@ -403,13 +400,53 @@ function OutputEditor({ graph, edge, index, update }: {
     <Allocations label={label} assets={output.assets}
       available={target.kind === "destination" ? graph.assets.map(({ id }) => id) : actor?.assetBindings ?? []}
       onChange={(assets) => update({ ...output, assets })} />
-    {target.kind === "actor" && <ArgumentEditor label={label} target={actor} sources={sources} args={target.arguments}
-      onChange={(args) => update({ ...output, target: { ...target, arguments: args } })} />}
+    {target.kind === "actor" && !!actor?.state.length && <>
+      <p className="muted">Bind each new constructor field to a value shared by the inputs or enter a literal where supported.</p>
+      <ArgumentEditor label={label} target={actor} sources={sources} args={target.arguments}
+        onChange={(args) => update({ ...output, target: { ...target, arguments: args } })} />
+    </>}
   </details>;
 }
 
-function EdgeEditor({ graph, index, edit, onSimulate, onSelect }: {
-  graph: GraphIR; index: number; edit: EditGraph; onSimulate: InspectorProps["onSimulate"];
+const maxSats = 2_100_000_000_000_000n;
+
+function sumSats(slots: readonly { sats: string }[]) {
+  let total = 0n;
+  for (const { sats } of slots) {
+    if (!/^[1-9][0-9]{0,15}(?![\s\S])/.test(sats)) return undefined;
+    const amount = BigInt(sats);
+    if (amount < 330n || amount > maxSats) return undefined;
+    total += amount;
+  }
+  return total;
+}
+
+function formatSats(amount: bigint) {
+  return `${amount.toLocaleString("en-US")} ${amount === 1n ? "sat" : "sats"}`;
+}
+
+function SpendBalance({ edge }: { edge: TransitionEdge }) {
+  const satsIn = sumSats(edge.inputs);
+  const satsOut = sumSats(edge.outputs);
+  if (satsIn === undefined || satsOut === undefined) {
+    return <output className="spend-balance" data-status="invalid" aria-label="Satoshi balance">
+      Enter whole amounts from 330 to {maxSats.toLocaleString("en-US")} sats.
+    </output>;
+  }
+  const difference = satsIn - satsOut;
+  const withinLimit = satsIn <= maxSats && satsOut <= maxSats;
+  const balanced = difference === 0n && withinLimit;
+  return <output className="spend-balance" data-status={balanced ? "balanced" : "invalid"} aria-label="Satoshi balance">
+    <span>{formatSats(satsIn)} in · {formatSats(satsOut)} out</span>
+    <strong>{!withinLimit ? "Total exceeds the Bitcoin supply limit"
+      : difference === 0n ? "Balanced"
+        : difference > 0n ? `Add ${formatSats(difference)} to outputs`
+          : `Remove ${formatSats(-difference)} from outputs`}</strong>
+  </output>;
+}
+
+function EdgeEditor({ graph, index, edit, onSelect }: {
+  graph: GraphIR; index: number; edit: EditGraph;
   onSelect: InspectorProps["onSelect"];
 }) {
   const edge = graph.transitions[index];
@@ -423,6 +460,7 @@ function EdgeEditor({ graph, index, edit, onSimulate, onSelect }: {
   return <>
     <Header title={edge.name || "Unnamed spend"} context="Operator-enforced spend" id={edge.id} />
     <Section title="Transition">
+      <SpendBalance edge={edge} />
       <div className="field-row">
         <Field label="Function name" value={edge.name} onChange={(name) => update((value) => { value.name = name; })} />
         <Pick label="Timelock" value={typeof time === "object" ? "state" : time === undefined ? "none" : "absolute"}
@@ -441,6 +479,9 @@ function EdgeEditor({ graph, index, edit, onSimulate, onSelect }: {
         onChange={(field) => update((next) => { next.notBefore = { kind: "state", field }; })} />}
     </Section>
     <Section title={`Inputs (${edge.inputs.length})`} action={nextActor && <Add onClick={() => update((next) => next.inputs.push(newInput(nextActor)))}>Add input</Add>}>
+      <p className="muted">Set the exact amount this spend takes from each contract.
+        {edge.inputs.length > 1 ? " Use an exact contract script or a unique asset credential to identify each input."
+          : !nextActor ? " Add a Contract actor from the palette to spend two contracts together." : ""}</p>
       {edge.inputs.map((slot, i) => <div className="inspector-slot-row" key={i}>
         <InputEditor graph={graph} edge={edge} index={i} edit={edit} update={(value) => update((next) => { next.inputs[i] = value; })} />
         {edge.inputs.length > 1 && <Remove label={`Remove input ${i}`} disabled={preservesInput(edge, slot.actor)}
@@ -450,15 +491,14 @@ function EdgeEditor({ graph, index, edit, onSimulate, onSelect }: {
     <Section title={`Outputs (${edge.outputs.length})`} action={source && <Add onClick={() => update((next) => next.outputs.push({
       target: { kind: "preserve", actor: source.id }, sats: "330", assets: [],
     }))}>Add output</Add>}>
+      <p className="muted">Choose where the funds go and set each output amount.
+        {!graph.destinations.length && " Add a Destination from the palette to pay an external Taproot key."}</p>
       {edge.outputs.map((_, i) => <div className="inspector-slot-row" key={i}>
         <OutputEditor graph={graph} edge={edge} index={i} update={(value) => update((next) => { next.outputs[i] = value; })} />
         {edge.outputs.length > 1 && <Remove label={`Remove output ${i}`} onClick={() => update((next) => { next.outputs.splice(i, 1); })} />}
       </div>)}
     </Section>
     <div className="inspector-actions">
-      <button className="button inspector-simulate" type="button" onClick={() => onSimulate(edge.id)}>
-        <FlaskConical size={15} aria-hidden="true" /> Simulate spend <ArrowDownRight size={13} aria-hidden="true" />
-      </button>
       <Remove label="Remove transition" onClick={() => {
         edit((next) => { next.transitions.splice(index, 1); });
         onSelect({ kind: "actor", id: source?.id ?? graph.actors[0].id });
@@ -467,7 +507,7 @@ function EdgeEditor({ graph, index, edit, onSimulate, onSelect }: {
   </>;
 }
 
-export function Inspector({ graph, selection, onChange, onSelect, issues, onSimulate }: InspectorProps) {
+export function Inspector({ graph, selection, onChange, onSelect, issues }: InspectorProps) {
   if (!selection) return <div className="inspector inspector-empty"><h2>Inspector</h2><p className="muted">Select a node or path to edit its properties.</p></div>;
   const edit = (update: (draft: GraphIR) => void) => {
     const draft = structuredClone(graph);
@@ -485,16 +525,16 @@ export function Inspector({ graph, selection, onChange, onSelect, issues, onSimu
       </div>)}
     </div>}
     {selection.kind === "actor" && actorIndex >= 0 && <ActorEditor graph={graph} index={actorIndex} edit={edit} onSelect={onSelect} />}
-    {selection.kind === "exit" && actorIndex >= 0 && <ExitEditor actor={graph.actors[actorIndex]} onSimulate={onSimulate}
+    {selection.kind === "exit" && actorIndex >= 0 && <ExitEditor actor={graph.actors[actorIndex]}
       onChange={(value) => edit((next) => { next.actors[actorIndex].exit = value; })} />}
     {selection.kind === "transition" && edgeIndex >= 0 &&
-      <EdgeEditor graph={graph} index={edgeIndex} edit={edit} onSimulate={onSimulate} onSelect={onSelect} />}
+      <EdgeEditor graph={graph} index={edgeIndex} edit={edit} onSelect={onSelect} />}
     {selection.kind === "destination" && destinationIndex >= 0 && <>
       <Header title="Taproot destination" context="External output" id={selection.id} />
       <Section title="Routing">
         <Field label="Taproot output key" value={graph.destinations[destinationIndex].outputKey} multiline
           onChange={(value) => edit((next) => { next.destinations[destinationIndex].outputKey = value; })} />
-        <p className="muted">Use the final x-only output key, including any Taproot tweak.</p>
+        <p className="muted">Enter the final 32-byte Taproot output key in hex. Then select this destination under a spend’s output Routing.</p>
       </Section>
       {!graph.transitions.some(({ outputs }) => outputs.some(({ target }) => target.kind === "destination" && target.id === selection.id)) &&
         <div className="inspector-actions">

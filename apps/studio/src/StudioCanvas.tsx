@@ -4,13 +4,16 @@ import {
   EdgeLabelRenderer,
   Handle,
   MarkerType,
+  NodeToolbar,
   Panel,
   Position,
   ReactFlow,
   ReactFlowProvider,
   getBezierPath,
+  useInternalNode,
   useReactFlow,
   useViewport,
+  useViewportStore,
   type Edge,
   type EdgeProps,
   type Node,
@@ -20,12 +23,23 @@ import {
 } from "@xyflow/react";
 import { Box, GitMerge, Maximize, Minus, Plus, ShieldAlert, ShieldCheck, Wallet } from "lucide-react";
 import { UnilateralExitNodeSchema, type ContractActorNode, type GraphIR } from "@arkade-os/compiler-ir";
-import type { Primitive, Selection } from "./model";
+import { sourceActorNodeId, type Primitive, type Selection, type SourceActor, type SourceActorRoute } from "./model";
+
+export interface CanvasAction {
+  label: string;
+  shortcut: string;
+  run(): void;
+  disabled?: boolean;
+}
 
 interface CanvasProps {
   graph: GraphIR;
+  sourceActors: readonly SourceActor[];
+  sourceRoutes: readonly SourceActorRoute[];
   selection: Selection | null;
+  actions: readonly CanvasAction[];
   onSelect: (selection: Selection | null) => void;
+  fitOnGrowth?: boolean;
   issueIds: ReadonlySet<string>;
   warningIds: ReadonlySet<string>;
   activeTransition?: string;
@@ -49,17 +63,19 @@ type CardData = {
 };
 
 type FlowNode = Node<CardData, "card">;
+type PathKind = "transition" | "exit" | "sourceActor";
 type FlowEdge = Edge<{
-  kind: "transition" | "exit";
+  kind: PathKind;
   selectionId: string;
   dimmed: boolean;
   issue: boolean;
   warning: boolean;
+  spread: number;
 }, "studioPath">;
 
 const mime = "application/x-arkade-primitive";
 const primitives = new Set<Primitive>(["actor", "transition", "exit", "asset", "timelock", "destination"]);
-const icons = { actor: Box, transition: GitMerge, exit: ShieldCheck, destination: Wallet };
+const icons = { actor: Box, sourceActor: Box, transition: GitMerge, exit: ShieldCheck, destination: Wallet };
 const sats = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 
 function words(id: string) {
@@ -84,9 +100,9 @@ function FlowCard({ data, selected }: NodeProps<FlowNode>) {
   ].filter(Boolean).join(" ");
   return (
     <article className={classes} data-node-kind={kind}>
-      {kind !== "exit" && <Handle id="in" type="target" position={Position.Left} className="flow-port" />}
-      {(kind === "actor" || kind === "transition") &&
-        <Handle id="out" type="source" position={Position.Right} className="flow-port" />}
+      {kind !== "exit" && <Handle id="in" type="target" position={Position.Left} className="flow-port" isConnectable={kind !== "sourceActor"} />}
+      {(kind === "actor" || kind === "transition" || kind === "sourceActor") &&
+        <Handle id="out" type="source" position={Position.Right} className="flow-port" isConnectable={kind !== "sourceActor"} />}
       {kind === "actor" && <Handle id="exit" type="source" position={Position.Bottom} className="flow-port flow-port--exit" isConnectable={false} />}
       {kind === "exit" && <Handle id="exit" type="target" position={Position.Top} className="flow-port flow-port--exit" isConnectable={false} />}
       <header className="flow-card__heading">
@@ -101,7 +117,7 @@ function FlowCard({ data, selected }: NodeProps<FlowNode>) {
           </span>
         )}
       </header>
-      {detail && <div className="flow-card__detail">{detail}</div>}
+      {detail && <div className="flow-card__detail" title={kind === "sourceActor" ? detail : undefined}>{detail}</div>}
       {Boolean(fields?.length) && <div className="flow-card__fields">
         {fields!.slice(0, 3).map(({ name, type }, index) =>
           <span key={`${name}-${index}`} className="flow-card__field" title={`${type} ${name}`}>{name}</span>)}
@@ -115,11 +131,26 @@ function FlowCard({ data, selected }: NodeProps<FlowNode>) {
   );
 }
 
+function parallelOutputPath({ sourceX, sourceY, targetX, targetY }: Parameters<typeof getBezierPath>[0], spread: number) {
+  const dx = targetX - sourceX;
+  const dy = targetY - sourceY;
+  const length = Math.hypot(dx, dy);
+  const offsetX = length ? -dy / length * spread : 0;
+  const offsetY = length ? dx / length * spread : spread;
+  // Shifting both controls by 4/3 of the offset places the curve midpoint on its lane.
+  const controlX = offsetX * 4 / 3;
+  const controlY = offsetY * 4 / 3;
+  const bend = Math.max(36, Math.abs(dx) / 2, Math.abs(controlX) + 16);
+  const path = `M${sourceX},${sourceY} C${sourceX + bend + controlX},${sourceY + controlY} ${targetX - bend + controlX},${targetY + controlY} ${targetX},${targetY}`;
+  return [path, (sourceX + targetX) / 2 + offsetX, (sourceY + targetY) / 2 + offsetY] as const;
+}
+
 function StudioPath({ id, data, label, markerEnd, style, selected, ...pathProps }: EdgeProps<FlowEdge>) {
-  const [path, labelX, labelY] = getBezierPath(pathProps);
+  const [path, labelX, labelY] = data?.spread ? parallelOutputPath(pathProps, data.spread) : getBezierPath(pathProps);
   const isExit = data?.kind === "exit";
   const classes = [
-    "flow-edge-label", isExit && "flow-edge-label--exit", selected && "is-selected", data?.issue && "has-issue",
+    "flow-edge-label", isExit && "flow-edge-label--exit", data?.kind === "sourceActor" && "flow-edge-label--planned",
+    selected && "is-selected", data?.issue && "has-issue",
     data?.warning && "has-warning",
   ].filter(Boolean).join(" ");
   return (
@@ -140,7 +171,7 @@ function StudioPath({ id, data, label, markerEnd, style, selected, ...pathProps 
 const nodeTypes = { card: FlowCard };
 const edgeTypes = { studioPath: StudioPath };
 
-function getFlow({ graph, selection, issueIds, warningIds, activeTransition, placements }: CanvasProps) {
+function getFlow({ graph, sourceActors, sourceRoutes, selection, issueIds, warningIds, activeTransition, placements }: CanvasProps) {
   const nodes: FlowNode[] = [];
   const edges: FlowEdge[] = [];
   const sourceIds = new Set(graph.transitions.flatMap(({ inputs }) => inputs.map(({ actor }) => actor)));
@@ -190,8 +221,8 @@ function getFlow({ graph, selection, issueIds, warningIds, activeTransition, pla
       position,
       parentId,
       selected: selection?.kind === kind && selection.id === id,
-      ariaLabel: `Graph ${kind} ${data.title}`,
-      style: { width: kind === "actor" || kind === "destination" ? 220 : 156 },
+      ariaLabel: `Graph ${kind === "sourceActor" ? "source actor" : kind} ${data.title}`,
+      style: { width: kind === "transition" || kind === "exit" ? 156 : 220 },
       data: {
         ...data, kind, issue: issueIds.has(id), warning: warningIds.has(id) && !issueIds.has(id),
         active, dimmed: Boolean(activeTransition) && !active,
@@ -199,13 +230,14 @@ function getFlow({ graph, selection, issueIds, warningIds, activeTransition, pla
     });
   }
 
-  function addEdge(kind: "transition" | "exit", id: string, source: string, target: string, slot: string, option?: string) {
+  function addEdge(kind: PathKind, id: string, source: string, target: string, slot: string, option?: string, spread = 0) {
     const selected = selection?.kind === kind && selection.id === id;
     const issue = issueIds.has(id);
     const warning = warningIds.has(id) && !issue;
     const active = activeTransition === id;
     const dimmed = Boolean(activeTransition) && !active;
-    const stroke = issue ? "#EB583C" : kind === "exit" || warning ? "#FF8A70" : active || selected ? "#D9D2FF" : "#9987E5";
+    const planned = kind === "sourceActor";
+    const stroke = planned ? "#A3D5B7" : issue ? "#EB583C" : kind === "exit" || warning ? "#FF8A70" : active || selected ? "#D9D2FF" : "#9987E5";
     edges.push({
       id: `${kind}:${id}:${slot}`,
       source,
@@ -215,15 +247,15 @@ function getFlow({ graph, selection, issueIds, warningIds, activeTransition, pla
       type: "studioPath",
       label: option,
       selected,
-      ariaLabel: kind === "exit" ? `Bitcoin exit ${words(id)}` : `Arkade path ${words(id)} ${option ?? ""}`,
+      ariaLabel: planned ? `Planned output ${option}` : kind === "exit" ? `Bitcoin exit ${words(id)}` : `Arkade path ${words(id)} ${option ?? ""}`,
       style: {
         stroke,
         strokeWidth: selected || active ? 2 : 1.5,
-        strokeDasharray: kind === "exit" ? "4 5" : undefined,
+        strokeDasharray: planned ? "2 4" : kind === "exit" ? "4 5" : undefined,
         opacity: dimmed ? 0.27 : 1,
       },
       markerEnd: { type: MarkerType.ArrowClosed, color: stroke, width: 15, height: 15 },
-      data: { kind, selectionId: id, dimmed, issue, warning },
+      data: { kind, selectionId: id, dimmed, issue, warning, spread },
     });
   }
 
@@ -266,6 +298,34 @@ function getFlow({ graph, selection, issueIds, warningIds, activeTransition, pla
     });
   }
 
+  const placedSources = new Set(sourceActors.map(({ id }) => id));
+  const sourceRow = (outputCount + graph.destinations.length) * 218;
+  for (const [index, actor] of sourceActors.entries()) {
+    addNode("sourceActor", sourceActorNodeId(actor.id), { x: 586 + index % 2 * 330, y: sourceRow + Math.floor(index / 2) * 110 }, {
+      title: actor.contract,
+      role: actor.parametersPending ? "Parameters pending" : "Source actor",
+      detail: actor.entry,
+    });
+  }
+
+  const plans = new Map<string, { source: string; target: string; links: SourceActorRoute[] }>();
+  for (const link of sourceRoutes) {
+    const { sourceId, route } = link;
+    if (!route.actorId || !placedSources.has(sourceId) || !placedSources.has(route.actorId)) continue;
+    const source = sourceActorNodeId(sourceId);
+    const target = sourceActorNodeId(route.actorId);
+    const key = `${source}/${target}`;
+    const pair = plans.get(key);
+    if (pair) pair.links.push(link);
+    else plans.set(key, { source, target, links: [link] });
+  }
+  for (const { source, target, links } of plans.values()) {
+    links.forEach(({ spend, route }, index) => {
+      const spread = (index - (links.length - 1) / 2) * 44;
+      addEdge("sourceActor", source, source, target, spend, `${spend} · ${amount(route.sats)} sats`, spread);
+    });
+  }
+
   for (const [index, edge] of graph.transitions.entries()) {
     addNode("transition", edge.id, { x: 322, y: 102 + index * 140 }, {
       title: edge.name || words(edge.id),
@@ -277,10 +337,19 @@ function getFlow({ graph, selection, issueIds, warningIds, activeTransition, pla
         addEdge("transition", edge.id, input.actor, edge.id, `in-${i}`, `In ${i}`);
       }
     }
-    for (const [i, { target }] of edge.outputs.entries()) {
-      const id = target.kind === "preserve" ? target.actor : target.id;
+    const recipients = edge.outputs.map(({ target }) => target.kind === "preserve" ? target.actor : target.id);
+    const routes = new Map<string, { count: number; index: number }>();
+    for (const id of recipients) {
+      const route = routes.get(id);
+      if (route) route.count++;
+      else routes.set(id, { count: 1, index: 0 });
+    }
+    for (const [i, id] of recipients.entries()) {
       if (nodes.some((node) => node.id === id)) {
-        addEdge("transition", edge.id, edge.id, id, `out-${i}`, `Out ${i}`);
+        const route = routes.get(id)!;
+        const spread = (route.index - (route.count - 1) / 2) * 44;
+        route.index++;
+        addEdge("transition", edge.id, edge.id, id, `out-${i}`, `Out ${i}`, spread);
       }
     }
   }
@@ -300,17 +369,50 @@ function FlowControls() {
   );
 }
 
+function ItemActions({ id, actions }: { id: string; actions: readonly CanvasAction[] }) {
+  const node = useInternalNode(id);
+  const { x, y, zoom } = useViewport();
+  const width = useViewportStore((viewport) => viewport.width);
+  if (!node) return null;
+
+  const { x: left, y: top } = node.internals.positionAbsolute;
+  const leftSpace = x + left * zoom;
+  const nodeWidth = (node.measured.width ?? 0) * zoom;
+  const rightSpace = width - leftSpace - nodeWidth;
+  const center = leftSpace + nodeWidth / 2;
+  let maxWidth = Math.min(332, Math.max(144, width / 2));
+  let align: "start" | "center" | "end" = center < maxWidth / 2 + 8 ? "start" : center > width - maxWidth / 2 - 8 ? "end" : "center";
+  let position = Position.Top;
+  if (y + top * zoom < 82) {
+    const sideWidth = Math.min(220, maxWidth);
+    position = Position.Bottom;
+    if (Math.max(leftSpace, rightSpace) >= sideWidth + 8) {
+      position = rightSpace >= leftSpace ? Position.Right : Position.Left;
+      align = "center";
+      maxWidth = sideWidth;
+    }
+  }
+  return <NodeToolbar nodeId={id} isVisible offset={8} align={align} position={position}
+    style={{ maxWidth }} className="graph-item-actions nodrag nopan" role="group" aria-label="Selected item actions">
+    {actions.map(({ label, shortcut, run, disabled }) =>
+      <button key={shortcut} type="button" className="button" aria-keyshortcuts={shortcut} disabled={disabled} onClick={run}>
+        {label}<kbd aria-hidden="true">{shortcut}</kbd>
+      </button>)}
+  </NodeToolbar>;
+}
+
 function Canvas(props: CanvasProps) {
-  const { screenToFlowPosition, setNodes } = useReactFlow<FlowNode, FlowEdge>();
-  const { graph, selection, issueIds, warningIds, placements, activeTransition, onSelect, onDropPrimitive, onWire } = props;
+  const { fitView, screenToFlowPosition, setNodes } = useReactFlow<FlowNode, FlowEdge>();
+  const { graph, sourceActors, sourceRoutes, selection, actions, issueIds, warningIds, placements, activeTransition, fitOnGrowth, onSelect, onDropPrimitive, onWire } = props;
   const { nodes, edges } = useMemo(
     () => getFlow(props),
-    [graph, selection, issueIds, warningIds, placements, activeTransition],
+    [graph, sourceActors, sourceRoutes, selection, issueIds, warningIds, placements, activeTransition],
   );
   const previous = useRef({ nodes, placements });
 
   useLayoutEffect(() => {
     if (previous.current.nodes === nodes) return;
+    const grew = nodes.length > previous.current.nodes.length;
     const previousPlacements = previous.current.placements;
     previous.current = { nodes, placements };
     // Keep gesture state in React Flow when refreshing the graph's content.
@@ -326,7 +428,8 @@ function Canvas(props: CanvasProps) {
         return { ...existing, ...node, position };
       });
     });
-  }, [nodes, placements, setNodes]);
+    if (fitOnGrowth && grew) void fitView({ padding: "13%", maxZoom: 1.15 });
+  }, [nodes, placements, setNodes, fitOnGrowth, fitView]);
 
   const onNodesChange: OnNodesChange<FlowNode> = (changes) => {
     for (const change of changes) {
@@ -340,6 +443,23 @@ function Canvas(props: CanvasProps) {
     <div
       className="studio-flow"
       data-theme="dark"
+      onKeyDownCapture={(event) => {
+        const target = event.target;
+        if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing || event.altKey || event.ctrlKey ||
+            event.metaKey || !(target instanceof Element) || target.closest("input, select, textarea, [contenteditable]") ||
+            !target.closest(".react-flow__node.selected, .react-flow__edge.selected, .graph-item-actions")) return;
+        const action = actions.find(({ disabled, shortcut }) => !disabled && shortcut.toLowerCase() === event.key.toLowerCase());
+        if (!action && event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (action) action.run();
+        else {
+          if (target.closest(".graph-item-actions")) {
+            event.currentTarget.querySelector<HTMLElement>(".react-flow__node.selected")?.focus({ preventScroll: true });
+          }
+          onSelect(null);
+        }
+      }}
       onDragOver={(event) => {
         if (event.dataTransfer.types.includes(mime)) {
           event.preventDefault();
@@ -384,8 +504,13 @@ function Canvas(props: CanvasProps) {
         maxZoom={2}
         deleteKeyCode={null}
         elevateEdgesOnSelect={false}
+        ariaLabelConfig={{
+          "node.a11yDescription.default": "Press Enter or Space to select. Use the arrow keys to move the selected node or Escape to clear the selection. Shortcut keys are shown in Selected item actions.",
+          "edge.a11yDescription.default": "Press Enter or Space to select or Escape to clear the selection. Shortcut keys are shown in Selected item actions.",
+        }}
         proOptions={{ hideAttribution: true }}
       >
+        {selection && actions.length > 0 && <ItemActions id={selection.id} actions={actions} />}
         <FlowControls />
       </ReactFlow>
     </div>

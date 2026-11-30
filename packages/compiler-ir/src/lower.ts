@@ -9,7 +9,6 @@ export interface ArkProject {
 
 type Project = ReturnType<typeof validateGraph>;
 
-const preamble = "pragma arkade ^0.1.0;";
 // arkd's ANCHOR_PKSCRIPT is 51 02 4e 73 (pkg/ark-lib/txutils/anchor.go).
 const P2A_ANCHOR_PROGRAM = "0x4e73";
 const contractFile = (actor: ContractActorNode) => `${actor.name}.ark`;
@@ -39,6 +38,7 @@ function spendSource(project: Project, actor: ContractActorNode, edge: Transitio
   if (slot.hashlock) check(`sha256(${slot.hashlock.preimage}) == ${slot.hashlock.digest}`);
   for (const guard of slot.equals ?? []) check(`${guard.witness} == ${guard.state}`);
   if (edge.notBefore !== undefined) {
+    // Every input checks its own field, so the latest timestamp governs the spend.
     const time = typeof edge.notBefore === "number" ? edge.notBefore : edge.notBefore.field;
     check(`checkTime(${time})`);
   }
@@ -127,7 +127,7 @@ export function lowerGraphToArk(ir: GraphIR): ArkProject {
   if (project.structs.size) {
     const structs = [...project.structs].map(([name, fields]) =>
       [`struct ${name} {`, ...fields.map((field) => `  ${field.type} ${field.name};`), "}"].join("\n"));
-    files[typesFile] = [preamble, ...structs, ""].join("\n\n");
+    files[typesFile] = `${structs.join("\n\n")}\n\n`;
   }
   for (const actor of actors) {
     const imports = [...project.dependencies.get(actor.id)!].map((id) => contractFile(project.actors.get(id)!));
@@ -147,10 +147,9 @@ export function lowerGraphToArk(ir: GraphIR): ArkProject {
       `    require(checkSig(${exitWitness}, ${exit.key}));`,
       "  }",
     ].join("\n"));
-    const header = [preamble, ...imports.sort().map((file) => `import "./${file}";`)].join("\n");
+    const header = imports.sort().map((file) => `import "./${file}";`);
     files[contractFile(actor)] = [
-      header,
-      "",
+      ...(header.length ? [...header, ""] : []),
       `// Graph actor: ${actor.id}`,
       `contract ${actor.name}(${asParams(actor.state)}) {`,
       functions.join("\n\n"),
