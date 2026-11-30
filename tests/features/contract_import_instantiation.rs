@@ -692,7 +692,7 @@ fn test_instantiation_loops_are_rejected() {
 
 const GRAND: &str = "contract {Grand}(pubkey {k}) {\n  function {go}(signature {s}) { require(checkSig({s}, {k})); }\n}\n";
 const CHILD: &str = "import \"grand.ark\";\ncontract {Child}(pubkey {owner}) {\n  function {go}(signature {s}) {\n    require(tx.outputs[0].script == new {Grand}({owner}));\n    require(checkSig({s}, {owner}));\n  }\n}\n";
-const MAIN: &str = "pragma arkade ^0.1.0;\nimport \"child.ark\";\nstruct {Policy} { int {maximum}; }\ncontract {Main}(pubkey {user}, pubkey {insurer}, {Policy} {p}, pubkey[2] {keys}) {\n  function {claim}(signature {sig}, {Policy} {q}) {\n    require(tx.input.current.value >= {p}.{maximum});\n    require(tx.input.current.value >= {q}.{maximum});\n    require(tx.outputs[0].script == new {Child}({user}));\n    require(checkSig({sig}, {keys}[1]));\n  }\n  function {late}(signature {insurerSig}) tapscript {\n    require(older(blocks(10)));\n    require(checkSig({insurerSig}, tweak({insurer}, {claim})));\n  }\n}\n";
+const MAIN: &str = "pragma arkade ^0.2.0;\nimport \"child.ark\";\nstruct {Policy} { int {maximum}; }\ncontract {Main}(pubkey {user}, pubkey {insurer}, {Policy} {p}, pubkey[2] {keys}) {\n  function {claim}(signature {sig}, {Policy} {q}) {\n    require(tx.input.current.value >= {p}.{maximum});\n    require(tx.input.current.value >= {q}.{maximum});\n    require(tx.outputs[0].script == new {Child}({user}));\n    require(checkSig({sig}, {keys}[1]));\n  }\n  function {late}(signature {insurerSig}) tapscript {\n    require(older(blocks(10)));\n    require(checkSig({insurerSig}, tweak({insurer}, {claim})));\n  }\n}\n";
 
 const ORIGINAL: &[(&str, &str)] = &[
     ("Grand", "Grand"),

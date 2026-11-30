@@ -1,4 +1,4 @@
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 
 import "../single_sig/single_sig.ark";
 
