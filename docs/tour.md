@@ -187,7 +187,6 @@ contract StructVault(Policy policy) {
 | [`oracles`](../examples/oracles) | DIA BTC/USD live and expiry oracles, and a 3-signer median |
 | [`vaults/savings`](../examples/vaults/savings), [`vaults/loans`](../examples/vaults/loans), [`vaults/lending_pool`](../examples/vaults/lending_pool) | Savings, loans, and the lending pool from the docs |
 | [`vaults/automated_market_maker`](../examples/vaults/automated_market_maker) | The published constant-product pool: one standing swap, deposit, or exit per transaction |
-| [`intents`](../examples/intents) | The swap contracts that lock a deposit until a named program is paid |
 | [`lock_and_mint`](../examples/lock_and_mint) | Lock-and-mint bridge with a 3-of-3 verifier set: packet introspection, `substr`/`bytes2uint`, cross-input binding via `arkadeScriptHash` |
 
 The `.md` files next to those contracts explain the economics and transaction layouts.
