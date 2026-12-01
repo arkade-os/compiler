@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"encoding/hex"
+	"maps"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -39,6 +40,10 @@ func TestCompiledVHTLC(t *testing.T) {
 		"receiverScript":                       receiverScript[2:],
 		"senderScript":                         senderScript[2:],
 		"maxFee":                               scriptInt(t, maxFee),
+		"minClaimValue":                        scriptInt(t, 0),
+		"asset.txid":                           make([]byte, chainhash.HashSize),
+		"asset.gidx":                           scriptInt(t, 0),
+		"minAssetAmount":                       scriptInt(t, 0),
 		"OPERATOR_KEY":                         schnorr.SerializePubKey(operatorKey.PubKey()),
 	}
 	covenants := map[string][]byte{}
@@ -177,6 +182,44 @@ func TestCompiledVHTLC(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("floors", func(t *testing.T) {
+		id := asset.AssetId{Txid: chainhash.Hash{4}}
+		held := []extension.Packet{extension.Packet(asset.Packet{{
+			AssetId: &id,
+			Inputs:  []asset.AssetInput{{Type: asset.AssetInputTypeLocal, Vin: 0, Amount: 5}},
+			Outputs: []asset.AssetOutput{{Type: asset.AssetOutputTypeLocal, Vout: 0, Amount: 5}},
+		}})}
+		for _, c := range []struct {
+			name, covenant                string
+			payout                        []byte
+			minClaimValue, minAssetAmount int64
+			packets                       []extension.Packet
+			wantErr                       string
+		}{
+			{"claim at both floors", "payReceiver", receiverScript, 9_800, 5, held, ""},
+			{"claim below minClaimValue", "payReceiver", receiverScript, 9_801, 5, held, "OP_VERIFY failed"},
+			{"claim below minAssetAmount", "payReceiver", receiverScript, 9_800, 6, held, "OP_VERIFY failed"},
+			{"claim without the asset", "payReceiver", receiverScript, 9_800, 5, nil, "no asset packet"},
+			{"refund below both floors", "paySender", senderScript, 9_801, 6, nil, ""},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				floored := maps.Clone(values)
+				floored["minClaimValue"] = scriptInt(t, c.minClaimValue)
+				floored["asset.txid"] = id.Txid[:]
+				floored["minAssetAmount"] = scriptInt(t, c.minAssetAmount)
+				group := arkadeScriptGroup(t, contract, c.covenant)
+				htlc := instantiatedGroup{arkadeScript: assemble(t, group.Arkade.ASM, floored)}
+				floored["OPERATOR_KEY:"+c.covenant] = schnorr.SerializePubKey(arkade.ComputeArkadeScriptPublicKey(
+					operatorKey.PubKey(), arkade.ArkadeScriptHash(htlc.arkadeScript),
+				))
+				htlc.pkScript, htlc.tapLeafScript = taprootLeaf(t, assemble(t, group.Leaves[0].ASM, floored))
+				outputs := []*wire.TxOut{{Value: 9_800, PkScript: c.payout}}
+				spend := spendingPSBTOutputs(t, fundingTx(htlc.pkScript, 10_000), htlc, 0, outputs, nil, c.packets...)
+				requireVMResult(t, spend, operatorKey.PubKey(), c.wantErr)
+			})
+		}
+	})
 
 	t.Run("attacks", func(t *testing.T) {
 		htlc := instantiatedGroup{covenants["payReceiver"], nil, nil}
