@@ -240,9 +240,8 @@ elements['compiler-select'].replaceChildren = () => {};
 context.window = { arkadeUseDocs: docs => { context.usedDocs = docs; } };
 context.monaco = { languages: { setMonarchTokensProvider() {} } };
 context.lint = () => {};
-// Production starts the latest release, or the bundled build when it is unlisted or fails;
-// elsewhere the bundled build starts, and a requested compiler is never replaced. The bundled build
-// and the latest release then start in the background.
+// Every deployment starts on the compiler built with the page. A requested compiler is never
+// replaced, and the bundled build and the latest release then start in the background.
 const working = { builtinDocs, compile, check, completionsAt, symbolAt, version };
 const compilersStarted = [];
 const started = async (hostname, search, failing = []) => {
@@ -259,9 +258,9 @@ const started = async (hostname, search, failing = []) => {
     return vm.runInContext('compilerName', context);
 };
 context.compilerReleases = async () => ({ latest: '0.1.0', stable: ['0.1.0'] });
-assert.equal(await started('arkade-os.github.io', ''), '0.1.0');
-assert.equal(await started('arkade.run', ''), '0.1.0');
-assert.deepEqual(compilersStarted, ['0.1.0', 'master', '0.1.0']);
+assert.equal(await started('arkade-os.github.io', ''), 'master');
+assert.equal(await started('arkade.run', ''), 'master');
+assert.deepEqual(compilersStarted, ['master', 'master', '0.1.0']);
 assert.equal(await started('feat-swap.arkade.run', ''), 'master');
 assert.equal(await started('master.arkade.run', ''), 'master');
 assert.deepEqual(compilersStarted, ['master', 'master', '0.1.0']);

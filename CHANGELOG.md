@@ -4,6 +4,7 @@ All notable changes to the Arkade Compiler are documented here. The format follo
 
 ## [Unreleased]
 
+- The playground starts on the compiler built with the page, on production and on each preview, so the examples match that commit. Published releases stay in the picker.
 - The playground is served at [arkade.run](https://arkade.run). A preview is `<preview>.arkade.run`.
 - Playground builds on Workers keep the Rust toolchain and compiled dependencies in the npm build cache, so a later build does not download Rust again.
 - The playground deploys as the `compiler` Worker. A push that changes the playground, an example, or the compiler builds and deploys it, and a pull request gets a Workers Preview instead of a GitHub Pages preview.

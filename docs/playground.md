@@ -2,7 +2,7 @@
 
 **[arkade.run](https://arkade.run)**
 
-The playground runs the real compiler as WebAssembly. Nothing is installed and nothing leaves your browser. The picker in the header switches between the compiler built with the page and the npm releases, and a link can choose one with `?compiler=master` or `?compiler=0.1.0`. The site starts with the latest release, or its `master` build when no release loads, and the header and footer show the compiler loaded. The editor and examples come from the page's build, so newer syntax may not compile with an older release.
+The playground runs the real compiler as WebAssembly. Nothing is installed and nothing leaves your browser. The site starts on the compiler built with the page, so production and each preview match that commit. The picker also lists the published releases, and a link can choose one with `?compiler=master` or `?compiler=0.1.0`. The header and footer show the compiler loaded. The editor and examples come from the page's build.
 
 ## Editing
 
