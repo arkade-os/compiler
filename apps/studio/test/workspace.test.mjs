@@ -595,7 +595,7 @@ test("making a funding input a Bitcoin UTXO releases the contract it funded, and
   assert.deepEqual(errors, []);
 });
 
-test("a contract has one source of funds, and a step whose simulation fails does not run in the scenario", options, async () => {
+test("a contract has one source of funds, and a step that fails a plan check does not run in the scenario", options, async () => {
   const { studio, props, toolbar, node, drawer, addContract, settle, errors } = await openStudio(playground);
   await addContract("single_sig.ark", { user: key });
   await toolbar.getByRole("button", { name: /^Add funding/ }).click();
@@ -612,11 +612,19 @@ test("a contract has one source of funds, and a step whose simulation fails does
   await drawer("Timeline").click();
   const spend = studio.getByLabel("Arkade lane").locator(".timeline-event", { hasText: "spend: operator-enforced spend" });
   await spend.getByRole("button", { name: "Run in scenario" }).click();
-  await studio.getByRole("alert").getByText("spend: operator-enforced spend did not run. Its simulation fails at: Sats: insufficient funding (Outputs need 20000 sats but the inputs carry 10000.)").waitFor();
+  await studio.getByRole("alert").getByText("spend: operator-enforced spend did not run. It fails a check that needs no witness: Sats: insufficient funding (Outputs need 20000 sats but the inputs carry 10000.)").waitFor();
   assert.equal(await spend.getAttribute("data-status"), "ready");
   await props.getByLabel("Output 0 sats").fill("10000");
   await spend.getByRole("button", { name: "Run in scenario" }).click();
   await spend.getByText(/^Ran at height 100, /).waitFor();
+
+  // Only the plan and the asset protocol gate a run. A witness lives in a simulation, not in the plan, so a path that needs one still runs.
+  await addContract("htlc.ark");
+  await toolbar.getByRole("button", { name: /^Spend…/ }).click();
+  await studio.getByRole("menuitem", { name: /^claim/ }).click();
+  const claim = studio.getByLabel("Arkade lane").locator(".timeline-event", { hasText: "claim: operator-enforced spend" });
+  await claim.getByRole("button", { name: "Run in scenario" }).click();
+  await claim.getByText(/^Ran at height 100, /).waitFor();
   assert.deepEqual(errors, []);
 });
 

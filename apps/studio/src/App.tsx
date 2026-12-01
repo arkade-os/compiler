@@ -691,7 +691,8 @@ export function App({ host, compilerError, draft, request }: {
     { key: "timeline", label: "Timeline", icon: Clock3,
       body: <Timeline doc={doc} events={events} update={update} select={select} selected={selection?.id}
         refusal={(stepId) => {
-          const cause = simulateStep(doc, stepId, definitions)?.checks.find(stopping);
+          // A witness is given to a simulation and is not part of the plan, so contract and Bitcoin Script results cannot gate a run.
+          const cause = simulateStep(doc, stepId, definitions)?.checks.find((check) => (check.layer === "plan" || check.layer === "asset") && stopping(check));
           return cause && `${cause.label}${cause.detail ? ` (${cause.detail})` : ""}`;
         }} onRefuse={(text) => setNotice({ text, error: true })} /> },
     { key: "checks", label: "Checks", icon: ListChecks, countLabel: "failing", count: report?.checks.filter(stopping).length,
