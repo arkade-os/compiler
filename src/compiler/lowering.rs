@@ -64,6 +64,61 @@ pub(super) fn contains_return(body: &[Lowered]) -> bool {
     })
 }
 
+/// Whether every `return` in `body` sits at the end of a tail branch, so the helper can leave
+/// its result on the stack without `$returned` or `$result` slots.
+pub(super) fn returns_in_tail(body: &[Lowered]) -> bool {
+    let Some((last, prefix)) = body.split_last() else {
+        return true;
+    };
+    if contains_return(prefix) {
+        return false;
+    }
+    match last {
+        Lowered::Simple(_) => true,
+        Lowered::If {
+            then_body,
+            else_body,
+            ..
+        } => returns_in_tail(then_body) && else_body.as_deref().is_none_or(returns_in_tail),
+        Lowered::Bound { body, .. } => returns_in_tail(body),
+        Lowered::Unrolled { iterations, .. } => {
+            let Some((last, prefix)) = iterations.split_last() else {
+                return true;
+            };
+            !prefix.iter().any(|body| contains_return(body)) && returns_in_tail(last)
+        }
+    }
+}
+
+/// Sink statements after a non-falling-through `if` into its `else` arm, turning early-return
+/// guards into tail `if / else` trees.
+fn sink_returns(body: Vec<Lowered>) -> Vec<Lowered> {
+    let mut out = Vec::with_capacity(body.len());
+    let mut iter = body.into_iter();
+    while let Some(item) = iter.next() {
+        match item {
+            Lowered::If {
+                span,
+                condition,
+                then_body,
+                else_body: None,
+            } if !falls_through(&then_body) => {
+                let rest: Vec<Lowered> = iter.collect();
+                let else_body = (!rest.is_empty()).then(|| sink_returns(rest));
+                out.push(Lowered::If {
+                    span,
+                    condition,
+                    then_body,
+                    else_body,
+                });
+                break;
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// Whether some path through `body` reaches its end.
 fn falls_through(body: &[Lowered]) -> bool {
     body.iter().all(|item| match item {
@@ -141,7 +196,7 @@ pub(super) fn lower(
             }
         }
     }
-    Ok(lowered)
+    Ok(sink_returns(lowered))
 }
 
 fn lower_statement(
@@ -368,7 +423,9 @@ fn unroll(
     }
     Ok(Lowered::Unrolled {
         span,
-        guarded: lowered.iter().any(|iteration| contains_return(iteration)),
+        guarded: lowered
+            .split_last()
+            .is_some_and(|(_, prefix)| prefix.iter().any(|iteration| contains_return(iteration))),
         iterations: lowered,
     })
 }

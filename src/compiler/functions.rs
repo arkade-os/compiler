@@ -33,26 +33,6 @@ pub(super) fn extract_values(expression: &mut Expression, values: &mut Vec<Expre
     }
 }
 
-pub(super) fn contains_return(statements: &[LocatedStatement]) -> bool {
-    statements
-        .iter()
-        .any(|statement| match &statement.statement {
-            Statement::Return(_) => true,
-            Statement::IfElse {
-                then_body,
-                else_body,
-                ..
-            } => {
-                contains_return(then_body)
-                    || else_body.as_ref().is_some_and(|body| contains_return(body))
-            }
-            Statement::ForIn { body, .. }
-            | Statement::ForCount { body, .. }
-            | Statement::ForRange { body, .. } => contains_return(body),
-            _ => false,
-        })
-}
-
 /// Whether `statements` assign `name` or any part of it.
 // ponytail: scans the whole body per name; cache assigned roots if helper calls or loops grow.
 pub(super) fn assigns(statements: &[LocatedStatement], name: &str) -> bool {
@@ -356,11 +336,21 @@ impl Generator {
             self.bind_type(&parameter.name, &parameter.param_type);
         }
         let previous_return = self.return_type.replace(function.return_type.clone());
-        // Nested returns need shared slots until their control flow can be lowered directly.
-        let direct_return = !function.statements.iter().any(|statement| {
-            !matches!(statement.statement, Statement::Return(_))
-                && contains_return(std::slice::from_ref(statement))
-        });
+        if self.optimize {
+            function.statements = substitute_arguments(&function, args);
+        }
+        // An imported helper's spans index its own file; the call locates the error instead.
+        let unspan = |mut error: CompileError| {
+            if function.is_imported() {
+                error.span = None;
+            }
+            error
+        };
+        let body = self.lower(&function.statements).map_err(unspan)?;
+        // Tail-only returns (including early returns sunk into `else`) leave the result on the
+        // stack without allocating `$returned` or `$result` slots; loops with early returns keep
+        // shared slots.
+        let direct_return = lowering::returns_in_tail(&body);
         let previous_direct_return = std::mem::replace(&mut self.direct_return, direct_return);
         let results = function
             .return_type
@@ -368,7 +358,12 @@ impl Generator {
             .map(|ty| self.value_leaves(&Path::new("$result"), ty))
             .transpose()?
             .unwrap_or_default();
-        if !direct_return {
+        if direct_return {
+            if let Some(ty) = &function.return_type {
+                self.bind_type("$result", ty);
+                self.deferred.insert("$result".into());
+            }
+        } else {
             self.push_temporary(Int0);
             self.bind_local(Path::new("$returned"))?;
             for leaf in results.iter().rev() {
@@ -376,26 +371,29 @@ impl Generator {
                 self.bind_local(leaf.access.clone())?;
             }
         }
-        if self.optimize {
-            function.statements = substitute_arguments(&function, args);
-        }
         if function.is_imported() {
             self.asm.pin();
         }
-        let emitted = self
-            .lower(&function.statements)
-            .and_then(|body| emit_body(&body, self));
+        let emitted = emit_body(&body, self);
         if function.is_imported() {
             self.asm.unpin();
         }
-        emitted.map_err(|mut error| {
-            // An imported helper's spans index its own file; the call locates the error instead.
-            if function.is_imported() {
-                error.span = None;
+        emitted.map_err(unspan)?;
+        if direct_return {
+            let start = self
+                .stack
+                .len()
+                .checked_sub(results.len())
+                .ok_or_else(|| CompileError::internal("missing function result"))?;
+            for (item, leaf) in self.stack[start..].iter_mut().zip(results.iter().rev()) {
+                if !matches!(item, StackItem::Binding { name, .. } if *name == leaf.access) {
+                    return Err(CompileError::internal(
+                        "direct return did not leave result on top of stack",
+                    ));
+                }
+                *item = StackItem::Temporary;
             }
-            error
-        })?;
-        if !direct_return {
+        } else {
             for leaf in results.iter().rev() {
                 self.read_static_binding(&leaf.access, true)?;
             }
@@ -445,7 +443,10 @@ impl Generator {
         match (ty.as_ref(), value) {
             (Some(ty), Some(value)) => {
                 self.emit_typed_value(value, ty)?;
-                if !self.direct_return {
+                if self.direct_return {
+                    self.bind_value("$result", ty)?;
+                    self.deferred.remove("$result");
+                } else {
                     for leaf in self.value_leaves(&Path::new("$result"), ty)? {
                         self.assign_static_binding(leaf.access)?;
                     }

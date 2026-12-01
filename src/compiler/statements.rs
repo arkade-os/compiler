@@ -38,9 +38,15 @@ impl Generator {
         let initialized: std::collections::HashSet<_> = deferred
             .iter()
             .filter(|name| {
-                (left_continues || right_continues)
-                    && (!left_continues || !left_deferred.contains(*name))
-                    && (!right_continues || !right_deferred.contains(*name))
+                if left_continues || right_continues {
+                    (!left_continues || !left_deferred.contains(*name))
+                        && (!right_continues || !right_deferred.contains(*name))
+                } else {
+                    // Direct returns leave `$result` initialized on both arms across `OP_ENDIF`.
+                    *name == "$result"
+                        && !left_deferred.contains(*name)
+                        && !right_deferred.contains(*name)
+                }
             })
             .cloned()
             .collect();

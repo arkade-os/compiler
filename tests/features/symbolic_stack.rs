@@ -728,18 +728,16 @@ contract C(AssetId id) {{
 
     assert_eq!(whole.asm, fields.asm);
     assert_eq!(
-        &whole.asm[..12],
+        &whole.asm[..10],
         [
             "<id.gidx>",
             "<id.txid>",
             "0",
             "OP_0",
-            "OP_0",
-            "OP_2",
             OP_ROLL,
-            "OP_3",
+            "OP_1",
             OP_PICK,
-            "OP_5",
+            "OP_3",
             OP_PICK,
             "OP_INSPECTINASSETLOOKUP"
         ]

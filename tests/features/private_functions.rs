@@ -39,7 +39,7 @@ contract Vault(Policy policy, pubkey owner) {
     assert_eq!(&asm[..2], ["<policy.limits.0>", "<policy.minimum>"]);
     assert!(asm.windows(2).any(|w| w == ["<owner>", "OP_CHECKSIG"]));
     assert!(!asm.iter().any(|s| s == "<policy.limits.1>"));
-    assert!(asm.iter().any(|s| s == "OP_PUT"));
+    assert!(!asm.iter().any(|s| s == "OP_PUT"));
     assert!(asm.iter().all(|s| !s.contains('$') && s != "OP_RETURN"));
     assert_eq!(
         leaf_asm(&output, "spend", "spend"),
@@ -113,8 +113,8 @@ contract Composite(Pair initial) {
 }
 
 #[test]
-fn branched_composite_return_moves_result_slots() {
-    let output = compile(
+fn branched_composite_return_uses_direct_return_and_loop_return_moves_result_slots() {
+    let direct = compile(
         r#"
 struct Pair { int left; int right; }
 contract C() {
@@ -130,7 +130,32 @@ contract C() {
 "#,
     )
     .expect("branched composite return");
-    let asm = arkade_asm_tokens(&output, "spend");
+    let direct_asm = arkade_asm_tokens(&direct, "spend");
+    assert!(!direct_asm.iter().any(|token| token == "OP_PUT"));
+    assert_eq!(
+        direct_asm.iter().filter(|token| *token == "OP_IF").count(),
+        1
+    );
+
+    let looped = compile(
+        r#"
+struct Pair { int left; int right; }
+contract C() {
+    function spend(int target, Pair[2] items) {
+        Pair result = find(target, items);
+        require(result.left >= 0);
+    }
+    private function find(int target, Pair[2] items) Pair {
+        for (i, item) in items {
+            if (item.left == target) { return item; }
+        }
+        return items[0];
+    }
+}
+"#,
+    )
+    .expect("loop composite return");
+    let asm = arkade_asm_tokens(&looped, "spend");
     let end = asm.iter().rposition(|token| token == "OP_ENDIF").unwrap();
     assert_eq!(
         &asm[end + 1..end + 5],
@@ -273,4 +298,81 @@ contract Early(int minimum) {
     )
     .expect("early returns");
     assert!(output.warnings.is_empty(), "{:?}", output.warnings);
+}
+
+#[test]
+fn early_returns_lower_to_direct_return_without_return_slots() {
+    let early = arkade_compiler::compile(
+        r#"
+contract C(AssetId asset) {
+    private function checkBurn(AssetId id, int q) bool {
+        if (tx.assetGroups.has(id)) {
+            let group = tx.assetGroups.lookup(id);
+            return group.sumInputs - group.sumOutputs == q;
+        }
+        return q == 0;
+    }
+    function spend(int q) {
+        require(checkBurn(asset, q), "burn");
+    }
+}
+"#,
+    )
+    .expect("early return checkBurn");
+    let explicit = arkade_compiler::compile(
+        r#"
+contract C(AssetId asset) {
+    private function checkBurn(AssetId id, int q) bool {
+        bool ok;
+        if (tx.assetGroups.has(id)) {
+            let group = tx.assetGroups.lookup(id);
+            ok = group.sumInputs - group.sumOutputs == q;
+        } else {
+            ok = q == 0;
+        }
+        return ok;
+    }
+    function spend(int q) {
+        require(checkBurn(asset, q), "burn");
+    }
+}
+"#,
+    )
+    .expect("explicit single return checkBurn");
+    let early_asm = arkade_asm_tokens(&early, "spend");
+    assert_eq!(early_asm, arkade_asm_tokens(&explicit, "spend"));
+    assert!(!early_asm.iter().any(|token| token == "OP_PUT"));
+    assert_eq!(
+        early_asm.iter().filter(|token| *token == "OP_IF").count(),
+        1
+    );
+
+    let chained = arkade_compiler::compile(
+        r#"
+contract C() {
+    private function classify(int x) int {
+        if (x < 0) { return -1; }
+        if (x == 0) { return 0; }
+        return 1;
+    }
+    private function guard(bool skip, int x) {
+        require(x >= 0);
+        if (skip) { return; }
+        require(x > 0);
+    }
+    function spend(bool c, int x) {
+        guard(c, x);
+        require(classify(x) >= -1);
+    }
+}
+"#,
+    )
+    .expect("chained and void early returns");
+    let chained_asm = arkade_asm_tokens(&chained, "spend");
+    assert!(!chained_asm.iter().any(|token| token == "OP_PUT"));
+    // 1 OP_IF for guard, 2 for classify; no emit_unless_returned guards.
+    assert_eq!(
+        chained_asm.iter().filter(|token| *token == "OP_IF").count(),
+        3
+    );
 }
