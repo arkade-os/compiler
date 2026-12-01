@@ -1,6 +1,6 @@
 # Playground
 
-**[arkade-os.github.io/compiler](https://arkade-os.github.io/compiler)**
+**[arkade.run](https://arkade.run)**
 
 The playground runs the real compiler as WebAssembly. Nothing is installed and nothing leaves your browser. The picker in the header switches between the compiler built with the page and the npm releases, and a link can choose one with `?compiler=master` or `?compiler=0.1.0`. The site starts with the latest release, or its `master` build when no release loads, and the header and footer show the compiler loaded. The editor and examples come from the page's build, so newer syntax may not compile with an older release.
 
@@ -64,15 +64,15 @@ To add a contract to the playground, add a `.ark` file under `examples/` and reg
 
 ## Deploy
 
-Production and pull-request previews are the `arkade-playground` Worker, built by [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/). Connect this repository with the root directory at the repository root, production branch `master`, and preview builds turned on.
+Production and pull-request previews are the `compiler` Worker, built by [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/). Connect this repository with the root directory at the repository root, production branch `master`, and preview builds turned on.
 
 | Setting | Value |
 |---|---|
 | Build command | `./playground/workers-build.sh` |
 | Deploy command | `npx wrangler deploy` |
 | Preview command | `npx wrangler preview` |
-| Include paths | `playground/*`, `examples/*`, `src/*`, `npm/*`, `Cargo.toml`, `Cargo.lock`, `wrangler.jsonc` |
+| Include paths | `playground/*`, `examples/*`, `src/*`, `npm/*`, `Cargo.toml`, `Cargo.lock`, `wrangler.jsonc`, `package.json` |
 
-A push deploys when it changes the playground or something the build compiles into it: an example, the compiler, or the npm package. Other commits do not. `workers-build.sh` installs Rust and wasm-pack 0.15.1, builds the site, and runs the playground tests. The Worker serves `playground/`, including generated `contracts.js` and `pkg/`. `playground/.assetsignore` keeps the build scripts and tests off the site.
+A push deploys when it changes the playground or something the build compiles into it: an example, the compiler, or the npm package. Other commits do not. `workers-build.sh` installs Rust and wasm-pack 0.15.1 on the first build. Workers Builds keeps the npm cache, so the toolchain and compiled dependencies stay in `~/.npm/arkade-rust` and the next build recompiles only what changed. Leave **Build cache** on. The script then builds the site and runs the playground tests. The Worker serves `playground/`, including generated `contracts.js` and `pkg/`. `playground/.assetsignore` keeps the build scripts and tests off the site.
 
-Production is `arkade-os.github.io` and `arkade-playground.<account>.workers.dev`. A preview is `<preview>-arkade-playground.<account>.workers.dev`. Add a custom domain to `PRODUCTION_HOSTS` in `playground/main.js` when one is attached.
+Production is [arkade.run](https://arkade.run). Wrangler attaches that hostname as a custom domain and enables previews on it, so a preview is `<preview>.arkade.run`. The `workers.dev` hostname stays available: production is `compiler.<account>.workers.dev` and a preview is `<preview>-compiler.<account>.workers.dev`. The zone `arkade.run` has to be on the same Cloudflare account, with no existing CNAME on the apex.
