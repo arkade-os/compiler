@@ -725,6 +725,9 @@ fn optimization_preserves_numeric_execution_across_scopes_and_returns() {
         ("require(helper(input, choose) == input);", "int n; int[2] values = [7, 9]; if (choose) { for (i, v) in values { if (i == 1) { return input; } else { n = input; } } } else { n = input; } return n;"),
         ("require(helper(input, choose) == input);", "ECPoint n; if (choose) { if (true) { return input; } else { n = {x: input, y: 9}; } } else { n = {x: input, y: 9}; } return n.x;"),
         ("require(helper(input, choose) - input + 1 == 100000000000000001);", "if (choose) { return input + 100000000000000000; } int[2] values = [7, 9]; for (i, v) in values { if (i == 1) { return 100000000000000000 + input; } } return 0;"),
+        ("require(helper(input, choose) == input);", "if (choose) { return input; } if (input < 0) { return input; } return input;"),
+        ("require(helper(input, choose) == input);", "int n; if (choose) { n = input; } else { return input; } return n;"),
+        ("require(helper(input, choose) == input);", "if (choose) { if (input > 1) { return input; } } return input;"),
     ]) {
         let source = format!(r#"contract C() {{
             private function helper(int input, bool choose) int {{
