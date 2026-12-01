@@ -6,17 +6,17 @@ use arkade_compiler::{compile, compile_file, compile_sources, ContractJson};
 #[test]
 fn pragmas_preserve_scripts_and_sources_across_compilation_entry_points() {
     let contract = "contract C(pubkey owner, int delay) { function spend(signature sig) { require(checkSig(sig, owner)); } function exit(signature sig) tapscript { require(older(delay)); require(checkSig(sig, owner)); } }";
-    let source = format!("pragma arkade ^0.1.0;\n{contract}");
+    let source = format!("pragma arkade ^0.2.0;\n{contract}");
     let standalone = compile(&source).unwrap();
     assert_eq!(
         standalone.source.as_ref().unwrap().files["main.ark"],
         source
     );
 
-    let entry = format!("pragma arkade >=0.1.0 <0.2.0;\nimport \"helper.ark\";\n{contract}");
+    let entry = format!("pragma arkade >=0.2.0 <0.3.0;\nimport \"helper.ark\";\n{contract}");
     let helper =
-        "pragma arkade ^0.1.0 || ^1.0.0; import \"types.ark\"; library Helper { const int VALUE = 1; }";
-    let types = "pragma arkade ~0.1.0; struct Policy { int maximum; }";
+        "pragma arkade ^0.2.0 || ^1.0.0; import \"types.ark\"; library Helper { const int VALUE = 1; }";
+    let types = "pragma arkade ~0.2.0; struct Policy { int maximum; }";
     let output = project(
         "main.ark",
         &[
