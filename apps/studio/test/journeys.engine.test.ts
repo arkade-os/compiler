@@ -557,7 +557,6 @@ test("a version 1 graph opens as written: paths at different holdings, slots nam
     actors: [{ id: "vault", name: "Vault", state: [pubkey("owner"), pubkey("user"), pubkey("maker")], exit: { id: "vault-exit", key: "owner", delay: { kind: "operator" } }, assetBindings: [] }],
     transitions: [
       spend("small", "330", "500", single("user")),
-      // This successor's key is the spent contract's `maker`, although that contract also has a field named like the parameter.
       spend("large", "660", "700", single("maker")),
     ],
   });
@@ -585,11 +584,9 @@ test("a version 1 graph that constructs one actor twice, or names a transition l
     version: 1, assets: [], actors: [actor("vault", "Vault"), actor("box", "Box")],
     destinations: [{ id: "payee", outputKey: "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798" }],
     transitions: [
-      // Its external slot is named like a transition still to come.
+      // The IDs collide on purpose: an external slot named like a later transition, and a transition named like a generated card.
       build("first", "330", [{ external: "last", sats: "500", assets: [] }]),
-      // It spends another holding, so it needs a second vault card, whose generated ID is the one this transition already has.
       build("card-1", "660"),
-      // It spends the box at 660 sats, which only the second transition constructs.
       { id: "last", name: "last", inputs: [signed("box", "660")], outputs: [{ target: { kind: "destination", id: "payee" }, sats: "660", assets: [] }] },
     ],
   });
@@ -601,8 +598,7 @@ test("a version 1 graph that constructs one actor twice, or names a transition l
   assert.equal(lowerGraphToArk(deriveGraph(doc).graph!).files["Vault.ark"].replace("last-2", "last"), lowerGraphToArk(graph).files["Vault.ark"]);
   assert.equal(lowerGraphToArk(deriveGraph(doc).graph!).files["Box.ark"], lowerGraphToArk(graph).files["Box.ark"]);
 
-  // An actor spent and constructed in one transition gets a card of its own for that output, so the file still reopens.
-  // The lowering refuses such a graph as a circular reference either way.
+  // An actor spent and constructed in one transition still opens into a plan that reopens. The lowering refuses that graph either way.
   const loop = GraphIRSchema.parse({ ...graph, transitions: [{ ...build("again", "330"), inputs: [signed("box", "330")] }, build("later", "330")] });
   const looped = fromGraph(loop);
   assert.doesNotThrow(() => parseDoc(structuredClone(looped)));
@@ -622,16 +618,13 @@ test("one output is spent once, however a step names it, and a removed step leav
   const labels = (id: string) => simulateStep(doc, id, definitions)!.checks.filter(({ layer, status }) => layer === "plan" && status !== "pass").map(({ label }) => label);
   const waits = (id: string) => timelineOf(doc, new World(doc, definitions)).find((entry) => entry.id === id)!.waits.map(({ what }) => what);
 
-  // The funding input and the contract it funds are one output: the two steps are alternatives, and running one blocks the other.
   assert.equal(labels(viaCard).includes("Input 0: spent by an alternative"), true);
   doc.scenario.executed[viaFunding] = { height: 101, time: doc.scenario.now };
   assert.equal(labels(viaCard).includes("Input 0: already spent"), true);
   assert.deepEqual(waits(viaCard), ["nothing: this input is already spent"]);
 
-  // The same output twice in one step is refused before the balance could count it twice.
   stepOf(doc, viaCard).inputs.push({ from: { kind: "funding", id: funding }, witness: {} });
   assert.equal(labels(viaCard).includes("Input 1: spent twice"), true);
-  // So is a second funding input that a file gives the same observed outpoint.
   const twin = addFunding(doc, "arkade");
   for (const entry of doc.funding) entry.outpoint = `${"ab".repeat(32)}:0`;
   stepOf(doc, viaCard).inputs[1].from.id = twin;
@@ -639,20 +632,17 @@ test("one output is spent once, however a step names it, and a removed step leav
   stepOf(doc, viaCard).inputs[1].from.id = funding;
   for (const entry of doc.funding) delete entry.outpoint;
 
-  // Removing a contract removes the step that lost its only input, with its scenario record and position, so a reused ID starts clean.
   doc.positions[viaFunding] = { x: 1, y: 1 };
   stepOf(doc, viaFunding).inputs.pop();
   removeItem(doc, other);
   assert.deepEqual([doc.steps.map(({ id }) => id), doc.scenario.executed, doc.positions[viaFunding]], [[viaCard], {}, undefined]);
 
-  // Removing a contract whose successors share its values hands the values to the first of them.
   const family = emptyDoc();
   const root = addSourceContract(family, "single_sig/single_sig.ark", { user: "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798" });
   const [first, second] = [addSuccessor(family, root), addSuccessor(family, root)];
   removeItem(family, root);
   assert.deepEqual(family.cards.map(({ id, sameAs, bindings }) => [id, sameAs, Object.keys(bindings)]), [[first, undefined, ["user"]], [second, first, []]]);
 
-  // A card is one output: a file in which two outputs create it does not open.
   const twice = emptyDoc();
   const [spent, made] = [addSourceContract(twice, "single_sig/single_sig.ark", {}), addSourceContract(twice, "single_sig/single_sig.ark", {})];
   stepOf(twice, addStep(twice, spent, "spend", "arkade", [{}, {}])).outputs.forEach((output) => { output.target = { kind: "card", id: made }; });
@@ -669,7 +659,6 @@ test("a hand-entered asset ID binds the same bytes as following the plan's asset
   doc.assets.push({ id: "token", label: "TOKEN", origin: { kind: "external", txid: token, gidx: 3 } }, { id: "ctrl", label: "CTRL", origin: { kind: "external", txid: ctrl, gidx: 0 } });
   const issuerPk = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
   const followed = addSourceContract(doc, "controlled_mint/controlled_mint.ark", { tokenAssetId: { $asset: "token" }, ctrlAssetId: { $asset: "ctrl" }, issuerPk });
-  // Typed as asset IDs read everywhere in Studio: the txid in display byte order.
   const typed = addSourceContract(doc, "controlled_mint/controlled_mint.ark", { tokenAssetId: { txid: token, gidx: "3" }, ctrlAssetId: { txid: ctrl, gidx: "0" }, issuerPk });
   const world = new World(doc, await definitionsFor(doc));
   assert.equal(hex(world.scriptOf(cardOf(doc, typed)!).program), hex(world.scriptOf(cardOf(doc, followed)!).program));

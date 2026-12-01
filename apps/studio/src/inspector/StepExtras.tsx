@@ -142,7 +142,6 @@ export function Extensions({ context, step, report }: { context: InspectorContex
     .map((statement) => ({ input: index, statement, entry: input.from.kind === "card" ? doc.cards.find(({ id }) => id === input.from.id)?.definition : undefined })));
   const state = step.state;
   const view = report?.state;
-  // Application packets take types 2 to 255, one packet per type.
   const freeType = Array.from({ length: 254 }, (_, at) => at + 2).find((type) => !step.packets.some((packet) => packet.type === type));
   const show = (data: string | undefined, type: number) => {
     if (data === undefined) return "absent";

@@ -345,7 +345,6 @@ export function FundingSections({ context, funding }: { context: InspectorContex
   function read() {
     try {
       const snapshot = readSnapshot(pasted, doc.assets, doc.scenario);
-      // One observed output is one funding input: read twice, it could be spent twice.
       const twin = doc.funding.find((other) => other.id !== funding.id && other.outpoint !== undefined && other.outpoint === snapshot.funding.outpoint);
       if (twin) throw new Error(`${twin.label} already holds this output. One output is one funding input.`);
       update((draft) => {

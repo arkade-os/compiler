@@ -562,7 +562,6 @@ test("a spent snapshot fails the spend it funds, and a Bitcoin snapshot releases
   await node("Contract SingleSig").getByText("Holds 10,000 sats · assumed").waitFor();
   await props.getByText(/^A height of the mock chain: Studio placed the observed output at the scenario's tip when it was read\./).waitFor();
 
-  // The same observed output cannot become a second funding input, which the scenario could then spend twice.
   await studio.locator(".palette").getByRole("button", { name: "Add funding input" }).click();
   await settle();
   await props.getByText("Paste an observed output").click();
@@ -584,7 +583,6 @@ test("making a funding input a Bitcoin UTXO releases the contract it funded, and
   await studio.getByRole("status").filter({ hasText: "It no longer funds SingleSig" }).waitFor({ state: "attached" });
   await node("Contract SingleSig").getByText("Holds 10,000 sats · assumed").waitFor();
 
-  // It boards once: asking again opens the step that is there instead of adding one with the same ID.
   await toolbar.getByRole("button", { name: /^Add boarding step/ }).click();
   await settle();
   await pick("Arkade virtual output");
@@ -603,7 +601,6 @@ test("a contract has one source of funds, and a step that fails a plan check doe
   await addContract("single_sig.ark");
   await toolbar.getByRole("button", { name: /^Spend…/ }).click();
   await studio.getByRole("menuitem", { name: /^spend/ }).click();
-  // Paying the funded contract from a transaction makes that transaction its source, and says the funding input let go.
   await choose(props.getByLabel("Output 0 recipient"), "Contract · SingleSig #1");
   await studio.locator(".notice", { hasText: "SingleSig #1 is now created by a transaction, so its funding input no longer funds it." }).waitFor();
   await node("Contract SingleSig #1").getByText("Holds 10,000 sats · from a transaction").waitFor();
@@ -618,7 +615,6 @@ test("a contract has one source of funds, and a step that fails a plan check doe
   await spend.getByRole("button", { name: "Run in scenario" }).click();
   await spend.getByText(/^Ran at height 100, /).waitFor();
 
-  // Only the plan and the asset protocol gate a run. A witness lives in a simulation, not in the plan, so a path that needs one still runs.
   await addContract("htlc.ark");
   await toolbar.getByRole("button", { name: /^Spend…/ }).click();
   await studio.getByRole("menuitem", { name: /^claim/ }).click();
@@ -640,7 +636,6 @@ test("resetting a simulation drops an unfinished packet entry, also when the pac
   const bytes = props.getByLabel("Packet 2 bytes (hex)");
   await bytes.pressSequentially("a");
   assert.equal(await bytes.getAttribute("aria-invalid"), "true");
-  // Moving a card changes no value a simulation reads, so the run's edits stay.
   const before = await node("Transaction step spend").boundingBox();
   await node("Transaction step spend").focus();
   await page.keyboard.press("ArrowRight");
@@ -700,9 +695,7 @@ test("focus and messages stay with the user: reissue, timeline actions, scenario
   await sats.fill(amount);
   await studio.locator(".unsaved-status").waitFor({ state: "hidden" });
 
-  // Bytes are typed a digit at a time: half a byte stays in the field with the reason, and a whole byte is taken.
   await props.getByRole("button", { name: "Add application packet" }).click();
-  // A reserved type stays in the field with the reason, and the packet keeps the type it had.
   await props.getByLabel("Packet 0 type").fill("1");
   await props.getByText("Enter a type from 2 to 255.").waitFor();
   // A type another packet has is refused too, and the entry goes when that other packet's type changes, since it never took effect.
@@ -818,7 +811,6 @@ test("opening a graph file: a slow, older read never replaces a newer one", opti
   await input.setInputFiles({ name: "graph.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(graph)) });
   await node("Transaction step legacy").waitFor();
 
-  // A version 1 file in which a transition has an actor's ID could not be saved once opened, so it does not open.
   graph.transitions[0].id = graph.actors[0].id;
   await input.setInputFiles({ name: "clash.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(graph)) });
   await studio.getByRole("alert").getByText(`Could not open that file. Two items share the ID "${graph.actors[0].id}".`).waitFor();

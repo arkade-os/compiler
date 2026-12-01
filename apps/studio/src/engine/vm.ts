@@ -9,7 +9,6 @@ export interface AssetGroup {
   assetId?: AssetId;
   control?: { assetId: AssetId } | { group: number };
   metadataHash?: Bytes;
-  /** The group carries metadata. This mock does not build its Merkle root. */
   metadata?: boolean;
   inputs: GroupInput[];
   outputs: GroupOutput[];

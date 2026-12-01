@@ -173,7 +173,6 @@ export function parseDoc(input: unknown): StudioDoc {
     for (const { from } of step.inputs) if (!(from.kind === "card" ? cards : funding).has(from.id)) missing(`Step ${step.id}`, from.id);
     for (const { target } of step.outputs) if (target && !(target.kind === "card" ? cards : recipients).has(target.id)) missing(`Step ${step.id}`, target.id);
   }
-  // A card is one output, so one step output creates it.
   const made = doc.steps.flatMap((step) => step.outputs.flatMap(({ target }) => (target?.kind === "card" ? [target.id] : [])));
   const twice = made.find((entry, index) => made.indexOf(entry) !== index);
   if (twice) throw new Error(`Two outputs create the contract "${twice}".`);
@@ -298,7 +297,6 @@ export function coinOf(doc: StudioDoc, from: StepInput["from"]): string {
   return funding ? funding.outpoint ?? funding.id : from.id;
 }
 
-/** Every step input that spends the output `from` names, however it names it. */
 export function spendersOf(doc: StudioDoc, from: StepInput["from"]): { step: Step; index: number }[] {
   const coin = coinOf(doc, from);
   return doc.steps.flatMap((step) => step.inputs.flatMap((input, index) => (coinOf(doc, input.from) === coin ? [{ step, index }] : [])));

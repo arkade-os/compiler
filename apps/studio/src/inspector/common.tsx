@@ -72,11 +72,9 @@ export function DraftField({ label, inputLabel, value, multiline, check, onChang
   /** Changes when the field comes to edit another item. */
   resetKey?: unknown;
 }) {
-  // An unfinished entry belongs to the value it was typed over and to the item the field edits. Under another value or item it is gone
-  // in that same render, with no effect to wait for.
   const scope = JSON.stringify([value, resetKey]);
   const [entry, setEntry] = useState<{ text: string; scope: string }>();
-  // Discarded here, during render, so it cannot come back when the earlier value does.
+  // An unfinished entry belongs to one value of one item. It is discarded here, during render, so it cannot come back when the earlier value does.
   if (entry && entry.scope !== scope) setEntry(undefined);
   const draft = entry?.scope === scope ? entry.text : undefined;
   const id = useId();
