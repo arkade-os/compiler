@@ -1,0 +1,30 @@
+pragma arkade ^0.2.0;
+
+import "./loan.ark";
+import "./claim_vault.ark";
+
+contract TokenizedLoan(
+  AssetId claimId,
+  ScriptPubKey borrowerScript,
+  AssetId oracleId,
+  int principal,
+  int marginCall,
+  int startAt,
+  int maturity
+) {
+  function resolve() {
+    Loan.resolve(oracleId, principal, marginCall, startAt, maturity, new ClaimVault(claimId), borrowerScript);
+  }
+
+  function close() {
+    require(this.activeInputIndex == 0, "loan is input 0");
+    let claim = tx.assetGroups.lookup(claimId);
+    require(claim.sumInputs == 1 && claim.sumOutputs == 0, "burn claim");
+    require(tx.outputs[0].value >= tx.input.current.value, "borrower short");
+    require(tx.outputs[0].script == borrowerScript, "borrower script");
+  }
+
+  function renew() {
+    Loan.renew();
+  }
+}

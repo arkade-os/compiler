@@ -27,10 +27,23 @@ function walk(dir) {
 }
 
 const files = walk(root).sort();
+const rels = files.map((full) => path.relative(root, full));
+const byBase = {};
+for (const rel of rels) {
+  const base = path.basename(rel, '.ark');
+  (byBase[base] ||= []).push(rel);
+}
 let out = '// Auto-generated from examples/**/*.ark — do not edit\n// Regenerate: ./playground/generate_contracts.sh\n\n';
-for (const full of files) {
-  const name = path.basename(full, '.ark');
-  const code = fs.readFileSync(full, 'utf-8');
+for (const rel of rels) {
+  const base = path.basename(rel, '.ark');
+  // Two reference contracts share claim_vault.ark. A repeated basename is
+  // exported from its path so the module still parses.
+  let name = base;
+  if (byBase[base].length > 1) {
+    name = rel.replace(/\.ark$/, '').replace(/[^A-Za-z0-9_]/g, '_');
+    if (!/^[A-Za-z_]/.test(name)) name = '_' + name;
+  }
+  const code = fs.readFileSync(path.join(root, rel), 'utf-8');
   out += 'export const ' + name + ' = ' + JSON.stringify(code) + ';\n\n';
 }
 fs.writeFileSync('$OUTPUT', out);

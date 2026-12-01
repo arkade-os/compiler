@@ -1,0 +1,19 @@
+pragma arkade ^0.2.0;
+
+contract ClaimVault(AssetId claimId) {
+  function redeem() {
+    let claim = tx.assetGroups.lookup(claimId);
+    require(claim.sumInputs == 1 && claim.sumOutputs == 0, "burn claim");
+  }
+
+  // Mirrors Loan.renew(); keep in sync.
+  function renew() {
+    bytes kind = tx.proof.field("type");
+    if (kind == "register") {
+      require(tx.proof.field("onchain_output_indexes") == "[]", "no offboard");
+    } else {
+      require(kind == "delete", "batch request");
+    }
+    require(this.tunnel(this.activeInputIndex - 1), "tunnel");
+  }
+}

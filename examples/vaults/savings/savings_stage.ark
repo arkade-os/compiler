@@ -1,0 +1,35 @@
+pragma arkade ^0.2.0;
+
+// release pays the recipient after unlockAt. reset returns the output to ownerScript before that.
+// tx.numOutputs also counts the extension output and the anchor of an offchain spend, so each check adds 2.
+contract SavingsStage(
+  pubkey owner,
+  pubkey resetPk,
+  ScriptPubKey ownerScript,
+  ScriptPubKey recipientScript,
+  int unlockAt
+) {
+  function release() {
+    require(tx.numInputs == 1, "one input");
+    require(this.activeInputIndex == 0, "this output");
+    require(checkTime(unlockAt), "too early");
+    require(tx.numOutputs == 3, "one output");
+    require(tx.outputs[0].script == recipientScript, "recipient");
+    require(tx.outputs[0].value >= tx.input.current.value, "value");
+  }
+
+  function reset(signature resetSig) {
+    require(tx.numInputs == 1, "one input");
+    require(this.activeInputIndex == 0, "this output");
+    require(checkSig(resetSig, resetPk), "reset");
+    require(!checkTime(unlockAt), "open");
+    require(tx.numOutputs == 3, "one output");
+    require(tx.outputs[0].script == ownerScript, "owner");
+    require(tx.outputs[0].value >= tx.input.current.value, "value");
+  }
+
+  function unilateral(signature ownerSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(ownerSig, owner));
+  }
+}

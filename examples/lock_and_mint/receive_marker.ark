@@ -1,9 +1,8 @@
 pragma arkade ^0.2.0;
 
-// ReceiveMarker — receive-invocation marker output
+// ReceiveMarker — receive-invocation marker for a lock-and-mint pathway
 //
-// Spec: layerzero-usdt0-arkade-demo/internal/scripts/builders.go
-//       BuildReceiveInvocationScript.
+// Same marker as layerzero-usdt0-arkade-demo BuildReceiveInvocationScript.
 //
 // Locks a one-unit EndpointID asset alongside the LzReceivePacket extension
 // data emitted by Endpoint.receive(). Consumable only when the consuming

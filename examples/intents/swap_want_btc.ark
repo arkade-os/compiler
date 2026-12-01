@@ -1,0 +1,28 @@
+pragma arkade ^0.2.0;
+
+contract SwapWantBtc(
+  pubkey  receiveProgram,
+  int     wantAmount,
+  pubkey  funderKey,
+  bytes32 nonce
+) {
+  @allow(unsigned-spend-path, "anyone may fill the deposit by paying receiveProgram")
+  function fulfill() {
+    @allow(self-comparison, "commits the nonce without imposing a spend condition")
+    require(nonce == nonce);
+    int payout = this.activeInputIndex;
+    require(tx.outputs[payout].value >= wantAmount);
+    let recipient = tx.outputs[payout].script;
+    require(recipient.version == 1);
+    require(recipient.program == receiveProgram);
+  }
+
+  function cancel(signature funderSig) {
+    require(checkSig(funderSig, funderKey));
+  }
+
+  function exit(signature funderSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(funderSig, funderKey));
+  }
+}

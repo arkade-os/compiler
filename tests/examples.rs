@@ -16,8 +16,8 @@ mod controlled_mint;
 mod escrow;
 #[path = "examples/htlc.rs"]
 mod htlc;
-#[path = "examples/layerzero.rs"]
-mod layerzero;
+#[path = "examples/lock_and_mint.rs"]
+mod lock_and_mint;
 #[path = "examples/option.rs"]
 mod option;
 #[path = "examples/threshold_oracle.rs"]

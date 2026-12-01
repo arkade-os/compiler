@@ -1,14 +1,15 @@
 pragma arkade ^0.2.0;
 
-// Endpoint Contract — LayerZero / USDT0 pathway state
+// Endpoint — lock-and-mint pathway state
 //
-// Spec: layerzero-usdt0-arkade-demo/internal/scripts/builders.go
-//       BuildEndpointReceiveScript + BuildEndpointSendScript.
-//
-// The Endpoint owns LayerZero pathway state: local Endpoint identity, linked
-// OApp identity, remote endpoint id, remote OApp id, DVN set, inbound/outbound
-// nonces, and the two invocation marker mints/burns. This file now expresses
-// the full Go-script semantics natively using introspector primitives:
+// Same deployment shape as a LayerZero / USDT0 bridge with a 3-of-3 verifier
+// set: local pathway identity, linked application identity, remote pathway,
+// the three verifiers, inbound/outbound nonces, and the two invocation marker
+// mints and burns. All three verifiers must sign a receive. The wire format
+// is the one in layerzero-usdt0-arkade-demo/internal/scripts/builders.go
+// (BuildEndpointReceiveScript + BuildEndpointSendScript), extended from that
+// demo's 2-of-2 set to the 3-of-3 set USDT0 deploys. The checks use
+// introspector primitives:
 //
 //   tx.packet(PacketType)          — current-tx extension packet
 //   substr / reverseBytes / bytes2uint — big-endian field extraction
@@ -21,24 +22,23 @@ pragma arkade ^0.2.0;
 //
 // Packet type ids (16 = EndpointState 0x10, 17 = LzReceive 0x11,
 // 18 = DvnAttestation 0x12, 19 = LzSend 0x13, 20 = OAppSendInvocation 0x14)
-// appear as integer literals below; once the language gains compile-time
-// constants (`const int ENDPOINT_STATE_PACKET_ID = 16;` …) these should be
-// hoisted to named declarations.
+// stay integer literals so each check sits next to the offset it reads.
 //
 // Packet layout constants (from internal/scripts/builders.go offsets):
 //
-//   EndpointStatePacket (size 183, type 0x10):
+//   EndpointStatePacket (size 215, type 0x10):
 //     1..1   version (0x01)
 //     1..33  endpointID (32)
 //     33..65 oappID (32)
 //     65..69 remoteEID (4, BE)
 //     69..101 remoteOApp (32)
-//     101..102 dvnThreshold
-//     102..103 dvnCount
+//     101..102 dvnThreshold (= 3)
+//     102..103 dvnCount (= 3)
 //     103..135 dvn0 pk
 //     135..167 dvn1 pk
-//     167..175 inboundNonce (u64 BE)
-//     175..183 outboundNonce (u64 BE)
+//     167..199 dvn2 pk
+//     199..207 inboundNonce (u64 BE)
+//     207..215 outboundNonce (u64 BE)
 //
 //   LzReceivePacket (size 219 with credit body, type 0x11):
 //     0..1   version
@@ -51,16 +51,19 @@ pragma arkade ^0.2.0;
 //     141..145 messageLen (u32 BE) = 74
 //     145..219 CreditMessage (74 bytes)
 //
-//   DvnAttestationPacket (size 228, type 0x12):
+//   DvnAttestationPacket (size 325, type 0x12):
 //     0..1   version
 //     1..33  attestedHash
-//     33..34 attestationCount (= 2)
+//     33..34 attestationCount (= 3)
 //     34..35 att0 index (= 0)
 //     35..67 att0 pubkey
 //     67..131 att0 signature (64)
 //     131..132 att1 index (= 1)
 //     132..164 att1 pubkey
 //     164..228 att1 signature (64)
+//     228..229 att2 index (= 2)
+//     229..261 att2 pubkey
+//     261..325 att2 signature (64)
 //
 //   OAppSendInvocationPacket (size 175, type 0x14):
 //     0..1   version
@@ -97,6 +100,7 @@ contract Endpoint(
   bytes32 remoteOApp,
   pubkey  dvn0Pk,
   pubkey  dvn1Pk,
+  pubkey  dvn2Pk,
   bytes32 receiveMarkerScriptHash
 ) {
 
@@ -109,15 +113,16 @@ contract Endpoint(
   // the canonical packet-derived values via the on-chain checks below):
   //   - attestedHash : sha256(LzReceive[1..141]) — receive header digest.
   //     Pinned twice on chain: against sha256(substr(packet17, 1, 140)) and
-  //     against substr(packet18, 1, 32). Both DVN sigs verify over it.
-  //   - dvn0Sig / dvn1Sig : Schnorr signatures from the two configured DVNs.
+  //     against substr(packet18, 1, 32). All three verifier signatures check it.
+  //   - dvn0Sig / dvn1Sig / dvn2Sig : Schnorr signatures from the three verifiers.
   //
-  // On-chain enforcement (mirrors BuildEndpointReceiveScript end-to-end):
+  // On-chain enforcement (mirrors BuildEndpointReceiveScript end-to-end,
+  // with the third verifier the 2-of-2 demo did not carry):
   //   - Packets EndpointState/LzReceive/DvnAttestation are v1 with fixed size.
   //   - Route fields (endpointID, oappID, remoteEID, remoteOApp) match config.
-  //   - DVN threshold/count are both 2.
-  //   - In-packet DVN pubkeys match the contract-baked DVN keys.
-  //   - DVN 0 + DVN 1 Schnorr signatures verify against the attestedHash.
+  //   - Verifier threshold and count are both 3.
+  //   - In-packet verifier pubkeys match the contract-baked keys.
+  //   - All three Schnorr signatures verify against the attestedHash.
   //   - attestedHash equals sha256(LzReceive[1..141]) (receive header bytes).
   //   - Endpoint control asset survives on output[0] (next Endpoint state).
   //   - One EndpointID asset is minted on output[1] (receive marker).
@@ -128,12 +133,13 @@ contract Endpoint(
   function receive(
     bytes32 attestedHash,
     signature dvn0Sig,
-    signature dvn1Sig
+    signature dvn1Sig,
+    signature dvn2Sig
   ) {
     // Pull the three current-tx packets. tx.packet() asserts presence.
-    require(size(tx.packet(16)) == 183, "endpoint state packet size");
+    require(size(tx.packet(16)) == 215, "endpoint state packet size");
     require(size(tx.packet(17)) == 219, "lz receive packet size");
-    require(size(tx.packet(18)) == 228, "dvn attestation packet size");
+    require(size(tx.packet(18)) == 325, "dvn attestation packet size");
 
     // Packet versions.
     require(substr(tx.packet(16), 0, 1) == 0x01, "endpoint state version");
@@ -146,33 +152,37 @@ contract Endpoint(
     require(bytes2uint(reverseBytes(substr(tx.packet(16), 65, 4))) == remoteEID, "wrong remoteEID");
     require(substr(tx.packet(16), 69, 32) == remoteOApp, "wrong remoteOApp");
 
-    // DVN threshold and count both equal 2.
-    require(bytes2uint(substr(tx.packet(16), 101, 1)) == 2, "dvn threshold != 2");
-    require(bytes2uint(substr(tx.packet(16), 102, 1)) == 2, "dvn count != 2");
+    // Verifier threshold and count are both 3: every verifier must sign.
+    require(bytes2uint(substr(tx.packet(16), 101, 1)) == 3, "dvn threshold != 3");
+    require(bytes2uint(substr(tx.packet(16), 102, 1)) == 3, "dvn count != 3");
     require(substr(tx.packet(16), 103, 32) == dvn0Pk, "endpoint state dvn0 mismatch");
     require(substr(tx.packet(16), 135, 32) == dvn1Pk, "endpoint state dvn1 mismatch");
+    require(substr(tx.packet(16), 167, 32) == dvn2Pk, "endpoint state dvn2 mismatch");
 
     // The LzReceive route fields match Endpoint state.
     require(substr(tx.packet(17), 1, 32)  == oappID, "lz receiver != oapp");
     require(bytes2uint(reverseBytes(substr(tx.packet(17), 33, 4))) == remoteEID, "lz srcEID != remote");
     require(substr(tx.packet(17), 37, 32) == remoteOApp, "lz sender != remoteOApp");
 
-    // DvnAttestation: canonical two-entry layout, attested hash equals the
+    // DvnAttestation: canonical three-entry layout, attested hash equals the
     // sha256 of the LzReceive header (receiver..messageHash).
-    require(bytes2uint(substr(tx.packet(18), 33, 1)) == 2, "dvn count != 2");
+    require(bytes2uint(substr(tx.packet(18), 33, 1)) == 3, "dvn count != 3");
     require(bytes2uint(substr(tx.packet(18), 34, 1)) == 0, "dvn att0 index != 0");
     require(bytes2uint(substr(tx.packet(18), 131, 1)) == 1, "dvn att1 index != 1");
+    require(bytes2uint(substr(tx.packet(18), 228, 1)) == 2, "dvn att2 index != 2");
     require(substr(tx.packet(18), 35, 32) == dvn0Pk, "dvn att0 pk mismatch");
     require(substr(tx.packet(18), 132, 32) == dvn1Pk, "dvn att1 pk mismatch");
+    require(substr(tx.packet(18), 229, 32) == dvn2Pk, "dvn att2 pk mismatch");
     require(
       sha256(substr(tx.packet(17), 1, 140)) == attestedHash,
       "attested hash does not match lz receive header"
     );
     require(substr(tx.packet(18), 1, 32) == attestedHash, "dvn attested hash mismatch");
 
-    // DVN 2-of-2 signatures over the attestedHash.
+    // 3-of-3 signatures over the attestedHash. A missing verifier fails the receive.
     require(checkSigFromStack(dvn0Sig, dvn0Pk, attestedHash), "dvn0 sig invalid");
     require(checkSigFromStack(dvn1Sig, dvn1Pk, attestedHash), "dvn1 sig invalid");
+    require(checkSigFromStack(dvn2Sig, dvn2Pk, attestedHash), "dvn2 sig invalid");
 
     // The embedded CreditMessage hashes to LzReceive.messageHash, locking the
     // marker to the body OApp.receive() will read.
@@ -223,7 +233,7 @@ contract Endpoint(
   @expect(outputs-shared-across-inputs, "output 0 carries the Endpoint control singleton, so only one input can be the Endpoint state")
   @allow(unsigned-spend-path, "the OApp send-invocation marker on input 1 authorizes the send, and the Endpoint control singleton is carried on")
   function send() {
-    require(size(tx.packet(16)) == 183, "endpoint state packet size");
+    require(size(tx.packet(16)) == 215, "endpoint state packet size");
     require(size(tx.packet(19)) == 181, "lz send packet size");
     require(size(tx.inputs[1].packet(20)) == 175, "send invocation packet size");
 

@@ -40,18 +40,19 @@ fn has_self_continuation(asm: &[String]) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// LayerZero / USDT0 contract suite — translates the asset-flow and signature
-// semantics of layerzero-usdt0-arkade-demo/internal/scripts/builders.go into
-// Arkade contracts.
+// Lock-and-mint contract suite — the asset-flow and signature semantics of a
+// LayerZero / USDT0 3-of-3 deployment, from
+// layerzero-usdt0-arkade-demo/internal/scripts/builders.go, with the third
+// verifier that deployment requires.
 //
 // Source-of-truth invariants verified here:
-//   - Endpoint.receive() uses both DVN signature checks (OP_CHECKSIGFROMSTACK)
-//     and emits the receive-invocation marker via OP_INSPECTOUTASSETLOOKUP +
-//     OP_FINDASSETGROUPBYASSETID/OP_INSPECTASSETGROUPSUM.
+//   - Endpoint.receive() checks all three verifier signatures
+//     (OP_CHECKSIGFROMSTACK) and emits the receive-invocation marker via
+//     OP_INSPECTOUTASSETLOOKUP + OP_FINDASSETGROUPBYASSETID/OP_INSPECTASSETGROUPSUM.
 //   - Endpoint.send() proves the OAppID marker is fully burned.
-//   - OApp.receive() consumes the EndpointID marker, mints USDT0 to the
-//     committed recipient, and continues the OApp state.
-//   - OApp.send() burns USDT0 and emits the SendMarker output.
+//   - OApp.receive() consumes the EndpointID marker, mints the bridged asset
+//     to the committed recipient, and continues the OApp state.
+//   - OApp.send() burns the bridged asset and emits the SendMarker output.
 //   - Both marker contracts pin themselves to the consuming contract's
 //     control-asset singleton.
 // ---------------------------------------------------------------------------
@@ -61,11 +62,11 @@ fn compile(source: &str) -> Result<arkade_compiler::ContractJson, arkade_compile
         ("main.ark".to_string(), source.to_string()),
         (
             "receive_marker.ark".to_string(),
-            include_str!("../../examples/layerzero/receive_marker.ark").to_string(),
+            include_str!("../../examples/lock_and_mint/receive_marker.ark").to_string(),
         ),
         (
             "send_marker.ark".to_string(),
-            include_str!("../../examples/layerzero/send_marker.ark").to_string(),
+            include_str!("../../examples/lock_and_mint/send_marker.ark").to_string(),
         ),
     ]
     .into_iter()
@@ -74,7 +75,7 @@ fn compile(source: &str) -> Result<arkade_compiler::ContractJson, arkade_compile
 }
 
 fn load_example(name: &str) -> String {
-    let path = format!("examples/layerzero/{name}.ark");
+    let path = format!("examples/lock_and_mint/{name}.ark");
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"))
 }
 
@@ -113,24 +114,22 @@ fn test_endpoint_structure() {
 }
 
 #[test]
-fn test_endpoint_receive_verifies_both_dvn_signatures() {
+fn test_endpoint_receive_verifies_all_three_verifier_signatures() {
     let code = load_example("endpoint");
     let output = compile(&code).unwrap();
     let receive = arkade_script_asm(&output, "receive");
 
-    // Both DVNs are verified via require(checkSigFromStack(...)) — the
-    // introspector has no OP_CHECKSIGFROMSTACKVERIFY variant, so the contract
-    // uses the plain opcode wrapped in require(). The signed message is the
-    // prover-supplied attestedHash, pinned on chain to both the LzReceive
-    // header hash and the DvnAttestation packet field.
+    // All three verifiers are checked via require(checkSigFromStack(...)).
+    // The signed message is the prover-supplied attestedHash, pinned on chain
+    // to both the LzReceive header hash and the DvnAttestation packet field.
     let sig_count = receive
         .iter()
         .filter(|s| *s == OP_CHECKSIGFROMSTACK)
         .count();
 
     assert!(
-        sig_count >= 2,
-        "endpoint.receive() must verify both DVN signatures via {OP_CHECKSIGFROMSTACK}; found {sig_count} occurrences"
+        sig_count >= 3,
+        "endpoint.receive() must verify all three verifier signatures via {OP_CHECKSIGFROMSTACK}; found {sig_count} occurrences"
     );
 }
 
@@ -218,7 +217,7 @@ fn test_oapp_structure() {
 }
 
 #[test]
-fn test_oapp_receive_consumes_endpoint_marker_and_mints_usdt0() {
+fn test_oapp_receive_consumes_endpoint_marker_and_mints_bridged_asset() {
     let code = load_example("oapp");
     let output = compile(&code).unwrap();
     let receive = arkade_script_asm(&output, "receive");
@@ -357,7 +356,7 @@ fn test_send_marker_pins_to_endpoint_control_singleton() {
 }
 
 #[test]
-fn test_layerzero_contracts_continue_via_taproot_introspection() {
+fn test_lock_and_mint_contracts_continue_via_taproot_introspection() {
     // All four contracts must use OP_INSPECTOUTPUTSCRIPTPUBKEY for output
     // continuation; this is the Arkade-compiler equivalent of the Go scripts'
     // "the current scriptPubKey survives" check.

@@ -6,10 +6,9 @@
 //   - tx.id                         → OP_TXID
 //
 // These primitives match the canonical introspector opcode set
-// (https://github.com/ArkLabsHQ/introspector). The LayerZero / USDT0 demo
-// scripts use exactly this surface for packet-level enforcement, so this
-// test file pins the language-to-opcode mapping the LayerZero contracts
-// depend on.
+// (https://github.com/ArkLabsHQ/introspector). The lock-and-mint contracts
+// use exactly this surface for packet-level enforcement, so this
+// test file pins the language-to-opcode mapping those contracts depend on.
 
 use arkade_compiler::compile;
 use arkade_compiler::opcodes::{

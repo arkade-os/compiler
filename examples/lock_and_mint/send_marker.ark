@@ -1,9 +1,8 @@
 pragma arkade ^0.2.0;
 
-// SendMarker — send-invocation marker output
+// SendMarker — send-invocation marker for a lock-and-mint pathway
 //
-// Spec: layerzero-usdt0-arkade-demo/internal/scripts/builders.go
-//       BuildSendInvocationScript.
+// Same marker as layerzero-usdt0-arkade-demo BuildSendInvocationScript.
 //
 // Locks a one-unit OAppID asset alongside the OAppSendInvocation extension
 // data emitted by OApp.send(). Consumable only when the consuming

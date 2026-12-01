@@ -1,35 +1,40 @@
-# LayerZero / USDT0 Arkade Contracts
+# Lock and Mint
 
-Arkade rendering of the LayerZero / USDT0 prototype originally implemented as
-Go script builders in `layerzero-usdt0-arkade-demo` (see
-`internal/scripts/builders.go` and `docs/contract-system.md` in that repo for
-the full spec, plus `internal/protocol/types.go` for packet layouts).
+A lock-and-mint bridge with the same shape as a LayerZero / USDT0 deployment
+that requires every verifier: a 3-of-3 set. Locking the original asset on the
+source mints the representation here. Burning that representation sends it
+back. A receive passes only when all three verifiers sign.
 
-These four contracts now use the canonical introspector opcode set
-end-to-end — packet introspection (`tx.packet(...)`, `tx.inputs[i].packet(...)`),
-byte slicing (`substr`, `cat`, `reverseBytes`, `bytes2uint`, `size`), input arkade-script-hash
-binding (`tx.inputs[i].arkadeScriptHash`), and inline SHA256
-(`sha256(substr(...))`) — to enforce the full Go-script semantics on chain.
+The wire format is the one in `layerzero-usdt0-arkade-demo`
+(`internal/scripts/builders.go`, `docs/contract-system.md`, and
+`internal/protocol/types.go`). That demo configured two verifiers. These
+contracts keep every other check and add the third, so threshold and count
+are both 3, matching the USDT0 deployments.
+
+The four contracts use packet introspection (`tx.packet(...)`,
+`tx.inputs[i].packet(...)`), byte slicing (`substr`, `cat`, `reverseBytes`,
+`bytes2uint`, `size`), input arkade-script-hash binding
+(`tx.inputs[i].arkadeScriptHash`), and inline SHA256 (`sha256(substr(...))`).
 See `https://github.com/ArkLabsHQ/introspector` for the opcode reference.
 
 ## Contracts
 
 | File | Role | Go counterpart |
 |---|---|---|
-| `endpoint.ark` | LayerZero Endpoint state + receive/send transitions | `BuildEndpointReceiveScript`, `BuildEndpointSendScript` |
-| `oapp.ark` | USDT0 OApp state + receive/send transitions | `BuildOAppReceiveScript`, `BuildOAppSendScript` |
+| `endpoint.ark` | Pathway state + receive/send transitions | `BuildEndpointReceiveScript`, `BuildEndpointSendScript` |
+| `oapp.ark` | Mint/burn application (USDT0 in that deployment) | `BuildOAppReceiveScript`, `BuildOAppSendScript` |
 | `receive_marker.ark` | Endpoint→OApp invocation marker | `BuildReceiveInvocationScript` |
 | `send_marker.ark` | OApp→Endpoint invocation marker | `BuildSendInvocationScript` |
 
 ## Flow
 
 ```
-                 inbound LayerZero packet (DVN-attested)
+                 inbound packet (3-of-3 attested)
                               │
                               ▼
    ┌───────────────────────────────────────────────┐
    │ Endpoint.receive()                            │
-   │   - verifies both DVN signatures              │
+   │   - verifies all three verifier signatures    │
    │   - checks LzReceive route fields, packet     │
    │     sizes, versions, and DVN attested-hash    │
    │     binding (sha256 of LzReceive header)      │
@@ -46,13 +51,13 @@ See `https://github.com/ArkLabsHQ/introspector` for the opcode reference.
    │     x-only key                                │
    │   - consumes ReceiveMarker (burns EndpointID) │
    │   - continues OApp state                      │
-   │   - mints USDT0 = credit message amount       │
+   │   - mints the bridged asset for the credit    │
    └───────────────────────────────────────────────┘
 
    ┌───────────────────────────────────────────────┐
    │ OApp.send()                                   │
    │   - emits OAppSendInvocation packet           │
-   │   - burns USDT0 by the invocation amount      │
+   │   - burns the bridged asset for the amount    │
    │   - continues OApp state                      │
    │   - mints 1 OAppID asset → SendMarker         │
    └───────────────────────────────────────────────┘
@@ -78,12 +83,12 @@ expressed in Arkade:
 
 | Invariant class | Arkade construct | Underlying opcodes |
 |---|---|---|
-| DVN 2-of-2 signature over the canonical receive hash | `require(checkSigFromStack(dvn*Sig, dvn*Pk, attestedHash))` | `OP_CHECKSIGFROMSTACK` |
+| 3-of-3 signatures over the canonical receive hash | `require(checkSigFromStack(dvn*Sig, dvn*Pk, attestedHash))` | `OP_CHECKSIGFROMSTACK` |
 | Endpoint/OApp state continuation | `tx.outputs[0].script == tx.input.current.script` | `OP_INSPECTOUTPUTSCRIPTPUBKEY` + `OP_PUSHCURRENTINPUTINDEX` + `OP_INSPECTINPUTSCRIPTPUBKEY` |
 | Marker output pinning | `tx.outputs[1].script == new ReceiveMarker(…)` | `OP_INSPECTOUTPUTSCRIPTPUBKEY` + VTXO placeholder |
 | Marker mint (1 unit) | `tx.outputs[i].assets.lookup(marker) == 1` + `group.sumOutputs == 1` | `OP_INSPECTOUTASSETLOOKUP`, `OP_INSPECTASSETGROUPSUM` |
 | Marker burn | `group.sumOutputs == 0` | same |
-| USDT0 delta == credited amount | `usdt0Group.delta == bytes2uint(reverseBytes(substr(packet, off, 8)))` | `OP_INSPECTASSETGROUPSUM`, `OP_SUBSTR`, `OP_REVERSEBYTES`, `OP_CAT`, `OP_BIN2NUM` |
+| Bridged-asset delta == credited amount | `usdt0Group.delta == bytes2uint(reverseBytes(substr(packet, off, 8)))` | `OP_INSPECTASSETGROUPSUM`, `OP_SUBSTR`, `OP_REVERSEBYTES`, `OP_CAT`, `OP_BIN2NUM` |
 | Marker pinned to consumer | `tx.inputs[i].arkadeScriptHash == expectedHash` | `OP_INSPECTINPUTARKADESCRIPTHASH` |
 | Marker at expected input position | `this.activeInputIndex == k` | `OP_PUSHCURRENTINPUTINDEX` |
 | Packet version | `substr(tx.packet(t), 0, 1) == 1` | `OP_INSPECTPACKET`, `OP_SUBSTR` |
@@ -97,7 +102,7 @@ expressed in Arkade:
 
 A few of the contract bodies reference identifiers that are neither
 constructor parameters nor `let` bindings — `attestedHash`, `dvn0Sig`,
-`dvn1Sig` in `Endpoint.receive()`. These are **prover-supplied witness
+`dvn1Sig`, `dvn2Sig` in `Endpoint.receive()`. These are **prover-supplied witness
 inputs** declared in the function signature; the Arkade compiler picks
 them up from the parameter list and emits the matching `witnessSchema`
 entries. The on-chain script then pins each witness to a canonical
@@ -106,10 +111,10 @@ packet-derived value before it is used:
 - `attestedHash` is pinned twice — once against
   `sha256(substr(LzReceive, 1, 140))` (the on-chain reconstruction of
   the DVN-signed header) and once against `substr(DvnAttestation, 1, 32)`
-  (the in-packet attested hash). Both DVN signatures verify over it.
-- `dvn0Sig` / `dvn1Sig` are checked with `require(checkSigFromStack(...))` against
-  the contract-baked DVN pubkeys (which are themselves pinned against the
-  in-packet DVN pubkey slots in the Endpoint state).
+  (the in-packet attested hash). All three verifier signatures check it.
+- `dvn0Sig` / `dvn1Sig` / `dvn2Sig` are checked with `require(checkSigFromStack(...))` against
+  the contract-baked verifier pubkeys (which are themselves pinned against the
+  in-packet verifier pubkey slots in the Endpoint state).
 
 This is the same pattern `htlc.ark`'s `claim(preimage)` uses for hash
 preimages. The witness supplies an unverified value;
@@ -129,17 +134,16 @@ Endpoint state packet via `tx.inputs[currentInputIndex].packet(EndpointState)`,
 which the introspector exposes but the compiler's parameterised
 input-packet form needs a literal-or-witness index.
 
-**Off-chain safety net.** Replay of a DVN attestation is not actually
-possible at the LayerZero protocol layer: each DVN signs over the
-full LzReceive header, which includes the inbound nonce as one of its
-fields. An on-chain replay would require a fresh DVN attestation over
-the *new* (replayed) header at the next nonce slot — which honest DVNs
-will not produce, since the source-chain event is single-use and the
-DVN's signing rule binds (srcEID, sender, dstEID, receiver, nonce) to a
+**Off-chain safety net.** Replay of an attestation is not possible at the
+messaging layer: each verifier signs over the full receive header, which
+includes the inbound nonce. An on-chain replay would require a fresh
+3-of-3 attestation over the *new* header at the next nonce slot. Honest
+verifiers will not produce one, since the source-chain event is single-use
+and the signing rule binds (srcEID, sender, dstEID, receiver, nonce) to a
 specific emitted event. The route-prefix hash check baked into Endpoint
-pins endpointID/oappID/route/DVN-keys, so an attacker who tampers with
-the nonce field in the next-state packet would need a valid DVN
-attestation over the manipulated header — which they don't have.
+pins endpointID/oappID/route/verifier keys, so an attacker who tampers with
+the nonce field in the next-state packet would need a valid attestation
+over the manipulated header.
 
 Adding the strict +1 check is a small follow-up once
 `tx.inputs[currentInputIndex]` is wired into the compiler grammar.
@@ -147,16 +151,16 @@ Adding the strict +1 check is a small follow-up once
 ## Local checks
 
 ```bash
-# build and run the layerzero contract tests
-cargo test --test layerzero_test
-cargo test --test packet_primitives_test   # primitive opcode pinning
+# build and run the lock-and-mint contract tests
+cargo test --test examples lock_and_mint
+cargo test --test features packet_primitives
 
 # compile a single contract
-cargo run -- examples/layerzero/endpoint.ark -o /tmp/endpoint.json
+cargo run -- examples/lock_and_mint/endpoint.ark -o /tmp/endpoint.json
 
 # refresh the playground bundle
 ./playground/generate_contracts.sh
 ```
 
-The four contracts also show up under "LayerZero / USDT0" in the playground
+The four contracts show up under "Lock and mint" in the playground
 sidebar once `./playground/build.sh` has been run.

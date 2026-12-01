@@ -1,13 +1,13 @@
 pragma arkade ^0.2.0;
 
-// OApp Contract — USDT0 mint / burn application
+// Lock-and-mint application — mint on receive, burn on send
 //
-// Spec: layerzero-usdt0-arkade-demo/internal/scripts/builders.go
-//       BuildOAppReceiveScript + BuildOAppSendScript.
+// Same application role as the USDT0 OApp in a LayerZero deployment
+// (layerzero-usdt0-arkade-demo BuildOAppReceiveScript + BuildOAppSendScript).
 //
-// The OApp owns the application-level token effects. It mints USDT0 from
-// Endpoint-authenticated receive invocations and burns USDT0 to create
-// authenticated send invocations back to the Endpoint.
+// The application mints the bridged asset from an Endpoint-authenticated
+// receive and burns it to create an authenticated send back to the Endpoint.
+// `usdt0AssetId` is that asset: USDT0 in the canonical 3-of-3 deployment.
 //
 // Packet layout reminders (see endpoint.ark for the full schema):
 //

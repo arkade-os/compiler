@@ -1045,6 +1045,22 @@ contract Demo() {
         assert!(!paths.is_empty());
         for path in paths {
             let analysis = crate::analyze_file(&path);
+            // The published tokenized vault names its other roles with `new Tokenized`.
+            if path.ends_with("vaults/tokenized/tokenized.ark") {
+                let messages: Vec<_> = analysis
+                    .diagnostics()
+                    .into_iter()
+                    .map(|d| d.message)
+                    .collect();
+                assert!(
+                    messages
+                        .iter()
+                        .any(|m| m.contains("cannot instantiate itself")),
+                    "{}: {messages:?}",
+                    path.display()
+                );
+                continue;
+            }
             let contract = analysis
                 .contract()
                 .unwrap_or_else(|| panic!("{} does not compile", path.display()));

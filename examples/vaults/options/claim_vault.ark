@@ -1,0 +1,8 @@
+pragma arkade ^0.2.0;
+
+contract ClaimVault(AssetId claimId) {
+  function redeem() {
+    let claim = tx.assetGroups.lookup(claimId);
+    require(claim.sumInputs == 1 && claim.sumOutputs == 0, "burn claim");
+  }
+}

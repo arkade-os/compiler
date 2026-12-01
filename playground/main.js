@@ -3,9 +3,9 @@ import * as contracts from './contracts.js';
 
 // Projects: collections of related contracts
 const projects = {
-    layerzero: {
-        name: 'LayerZero / USDT0',
-        description: 'LayerZero pathway Endpoint + USDT0 OApp with receive/send invocation markers',
+    lock_and_mint: {
+        name: 'Lock and mint',
+        description: 'Lock-and-mint bridge with a 3-of-3 verifier set, in the shape of a LayerZero / USDT0 deployment',
         files: {
             'endpoint.ark': contracts.endpoint,
             'oapp.ark': contracts.oapp,
@@ -13,8 +13,60 @@ const projects = {
             'send_marker.ark': contracts.send_marker,
         }
     },
+    oracles: {
+        name: 'Oracles',
+        description: 'DIA BTC/USD live and expiry oracles, and a three-signer median',
+        files: {
+            'dia_btc_usd_cents.ark': contracts.oracles_dia_btc_usd_cents,
+            'dia_btc_usd_oracle.ark': contracts.dia_btc_usd_oracle,
+            'dia_btc_usd_expiry_oracle.ark': contracts.dia_btc_usd_expiry_oracle,
+            'median_btc_usd_oracle.ark': contracts.median_btc_usd_oracle,
+        }
+    },
+    savings: {
+        name: 'Savings',
+        description: 'Pays a recipient after a date. A reset key can return the output to the owner before then',
+        files: {
+            'savings.ark': contracts.savings,
+            'savings_stage.ark': contracts.savings_stage,
+        }
+    },
+    options: {
+        name: 'Options',
+        description: 'Covered call and limited put, fixed-party or tokenized, settled from the expiry oracle',
+        files: {
+            'option.ark': contracts.option,
+            'covered_call.ark': contracts.covered_call,
+            'limited_put.ark': contracts.limited_put,
+            'claim_vault.ark': contracts.vaults_options_claim_vault,
+            'tokenized_covered_call.ark': contracts.tokenized_covered_call,
+            'tokenized_limited_put.ark': contracts.tokenized_limited_put,
+        }
+    },
+    loans: {
+        name: 'Loans',
+        description: 'Bilateral and tokenized loans that resolve from a live BTC/USD quote',
+        files: {
+            'dia_btc_usd_cents.ark': contracts.vaults_loans_dia_btc_usd_cents,
+            'loan.ark': contracts.loan,
+            'bilateral_loan.ark': contracts.bilateral_loan,
+            'claim_vault.ark': contracts.vaults_loans_claim_vault,
+            'tokenized_loan.ark': contracts.tokenized_loan,
+        }
+    },
+    lending: {
+        name: 'Lending',
+        description: 'A lending pool: standing lender and borrower deposits batch into one pool spend',
+        files: {
+            'lending_pool.ark': contracts.lending_pool,
+            'lender_deposit.ark': contracts.lender_deposit,
+            'borrower_deposit.ark': contracts.borrower_deposit,
+            'lender_exit.ark': contracts.lender_exit,
+            'borrower_exit.ark': contracts.borrower_exit,
+        }
+    },
     option: {
-        name: 'Option',
+        name: 'Option TWAP',
         description: 'Cash-settled covered call and limited put. Settlement price is a three-median oracle TWAP',
         files: {
             'option_vault.ark': contracts.option_vault,
@@ -47,6 +99,9 @@ const examples = {
     htlc: { name: 'HTLC', code: contracts.htlc },
     escrow: { name: 'Escrow', code: contracts.escrow },
     swap: { name: 'NonInteractiveSwap', code: contracts.non_interactive_swap },
+    swap_want_asset: { name: 'SwapWantAsset', code: contracts.swap_want_asset },
+    swap_want_btc: { name: 'SwapWantBtc', code: contracts.swap_want_btc },
+    tokenized: { name: 'Tokenized', code: contracts.tokenized },
 };
 
 const examplePaths = {
@@ -54,6 +109,9 @@ const examplePaths = {
     htlc: 'htlc/htlc.ark',
     escrow: 'escrow/escrow.ark',
     swap: 'non_interactive_swap/non_interactive_swap.ark',
+    swap_want_asset: 'intents/swap_want_asset.ark',
+    swap_want_btc: 'intents/swap_want_btc.ark',
+    tokenized: 'vaults/tokenized/tokenized.ark',
 };
 
 const bundledExamples = Object.fromEntries(
