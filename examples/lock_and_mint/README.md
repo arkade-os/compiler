@@ -127,28 +127,9 @@ The Asset ID constructor parameters (`endpointCtrlAssetId`, `endpointIDAssetId`,
 
 ## Nonce monotonicity
 
-Do not deploy this for real value until the nonce increment below is checked on chain. Until then, a verifier set that signs one header twice can mint the bridged asset again.
+Do not deploy this for real value until `Endpoint.receive()` binds the inbound nonce in the signed header to the previous inbound nonce.
 
-The only deliberately-deferred check is **strict nonce monotonicity**
-(inbound nonce in next state = previous inbound nonce + 1, and the same
-for outbound on `send`). Expressing that needs access to the *previous*
-Endpoint state packet via `tx.inputs[currentInputIndex].packet(EndpointState)`,
-which the introspector exposes but the compiler's parameterised
-input-packet form needs a literal-or-witness index.
-
-**Off-chain safety net.** Replay of an attestation is not possible at the
-messaging layer: each verifier signs over the full receive header, which
-includes the inbound nonce. An on-chain replay would require a fresh
-3-of-3 attestation over the *new* header at the next nonce slot. Honest
-verifiers will not produce one, since the source-chain event is single-use
-and the signing rule binds (srcEID, sender, dstEID, receiver, nonce) to a
-specific emitted event. The route-prefix hash check baked into Endpoint
-pins endpointID/oappID/route/verifier keys, so an attacker who tampers with
-the nonce field in the next-state packet would need a valid attestation
-over the manipulated header.
-
-Adding the strict +1 check is a small follow-up once
-`tx.inputs[currentInputIndex]` is wired into the compiler grammar.
+`receive()` does not read the previous Endpoint state packet, so it does not check that the header's nonce is the previous nonce plus one. The three signatures cover `attestedHash`, the hash of that header. A later transaction can submit the same header, the same packets, and the same three signatures, and every check in `receive()` passes again. That mints the bridged asset a second time. The deferred check is that binding. It needs the previous Endpoint state packet through `tx.inputs[currentInputIndex].packet(...)`, which the compiler's input-packet form does not accept unless the index is a literal or a witness value.
 
 ## Local checks
 

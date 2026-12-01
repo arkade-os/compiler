@@ -57,30 +57,45 @@ contract LendingPool(
     require(ctrlGroup.delta == 0, "ctrl supply");
   }
 
-  // Sweep standing stablecoin deposits. Mint one lender share per unit.
+  @allow(unsigned-spend-path, "anyone may renew the pool before it expires, and the renewal continues it")
+  function renew() {
+    requireRenewal();
+  }
+
+  // Sweep standing stablecoin deposits. With no shares outstanding, one unit
+  // mints one share. Otherwise a deposit mints shares at the current price,
+  // stable balance per share, so it does not take fees already in the pool.
   @allow(unsigned-spend-path, "the standing deposits at inputs 1..4 fund the pool, and each output pays that deposit's shares")
   function sweepLender() {
     batch();
+    int prev = held(stableTxid, stableGidx);
+    int ledg = held(lenderLedgTxid, lenderLedgGidx);
     int added = 0;
+    int minted = 0;
     int[4] slots = [1, 2, 3, 4];
     for (i, slot) in slots {
       if (tx.numInputs > slot) {
         int part = tx.inputs[slot].assets.lookup({ txid: stableTxid, gidx: stableGidx });
-        require(tx.outputs[slot].assets.lookup({ txid: lenderTxid, gidx: lenderGidx }) == part, "shares");
+        int shares = part;
+        if (ledg > 0) {
+          require(prev > 0, "price");
+          shares = part * ledg / prev;
+        }
+        require(shares > 0, "shares");
+        require(tx.outputs[slot].assets.lookup({ txid: lenderTxid, gidx: lenderGidx }) == shares, "shares");
         added = added + part;
+        minted = minted + shares;
       }
     }
     require(added > 0, "stable");
-    int prev = held(stableTxid, stableGidx);
-    int ledg = held(lenderLedgTxid, lenderLedgGidx);
     require(tx.outputs[0].value == tx.inputs[0].value, "btc");
     keepCtrl();
     require(tx.outputs[0].assets.lookup({ txid: stableTxid, gidx: stableGidx }) == prev + added, "stable");
-    require(tx.outputs[0].assets.lookup({ txid: lenderLedgTxid, gidx: lenderLedgGidx }) == ledg + added, "ledger");
+    require(tx.outputs[0].assets.lookup({ txid: lenderLedgTxid, gidx: lenderLedgGidx }) == ledg + minted, "ledger");
     let shareGroup = tx.assetGroups.lookup({ txid: lenderTxid, gidx: lenderGidx });
-    require(shareGroup.delta == added, "issued");
+    require(shareGroup.delta == minted, "issued");
     let ledgGroup = tx.assetGroups.lookup({ txid: lenderLedgTxid, gidx: lenderLedgGidx });
-    require(ledgGroup.delta == added, "ledger");
+    require(ledgGroup.delta == minted, "ledger");
     carry(debtLedgTxid, debtLedgGidx);
   }
 

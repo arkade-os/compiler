@@ -33,9 +33,15 @@ contract MedianBtcUsdOracle(
       require(checkSigFromStack(sigs[i], pk, msg), "bad oracle sig");
     }
 
-    // Pin the median price and median timestamp in packet 34.
+    // The packet time is a time at which a signer published the median price.
     int price = median3(prices[0], prices[1], prices[2]);
-    int time = median3(times[0], times[1], times[2]);
+    int time = times[2];
+    if (prices[1] == price) {
+      time = times[1];
+    }
+    if (prices[0] == price) {
+      time = times[0];
+    }
     require(tx.packet(PACKET) == 0x01 + int2bytes(price, 8) + int2bytes(time, 8), "quote packet");
 
     // Require a consumer input and continue the same script and contract ID on output 0.

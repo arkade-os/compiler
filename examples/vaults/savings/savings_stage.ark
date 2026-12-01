@@ -29,6 +29,11 @@ contract SavingsStage(
     require(tx.outputs[0].value >= tx.input.current.value, "value");
   }
 
+  @allow(unsigned-spend-path, "anyone may renew this output before it expires, and the renewal continues it")
+  function renew() {
+    requireRenewal();
+  }
+
   function unilateral(signature ownerSig) tapscript {
     require(older(operatorExitDelay));
     require(checkSig(ownerSig, owner));

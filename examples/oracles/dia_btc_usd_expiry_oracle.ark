@@ -52,6 +52,8 @@ contract DiaBtcUsdExpiryOracle(
     bytes next = tx.packet(STATE);
     require(size(next) == SIZE && substr(next, 0, 1) == 0x01, "next state");
     absent(prev, expiry);
+    // Slot 0 is the newest fixing. An older expiry must not shift it out.
+    require(expiry > bytes2int(substr(prev, SLOTS, 8)), "stale expiry");
     require(bytes2int(substr(next, 1, 8)) == bytes2int(substr(prev, 1, 8)) + 1, "round");
     require(substr(next, SLOTS, 8) == int2bytes(expiry, 8), "slot expiry");
     bytes slotValue = int2bytes(cents, 8) + int2bytes(time, 8) + int2bytes(0, 16);

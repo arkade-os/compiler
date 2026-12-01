@@ -70,9 +70,25 @@ contract LenderDeposit(
     require(tx.inputs[idx].assets.length == 1, "stable only");
     int mine = tx.inputs[idx].assets.lookup({ txid: stableTxid, gidx: stableGidx });
     require(mine > 0, "stable");
+    int prev = 0;
+    let stableRow = tx.inputs[0].assets.tryLookup({ txid: stableTxid, gidx: stableGidx });
+    if (stableRow.found) {
+      prev = stableRow.amount;
+    }
+    int ledg = 0;
+    let ledgRow = tx.inputs[0].assets.tryLookup({ txid: lenderLedgTxid, gidx: lenderLedgGidx });
+    if (ledgRow.found) {
+      ledg = ledgRow.amount;
+    }
+    int shares = mine;
+    if (ledg > 0) {
+      require(prev > 0, "price");
+      shares = mine * ledg / prev;
+    }
+    require(shares > 0, "shares");
     require(tx.outputs[idx].script == payScript, "lender");
     require(tx.outputs[idx].value == DUST, "share carrier");
-    require(tx.outputs[idx].assets.lookup({ txid: lenderTxid, gidx: lenderGidx }) == mine, "shares");
+    require(tx.outputs[idx].assets.lookup({ txid: lenderTxid, gidx: lenderGidx }) == shares, "shares");
     require(tx.outputs[idx].assets.length == 1, "share assets");
   }
 

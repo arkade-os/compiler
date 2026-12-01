@@ -173,6 +173,39 @@ function loadFromStorage() {
         // entries take the current sources and the original snapshot is kept aside.
         if (!data.defaults) localStorage.setItem(`${STORAGE_KEY}-legacy`, raw);
         const base = data.defaults || data;
+        // The lock-and-mint project used to be saved as layerzero. Move it before
+        // reconciliation, which drops unchanged files of an id the bundle no longer has.
+        const legacy = data.projects?.layerzero;
+        if (legacy) {
+            const legacyFiles = base.projects?.layerzero?.files || {};
+            const current = bundledSnapshot.projects.lock_and_mint;
+            if (!data.projects.lock_and_mint) {
+                data.projects.lock_and_mint = {
+                    name: current.name,
+                    description: current.description,
+                    files: {},
+                };
+                for (const name of Object.keys(current.files)) {
+                    const saved = legacy.files?.[name];
+                    data.projects.lock_and_mint.files[name] =
+                        saved !== undefined && saved !== legacyFiles[name] ? saved : current.files[name];
+                }
+            }
+            if (!data.projects.lock_and_mint.files) data.projects.lock_and_mint.files = {};
+            const dest = data.projects.lock_and_mint.files;
+            for (const [name, saved] of Object.entries(legacy.files || {})) {
+                if (saved === legacyFiles[name]) continue;
+                if (!Object.hasOwn(dest, name)) {
+                    dest[name] = saved;
+                    continue;
+                }
+                if (dest[name] === saved) continue;
+                const alt = name.replace(/\.ark$/, '.layerzero.ark');
+                if (!Object.hasOwn(dest, alt)) dest[alt] = saved;
+            }
+            delete data.projects.layerzero;
+            if (data.defaults?.projects) delete data.defaults.projects.layerzero;
+        }
         // Entries still equal to the bundled source they were saved with take the current one,
         // or are dropped when the bundle no longer has them. Legacy snapshots only refresh.
         if (data.projects) {

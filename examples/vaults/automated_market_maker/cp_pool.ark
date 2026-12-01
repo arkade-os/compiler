@@ -34,6 +34,11 @@ contract ConstantProductPool(
     samePool();
   }
 
+  @allow(unsigned-spend-path, "anyone may renew the pool before it expires, and the renewal continues it")
+  function renew() {
+    requireRenewal();
+  }
+
   private function keepCtrl() {
     require(tx.outputs[0].assets.lookup({ txid: ctrlTxid, gidx: ctrlGidx }) == 1, "ctrl");
     require(tx.assetGroups.lookup({ txid: ctrlTxid, gidx: ctrlGidx }).delta == 0, "ctrl supply");

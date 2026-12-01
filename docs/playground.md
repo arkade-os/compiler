@@ -60,7 +60,7 @@ cargo install wasm-pack
 - The build script installs locked npm development dependencies and packs `@arkade-os/compiler` locally. It needs no npm publishing credentials. The playground starts with this local build, labelled `local`.
 - `playground/contracts.js` and `playground/pkg/` are generated and git-ignored.
 
-To add a contract to the playground, add a `.ark` file under `examples/` and register it in `playground/main.js`: a single-file example needs entries in both `examples` and `examplePaths`. `contracts.js` exports each file by its basename, so the basename must be unique and a valid JavaScript identifier.
+To add a contract to the playground, add a `.ark` file under `examples/` and register it in `playground/main.js`: a single-file example needs entries in both `examples` and `examplePaths`. `contracts.js` exports a file by its basename when that name is unique, so `single_sig.ark` is `single_sig`. A repeated basename is exported from its path: `examples/constant_product/cp_math.ark` is `constant_product_cp_math`, and `examples/vaults/automated_market_maker/cp_math.ark` is `vaults_automated_market_maker_cp_math`. Adding a second file with an existing basename renames the first file's export, so update every catalog reference to that export.
 
 ## Deploy
 

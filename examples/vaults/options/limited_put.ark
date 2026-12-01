@@ -33,6 +33,11 @@ contract LimitedPut(
     require(checkSig(holderSig, holderPk), "holder");
   }
 
+  @allow(unsigned-spend-path, "anyone may renew this output before it expires, and the renewal continues it")
+  function renew() {
+    requireRenewal();
+  }
+
   function unilateral(signature writerSig) tapscript {
     require(older(operatorExitDelay));
     require(checkSig(writerSig, writerPk));

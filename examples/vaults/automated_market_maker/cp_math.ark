@@ -41,7 +41,12 @@ library CpMath {
     require(supply > 0, "supply");
     require(dx > 0, "base in");
     require(dy == (dx * quote0) / base0, "price");
-    int share = (supply * dx) / base0;
+    int shareBase = (supply * dx) / base0;
+    int shareQuote = (supply * dy) / quote0;
+    int share = shareBase;
+    if (shareQuote < shareBase) {
+      share = shareQuote;
+    }
     require(share > 0, "share");
     return share;
   }
