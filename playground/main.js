@@ -961,13 +961,38 @@ function initWorkspaces() {
     setWorkspace(view === 'studio' ? 'studio' : 'source', false);
 }
 
-// The bundled build's name where the page is served: `master` in production, the only place whose
-// default is the latest release, a pull request in its preview, which pr-preview.yml deploys
-// to pr-previews/pr-<n>/, and `local` anywhere else.
-function bundledBuild({ hostname, pathname }) {
-    const preview = pathname.match(/\/pr-previews\/pr-(\d+)\//);
-    if (preview) return `PR #${preview[1]}`;
-    return hostname === 'arkade-os.github.io' ? 'master' : 'local';
+// Production hosts start on the latest npm release.
+const PRODUCTION_HOSTS = new Set(['arkade.run', 'arkade-os.github.io']);
+const PREVIEW_DOMAIN = 'arkade.run';
+const WORKER = 'compiler';
+
+// Production is the apex and the Worker's own workers.dev host. A preview name is never production,
+// including a preview named master.
+function productionHost(hostname) {
+    if (PRODUCTION_HOSTS.has(hostname)) return true;
+    const workersDev = hostname.match(/^(.+)\.[^.]+\.workers\.dev$/);
+    return workersDev?.[1] === WORKER;
+}
+
+function previewName(hostname) {
+    if (hostname.endsWith(`.${PREVIEW_DOMAIN}`)) {
+        const name = hostname.slice(0, -(PREVIEW_DOMAIN.length + 1));
+        return name.includes('.') ? null : name;
+    }
+    const workersDev = hostname.match(/^(.+)\.[^.]+\.workers\.dev$/);
+    if (!workersDev) return null;
+    const suffix = `-${WORKER}`;
+    const name = workersDev[1];
+    return name.endsWith(suffix) && name.length > suffix.length ? name.slice(0, -suffix.length) : null;
+}
+
+// The bundled build's name where the page is served: `master` in production, the preview name on
+// `<preview>.arkade.run` or `<preview>-compiler.<account>.workers.dev`, and `local` elsewhere.
+function bundledBuild({ hostname }) {
+    if (productionHost(hostname)) return 'master';
+    const preview = previewName(hostname);
+    if (!preview) return 'local';
+    return preview === 'master' ? 'preview' : preview;
 }
 
 // The latest and the stable npm releases; none when jsDelivr does not answer.
@@ -1026,24 +1051,21 @@ async function useCompiler(choice, request) {
     return true;
 }
 
-// Start the compiler `?compiler=` names, else the bundled build. In production the default is the
-// latest release instead, with the bundled build in its place when no release is listed or loads.
+// Start the compiler `?compiler=` names, else the build bundled with this page. Production and
+// every preview therefore match the commit that built them. Published releases stay in the picker.
 // The bundled build and the latest release then start in the background, so picking either is instant.
 async function loadCompiler() {
     const request = ++compilerRequest;
     const requested = compilerChoice(new URLSearchParams(location.search).get('compiler'));
     const releases = compilerReleases();
-    const latest = requested || bundledBuild(location) !== 'master' ? null : compilerChoice((await releases).latest);
-    const choice = requested ?? latest ?? 'master';
+    const choice = requested ?? 'master';
     listCompilers([], choice);
     releases.then(({ stable }) => listCompilers(stable, document.getElementById('compiler-select').value));
     try {
         await useCompiler(choice, request);
     } catch (err) {
         if (request !== compilerRequest) return;
-        if (!latest) throw err;
-        console.warn(`Failed to load compiler ${latest}, so the bundled build is used:`, err);
-        await useCompiler('master', request);
+        throw err;
     } finally {
         releases.then(({ latest: release }) => {
             for (const name of ['master', compilerChoice(release)]) {

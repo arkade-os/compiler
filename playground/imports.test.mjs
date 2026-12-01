@@ -221,20 +221,27 @@ assert.equal(context.compilerUrl('master'), './pkg/browser/index.js');
 assert.equal(context.compilerUrl('0.1.0-rc.1'), 'https://cdn.jsdelivr.net/npm/@arkade-os/compiler@0.1.0-rc.1/dist/browser/index.js');
 // The bundled build is named for where the page is served; `master` marks production, whose default is the latest release.
 const bundledAt = (hostname, pathname) => context.bundledBuild({ hostname, pathname });
+assert.equal(bundledAt('arkade.run', '/'), 'master');
+assert.equal(bundledAt('feat-swap.arkade.run', '/'), 'feat-swap');
+assert.equal(bundledAt('master.arkade.run', '/'), 'preview');
+assert.equal(bundledAt('master-compiler.account.workers.dev', '/'), 'preview');
+assert.equal(bundledAt('abc123-feat-swap.arkade.run', '/'), 'abc123-feat-swap');
+assert.equal(bundledAt('a.b.arkade.run', '/'), 'local');
 assert.equal(bundledAt('arkade-os.github.io', '/compiler/'), 'master');
-assert.equal(bundledAt('arkade-os.github.io', '/compiler/pr-previews/pr-312/'), 'PR #312');
-assert.equal(bundledAt('arkade-os.github.io', '/compiler/pr-previews/pr-312/index.html'), 'PR #312');
+assert.equal(bundledAt('compiler.account.workers.dev', '/'), 'master');
+assert.equal(bundledAt('feat-swap-compiler.account.workers.dev', '/'), 'feat-swap');
+assert.equal(bundledAt('abc123-compiler.account.workers.dev', '/index.html'), 'abc123');
 assert.equal(bundledAt('localhost', '/'), 'local');
-assert.equal(bundledAt('127.0.0.1', '/compiler/pr-previews/'), 'local');
+assert.equal(bundledAt('127.0.0.1', '/'), 'local');
+assert.equal(bundledAt('other.workers.dev', '/'), 'local');
 context.URLSearchParams = URLSearchParams;
 context.Option = class { constructor(text, value) { Object.assign(this, { text, value }); } };
 elements['compiler-select'].replaceChildren = () => {};
 context.window = { arkadeUseDocs: docs => { context.usedDocs = docs; } };
 context.monaco = { languages: { setMonarchTokensProvider() {} } };
 context.lint = () => {};
-// Production starts the latest release, or the bundled build when it is unlisted or fails;
-// elsewhere the bundled build starts, and a requested compiler is never replaced. The bundled build
-// and the latest release then start in the background.
+// Every deployment starts on the compiler built with the page. A requested compiler is never
+// replaced, and the bundled build and the latest release then start in the background.
 const working = { builtinDocs, compile, check, completionsAt, symbolAt, version };
 const compilersStarted = [];
 const started = async (hostname, search, failing = []) => {
@@ -251,8 +258,12 @@ const started = async (hostname, search, failing = []) => {
     return vm.runInContext('compilerName', context);
 };
 context.compilerReleases = async () => ({ latest: '0.1.0', stable: ['0.1.0'] });
-assert.equal(await started('arkade-os.github.io', ''), '0.1.0');
-assert.deepEqual(compilersStarted, ['0.1.0', 'master', '0.1.0']);
+assert.equal(await started('arkade-os.github.io', ''), 'master');
+assert.equal(await started('arkade.run', ''), 'master');
+assert.deepEqual(compilersStarted, ['master', 'master', '0.1.0']);
+assert.equal(await started('feat-swap.arkade.run', ''), 'master');
+assert.equal(await started('master.arkade.run', ''), 'master');
+assert.deepEqual(compilersStarted, ['master', 'master', '0.1.0']);
 assert.equal(await started('arkade-os.github.io', '', ['0.1.0']), 'master');
 assert.equal(await started('localhost', ''), 'master');
 assert.deepEqual(compilersStarted, ['master', 'master', '0.1.0']);

@@ -143,7 +143,7 @@ if (narrowed.artifact !== null) {
     run(process.execPath, [tsc, '--noEmit', '--strict', '--target', 'ES2022', '--module', 'NodeNext', 'consumer.mts']);
     run(process.execPath, [tsc, '--noEmit', '--strict', '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'bundler', '--customConditions', 'browser', 'consumer.mts']);
 
-    // The browser entrypoint served unbundled under a URL prefix, as the playground serves it.
+    // The browser entrypoint served unbundled under a URL prefix.
     const base = 'http://compiler.test/pr-previews/pr-1/';
     browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
     const context = await browser.newContext();
