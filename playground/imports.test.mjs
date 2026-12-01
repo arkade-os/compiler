@@ -223,6 +223,8 @@ assert.equal(context.compilerUrl('0.1.0-rc.1'), 'https://cdn.jsdelivr.net/npm/@a
 const bundledAt = (hostname, pathname) => context.bundledBuild({ hostname, pathname });
 assert.equal(bundledAt('arkade.run', '/'), 'master');
 assert.equal(bundledAt('feat-swap.arkade.run', '/'), 'feat-swap');
+assert.equal(bundledAt('master.arkade.run', '/'), 'preview');
+assert.equal(bundledAt('master-compiler.account.workers.dev', '/'), 'preview');
 assert.equal(bundledAt('abc123-feat-swap.arkade.run', '/'), 'abc123-feat-swap');
 assert.equal(bundledAt('a.b.arkade.run', '/'), 'local');
 assert.equal(bundledAt('arkade-os.github.io', '/compiler/'), 'master');
@@ -261,6 +263,7 @@ assert.equal(await started('arkade-os.github.io', ''), '0.1.0');
 assert.equal(await started('arkade.run', ''), '0.1.0');
 assert.deepEqual(compilersStarted, ['0.1.0', 'master', '0.1.0']);
 assert.equal(await started('feat-swap.arkade.run', ''), 'master');
+assert.equal(await started('master.arkade.run', ''), 'master');
 assert.deepEqual(compilersStarted, ['master', 'master', '0.1.0']);
 assert.equal(await started('arkade-os.github.io', '', ['0.1.0']), 'master');
 assert.equal(await started('localhost', ''), 'master');

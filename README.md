@@ -45,7 +45,7 @@ contract SingleSig(pubkey user) {
 
 ## Quick start
 
-Try it without installing anything in the **[browser playground](https://arkade.run)**.
+Try it without installing anything in the **[browser playground](https://arkade.run)**. Files saved in the [previous playground](https://arkade-os.github.io/compiler) stay in that browser.
 
 To compile locally, install `arkadec` and run it on a contract:
 

@@ -818,20 +818,33 @@ const PRODUCTION_HOSTS = new Set(['arkade.run', 'arkade-os.github.io']);
 const PREVIEW_DOMAIN = 'arkade.run';
 const WORKER = 'compiler';
 
+// Production is the apex and the Worker's own workers.dev host. A preview name is never production,
+// including a preview named master.
+function productionHost(hostname) {
+    if (PRODUCTION_HOSTS.has(hostname)) return true;
+    const workersDev = hostname.match(/^(.+)\.[^.]+\.workers\.dev$/);
+    return workersDev?.[1] === WORKER;
+}
+
+function previewName(hostname) {
+    if (hostname.endsWith(`.${PREVIEW_DOMAIN}`)) {
+        const name = hostname.slice(0, -(PREVIEW_DOMAIN.length + 1));
+        return name.includes('.') ? null : name;
+    }
+    const workersDev = hostname.match(/^(.+)\.[^.]+\.workers\.dev$/);
+    if (!workersDev) return null;
+    const suffix = `-${WORKER}`;
+    const name = workersDev[1];
+    return name.endsWith(suffix) && name.length > suffix.length ? name.slice(0, -suffix.length) : null;
+}
+
 // The bundled build's name where the page is served: `master` in production, the preview name on
 // `<preview>.arkade.run` or `<preview>-compiler.<account>.workers.dev`, and `local` elsewhere.
 function bundledBuild({ hostname }) {
-    if (PRODUCTION_HOSTS.has(hostname)) return 'master';
-    if (hostname.endsWith(`.${PREVIEW_DOMAIN}`)) {
-        const preview = hostname.slice(0, -(PREVIEW_DOMAIN.length + 1));
-        return preview.includes('.') ? 'local' : preview;
-    }
-    const workersDev = hostname.match(/^(.+)\.[^.]+\.workers\.dev$/);
-    if (!workersDev) return 'local';
-    const name = workersDev[1];
-    if (name === WORKER) return 'master';
-    const suffix = `-${WORKER}`;
-    return name.endsWith(suffix) && name.length > suffix.length ? name.slice(0, -suffix.length) : 'local';
+    if (productionHost(hostname)) return 'master';
+    const preview = previewName(hostname);
+    if (!preview) return 'local';
+    return preview === 'master' ? 'preview' : preview;
 }
 
 // The latest and the stable npm releases; none when jsDelivr does not answer.
@@ -895,7 +908,7 @@ async function loadCompiler() {
     const request = ++compilerRequest;
     const requested = compilerChoice(new URLSearchParams(location.search).get('compiler'));
     const releases = compilerReleases();
-    const latest = requested || bundledBuild(location) !== 'master' ? null : compilerChoice((await releases).latest);
+    const latest = requested || !productionHost(location.hostname) ? null : compilerChoice((await releases).latest);
     const choice = requested ?? latest ?? 'master';
     listCompilers([], choice);
     releases.then(({ stable }) => listCompilers(stable, document.getElementById('compiler-select').value));
