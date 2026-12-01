@@ -17,9 +17,12 @@ contract VHTLC(
   int unilateralRefundWithoutReceiverDelay,
   bytes32 receiverScript,
   bytes32 senderScript,
-  int maxFee
+  int maxFee,
+  int minClaimValue,
+  AssetId asset,
+  int minAssetAmount
 ) {
-  private function pay(bytes32 program) {
+  private function pay(bytes32 program, int minValue, int minAsset) {
     int o = this.activeInputIndex;
     if (tx.proof.has("type")) {
       require(tx.proof.field("type") == "register", "proof does not register for a batch");
@@ -30,8 +33,14 @@ contract VHTLC(
     let paid = tx.outputs[o].script;
     require(paid.version == 1, "payout is not P2TR");
     require(paid.program == program, "payout pays another program");
-    require(tx.outputs[o].value >= tx.input.current.value - maxFee, "fee above maxFee");
+    require(
+      tx.outputs[o].value >= max(minValue, tx.input.current.value - maxFee),
+      "payout below minimum value or fee above maxFee"
+    );
     require(this.tunnel(o, {script: false, value: false, assets: true}), "assets not kept");
+    if (minAsset > 0) {
+      require(tx.outputs[o].assets.lookup(asset) >= minAsset, "payout below minimum asset amount");
+    }
     if (tx.packet.has(0)) {
       require(
         tx.assetGroups.length == tx.inputs[this.activeInputIndex].assets.length,
@@ -42,12 +51,12 @@ contract VHTLC(
 
   @allow(unsigned-spend-path, "pays receiver covenant")
   function payReceiver() {
-    pay(receiverScript);
+    pay(receiverScript, minClaimValue, minAssetAmount);
   }
 
   @allow(unsigned-spend-path, "pays sender covenant")
   function paySender() {
-    pay(senderScript);
+    pay(senderScript, 0, 0);
   }
 
   function claim(bytes32 preimage, signature receiverSig, signature operatorSig) tapscript {
