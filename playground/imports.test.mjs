@@ -240,18 +240,19 @@ elements['compiler-select'].replaceChildren = () => {};
 context.window = { arkadeUseDocs: docs => { context.usedDocs = docs; } };
 context.monaco = { languages: { setMonarchTokensProvider() {} } };
 context.lint = () => {};
-// Production starts the latest release, or the bundled build when it is unlisted or fails;
-// elsewhere the bundled build starts, and a requested compiler is never replaced. The bundled build
-// and the latest release then start in the background.
+// Production starts the latest release when it is at least as new as the bundled compiler, and the
+// bundled build when the release is older, unlisted or fails. Elsewhere the bundled build starts,
+// and a requested compiler is never replaced. Both then start in the background.
 const working = { builtinDocs, compile, check, completionsAt, symbolAt, version };
 const compilersStarted = [];
+let bundledVersion = '0.1.0';
 const started = async (hostname, search, failing = []) => {
     context.location = { hostname, pathname: '/compiler/', search, hash: '' };
     compilersStarted.length = 0;
     context.importCompiler = async choice => {
         compilersStarted.push(choice);
         if (failing.includes(choice)) throw new Error(`${choice} failed`);
-        return working;
+        return { ...working, version: async () => bundledVersion };
     };
     vm.runInContext('compilerName = null', context);
     await context.loadCompiler();
@@ -261,7 +262,12 @@ const started = async (hostname, search, failing = []) => {
 context.compilerReleases = async () => ({ latest: '0.1.0', stable: ['0.1.0'] });
 assert.equal(await started('arkade-os.github.io', ''), '0.1.0');
 assert.equal(await started('arkade.run', ''), '0.1.0');
-assert.deepEqual(compilersStarted, ['0.1.0', 'master', '0.1.0']);
+assert.deepEqual(compilersStarted, ['master', '0.1.0', 'master', '0.1.0']);
+bundledVersion = '0.2.0';
+context.compilerReleases = async () => ({ latest: '0.1.1', stable: ['0.1.1', '0.1.0'] });
+assert.equal(await started('arkade.run', ''), 'master');
+bundledVersion = '0.1.0';
+context.compilerReleases = async () => ({ latest: '0.1.0', stable: ['0.1.0'] });
 assert.equal(await started('feat-swap.arkade.run', ''), 'master');
 assert.equal(await started('master.arkade.run', ''), 'master');
 assert.deepEqual(compilersStarted, ['master', 'master', '0.1.0']);
