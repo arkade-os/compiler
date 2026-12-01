@@ -1,4 +1,4 @@
-import { useId, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useId, useState, type MouseEvent, type ReactNode } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import type { CanvasAction } from "../Canvas";
 import { unused, type Allocation, type StudioDoc } from "../engine/plan.ts";
@@ -65,12 +65,16 @@ export function Field({ label, inputLabel, value, onChange, multiline, numeric, 
 }
 
 /** Text that is valid only as a whole, such as hex bytes. A partial entry stays in the field with the reason, and the last valid value stays in use. */
-export function DraftField({ label, inputLabel, value, multiline, check, onChange }: {
+export function DraftField({ label, inputLabel, value, multiline, check, onChange, resetKey }: {
   label: ReactNode; inputLabel?: string; value: string; multiline?: boolean;
   /** Why the text cannot be used yet. */
   check(text: string): string | undefined; onChange(value: string): void;
+  /** Changes when the field comes to edit another item. */
+  resetKey?: unknown;
 }) {
   const [draft, setDraft] = useState<string>();
+  // An unfinished entry belongs to the value it was typed over: it goes when that value changes from outside or the field edits another item.
+  useEffect(() => setDraft(undefined), [value, resetKey]);
   const id = useId();
   const problem = draft === undefined ? undefined : check(draft);
   return <>

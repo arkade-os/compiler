@@ -163,24 +163,26 @@ export function Extensions({ context, step, report }: { context: InspectorContex
           if (target.state?.type === packet.type) delete target.state;
         })} /></div>
         <div className="field-row">
-          <Field label="Type ID (2 to 255)" inputLabel={`Packet ${index} type`} value={packet.type} numeric onChange={(value) => edit((target) => {
-            const type = Math.min(255, Number(value));
-            // The state binding names its packet by type, so it follows the packet.
-            if (target.state?.type === packet.type) target.state.type = type;
-            target.packets[index].type = type;
-          })} />
+          <DraftField label="Type ID (2 to 255)" inputLabel={`Packet ${index} type`} value={String(packet.type)} resetKey={step.packets.length}
+            check={(text) => (!/^\d+$/.test(text) || Number(text) < 2 || Number(text) > 255 ? "Enter a type from 2 to 255."
+              : step.packets.some((other, at) => at !== index && other.type === Number(text)) ? "Another packet of this step has that type." : undefined)}
+            onChange={(text) => edit((target) => {
+              // The state binding names its packet by type, so it follows the packet.
+              if (target.state?.type === packet.type) target.state.type = Number(text);
+              target.packets[index].type = Number(text);
+            })} />
           <Pick label={`Packet ${index} format`} value={packet.format} values={formats.map(({ id, name, version }) => ({ value: id, label: version ? `${name} v${version}` : name }))}
             onChange={(id) => edit((target) => { target.packets[index].format = id; })} />
         </div>
         {Array.isArray(decoded) && decoded.map((field) => {
           const encoded = (value: string) => hex(encodeFields(format, { ...Object.fromEntries(decoded.map(({ name, value: current }) => [name, current])), [field.name]: value }));
           return <DraftField key={field.name} label={`${field.name} (${field.kind}${field.kind === "bytes" ? `, ${field.size} bytes` : ""})`}
-            inputLabel={`Packet ${packet.type} ${field.name}`} value={field.value}
+            inputLabel={`Packet ${packet.type} ${field.name}`} value={field.value} resetKey={step.packets.length}
             check={(value) => { try { encoded(value); return undefined; } catch { return "This is not yet a value the field can hold."; } }}
             onChange={(value) => edit((target) => { target.packets[index].hex = encoded(value); })} />;
         })}
         {typeof decoded === "string" && <p className="inline-issue">Does not match {format.name}. {decoded}</p>}
-        <DraftField label="Exact encoded bytes (hex)" inputLabel={`Packet ${packet.type} bytes`} value={packet.hex} multiline
+        <DraftField label="Exact encoded bytes (hex)" inputLabel={`Packet ${packet.type} bytes`} value={packet.hex} multiline resetKey={step.packets.length}
           check={(value) => (/^(?:[0-9a-f]{2})*$/i.test(value.trim()) ? undefined : "Enter whole bytes: an even number of hex digits.")}
           onChange={(value) => edit((target) => { target.packets[index].hex = value.trim().toLowerCase(); })} />
         <p className="muted">{packet.hex.length / 2} byte(s). A script reads at most 520.</p>

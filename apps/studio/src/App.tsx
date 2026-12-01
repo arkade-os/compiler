@@ -158,7 +158,7 @@ export function App({ host, compilerError, draft, request }: {
   const [tab, setTab] = useState("source");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [file, setFile] = useState<string>();
-  const [picker, setPicker] = useState<{ position?: Point; entry?: string; route?: { step: string; index: number } }>();
+  const [picker, setPicker] = useState<{ position?: Point; entry?: string; route?: { step: string; index: number }; request?: number }>();
   const [menu, setMenu] = useState<Menu | { x: number; y: number; spend: string }>();
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
   const [fitVersion, setFitVersion] = useState(0);
@@ -241,7 +241,7 @@ export function App({ host, compilerError, draft, request }: {
   useEffect(() => {
     if (!request || request.revision === lastRequest.current) return;
     lastRequest.current = request.revision;
-    setPicker({ entry: request.entry });
+    setPicker({ entry: request.entry, request: request.revision });
   }, [request]);
 
   // Applied at once, so a handler can read what it just created.
@@ -851,7 +851,7 @@ export function App({ host, compilerError, draft, request }: {
                 <span>{notice.text}</span>
                 <button type="button" className="icon-button" aria-label="Dismiss notification" onClick={() => setNotice(undefined)}><X size={16} /></button>
               </div>}
-              {picker && <AddContract key={picker.entry ?? ""} explorer={host.explorer} compiler={host.compiler} initialEntry={picker.entry} assets={doc.assets} announce={say}
+              {picker && <AddContract key={`${picker.entry ?? ""}:${picker.request ?? 0}`} explorer={host.explorer} compiler={host.compiler} initialEntry={picker.entry} assets={doc.assets} announce={say}
                 onClose={() => setPicker(undefined)} onNew={() => place(undefined, {})} onPlace={place} />}
             </div>
           </section>

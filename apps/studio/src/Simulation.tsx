@@ -178,7 +178,7 @@ export function SimulationPanel({ doc, workspace, definitions, stepId, onClose, 
               {Array.isArray(decoded) && format.fields.length === 1
                 ? <Field label={`Packet ${packet.type} ${decoded[0].name}`} value={decoded[0].value} numeric
                     onChange={(value) => editStep((target) => { target.packets[index].hex = hex(encodeFields(format, { [decoded[0].name]: value || "0" })); })} />
-                : <DraftField label={`Packet ${packet.type} bytes (hex)`} value={packet.hex}
+                : <DraftField label={`Packet ${packet.type} bytes (hex)`} value={packet.hex} resetKey={step.packets.length}
                     check={(value) => (/^(?:[0-9a-f]{2})*$/i.test(value) ? undefined : "Enter whole bytes: an even number of hex digits.")}
                     onChange={(value) => editStep((target) => { target.packets[index].hex = value.toLowerCase(); })} />}
               <button type="button" className="button inspector-add" onClick={() => editStep((target) => { target.packets.splice(index, 1); })}>Omit packet {packet.type}</button>

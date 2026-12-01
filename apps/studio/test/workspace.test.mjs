@@ -677,6 +677,9 @@ test("focus and messages stay with the user: reissue, timeline actions, scenario
 
   // Bytes are typed a digit at a time: half a byte stays in the field with the reason, and a whole byte is taken.
   await props.getByRole("button", { name: "Add application packet" }).click();
+  // A reserved type stays in the field with the reason, and the packet keeps the type it had.
+  await props.getByLabel("Packet 0 type").fill("1");
+  await props.getByText("Enter a type from 2 to 255.").waitFor();
   const bytes = props.getByLabel("Packet 2 bytes");
   await bytes.pressSequentially("a");
   assert.deepEqual([await bytes.inputValue(), await bytes.getAttribute("aria-invalid")], ["a", "true"]);

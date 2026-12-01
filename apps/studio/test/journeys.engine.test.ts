@@ -573,6 +573,24 @@ test("a version 1 graph opens as written: paths at different holdings, slots nam
   assert.equal(lowerGraphToArk(derived!).files["Vault.ark"].replace("wallet-2", "wallet"), lowerGraphToArk(graph).files["Vault.ark"]);
 });
 
+test("a version 1 graph that constructs one actor twice, or names a transition like a card, opens into a file that reopens", () => {
+  const state = [{ name: "owner", type: "pubkey" }];
+  const actor = (id: string, name: string) => ({ id, name, state, exit: { id: `${id}-exit`, key: "owner", delay: { kind: "operator" } }, assetBindings: [] });
+  const build = (id: string, sats: string) => ({
+    id, name: id.replace("-", ""),
+    inputs: [{ actor: "vault", sats, assets: [], witness: [{ name: "ownerSig", type: "signature" }], authorization: { signature: "ownerSig", key: "owner" } }],
+    outputs: [{ target: { kind: "actor", id: "box", arguments: [{ kind: "state", field: "owner" }] }, sats, assets: [] }],
+  });
+  // The second path spends another holding, so it needs a second vault card, whose generated ID is the one this transition already has.
+  const graph = GraphIRSchema.parse({ version: 1, assets: [], destinations: [], actors: [actor("vault", "Vault"), actor("box", "Box")], transitions: [build("first", "330"), build("card-1", "660")] });
+  const doc = fromGraph(graph);
+  const ids = [...doc.cards, ...doc.steps].map(({ id }) => id);
+  assert.equal(new Set(ids).size, ids.length, ids.join());
+  assert.deepEqual(doc.steps.map(({ outputs: [{ target }] }) => target!.id), ["box", "card-3"]);
+  assert.doesNotThrow(() => parseDoc(structuredClone(doc)));
+  assert.deepEqual(lowerGraphToArk(deriveGraph(doc).graph!).files, lowerGraphToArk(graph).files);
+});
+
 test("one output is spent once, however a step names it, and a removed step leaves no record behind", async () => {
   const doc = emptyDoc();
   const [funded, other] = [addSourceContract(doc, "single_sig/single_sig.ark", {}), addSourceContract(doc, "single_sig/single_sig.ark", {})];
@@ -594,6 +612,13 @@ test("one output is spent once, however a step names it, and a removed step leav
   // The same output twice in one step is refused before the balance could count it twice.
   stepOf(doc, viaCard).inputs.push({ from: { kind: "funding", id: funding }, witness: {} });
   assert.equal(labels(viaCard).includes("Input 1: spent twice"), true);
+  // So is a second funding input that a file gives the same observed outpoint.
+  const twin = addFunding(doc, "arkade");
+  for (const entry of doc.funding) entry.outpoint = `${"ab".repeat(32)}:0`;
+  stepOf(doc, viaCard).inputs[1].from.id = twin;
+  assert.equal(labels(viaCard).includes("Input 1: spent twice"), true);
+  stepOf(doc, viaCard).inputs[1].from.id = funding;
+  for (const entry of doc.funding) delete entry.outpoint;
 
   // Removing a contract removes the step that lost its only input, with its scenario record and position, so a reused ID starts clean.
   doc.positions[viaFunding] = { x: 1, y: 1 };

@@ -292,7 +292,11 @@ export function fundingOf(doc: StudioDoc, from: StepInput["from"]): FundingInput
 }
 
 /** The output an input spends. A funding input and the contract it funds name one output. */
-export const coinOf = (doc: StudioDoc, from: StepInput["from"]) => fundingOf(doc, from)?.id ?? from.id;
+export function coinOf(doc: StudioDoc, from: StepInput["from"]): string {
+  const funding = fundingOf(doc, from);
+  // Two funding inputs read from one observed outpoint are one output too.
+  return funding ? funding.outpoint ?? funding.id : from.id;
+}
 
 /** Every step input that spends the output `from` names, however it names it. */
 export function spendersOf(doc: StudioDoc, from: StepInput["from"]): { step: Step; index: number }[] {
@@ -636,8 +640,17 @@ export function fromGraph(graph: GraphIR): StudioDoc {
     doc.cards.push({ id: definition.id, definition: { kind: "graph", id: definition.id }, bindings: {}, assumed: { sats: "10000", assets: [] } });
   }
   const holdings = new Map<string, string>();
+  const constructed = new Set<string>();
+  const holding = (sats: string, assets: readonly Allocation[]) => JSON.stringify([sats, assets]);
+  // A transition keeps its ID as a step, so no card made here may take the ID of one, including one still to come.
+  const steps = new Set(graph.transitions.map(({ id }) => id));
+  const taken = () => [...allIds(doc), ...steps];
+  const settled = (id: string) => {
+    const card = cardOf(doc, id)!;
+    if (steps.has(id)) card.id = unused("card-", taken());
+    return card;
+  };
   for (const edge of graph.transitions) {
-    const taken = () => [...allIds(doc), ...graph.transitions.map(({ id }) => id)];
     const spent = edge.inputs.map((slot): StepInput["from"] => {
       const { sats, assets } = slot;
       if (!isActorInput(slot)) {
@@ -647,11 +660,14 @@ export function fromGraph(graph: GraphIR): StudioDoc {
         return { kind: "funding", id };
       }
       // Paths of one actor can spend different holdings. Each holding is its own output of that contract, sharing its values.
-      const held = JSON.stringify([sats, assets]);
+      const held = holding(sats, assets);
+      // An earlier output that constructs this actor with the same holding is the output this path spends.
+      const built = producerOf(doc, slot.actor);
+      const chained = built && holding(built.step.outputs[built.index].sats, built.step.outputs[built.index].assets) === held ? cardOf(doc, slot.actor) : undefined;
       const instances = doc.cards.filter((card) => rootOf(doc, card).id === slot.actor && !producerOf(doc, card.id));
-      const card = instances.find(({ id }) => holdings.get(id) === held) ?? instances.find(({ id }) => !holdings.has(id)) ?? cardOf(doc, addSuccessor(doc, slot.actor))!;
+      const card = chained ?? instances.find(({ id }) => holdings.get(id) === held) ?? instances.find(({ id }) => !holdings.has(id)) ?? settled(addSuccessor(doc, slot.actor));
       holdings.set(card.id, held);
-      card.assumed = { sats, assets };
+      if (!chained) card.assumed = { sats, assets };
       return { kind: "card", id: card.id };
     });
     for (const { id: issue, control } of edge.issues ?? []) {
@@ -669,17 +685,24 @@ export function fromGraph(graph: GraphIR): StudioDoc {
       }),
       outputs: edge.outputs.map(({ target, sats, assets }) => {
         if (target.kind === "destination") return { target: { kind: "recipient", id: target.id }, sats, assets };
-        if (target.kind === "actor") return { target: { kind: "card", id: target.id }, sats, assets, arguments: target.arguments };
+        if (target.kind === "actor") {
+          // A card is one output. The actor's own card is the first output that constructs it, unless a path spends that card at another
+          // holding or in this same transition; any other output gets a card of its own.
+          const free = !constructed.has(target.id) && !spent.some(({ id }) => id === target.id) && [undefined, holding(sats, assets)].includes(holdings.get(target.id));
+          const id = free ? target.id : unused("card-", taken());
+          if (!free) doc.cards.push({ id, definition: { kind: "graph", id: target.id }, bindings: {}, assumed: { sats: "10000", assets: [] } });
+          constructed.add(id);
+          return { target: { kind: "card", id }, sats, assets, arguments: target.arguments };
+        }
         if (target.kind === "import") {
           const literals = target.parameters.flatMap(({ name }, at) => {
             const argument = target.arguments[at];
             return argument?.kind === "literal" ? [[name, argument.value as Value] as const] : [];
           });
           const named = target.arguments.some(({ kind }) => kind === "state");
-          return { target: { kind: "card", id: addSourceContract(doc, target.file, Object.fromEntries(literals)) }, sats, assets, ...(named ? { arguments: target.arguments } : {}) };
+          return { target: { kind: "card", id: settled(addSourceContract(doc, target.file, Object.fromEntries(literals))).id }, sats, assets, ...(named ? { arguments: target.arguments } : {}) };
         }
-        const successor = addSuccessor(doc, target.actor);
-        return { target: { kind: "card", id: successor }, sats, assets };
+        return { target: { kind: "card", id: settled(addSuccessor(doc, target.actor)).id }, sats, assets };
       }),
     });
   }
