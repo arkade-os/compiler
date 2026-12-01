@@ -473,9 +473,9 @@ function deleteFolder(folderId) {
 function deleteFileInFolder(folderId, fileName) {
     const project = projects[folderId];
     if (!project || !project.files[fileName]) return;
-    const tabId = `${folderId}:${fileName}`;
-    closeTab(tabId);
+    // The file goes first, so closing its tab can neither pick it as the default file nor save the editor back into it.
     delete project.files[fileName];
+    closeTab(`${folderId}:${fileName}`, true);
     saveToStorage();
     renderFileTree();
 }
@@ -861,18 +861,27 @@ function openStudioProject(bundle) {
     else pendingStudioBundle = bundle;
 }
 
+// Adds files to the project `name` for Studio's examples, keeping the user's own edits to them.
+function addStudioSources(name, files) {
+    const id = generateId(name);
+    const project = projects[id] ?? (projects[id] = { name, description: '', files: {} });
+    for (const [file, source] of Object.entries(files)) {
+        if (!Object.hasOwn(project.files, file)) project.files[file] = source;
+    }
+    saveToStorage();
+    renderFileTree();
+    return id;
+}
+
 function explorerSources() {
     const { entry, files } = sourceFiles();
-    const entries = Object.keys(workspaceIndex().locations).sort();
-    return { entry, files, entries, fromEditor: true, explorer: true };
+    return { entry, files, entries: Object.keys(workspaceIndex().locations).sort() };
 }
 
 function openEditorInStudio() {
     if (!sourceReady) return;
     saveCurrentFile();
-    const { entry, files, entries: availableEntries } = explorerSources();
-    const entries = currentProject ? Object.keys(projects[currentProject].files).map(name => `${currentProject}/${name}`) : [entry];
-    const source = { entry, files, entries, availableEntries, fromEditor: true };
+    const source = { entry: currentSourceEntry() };
     setWorkspace('studio');
     if (studio) studio.openSource(source);
     else pendingStudioSource = source;
@@ -888,10 +897,15 @@ function loadStudio() {
         studio = mountStudio(document.getElementById('studio-host'), {
             compiler: studioCompilerSettings(),
             openInEditor: openStudioProject,
+            addSources: addStudioSources,
             explorerSources,
-            revealSource(path) {
+            revealSource(path, line) {
                 if (!sourceReady || (currentSourceEntry() !== path && !openSourcePath(path))) return false;
                 setWorkspace('source');
+                if (line) {
+                    editor.setPosition({ lineNumber: line, column: 1 });
+                    editor.revealLineInCenter(line);
+                }
                 editor.focus();
                 return true;
             },
@@ -1444,7 +1458,7 @@ function switchToTab(tabId) {
 }
 
 // Close a tab
-function closeTab(tabId) {
+function closeTab(tabId, deleted = false) {
     const idx = openTabs.findIndex(t => t.id === tabId);
     if (idx === -1) return;
 
@@ -1454,6 +1468,7 @@ function closeTab(tabId) {
     // If closing active tab, switch to another
     const activeTabId = currentProject ? `${currentProject}:${currentFile}` : currentFile;
     if (tabId === activeTabId) {
+        if (deleted) currentProject = currentFile = null;
         if (openTabs.length > 0) {
             const newTab = openTabs[Math.min(idx, openTabs.length - 1)];
             switchToTab(newTab.id);

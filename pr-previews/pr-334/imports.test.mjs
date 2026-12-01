@@ -541,4 +541,18 @@ assert(!upgraded.read("Object.hasOwn(examples, 'retired')"));
 assert.equal(upgraded.read('examples.kept.code'), 'edited');
 assert(!Object.hasOwn(upgraded.store, 'arkade-playground-legacy'));
 
+// Deleting the open file must not bring it back. With no example to fall back on, choosing the next file used to reopen it.
+const deletion = loadStored({ projects: { solo: { name: 'Solo', description: '', files: { 'only.ark': 'contract Only() {}' } } }, examples: {} });
+assert.equal(deletion.read(`
+    updateFileTabs = renderFileTree = updateCurrentFileName = markDirty = () => {};
+    document.getElementById = () => ({});
+    for (const id of Object.keys(examples)) delete examples[id];
+    for (const id of Object.keys(projects)) if (id !== 'solo') delete projects[id];
+    editor = { getValue: () => 'unsaved edit', setValue() {} };
+    selectProjectFile('solo', 'only.ark');
+    deleteFileInFolder('solo', 'only.ark');
+    saveCurrentFile();
+    JSON.stringify([Object.keys(projects.solo.files), currentProject, currentFile, openTabs.length]);
+`), '[[],null,null,0]');
+
 console.log(`Verified ${selections.length} playground entries, source round trips, shared projects, dependency edits, removed shared examples, idempotent share links, and stored edits over bundled updates.`);
