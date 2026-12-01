@@ -641,7 +641,8 @@ test("resetting a simulation drops an unfinished packet entry, also when the pac
   await bytes.pressSequentially("a");
   assert.equal(await bytes.getAttribute("aria-invalid"), "true");
   await props.getByRole("button", { name: "Reset to plan" }).click();
-  assert.deepEqual([await bytes.inputValue(), await bytes.getAttribute("aria-invalid")], ["", null]);
+  await props.locator('[aria-invalid="true"]').waitFor({ state: "detached" });
+  assert.equal(await bytes.inputValue(), "");
   assert.deepEqual(errors, []);
 });
 

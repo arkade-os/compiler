@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type MouseEvent, type ReactNode } from "react";
+import { useId, useState, type MouseEvent, type ReactNode } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import type { CanvasAction } from "../Canvas";
 import { unused, type Allocation, type StudioDoc } from "../engine/plan.ts";
@@ -72,14 +72,16 @@ export function DraftField({ label, inputLabel, value, multiline, check, onChang
   /** Changes when the field comes to edit another item. */
   resetKey?: unknown;
 }) {
-  const [draft, setDraft] = useState<string>();
-  // An unfinished entry belongs to the value it was typed over: it goes when that value changes from outside or the field edits another item.
-  useEffect(() => setDraft(undefined), [value, resetKey]);
+  // An unfinished entry belongs to the value it was typed over and to the item the field edits. Under another value or item it is gone
+  // in that same render, with no effect to wait for.
+  const scope = JSON.stringify([value, resetKey]);
+  const [entry, setEntry] = useState<{ text: string; scope: string }>();
+  const draft = entry?.scope === scope ? entry.text : undefined;
   const id = useId();
   const problem = draft === undefined ? undefined : check(draft);
   return <>
     <Field label={label} inputLabel={inputLabel} multiline={multiline} value={draft ?? value} invalid={Boolean(problem)} describedBy={problem ? id : undefined}
-      onChange={(text) => { const refused = check(text); setDraft(refused ? text : undefined); if (!refused) onChange(text); }} />
+      onChange={(text) => { const refused = check(text); setEntry(refused ? { text, scope } : undefined); if (!refused) onChange(text); }} />
     {problem && <small id={id} className="field-problem">{problem}</small>}
   </>;
 }
