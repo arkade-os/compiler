@@ -54,9 +54,9 @@ const projects = {
             'tokenized_loan.ark': contracts.tokenized_loan,
         }
     },
-    lending: {
-        name: 'Lending',
-        description: 'A lending pool: standing lender and borrower deposits batch into one pool spend',
+    lending_pool: {
+        name: 'Lending pool',
+        description: 'Standing lender and borrower deposits batch into one pool spend',
         files: {
             'lending_pool.ark': contracts.lending_pool,
             'lender_deposit.ark': contracts.lender_deposit,
@@ -84,11 +84,22 @@ const projects = {
         name: 'Constant product',
         description: 'Shared BTC/quote pool. One standing swap, deposit, or exit per virtual transaction; the LP fee stays in the reserves',
         files: {
-            'cp_math.ark': contracts.cp_math,
-            'cp_pool.ark': contracts.cp_pool,
-            'cp_swap.ark': contracts.cp_swap,
-            'cp_deposit.ark': contracts.cp_deposit,
-            'cp_exit.ark': contracts.cp_exit,
+            'cp_math.ark': contracts.constant_product_cp_math,
+            'cp_pool.ark': contracts.constant_product_cp_pool,
+            'cp_swap.ark': contracts.constant_product_cp_swap,
+            'cp_deposit.ark': contracts.constant_product_cp_deposit,
+            'cp_exit.ark': contracts.constant_product_cp_exit,
+        }
+    },
+    automated_market_maker: {
+        name: 'Automated market maker',
+        description: 'The published constant-product pool. One standing swap, deposit, or exit settles against it at a time',
+        files: {
+            'cp_math.ark': contracts.vaults_automated_market_maker_cp_math,
+            'cp_pool.ark': contracts.vaults_automated_market_maker_cp_pool,
+            'cp_swap.ark': contracts.vaults_automated_market_maker_cp_swap,
+            'cp_deposit.ark': contracts.vaults_automated_market_maker_cp_deposit,
+            'cp_exit.ark': contracts.vaults_automated_market_maker_cp_exit,
         }
     }
 };

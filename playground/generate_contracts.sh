@@ -36,8 +36,8 @@ for (const rel of rels) {
 let out = '// Auto-generated from examples/**/*.ark — do not edit\n// Regenerate: ./playground/generate_contracts.sh\n\n';
 for (const rel of rels) {
   const base = path.basename(rel, '.ark');
-  // Two reference contracts share claim_vault.ark. A repeated basename is
-  // exported from its path so the module still parses.
+  // Repeated basenames, such as claim_vault.ark and the two constant-product
+  // pools, are exported from their path so the module still parses.
   let name = base;
   if (byBase[base].length > 1) {
     name = rel.replace(/\.ark$/, '').replace(/[^A-Za-z0-9_]/g, '_');
