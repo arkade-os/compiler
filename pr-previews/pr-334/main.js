@@ -461,10 +461,10 @@ function deleteFolder(folderId) {
     if (!projects[folderId]) return;
     // Close all tabs from this folder
     const tabsToClose = openTabs.filter(t => t.project === folderId).map(t => t.id);
-    for (const tabId of tabsToClose) {
-        closeTab(tabId);
-    }
     delete projects[folderId];
+    for (const tabId of tabsToClose) {
+        closeTab(tabId, true);
+    }
     expandedFolders.delete(folderId);
     saveToStorage();
     renderFileTree();
@@ -482,8 +482,8 @@ function deleteFileInFolder(folderId, fileName) {
 
 function deleteExample(exampleId) {
     if (!examples[exampleId]) return;
-    closeTab(exampleId);
     delete examples[exampleId];
+    closeTab(exampleId, true);
     saveToStorage();
     renderFileTree();
 }
