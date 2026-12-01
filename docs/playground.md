@@ -64,7 +64,7 @@ To add a contract to the playground, add a `.ark` file under `examples/` and reg
 
 ## Deploy
 
-Production and pull-request previews are the `arkade-playground` Worker, built by [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/). Connect this repository with the root directory at the repository root, production branch `master`, and preview builds turned on.
+Production and pull-request previews are the `compiler` Worker, built by [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/). Connect this repository with the root directory at the repository root, production branch `master`, and preview builds turned on.
 
 | Setting | Value |
 |---|---|
@@ -75,4 +75,4 @@ Production and pull-request previews are the `arkade-playground` Worker, built b
 
 A push deploys when it changes the playground or something the build compiles into it: an example, the compiler, or the npm package. Other commits do not. `workers-build.sh` installs Rust and wasm-pack 0.15.1 on the first build. Workers Builds keeps the npm cache, so the toolchain and compiled dependencies stay in `~/.npm/arkade-rust` and the next build recompiles only what changed. Leave **Build cache** on. The script then builds the site and runs the playground tests. The Worker serves `playground/`, including generated `contracts.js` and `pkg/`. `playground/.assetsignore` keeps the build scripts and tests off the site.
 
-Production is [arkade.run](https://arkade.run). Wrangler attaches that hostname as a custom domain and enables previews on it, so a preview is `<preview>.arkade.run`. The `workers.dev` hostname stays available: production is `arkade-playground.<account>.workers.dev` and a preview is `<preview>-arkade-playground.<account>.workers.dev`. The zone `arkade.run` has to be on the same Cloudflare account, with no existing CNAME on the apex.
+Production is [arkade.run](https://arkade.run). Wrangler attaches that hostname as a custom domain and enables previews on it, so a preview is `<preview>.arkade.run`. The `workers.dev` hostname stays available: production is `compiler.<account>.workers.dev` and a preview is `<preview>-compiler.<account>.workers.dev`. The zone `arkade.run` has to be on the same Cloudflare account, with no existing CNAME on the apex.

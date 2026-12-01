@@ -1,8 +1,9 @@
 {
-  "name": "arkade-playground",
+  "name": "compiler",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
   "preview_urls": true,
+  "previews": {},
   "routes": [
     {
       "pattern": "arkade.run",

@@ -816,10 +816,10 @@ function compilerUrl(choice) {
 // Production hosts start on the latest npm release.
 const PRODUCTION_HOSTS = new Set(['arkade.run', 'arkade-os.github.io']);
 const PREVIEW_DOMAIN = 'arkade.run';
-const WORKER = 'arkade-playground';
+const WORKER = 'compiler';
 
 // The bundled build's name where the page is served: `master` in production, the preview name on
-// `<preview>.arkade.run` or `<preview>-arkade-playground.<account>.workers.dev`, and `local` elsewhere.
+// `<preview>.arkade.run` or `<preview>-compiler.<account>.workers.dev`, and `local` elsewhere.
 function bundledBuild({ hostname }) {
     if (PRODUCTION_HOSTS.has(hostname)) return 'master';
     if (hostname.endsWith(`.${PREVIEW_DOMAIN}`)) {
