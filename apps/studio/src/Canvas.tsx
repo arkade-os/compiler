@@ -57,13 +57,13 @@ type StepData = Flags & {
 };
 type EndData = Flags & { kind: "funding" | "recipient"; title: string; role: string; detail: string };
 type FlowNode = Node<CardData, "card"> | Node<StepData, "step"> | Node<EndData, "end">;
-type Line = "spend" | "exit" | "funds" | "enforced" | "planned";
+type Line = "spend" | "exit" | "funds" | "enforced" | "planned" | "unresolved";
 type FlowEdge = Edge<{ line: Line; dimmed: boolean }, "wire">;
 
 const mime = "application/x-arkade-primitive";
 const routeText = { enforced: "enforced", planned: "planned", unresolved: "unresolved" } as const;
-const stroke: Record<Line, string> = { spend: "#9987E5", exit: "#FF8A70", funds: "#8B8794", enforced: "#D9D2FF", planned: "#A3D5B7" };
-const dash: Record<Line, string | undefined> = { spend: undefined, exit: "7 5", funds: "1 5", enforced: undefined, planned: "2 5" };
+const stroke: Record<Line, string> = { spend: "#9987E5", exit: "#FF8A70", funds: "#8B8794", enforced: "#D9D2FF", planned: "#A3D5B7", unresolved: "#F2777A" };
+const dash: Record<Line, string | undefined> = { spend: undefined, exit: "7 5", funds: "1 5", enforced: undefined, planned: "2 5", unresolved: "6 4" };
 const SelectContext = createContext<(selection: Selection) => void>(() => {});
 
 function classes(base: string, { issue, warning, active, dimmed }: Flags, selected: boolean) {
@@ -307,8 +307,8 @@ function getFlow({ doc, workspace, selection, issueIds, warningIds, active }: Ca
     });
     step.outputs.forEach(({ target }, index) => {
       if (!target || routes[index].status === "unresolved" && !target) return;
-      const line = routes[index].status === "enforced" ? "enforced" : "planned";
-      wire(`out:${step.id}:${index}`, line, step.id, `out:${index}`, target.id, "in", `out ${index} · ${routes[index].status === "unresolved" ? "unresolved" : line}`,
+      const line = routes[index].status;
+      wire(`out:${step.id}:${index}`, line, step.id, `out:${index}`, target.id, "in", `out ${index} · ${line}`,
         `Output ${index} of ${title} to ${targetLabel(doc, workspace, target)}, ${line}`);
     });
   }
@@ -505,6 +505,8 @@ function Canvas(props: CanvasProps) {
           edgeTypes={edgeTypes}
           onNodesChange={(changes) => {
             for (const change of changes) {
+              // Moving a node with the arrow keys ends no drag, so its position is kept from here.
+              if (change.type === "position" && change.position && !change.dragging) onMove(change.id, change.position);
               if (change.type !== "select" || !change.selected) continue;
               const node = nodes.find(({ id }) => id === change.id);
               if (node && selection?.id !== node.id) pick({ kind: node.data.kind, id: node.id });

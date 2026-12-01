@@ -100,11 +100,14 @@ export function useWorkspace(doc: StudioDoc, explorer: ExplorerSources, compiler
           if (clash) {
             issues.push({ severity: "error", code: "file-collision", ids: [], message: `The generated file ${clash} has the name of an Explorer file that a generated path imports. Rename the contract.` });
           }
-          const files = { ...supplied, ...lowered.files };
-          const known = JSON.stringify(files);
-          project = projects.get(known) ?? { ...lowered, files };
-          projects.set(known, project);
-          if (projects.size > 20) projects.delete(projects.keys().next().value!);
+          // A generated file would replace the Explorer file of the same name, so a clash publishes no project at all.
+          if (!clash) {
+            const files = { ...supplied, ...lowered.files };
+            const known = JSON.stringify(files);
+            project = projects.get(known) ?? { ...lowered, files };
+            projects.set(known, project);
+            if (projects.size > 20) projects.delete(projects.keys().next().value!);
+          }
         } catch (error) {
           if (!(error instanceof GraphLoweringError)) throw error;
           issues.push(...error.issues.map((issue) => graphDiagnostic(graph, issue)));

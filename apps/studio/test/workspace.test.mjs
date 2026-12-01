@@ -561,6 +561,14 @@ test("a spent snapshot fails the spend it funds, and a Bitcoin snapshot releases
     + "It no longer funds SingleSig: a Bitcoin UTXO funds a contract only through a Boarding step.").waitFor();
   await node("Contract SingleSig").getByText("Holds 10,000 sats · assumed").waitFor();
   await props.getByText(/^A height of the mock chain: Studio placed the observed output at the scenario's tip when it was read\./).waitFor();
+
+  // The same observed output cannot become a second funding input, which the scenario could then spend twice.
+  await studio.locator(".palette").getByRole("button", { name: "Add funding input" }).click();
+  await settle();
+  await props.getByText("Paste an observed output").click();
+  await props.getByLabel("Snapshot JSON").fill(JSON.stringify({ txid: "ab".repeat(32), vout: 1, value: 100_000, status: { confirmed: true, block_height: 870_000 } }));
+  await props.getByRole("button", { name: "Read snapshot" }).click();
+  await props.getByRole("alert").getByText("Arkade virtual output already holds this output. One output is one funding input.").waitFor();
   assert.deepEqual(errors, []);
 });
 
@@ -575,6 +583,40 @@ test("making a funding input a Bitcoin UTXO releases the contract it funded, and
   await props.getByText("It no longer funds SingleSig: a Bitcoin UTXO funds a contract only through a Boarding step.").waitFor();
   await studio.getByRole("status").filter({ hasText: "It no longer funds SingleSig" }).waitFor({ state: "attached" });
   await node("Contract SingleSig").getByText("Holds 10,000 sats · assumed").waitFor();
+
+  // It boards once: asking again opens the step that is there instead of adding one with the same ID.
+  await toolbar.getByRole("button", { name: /^Add boarding step/ }).click();
+  await settle();
+  await pick("Arkade virtual output");
+  await toolbar.getByRole("button", { name: /^Open boarding step/ }).click();
+  await props.getByRole("heading", { name: "boarding", exact: true }).waitFor();
+  assert.equal(await studio.locator(".outline-item").filter({ hasText: /^boarding$/ }).count(), 1);
+  assert.equal(await studio.locator(".unsaved-status").count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("a contract has one source of funds, and a step whose simulation fails does not run in the scenario", options, async () => {
+  const { studio, props, toolbar, node, drawer, addContract, settle, errors } = await openStudio(playground);
+  await addContract("single_sig.ark", { user: key });
+  await toolbar.getByRole("button", { name: /^Add funding/ }).click();
+  await settle();
+  await addContract("single_sig.ark");
+  await toolbar.getByRole("button", { name: /^Spend…/ }).click();
+  await studio.getByRole("menuitem", { name: /^spend/ }).click();
+  // Paying the funded contract from a transaction makes that transaction its source, and says the funding input let go.
+  await choose(props.getByLabel("Output 0 recipient"), "Contract · SingleSig #1");
+  await studio.locator(".notice", { hasText: "SingleSig #1 is now created by a transaction, so its funding input no longer funds it." }).waitFor();
+  await node("Contract SingleSig #1").getByText("Holds 10,000 sats · from a transaction").waitFor();
+
+  await props.getByLabel("Output 0 sats").fill("20000");
+  await drawer("Timeline").click();
+  const spend = studio.getByLabel("Arkade lane").locator(".timeline-event", { hasText: "spend: operator-enforced spend" });
+  await spend.getByRole("button", { name: "Run in scenario" }).click();
+  await studio.getByRole("alert").getByText("spend: operator-enforced spend did not run. Its simulation fails at: Sats: insufficient funding (Outputs need 20000 sats but the inputs carry 10000.)").waitFor();
+  assert.equal(await spend.getAttribute("data-status"), "ready");
+  await props.getByLabel("Output 0 sats").fill("10000");
+  await spend.getByRole("button", { name: "Run in scenario" }).click();
+  await spend.getByText(/^Ran at height 100, /).waitFor();
   assert.deepEqual(errors, []);
 });
 
@@ -625,6 +667,19 @@ test("focus and messages stay with the user: reissue, timeline actions, scenario
   await sats.fill(amount);
   await studio.locator(".unsaved-status").waitFor({ state: "hidden" });
 
+  // Bytes are typed a digit at a time: half a byte stays in the field with the reason, and a whole byte is taken.
+  await props.getByRole("button", { name: "Add application packet" }).click();
+  const bytes = props.getByLabel("Packet 2 bytes");
+  await bytes.pressSequentially("a");
+  assert.deepEqual([await bytes.inputValue(), await bytes.getAttribute("aria-invalid")], ["a", "true"]);
+  await props.getByText("Enter whole bytes: an even number of hex digits.").waitFor();
+  await bytes.pressSequentially("b");
+  assert.deepEqual([await bytes.inputValue(), await bytes.getAttribute("aria-invalid")], ["ab", null]);
+  await props.getByText("1 byte(s). A script reads at most 520.").waitFor();
+  await props.getByRole("button", { name: "Remove packet 2" }).click();
+
+  // The reissue above left its unit in an output, so the step no longer balances and would not run. Start again from the example.
+  await example("Mint authority");
   await drawer("Timeline").click();
   const mint = studio.getByLabel("Arkade lane").locator(".timeline-event", { hasText: "mint: operator-enforced spend" });
   await mint.getByRole("button", { name: "Run in scenario" }).click();

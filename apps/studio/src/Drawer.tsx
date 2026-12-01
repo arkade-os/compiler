@@ -28,7 +28,7 @@ interface Props {
   action?: ReactNode;
 }
 
-const tokenPattern = /(\/\/.*$|"(?:\.|[^"\])*"|\b(?:pragma|arkade|import|contract|library|struct|function|tapscript|pubkey|signature|bytes(?:20|32)?|bool|int|let|const|require|new|if|else|checkSig|older|after|seconds|true|false)\b|\b(?:0x[\da-f]+|\d+)\b)/gi;
+const tokenPattern = /(\/\/.*$|"(?:\\.|[^"\\])*"|\b(?:pragma|arkade|import|contract|library|struct|function|tapscript|pubkey|signature|bytes(?:20|32)?|bool|int|let|const|require|new|if|else|checkSig|older|after|seconds|true|false)\b|\b(?:0x[\da-f]+|\d+)\b)/gi;
 
 export function Code({ value, highlight }: { value: string; highlight?: ReadonlySet<number> }) {
   return (

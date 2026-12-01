@@ -1,6 +1,6 @@
 import { decodeNum } from "./bytes.ts";
 import {
-  cardOf, consumersOf, expiryOf, fundingOf, graphDefinitionOf, isExpired, misplaced, producerOf, stamp, stepTitle, sweptOf,
+  cardOf, expiryOf, fundingOf, graphDefinitionOf, isExpired, misplaced, producerOf, spendersOf, stamp, stepTitle, sweptOf,
   type ContractCard, type Expiry, type Scenario, type Step, type StepInput, type StudioDoc,
 } from "./plan.ts";
 import { relativeLock, type World } from "./simulate.ts";
@@ -62,7 +62,7 @@ export function timelineOf(doc: StudioDoc, world: World, title?: (card: Contract
       const creator = stepTitle(doc, produced.step);
       waits.push({ what: `${creator} to create this input`, since: `output ${produced.index} of ${creator}`, clock: "transaction dependency" });
     }
-    const rival = consumersOf(doc, from.kind, from.id).find((consumer) => consumer.step.id !== step.id && done(consumer.step));
+    const rival = spendersOf(doc, from).find((consumer) => consumer.step.id !== step.id && done(consumer.step));
     if (rival) waits.push({ what: "nothing: this input is already spent", since: `${stepTitle(doc, rival.step)} at height ${done(rival.step).height}`, clock: "transaction dependency" });
     const source = fundingOf(doc, from);
     if (source?.state === "spent" || (source?.state === "unrolled" && step.scope !== "exit")) {
@@ -90,8 +90,7 @@ export function timelineOf(doc: StudioDoc, world: World, title?: (card: Contract
       });
     } else {
       const expiry = expiryOf(doc, { kind: "funding", id: funding.id })!;
-      const holder = doc.cards.find((card) => card.funding === funding.id && !producerOf(doc, card.id));
-      const spender = [...consumersOf(doc, "funding", funding.id), ...(holder ? consumersOf(doc, "card", holder.id) : [])].find((consumer) => done(consumer.step));
+      const spender = spendersOf(doc, { kind: "funding", id: funding.id }).find((consumer) => done(consumer.step));
       const swept = sweptOf(doc, funding.id);
       events.push({
         id: funding.id, lane: "arkade", title: `Virtual output: ${funding.label}`, status: "done", waits: [], cleared: [],
@@ -229,7 +228,7 @@ export function timelineOf(doc: StudioDoc, world: World, title?: (card: Contract
     }
   }
   // One entry per batch that still holds an output nobody has spent in the scenario.
-  const spent = (kind: "card" | "funding", id: string) => consumersOf(doc, kind, id).some(({ step }) => done(step));
+  const spent = (kind: "card" | "funding", id: string) => spendersOf(doc, { kind, id }).some(({ step }) => done(step));
   const batches = new Map<string, { expiry: Expiry; target: TimelineEvent["target"] }>();
   const hold = (kind: "card" | "funding", id: string) => {
     const expiry = expiryOf(doc, { kind, id });

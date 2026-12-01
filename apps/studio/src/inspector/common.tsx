@@ -64,6 +64,22 @@ export function Field({ label, inputLabel, value, onChange, multiline, numeric, 
   </label>;
 }
 
+/** Text that is valid only as a whole, such as hex bytes. A partial entry stays in the field with the reason, and the last valid value stays in use. */
+export function DraftField({ label, inputLabel, value, multiline, check, onChange }: {
+  label: ReactNode; inputLabel?: string; value: string; multiline?: boolean;
+  /** Why the text cannot be used yet. */
+  check(text: string): string | undefined; onChange(value: string): void;
+}) {
+  const [draft, setDraft] = useState<string>();
+  const id = useId();
+  const problem = draft === undefined ? undefined : check(draft);
+  return <>
+    <Field label={label} inputLabel={inputLabel} multiline={multiline} value={draft ?? value} invalid={Boolean(problem)} describedBy={problem ? id : undefined}
+      onChange={(text) => { const refused = check(text); setDraft(refused ? text : undefined); if (!refused) onChange(text); }} />
+    {problem && <small id={id} className="field-problem">{problem}</small>}
+  </>;
+}
+
 /** A whole number with a floor. An entry below it stays in the field with the reason, and the last valid value stays in use. */
 export function NumberField({ label, value, min = 0, onChange, className = "" }: {
   label: string; value: number; min?: number; onChange(value: number): void; className?: string;
@@ -158,7 +174,7 @@ export function Allocations({ doc, label, assets, onChange, update, remaining }:
   return <div className="inspector-subsection">
     {assets.map((entry, index) => <div className="field-row" key={index}>
       <Pick label={`${label} asset ${index + 1}`} value={entry.asset} values={doc.assets.map(({ id, label: name }) => ({ value: id, label: name }))}
-        onChange={(asset) => patch(index, { asset })} />
+        onChange={(asset) => { if (!assets.some((other, at) => at !== index && other.asset === asset)) patch(index, { asset }); }} />
       <Field label="Units" inputLabel={`${label} asset ${index + 1} units`} value={entry.amount} numeric onChange={(amount) => patch(index, { amount })} />
       <Remove label={`Remove ${label.toLowerCase()} asset ${index + 1}`} onClick={() => onChange(assets.filter((_, i) => i !== index))} />
     </div>)}

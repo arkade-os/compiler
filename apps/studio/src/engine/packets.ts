@@ -43,16 +43,22 @@ export function decodePacket(format: PacketFormat, bytes: Bytes): DecodedField[]
     fields.push({ name: spec.name, kind: spec.kind, value, offset, size });
     offset += size;
   }
-  return offset === bytes.length ? fields : `${bytes.length - offset} byte(s) follow the last field.`;
+  // A format without fields is opaque bytes of any length.
+  return !format.fields.length || offset === bytes.length ? fields : `${bytes.length - offset} byte(s) follow the last field.`;
 }
 
 export function encodeFields(format: PacketFormat, values: Readonly<Record<string, string>>): Bytes {
   return concat(...format.fields.map((spec) => {
     const text = values[spec.name] ?? "";
     if (spec.kind === "scriptnum") return encodeNum(BigInt(text || "0"));
-    if (spec.kind === "bytes") return unhex(text);
+    if (spec.kind === "bytes") {
+      const bytes = unhex(text);
+      if (spec.size !== undefined && bytes.length !== spec.size) throw new Error(`${spec.name} takes ${spec.size} bytes.`);
+      return bytes;
+    }
     const size = spec.kind === "u8" ? 1 : 4;
     let rest = BigInt(text || "0");
+    if (rest < 0n || rest >> BigInt(size * 8)) throw new Error(`${spec.name} is out of range.`);
     const out = new Uint8Array(size);
     for (let i = size - 1; i >= 0; i--) { out[i] = Number(rest & 0xffn); rest >>= 8n; }
     return out;

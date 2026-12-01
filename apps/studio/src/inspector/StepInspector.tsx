@@ -127,8 +127,9 @@ function Arguments({ label, target, sources, values, onChange }: {
           onChange={(kind) => edit(kind === "state" ? { kind: "state", field: references[0] ?? "" } : { kind: "literal", value: field.type === "bool" ? false : "" })} />
         {value.kind === "state"
           ? <Pick label={`${label} ${field.name} field`} value={value.field} values={references} onChange={(name) => edit({ kind: "state", field: name })} />
-          : <Field label={`${label} ${field.name} value (${field.type})`} value={String(value.value)}
-              onChange={(text) => edit({ kind: "literal", value: field.type === "bool" ? text === "true" : text })} />}
+          : field.type === "bool"
+            ? <Pick label={`${label} ${field.name} value (bool)`} value={String(value.value === true)} values={["false", "true"]} onChange={(text) => edit({ kind: "literal", value: text === "true" })} />
+            : <Field label={`${label} ${field.name} value (${field.type})`} value={String(value.value)} onChange={(text) => edit({ kind: "literal", value: text })} />}
       </div>;
     })}
   </>;
@@ -216,7 +217,13 @@ function OutputEditor({ context, step, index, open }: { context: InspectorContex
     <Allocations doc={doc} label={label} assets={output.assets} update={update} remaining={spare} onChange={(assets) => edit((target) => { target.assets = assets; })} />
     {graph && targetDefinition && <Arguments label={label} target={targetDefinition} sources={sources}
       values={output.arguments ?? defaultArguments(targetDefinition, sources)} onChange={(values) => edit((target) => { target.arguments = values; })} />}
-    {step.outputs.length > 1 && <button type="button" className="button inspector-add" onClick={() => update((draft) => { stepOf(draft, step.id).outputs.splice(index, 1); })}>
+    {step.outputs.length > 1 && <button type="button" className="button inspector-add" onClick={() => update((draft) => {
+      const target = stepOf(draft, step.id);
+      target.outputs.splice(index, 1);
+      // The packet state names its successor output by position.
+      if (target.state?.output === index) delete target.state;
+      else if (target.state && target.state.output > index) target.state.output -= 1;
+    })}>
       Remove output {index}</button>}
   </details>;
 }
@@ -278,7 +285,12 @@ export function StepSections({ context, step, focus }: { context: InspectorConte
         return <div className="inspector-slot" key={index}>
           <div className="slot-title">
             <span>Input {index} <button type="button" className="link" onClick={() => select({ kind: input.from.kind, id: input.from.id })}>{inputLabel(doc, workspace, input)}</button></span>
-            {step.inputs.length > 1 && <Remove label={`Remove input ${index}`} onClick={() => update((draft) => { stepOf(draft, step.id).inputs.splice(index, 1); })} />}
+            {step.inputs.length > 1 && <Remove label={`Remove input ${index}`} onClick={() => update((draft) => {
+              const target = stepOf(draft, step.id);
+              target.inputs.splice(index, 1);
+              if (target.state?.input === index) delete target.state;
+              else if (target.state && target.state.input > index) target.state.input -= 1;
+            })} />}
           </div>
           <p className="muted">{holdingText(doc, inputHolding(doc, input))}</p>
           {input.from.kind === "funding" && <p><Chip tone="neutral">Wallet input</Chip> Signed by its owner. No contract path runs for it.</p>}
@@ -333,6 +345,9 @@ export function FundingSections({ context, funding }: { context: InspectorContex
   function read() {
     try {
       const snapshot = readSnapshot(pasted, doc.assets, doc.scenario);
+      // One observed output is one funding input: read twice, it could be spent twice.
+      const twin = doc.funding.find((other) => other.id !== funding.id && other.outpoint !== undefined && other.outpoint === snapshot.funding.outpoint);
+      if (twin) throw new Error(`${twin.label} already holds this output. One output is one funding input.`);
       update((draft) => {
         draft.assets.push(...snapshot.assets);
         const target = draft.funding.find(({ id }) => id === funding.id)!;
@@ -366,7 +381,7 @@ export function FundingSections({ context, funding }: { context: InspectorContex
       {/* Only reading a pasted output makes an input observed, so the choice here is one way. */}
       {observed
         ? <Pick label="Origin" value="snapshot" values={[{ value: "snapshot", label: "Observed snapshot (read-only copy)" }, { value: "fixture", label: "Saved fixture (values you enter)" }]}
-            onChange={(origin) => { if (origin === "fixture") edit((target) => { target.origin = "fixture"; delete target.state; }); }} />
+            onChange={(origin) => { if (origin === "fixture") edit((target) => { target.origin = "fixture"; delete target.state; delete target.outpoint; }); }} />
         : <p className="muted">A saved fixture: its values are the ones you enter. To get an observed output, paste one below.</p>}
       {observed && <Field label="Observed output (outpoint, time observed)" value={funding.note ?? ""} readOnly describedBy={note} />}
       {observed && <p className="muted" role="note" id={note}>Read-only: its kind and amounts are what was observed, and its timing is placed on the scenario's chain and clock.

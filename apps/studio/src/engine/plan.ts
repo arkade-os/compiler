@@ -59,6 +59,7 @@ export const StudioDocSchema = z.strictObject({
     confirmedAt: z.int().optional(),
     expiresAt: z.int().optional(),
     state: z.enum(["spent", "swept", "unrolled"]).optional(),
+    outpoint: z.string().optional(),
   })),
   steps: z.array(z.strictObject({
     id, name: z.string(),
@@ -172,6 +173,10 @@ export function parseDoc(input: unknown): StudioDoc {
     for (const { from } of step.inputs) if (!(from.kind === "card" ? cards : funding).has(from.id)) missing(`Step ${step.id}`, from.id);
     for (const { target } of step.outputs) if (target && !(target.kind === "card" ? cards : recipients).has(target.id)) missing(`Step ${step.id}`, target.id);
   }
+  // A card is one output, so one step output creates it.
+  const made = doc.steps.flatMap((step) => step.outputs.flatMap(({ target }) => (target?.kind === "card" ? [target.id] : [])));
+  const twice = made.find((entry, index) => made.indexOf(entry) !== index);
+  if (twice) throw new Error(`Two outputs create the contract "${twice}".`);
   return doc;
 }
 
@@ -284,6 +289,15 @@ export const stamp = (seconds: number) => (Math.abs(seconds) <= 8_640_000_000_00
 export function fundingOf(doc: StudioDoc, from: StepInput["from"]): FundingInput | undefined {
   const id = from.kind === "funding" ? from.id : producerOf(doc, from.id) ? undefined : cardOf(doc, from.id)?.funding;
   return doc.funding.find((entry) => entry.id === id);
+}
+
+/** The output an input spends. A funding input and the contract it funds name one output. */
+export const coinOf = (doc: StudioDoc, from: StepInput["from"]) => fundingOf(doc, from)?.id ?? from.id;
+
+/** Every step input that spends the output `from` names, however it names it. */
+export function spendersOf(doc: StudioDoc, from: StepInput["from"]): { step: Step; index: number }[] {
+  const coin = coinOf(doc, from);
+  return doc.steps.flatMap((step) => step.inputs.flatMap((input, index) => (coinOf(doc, input.from) === coin ? [{ step, index }] : [])));
 }
 
 /** A batch's sweep: confirmed in the scenario, at a height, or reported by the snapshot its funding input was read from. */
@@ -416,7 +430,13 @@ export function removeItem(doc: StudioDoc, itemId: string) {
   const card = cardOf(doc, itemId);
   if (card) {
     doc.cards = doc.cards.filter((entry) => entry.id !== itemId);
-    for (const other of doc.cards) if (other.sameAs === itemId) delete other.sameAs;
+    // Its successors shared its values: the first keeps them and the others follow that one.
+    const [heir, ...others] = doc.cards.filter((other) => other.sameAs === itemId);
+    if (heir) {
+      delete heir.sameAs;
+      heir.bindings = card.bindings;
+      for (const other of others) other.sameAs = heir.id;
+    }
     dropInput("card");
     dropTarget("card");
     const { definition } = card;
@@ -434,9 +454,11 @@ export function removeItem(doc: StudioDoc, itemId: string) {
     dropInput("funding");
   }
   doc.steps = doc.steps.filter((step) => step.id !== itemId);
-  delete doc.positions[itemId];
-  delete doc.scenario.executed[itemId];
-  delete doc.scenario.published[itemId];
+  // A step that lost its last input went too. Every record of an item that is gone is dropped, since a later item can reuse its ID.
+  const alive = new Set(allIds(doc));
+  for (const records of [doc.positions, doc.scenario.executed, doc.scenario.published, doc.scenario.swept ?? {}]) {
+    for (const key of Object.keys(records)) if (!alive.has(key)) delete records[key];
+  }
 }
 
 function literalFor(type: string): GraphValue {
@@ -542,7 +564,9 @@ export function deriveGraph(doc: StudioDoc, imported?: (entry: string) => Import
       if (!definition) {
         const entry = card.definition.kind === "source" ? card.definition.entry : "";
         const contract = imported?.(entry);
-        const args = contract ? importArguments(contract.parameters, rootOf(doc, card).bindings, sources) : [];
+        // A field of the spent contract that the output names wins over one inferred by name. A literal always comes from the card, where it is edited.
+        const args = (contract ? importArguments(contract.parameters, rootOf(doc, card).bindings, sources) : [])
+          .map((inferred, at) => (output.arguments?.[at]?.kind === "state" ? output.arguments[at] : inferred));
         const pending = contract?.parameters.filter((_, at) => !args[at]).map(({ name }) => name) ?? [];
         if (!contract || pending.length) {
           skip(step, "imported-successor", !contract ? `${stepTitle(doc, step)}: output ${index} constructs ${entry}, which has not compiled.`
@@ -611,15 +635,25 @@ export function fromGraph(graph: GraphIR): StudioDoc {
     doc.definitions.push(definition);
     doc.cards.push({ id: definition.id, definition: { kind: "graph", id: definition.id }, bindings: {}, assumed: { sats: "10000", assets: [] } });
   }
+  const holdings = new Map<string, string>();
   for (const edge of graph.transitions) {
-    for (const slot of edge.inputs) {
+    const taken = () => [...allIds(doc), ...graph.transitions.map(({ id }) => id)];
+    const spent = edge.inputs.map((slot): StepInput["from"] => {
       const { sats, assets } = slot;
-      const card = isActorInput(slot) ? cardOf(doc, slot.actor) : undefined;
-      if (card && !producerOf(doc, card.id)) card.assumed = { sats, assets };
-      if (!isActorInput(slot) && !doc.funding.some(({ id }) => id === slot.external)) {
-        doc.funding.push({ id: slot.external, label: slot.external, kind: "arkade", origin: "fixture", sats, assets, packets: [] });
+      if (!isActorInput(slot)) {
+        // An external slot is named within its transition, so each one is its own funding input.
+        const id = allIds(doc).includes(slot.external) ? unused(`${slot.external}-`, taken(), 2) : slot.external;
+        doc.funding.push({ id, label: slot.external, kind: "arkade", origin: "fixture", sats, assets, packets: [] });
+        return { kind: "funding", id };
       }
-    }
+      // Paths of one actor can spend different holdings. Each holding is its own output of that contract, sharing its values.
+      const held = JSON.stringify([sats, assets]);
+      const instances = doc.cards.filter((card) => rootOf(doc, card).id === slot.actor && !producerOf(doc, card.id));
+      const card = instances.find(({ id }) => holdings.get(id) === held) ?? instances.find(({ id }) => !holdings.has(id)) ?? cardOf(doc, addSuccessor(doc, slot.actor))!;
+      holdings.set(card.id, held);
+      card.assumed = { sats, assets };
+      return { kind: "card", id: card.id };
+    });
     for (const { id: issue, control } of edge.issues ?? []) {
       doc.assets.push({ id: issue, label: issue, origin: { kind: "issued", step: edge.id }, ...(control ? { control } : {}) });
     }
@@ -628,10 +662,10 @@ export function fromGraph(graph: GraphIR): StudioDoc {
       id: edge.id, name: edge.name, scope: "arkade", packets: [],
       ops: [...(edge.supply ?? []), ...(edge.issues ?? []).map(({ id: issue }) => ({ asset: issue, kind: "issue" as const, amount: String(allocated(issue)) }))],
       ...(edge.notBefore === undefined ? {} : { notBefore: edge.notBefore }),
-      inputs: edge.inputs.map((slot) => {
-        if (!isActorInput(slot)) return { from: { kind: "funding" as const, id: slot.external }, witness: {} };
-        const { actor, sats: _sats, assets: _assets, ...guardOf } = slot;
-        return { from: { kind: "card" as const, id: actor }, guard: guardOf, witness: {} };
+      inputs: edge.inputs.map((slot, at) => {
+        if (!isActorInput(slot)) return { from: spent[at], witness: {} };
+        const { actor: _actor, sats: _sats, assets: _assets, ...guardOf } = slot;
+        return { from: spent[at], guard: guardOf, witness: {} };
       }),
       outputs: edge.outputs.map(({ target, sats, assets }) => {
         if (target.kind === "destination") return { target: { kind: "recipient", id: target.id }, sats, assets };
@@ -641,7 +675,8 @@ export function fromGraph(graph: GraphIR): StudioDoc {
             const argument = target.arguments[at];
             return argument?.kind === "literal" ? [[name, argument.value as Value] as const] : [];
           });
-          return { target: { kind: "card", id: addSourceContract(doc, target.file, Object.fromEntries(literals)) }, sats, assets };
+          const named = target.arguments.some(({ kind }) => kind === "state");
+          return { target: { kind: "card", id: addSourceContract(doc, target.file, Object.fromEntries(literals)) }, sats, assets, ...(named ? { arguments: target.arguments } : {}) };
         }
         const successor = addSuccessor(doc, target.actor);
         return { target: { kind: "card", id: successor }, sats, assets };

@@ -23,7 +23,7 @@ import {
   fromGraph, parseDoc, defaultGuard, stepTitle, StudioDocSchema, type Point, type StudioDoc,
 } from "./engine/plan.ts";
 import { constrainedOutputs, routeOf } from "./engine/routes.ts";
-import { assetBindingIssues, missingPackets, missingPaths, World, type SimulationReport } from "./engine/simulate.ts";
+import { assetBindingIssues, missingPackets, missingPaths, simulateStep, World, type SimulationReport } from "./engine/simulate.ts";
 import { timelineOf } from "./engine/timeline.ts";
 import { Guide } from "./Guide";
 import { Inspector } from "./inspector/Inspector";
@@ -201,8 +201,11 @@ export function App({ host, compilerError, draft, request }: {
   useEffect(() => {
     if (protectedDraft.current) return;
     // A field can hold a value the file format refuses while it is typed. Saved, it would leave a draft that cannot be read back.
-    const refused = StudioDocSchema.safeParse(doc).error?.issues[0];
-    setSaveProblem(refused ? `A field holds a value a graph file cannot store (${refused.path.join(".")}). The last valid draft stays saved.` : saveDraft(doc, selection));
+    const field = StudioDocSchema.safeParse(doc).error?.issues[0];
+    let refused = field && `A field holds a value a graph file cannot store (${field.path.join(".")}).`;
+    // What is saved has to open again, so it passes the checks an opened file does.
+    if (!refused) try { parseDoc(doc); } catch (error) { refused = errorMessage(error); }
+    setSaveProblem(refused ? `${refused} The last valid draft stays saved.` : saveDraft(doc, selection));
   }, [doc, selection]);
   // One region that is always mounted says each result: a message mounted already filled is often not announced.
   // A result within a second of another joins it instead of replacing it, and the same text said again still changes the region.
@@ -246,12 +249,19 @@ export function App({ host, compilerError, draft, request }: {
     protectedDraft.current = false;
     const next = structuredClone(latest.current);
     change(next);
+    // A contract a transaction creates holds what that transaction pays it, so a funding input assigned to it lets go.
+    const released = next.cards.filter((card) => card.funding !== undefined && producerOf(next, card.id));
+    for (const card of released) delete card.funding;
     pinPositions(next, workspace, hints.current);
     hints.current = {};
     latest.current = next;
     setDoc(next);
-    setNotice((current) => (current?.error ? undefined : current));
+    setNotice((current) => (released.length
+      ? { text: `${released.map((card) => cardTitle(next, workspace, card)).join(", ")} is now created by a transaction, so its funding input no longer funds it.`, error: false }
+      : current?.error ? undefined : current));
   }
+  // Work a replacement would discard, read when the replacement is ready and not when it was asked for.
+  const hasWork = () => { const { cards, steps, funding, recipients } = latest.current; return cards.length + steps.length + funding.length + recipients.length > 0; };
   function select(next: Selection | null) {
     setSelection(next);
     setFile(undefined);
@@ -274,7 +284,7 @@ export function App({ host, compilerError, draft, request }: {
     try { localStorage.setItem(guideKey, "done"); } catch { /* The guide then shows again next time. */ }
   }
   function loadExample(example: Example) {
-    if (doc.cards.length && !window.confirm(`Replace the current graph with “${example.title}”?`)) return;
+    if (hasWork() && !window.confirm(`Replace the current graph with “${example.title}”?`)) return;
     const folder = example.files ? host.addSources("Studio examples", Object.fromEntries(example.files.map((name) => [name, exampleFiles[name]]))) : "";
     const built = example.build(folder);
     replace(built);
@@ -363,6 +373,9 @@ export function App({ host, compilerError, draft, request }: {
 
   function addInput(stepId: string, ref: string) {
     const [kind, id] = ref.split(":") as ["card" | "funding", string];
+    if (doc.steps.find((step) => step.id === stepId)?.inputs.some(({ from }) => from.kind === kind && from.id === id)) {
+      return setNotice({ text: "That output is already an input of this transaction. One output is spent once.", error: true });
+    }
     const card = kind === "card" ? cardOf(doc, id) : undefined;
     const definition = card && graphDefinition(doc, card);
     const first = card && !definition ? pathsOf(doc, workspace, card).find(({ exit }) => !exit)?.name : undefined;
@@ -374,6 +387,9 @@ export function App({ host, compilerError, draft, request }: {
   }
 
   function board(fundingId: string) {
+    // One funding input boards once. A second step would share the first one's ID.
+    const boarded = doc.steps.find((step) => step.scope === "boarding" && step.inputs.some(({ from }) => from.kind === "funding" && from.id === fundingId));
+    if (boarded) return select({ kind: "step", id: boarded.id });
     let created = "";
     update((next) => {
       const funding = next.funding.find(({ id }) => id === fundingId)!;
@@ -400,7 +416,9 @@ export function App({ host, compilerError, draft, request }: {
     if (sourceHandle.startsWith("path:")) {
       const path = sourceHandle.slice(5);
       const card = cardOf(doc, source)!;
-      const defined = graphDefinition(doc, card) && path !== exitName;
+      // A renewal path, like an exit, is used as it is: only a spend defines a new path.
+      const defined = graphDefinition(doc, card) && path !== exitName && !pathsOf(doc, workspace, card).find(({ name }) => name === path)?.info?.proof;
+      if (producerOf(doc, source)?.step.id === target) return setNotice({ text: "A transaction cannot spend an output it creates.", error: true });
       update((next) => {
         const step = next.steps.find(({ id }) => id === target)!;
         if (step.inputs.some(({ from }) => from.id === source)) return;
@@ -443,7 +461,8 @@ export function App({ host, compilerError, draft, request }: {
     if (sourceHandle.startsWith("path:")) {
       const path = sourceHandle.slice(5);
       const card = cardOf(doc, source)!;
-      const define = graphDefinition(doc, card) && !pathsOf(doc, workspace, card).find(({ name }) => name === path)?.exit;
+      const row = pathsOf(doc, workspace, card).find(({ name }) => name === path);
+      const define = graphDefinition(doc, card) && !row?.exit && !row?.info?.proof;
       return usePath(source, define ? undefined : path, flow);
     }
     if (sourceHandle.startsWith("out:")) {
@@ -521,7 +540,7 @@ export function App({ host, compilerError, draft, request }: {
       const json: unknown = JSON.parse(text);
       // A version 1 file is Graph IR alone, as earlier builds exported it.
       const parsed = (json as { version?: unknown } | null)?.version === 1 ? fromGraph(GraphIRSchema.parse(json)) : parseDoc(json);
-      if (doc.cards.length && !window.confirm("Replace the current graph with this file?")) return;
+      if (hasWork() && !window.confirm("Replace the current graph with this file?")) return;
       replace(parsed);
       setNotice({ text: "Graph opened", error: false });
     } catch (error) {
@@ -634,7 +653,8 @@ export function App({ host, compilerError, draft, request }: {
     if (selection.kind === "step") actions.push({ label: "Add input", shortcut: "A", run: () => focusProperties('select[aria-label="Input to add"]') });
   } else if (selection.kind === "funding") {
     const funding = doc.funding.find(({ id }) => id === selection.id);
-    if (funding?.kind === "bitcoin") actions.push({ label: "Add boarding step", shortcut: "B", primary: true, run: () => board(funding.id) });
+    const boarded = funding && doc.steps.some((step) => step.scope === "boarding" && step.inputs.some(({ from }) => from.id === funding.id));
+    if (funding?.kind === "bitcoin") actions.push({ label: boarded ? "Open boarding step" : "Add boarding step", shortcut: "B", primary: true, run: () => board(funding.id) });
     else actions.push({ label: "Assign to…", shortcut: "A", primary: true, run: () => focusProperties('select[aria-label="Assign to contract"]') });
   }
 
@@ -669,7 +689,11 @@ export function App({ host, compilerError, draft, request }: {
   })));
   const tabs: DrawerTabSpec[] = [
     { key: "timeline", label: "Timeline", icon: Clock3,
-      body: <Timeline doc={doc} events={events} update={update} select={select} selected={selection?.id} /> },
+      body: <Timeline doc={doc} events={events} update={update} select={select} selected={selection?.id}
+        refusal={(stepId) => {
+          const cause = simulateStep(doc, stepId, definitions)?.checks.find(stopping);
+          return cause && `${cause.label}${cause.detail ? ` (${cause.detail})` : ""}`;
+        }} onRefuse={(text) => setNotice({ text, error: true })} /> },
     { key: "checks", label: "Checks", icon: ListChecks, countLabel: "failing", count: report?.checks.filter(stopping).length,
       body: report ? <div className="drawer-checks"><Outcome report={report} /><CheckRows checks={report.checks} onReveal={context.revealSource} /></div>
         : <p className="drawer-empty">Select a transaction step and choose Simulate to see every check here.</p> },
@@ -679,7 +703,8 @@ export function App({ host, compilerError, draft, request }: {
     { key: "graph", label: "Graph IR", icon: Network, files: workspace.graph ? [{ name: "graph-ir.json", text: JSON.stringify(workspace.graph, null, 2) }] : [] },
     { key: "issues", label: "Problems", icon: CircleAlert, countLabel: "open", count: issues.length,
       body: <IssueList issues={issues} empty={status === "compiling" ? "Checking this graph…" : "No problems in this revision."} onIssue={(issue: StudioIssue) => {
-        const id = issue.ids[0];
+        // A problem can also name a definition or an exit, which are not items on the canvas.
+        const id = issue.ids.find((entry) => cardOf(doc, entry) || doc.steps.some((step) => step.id === entry) || doc.funding.some((item) => item.id === entry) || doc.recipients.some((item) => item.id === entry));
         if (!id) return;
         const kind = cardOf(doc, id) ? "card" : doc.steps.some((step) => step.id === id) ? "step" : doc.funding.some((item) => item.id === id) ? "funding" : "recipient";
         select({ kind, id });
@@ -787,12 +812,13 @@ export function App({ host, compilerError, draft, request }: {
                 </Dropdown>
                 <Dropdown label="Project" group="Project actions" icon={<FolderOpen size={15} />} summary={projectButton}>
                     <button className="button" type="button" onClick={() => {
-                      if (!doc.cards.length || window.confirm("Replace the current graph with an empty one?")) replace(emptyDoc());
+                      if (!hasWork() || window.confirm("Replace the current graph with an empty one?")) replace(emptyDoc());
                     }}><Plus size={15} /> New graph</button>
                     <button className="button" type="button" onClick={() => download("studio.json", new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" }))}>
                       <Save size={15} /> Save graph file</button>
                     <button className="button" type="button" onClick={() => importFile.current?.click()}><Upload size={15} /> Open graph file</button>
-                    <button className="button" type="button" onClick={() => setExportOpen(true)}><ArrowDownToLine size={15} /> Export project…</button>
+                    {/* While a revision compiles, the source and artifacts on hand belong to the one before it. */}
+                    <button className="button" type="button" disabled={status === "compiling"} onClick={() => setExportOpen(true)}><ArrowDownToLine size={15} /> Export project…</button>
                     <button className="button" type="button" onClick={() => openSource(undefined)} disabled={!workspace.project}>
                       <FileCode2 size={15} /> Open generated source in editor</button>
                     <button className="button" type="button" onClick={() => sourceFiles.current?.click()}><Upload size={15} /> Import .ark files into the Explorer</button>
@@ -801,7 +827,7 @@ export function App({ host, compilerError, draft, request }: {
             </div>
             {guide && <Guide doc={doc} ready={status !== "compiling"} onClose={closeGuide} onSimulate={simulate}
               onAddContract={() => place(undefined, {})} onSpend={(id) => { const card = cardOf(doc, id); if (card) (graphDefinition(doc, card) ? usePath(id, undefined) : spendMenu(id)); }}
-              onRoute={(id, at, graph) => routeToNew(id, at, graph ? "graph" : "recipient")} />}
+              onRoute={(id, at, graph) => (graph ? routeToNew(id, at, "graph") : setPicker({ route: { step: id, index: at } }))} />}
             <div className="canvas-body">
               <StudioCanvas doc={doc} workspace={workspace} selection={selection} onSelect={select} issueIds={issueIds} warningIds={warningIds}
                 actions={simulation ? [] : actions} active={active} fitVersion={fitVersion} onDrop={dropPrimitive} onConnect={connect} onLooseWire={looseWire}
@@ -824,7 +850,7 @@ export function App({ host, compilerError, draft, request }: {
                 <span>{notice.text}</span>
                 <button type="button" className="icon-button" aria-label="Dismiss notification" onClick={() => setNotice(undefined)}><X size={16} /></button>
               </div>}
-              {picker && <AddContract explorer={host.explorer} compiler={host.compiler} initialEntry={picker.entry} assets={doc.assets} announce={say}
+              {picker && <AddContract key={picker.entry ?? ""} explorer={host.explorer} compiler={host.compiler} initialEntry={picker.entry} assets={doc.assets} announce={say}
                 onClose={() => setPicker(undefined)} onNew={() => place(undefined, {})} onPlace={place} />}
             </div>
           </section>

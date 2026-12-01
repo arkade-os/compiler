@@ -7,7 +7,9 @@ import { GraphIRSchema, lowerGraphToArk } from "@arkade-os/compiler-ir";
 import { encodeAssetPacket } from "../src/engine/assets.ts";
 import { encodeNum, hex, reversed, ripemd160, sha256, unhex, utf8, type Bytes } from "../src/engine/bytes.ts";
 import { inspectArtifact } from "../src/engine/inspect.ts";
-import { Resolver, signed, type Bindings, type Environment } from "../src/engine/instantiate.ts";
+import { mockScript, Resolver, signed, type Bindings, type Environment } from "../src/engine/instantiate.ts";
+import { checkPackets, encodeFields, formatOf } from "../src/engine/packets.ts";
+import { relativeLock, timeSequence } from "../src/engine/simulate.ts";
 import { run, type AssetGroup, type MockTx, type RunContext, type Script } from "../src/engine/vm.ts";
 
 const repo = new URL("../../../", import.meta.url);
@@ -101,6 +103,38 @@ contract GroupControl() {
 });
 
 // Cases and failing opcodes mirror tests/e2e/group_records_test.go.
+test("the metadata root is zero without metadata and unsupported with it, never a guess", () => {
+  const tx = (group: AssetGroup): MockTx => ({
+    id: new Uint8Array(32), outputs: [], packets: new Map(), groups: [group],
+    inputs: [{ value: 1000n, script: { program: new Uint8Array(32), version: 1 }, sequence: 0 }],
+  });
+  const items = [{ push: encodeNum(0n) }, { op: "OP_INSPECTASSETGROUPMETADATAHASH" }, { op: "OP_SIZE" }, { push: encodeNum(32n) }, { op: "OP_EQUAL" }, { op: "OP_NIP" }];
+  const read = (group: AssetGroup) => run(items, [], { tx: tx(group), inputIndex: 0, now: 0n, ...signatures });
+  assert.equal(read({ inputs: [], outputs: [] }).ok, true);
+  assert.equal(read({ inputs: [], outputs: [], metadata: true }).unsupported, "OP_INSPECTASSETGROUPMETADATAHASH");
+});
+
+test("mock script identities frame their arguments, and opaque packets hold any bytes", () => {
+  // Under a variable-length prefix with a separator byte these two argument lists had the same bytes.
+  const zeros = new Uint8Array(507);
+  const first = [Uint8Array.of(0x00, 0xfd, 0x01, 0xff, ...zeros), new Uint8Array(0), new Uint8Array(0)];
+  const second = [new Uint8Array(0), Uint8Array.of(0x00), Uint8Array.of(...zeros, 0xff, 0xff)];
+  assert.notEqual(hex(mockScript("code", first).program), hex(mockScript("code", second).program));
+  assert.equal(hex(mockScript("code", first).program), hex(mockScript("code", first.map((scalar) => Uint8Array.from(scalar))).program));
+
+  assert.deepEqual(checkPackets("step", "step", [{ type: 2, format: "raw", hex: "ab" }, { type: 3, format: "no-such-format", hex: "0102" }]), []);
+  assert.deepEqual(checkPackets("step", "step", [{ type: 2, format: "counter", hex: "0100" }]).map(({ code }) => code), ["packet-encoding"]);
+
+  // A typed field refuses a value of the wrong size or range instead of shifting the fields after it.
+  const endpoint = formatOf("layerzero-endpoint-state");
+  const fields = Object.fromEntries(endpoint.fields.map(({ name, kind, size }) => [name, kind === "bytes" ? "00".repeat(size ?? 0) : "1"]));
+  assert.equal(encodeFields(endpoint, fields).length > 0, true);
+  assert.throws(() => encodeFields(endpoint, { ...fields, dvn0: "00".repeat(31) }), /dvn0 takes 32 bytes/);
+  assert.throws(() => encodeFields(endpoint, { ...fields, version: "257" }), /version is out of range/);
+  // A relative delay past what BIP68 can hold stays the longest lock, not a zero one.
+  assert.deepEqual(relativeLock(timeSequence(40_000_000)), { kind: "seconds", amount: 0xffff * 512 });
+});
+
 test("group input and output records read as on the Arkade VM", async () => {
   const artifact = await artifactOf("group_records.ark", { "group_records.ark": `
 contract GroupRecords() {

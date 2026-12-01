@@ -35,15 +35,15 @@ export function Inspector({ context, selection, actions, issues }: {
     const row = pathsOf(doc, workspace, card).find(({ name }) => name === selection.path);
     return <Frame kind="Spend path" title={`${cardTitle(doc, workspace, card)}.${selection.path}`} actions={actions} issues={local} lines={[
       <><Chip tone={row?.enforcement === "bitcoin" ? "bitcoin" : "operator"}>
-        {row?.exit ? "Bitcoin exit" : row?.enforcement === "bitcoin" ? "Bitcoin tapscript" : "Operator-enforced"}</Chip> {card.definition.kind === "source"
-        ? <>Declared in <code>{card.definition.entry}</code>.</> : row?.exit ? "Generated from this contract's Bitcoin exit setting."
+        {row?.missing ? "Not in source" : row?.exit ? "Bitcoin exit" : row?.enforcement === "bitcoin" ? "Bitcoin tapscript" : "Operator-enforced"}</Chip> {card.definition.kind === "source"
+        ? row?.missing ? <>No longer declared in <code>{card.definition.entry}</code>.</> : <>Declared in <code>{card.definition.entry}</code>.</> : row?.exit ? "Generated from this contract's Bitcoin exit setting."
           : selection.path === renewName ? "Generated from this contract's Renewal setting." : "Defined by a transaction step on this graph."}</>,
     ]}><PathSections context={context} card={card} name={selection.path} /></Frame>;
   }
   if (step) {
     const focus = selection.kind === "output" && step.outputs[selection.index] ? selection.index : undefined;
     const title = stepTitle(doc, step);
-    const scope = <><Chip tone={step.scope === "arkade" ? "operator" : "bitcoin"}>{scopeLabel[step.scope]}</Chip> {step.inputs.length} in / {step.outputs.length} out. The inputs are spent together and the outputs are created together.</>;
+    const scope = <><Chip tone={step.scope === "arkade" || step.scope === "renewal" ? "operator" : "bitcoin"}>{scopeLabel[step.scope]}</Chip> {step.inputs.length} in / {step.outputs.length} out. The inputs are spent together and the outputs are created together.</>;
     const output = focus === undefined ? undefined : step.outputs[focus];
     const route = focus === undefined ? undefined : routeOf(doc, step, focus, pathLookup(doc, workspace, step));
     const event = context.events.find(({ id }) => id === step.id);

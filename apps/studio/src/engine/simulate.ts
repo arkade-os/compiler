@@ -2,11 +2,11 @@ import type { CompilerArtifact, DebugInfo } from "@arkade-os/compiler";
 import { assetFlows, buildGroups, checkAssets, encodeAssetPacket, validateAssets, type AssetFlow } from "./assets.ts";
 import { concat, decodeNum, empty, encodeNum, equal, hex, reversed, sha256, unhex, utf8, type Bytes } from "./bytes.ts";
 import { outputRules, slotIndex, type LeafInfo, type PathInfo } from "./inspect.ts";
-import { assetRef, badSignature, encodeScalar, leaves, lookup, Resolver, signed, structsOf, type Assumption, type Bindings, type Environment, type Value } from "./instantiate.ts";
+import { assetRef, badSignature, encodeScalar, leaves, lookup, Resolver, signed, structsOf, txidLeaves, type Assumption, type Bindings, type Environment, type Value } from "./instantiate.ts";
 import { assetPacketType, checkPackets, decodePacket, emulatorPacketType, extensionScript, formatOf, type DecodedField } from "./packets.ts";
 import {
-  cardOf, consumersOf, defaultArguments, definesPath, expiryOf, fundingOf, graphDefinitionOf, inputHolding, inputOffset, isExpired, misplaced, pathSources, producerOf, rootOf,
-  stamp, stepTitle, sweptOf, type ContractCard, type PlanIssue, type Step, type StepInput, type StudioDoc,
+  cardOf, coinOf, defaultArguments, definesPath, expiryOf, fundingOf, graphDefinitionOf, inputHolding, inputOffset, isExpired, misplaced, pathSources, producerOf, rootOf,
+  spendersOf, stamp, stepTitle, sweptOf, type ContractCard, type PlanIssue, type Step, type StepInput, type StudioDoc,
 } from "./plan.ts";
 import { pathName } from "./routes.ts";
 import { run, type AssetGroup, type AssetId, type Item, type MockTx, type Read, type RunContext, type Script } from "./vm.ts";
@@ -56,7 +56,7 @@ const anchor: Script = { program: unhex("4e73"), version: 1 };
 const short = ({ program, version }: Script) => (version < 0 ? `non-witness ${hex(program).slice(0, 12)}…` : `v${version} ${hex(program).slice(0, 12)}…`);
 
 /** BIP68 sequence for a relative delay in seconds: the type flag (bit 22) and 512-second units. */
-export const timeSequence = (seconds: number) => BigInt((1 << 22) | Math.ceil(seconds / 512));
+export const timeSequence = (seconds: number) => BigInt((1 << 22) | Math.min(0xffff, Math.ceil(seconds / 512)));
 
 export function relativeLock(sequence: bigint): { kind: "seconds" | "blocks"; amount: number } | undefined {
   if (sequence & (1n << 31n)) return undefined;
@@ -166,7 +166,7 @@ export class World {
       const asset = assetRef(value);
       if (asset === undefined) return [name, value];
       const id = this.unresolvedAsset(card, asset) ? undefined : this.assetId(asset);
-      return [name, id ? { txid: hex(id.txid), gidx: String(id.gidx) } : ""];
+      return [name, id ? { txid: hex(reversed(id.txid)), gidx: String(id.gidx) } : ""];
     }));
   }
 
@@ -265,8 +265,9 @@ export class World {
     if (step.scope === "arkade" || step.scope === "renewal") {
       if (flows.length) {
         const records = flows.map((flow) => ({ ...flow, inputs: flow.inputs.map((record) => ({ ...record, index: record.index + offset })) }));
-        groups = buildGroups(records, (asset) => this.assetId(asset));
-        packets.set(assetPacketType, encodeAssetPacket(groups, flows.map(({ asset }) => this.doc.assets.find(({ id }) => id === asset)?.metadata)));
+        const metadata = flows.map(({ asset }) => this.doc.assets.find(({ id }) => id === asset)?.metadata);
+        groups = buildGroups(records, (asset) => this.assetId(asset)).map((group, at) => (Object.keys(metadata[at] ?? {}).length ? { ...group, metadata: true } : group));
+        packets.set(assetPacketType, encodeAssetPacket(groups, metadata));
       }
       if (step.inputs.some((input) => this.pathOf(step, input)?.enforcement === "operator")) packets.set(emulatorPacketType, utf8("arkade-studio/emulator-packet"));
       for (const { type, hex: data } of step.packets) if (!packets.has(type)) packets.set(type, unhex(data));
@@ -312,9 +313,10 @@ function witnessScalars(parameters: readonly { name: string; type: string }[], a
     }
     let parsed: Value = {};
     try { parsed = JSON.parse(text) as Value; } catch { /* Missing or malformed values run as empty items. */ }
+    const txids = new Set(txidLeaves(name, type, structs));
     return flat.map(([leaf, leafType]) => {
       const found = lookup({ [name]: parsed }, leaf);
-      try { return found === undefined ? empty : encodeScalar(found, leafType); } catch { return empty; }
+      try { return found === undefined ? empty : txids.has(leaf) ? reversed(encodeScalar(found, leafType)) : encodeScalar(found, leafType); } catch { return empty; }
     });
   });
 }
@@ -521,7 +523,9 @@ export function planChecks(doc: StudioDoc, step: Step, world: World): Check[] {
     if (creator && !doc.scenario.executed[creator.step.id]) {
       add("warn", `Input ${position}: not created yet`, `${stepTitle(doc, creator.step)} creates this input and has not run in the scenario. This run assumes it has.`, { input: position });
     }
-    const alternatives = consumersOf(doc, from.kind, from.id).filter((consumer) => consumer.step.id !== step.id);
+    const twin = step.inputs.findIndex((other) => coinOf(doc, other.from) === coinOf(doc, from));
+    if (twin < position) add("fail", `Input ${position}: spent twice`, `Input ${twin} of this step spends the same output. One output can be spent once.`, { input: position });
+    const alternatives = spendersOf(doc, from).filter((consumer) => consumer.step.id !== step.id);
     const executed = alternatives.find((consumer) => doc.scenario.executed[consumer.step.id]);
     if (executed) add("fail", `Input ${position}: already spent`, `${stepTitle(doc, executed.step)} spent this output in the scenario.`, { input: position });
     else if (alternatives.length) add("warn", `Input ${position}: spent by an alternative`, `${alternatives.map(({ step: other }) => stepTitle(doc, other)).join(", ")} also spend this output. Only one can confirm.`, { input: position });

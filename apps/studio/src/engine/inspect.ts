@@ -122,6 +122,9 @@ function statementOf(tokens: readonly string[]): Pick<StatementInfo, "rules" | "
     if (/ASSET/.test(token)) topics.add("assets");
     if (/PACKET/.test(token)) topics.add("packets");
   });
+  // The tokens of one statement say which script it compares with, not for which output, so two outputs checked together keep neither.
+  const scripted = rules.filter(({ subject, script }) => subject === "script" && script?.kind !== "input");
+  if (scripted.length > 1) for (const rule of scripted) rule.script = { kind: "custom" };
   return { rules, topics: [...topics] };
 }
 

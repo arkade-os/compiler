@@ -41,7 +41,7 @@ export function ValuesForm({ fields, structs, bindings, submit, onSave, assets =
       try { followed = type === "AssetId" ? assetRef(JSON.parse(text) as Value) ?? "" : ""; } catch { /* Not a reference while it is being typed. */ }
       return <div className="value-row" key={name}>
         {type === "AssetId" && assets.length > 0 && <Pick label={`${name} follows a plan asset`} value={followed}
-          values={[{ value: "", label: "No: enter the ID below" }, ...assets.map(({ id, label }) => ({ value: id, label }))]}
+          values={[{ value: "", label: "No: enter its txid, as displayed, and gidx below" }, ...assets.map(({ id, label }) => ({ value: id, label }))]}
           onChange={(asset) => { setDrafts((current) => ({ ...current, [name]: asset ? JSON.stringify({ $asset: asset }) : "" })); setSaved(false); }} />}
         {followed
           ? <p className="muted" role="note"><code>{name}</code> takes the asset ID of {assets.find(({ id }) => id === followed)?.label ?? followed} from the plan.
@@ -89,7 +89,7 @@ function renameField(draft: StudioDoc, definitionId: string, from: string, to: s
   }
 }
 
-function DefinitionEditor({ context: { doc, update }, card }: { context: InspectorContext; card: ContractCard }) {
+function DefinitionEditor({ context: { doc, update, announce }, card }: { context: InspectorContext; card: ContractCard }) {
   const definition = graphDefinition(doc, card)!;
   const edit = (change: (target: StudioDoc["definitions"][number], draft: StudioDoc) => void) =>
     update((draft) => change(draft.definitions.find(({ id }) => id === definition.id)!, draft));
@@ -98,10 +98,14 @@ function DefinitionEditor({ context: { doc, update }, card }: { context: Inspect
     <p className="muted">These fields belong to the definition. Every instance of {definition.name} shares them.</p>
     <Field label="Contract name" value={definition.name} onChange={(name) => edit((target) => { target.name = name; })} />
     {definition.state.map(({ name, type }, index) => <div className="field-row" key={index}>
-      <Field label={`Field ${index + 1} name`} value={name} onChange={(next) => edit((target, draft) => {
-        renameField(draft, target.id, name, next);
-        target.state[index].name = next;
-      })} />
+      <Field label={`Field ${index + 1} name`} value={name} onChange={(next) => {
+        // A rename moves the field's values with it, so taking another field's name would overwrite that field's values.
+        if (definition.state.some((other, at) => at !== index && other.name === next)) return announce(`A field named ${next} already exists.`);
+        edit((target, draft) => {
+          renameField(draft, target.id, name, next);
+          target.state[index].name = next;
+        });
+      }} />
       <Field label={`Field ${index + 1} type`} value={type} onChange={(next) => edit((target) => { target.state[index].type = next; })} />
       <Remove label={`Remove field ${index + 1}`} disabled={definition.exit.key === name} onClick={() => edit((target) => { target.state.splice(index, 1); })} />
     </div>)}
@@ -173,7 +177,7 @@ export function CardSections({ context, card }: { context: InspectorContext; car
           <button type="button" className="link" onClick={() => select({ kind: "path", id: card.id, path: path.name })}>{path.name}</button>
           <Chip tone={path.enforcement === "operator" ? "operator" : "bitcoin"}>
             {path.exit ? "Bitcoin exit" : path.enforcement === "operator" ? "Operator-enforced" : "Bitcoin tapscript"}</Chip>
-          {(!graph || path.exit || path.info?.proof) && <button type="button" className="button inspector-add" onClick={() => context.usePath(card.id, path.name)}>Use</button>}
+          {!path.missing && (!graph || path.exit || path.info?.proof) && <button type="button" className="button inspector-add" onClick={() => context.usePath(card.id, path.name)}>Use</button>}
         </li>)}
       </ul>
       {graph && <Add onClick={() => context.usePath(card.id, undefined)}>Define new path</Add>}
@@ -228,7 +232,7 @@ function ruleText(statement: StatementInfo): string[] {
   });
 }
 
-function Statements({ title, statements, onReveal }: { title: string; statements: StatementInfo[]; onReveal(line: number): void }) {
+function Statements({ title, statements, onReveal }: { title: string; statements: StatementInfo[]; onReveal?(line: number): void }) {
   if (!statements.length) return null;
   return <Section title={title}>
     <ul className="rule-list">
@@ -236,7 +240,8 @@ function Statements({ title, statements, onReveal }: { title: string; statements
         {ruleText(statement).map((text, i) => <strong key={i}>{text}</strong>)}
         {statement.when && <small>Only when <code>{statement.when}</code></small>}
         <code>{statement.text}</code>
-        <button type="button" className="link" aria-label={`Go to source line ${statement.line}`} onClick={() => onReveal(statement.line)}>line {statement.line}</button>
+        {onReveal ? <button type="button" className="link" aria-label={`Go to source line ${statement.line}`} onClick={() => onReveal(statement.line)}>line {statement.line}</button>
+          : <small className="muted">line {statement.line} of the generated source</small>}
       </li>)}
     </ul>
   </Section>;
@@ -273,7 +278,7 @@ export function PathSections({ context, card, name }: { context: InspectorContex
   const row = pathsOf(doc, workspace, card).find((path) => path.name === name);
   const info = row?.info;
   const entry = card.definition.kind === "source" ? card.definition.entry : undefined;
-  const reveal = (line: number) => { if (entry) revealSource(entry, line); };
+  const reveal = entry ? (line: number) => revealSource(entry, line) : undefined;
   const steps = doc.steps.filter((step) => step.inputs.some((input) =>
     input.from.kind === "card" && input.from.id === card.id && (input.path ?? step.name) === name));
   if (!row) return <p className="inspector-section muted">This path is not in the compiled contract.</p>;

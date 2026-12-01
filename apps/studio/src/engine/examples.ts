@@ -153,7 +153,7 @@ function mintAuthority(): StudioDoc {
   const step = (id: string, from: string, to: string, kept: string, points: string, ops: StudioDoc["steps"][number]["ops"], paid: { asset: string; amount: string }[]) => {
     doc.steps.push({
       id, name: id, scope: "arkade", ops, packets: [],
-      inputs: [{ from: { kind: "card", id: from }, witness: {}, guard }],
+      inputs: [{ from: { kind: "card", id: from }, witness: {}, guard: structuredClone(guard) }],
       outputs: [
         { target: { kind: "card", id: to }, sats: kept, assets: held(points) },
         ...(paid.length ? [{ target: { kind: "recipient" as const, id: member }, sats: "330", assets: paid }] : []),

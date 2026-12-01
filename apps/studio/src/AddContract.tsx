@@ -21,7 +21,7 @@ interface Props {
 /** One picker for both origins: an Explorer file, or a new definition authored on the graph. */
 export function AddContract({ explorer, compiler, initialEntry, assets, onPlace, onNew, onClose, announce }: Props) {
   const [entry, setEntry] = useState(initialEntry && explorer.entries.includes(initialEntry) ? initialEntry : "");
-  const [loaded, setLoaded] = useState<{ entry: string; files: object; result: Compiled }>();
+  const [loaded, setLoaded] = useState<{ entry: string; files: object; compiler: object; result: Compiled }>();
   const section = useRef<HTMLElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   useEffect(() => {
@@ -38,14 +38,15 @@ export function AddContract({ explorer, compiler, initialEntry, assets, onPlace,
     let cancelled = false;
     void compileEntry(compiler, entry, explorer.files).then((result) => {
       if (cancelled) return;
-      setLoaded({ entry, files: explorer.files, result });
+      setLoaded({ entry, files: explorer.files, compiler, result });
       const { artifact: compiled } = result;
       if (compiled) announce(`${compiled.contractName} compiled: ${compiled.functions.length} spend path(s), ${compiled.constructorInputs.length} constructor value(s).`);
     });
     return () => { cancelled = true; };
   }, [entry, explorer.files, compiler, available]);
 
-  const current = loaded?.entry === entry && loaded.files === explorer.files ? loaded.result : undefined;
+  // A result is for one file set and one compiler: after the version or Optimize changes, the old one places nothing.
+  const current = loaded?.entry === entry && loaded.files === explorer.files && loaded.compiler === compiler ? loaded.result : undefined;
   const artifact = current?.artifact;
   const problem = current && !artifact
     ? current.error ?? current.diagnostics.find(({ severity }) => severity === "error")?.message ?? "Choose a file that defines a contract."

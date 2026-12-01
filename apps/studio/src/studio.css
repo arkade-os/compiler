@@ -488,3 +488,4 @@ dialog.dialog::backdrop { background: color-mix(in srgb, var(--inset) 72%, trans
 .flow-rows { grid-template-columns: minmax(0, 1fr); }
 .flow-row__name small, .field small, .canvas-legend, .graph-item-actions kbd, .issue-count { font-size: 10.5px; }
 @media (max-width: 900px) { .palette-title h2 { font-size: 10.5px; } }
+.flow-edge-label--unresolved { color: var(--red); background: var(--control); border: 1px dashed var(--danger-line); }

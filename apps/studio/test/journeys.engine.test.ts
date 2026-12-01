@@ -9,7 +9,7 @@ import { examples } from "../src/engine/examples.ts";
 import { inspectArtifact, outputRules } from "../src/engine/inspect.ts";
 import {
   addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, defaultBatchLifetime, definitionKey, deriveGraph, emptyDoc, expiryOf, fromGraph, fundingIssues,
-  parseDoc,
+  parseDoc, removeItem,
   type StudioDoc,
 } from "../src/engine/plan.ts";
 import { advanceBlocks, timelineOf } from "../src/engine/timeline.ts";
@@ -445,7 +445,7 @@ test("a pasted output is read as the indexer, the SDK or Esplora writes it, and 
     assets: [{ id: "asset-1", label: "ASSET1", origin: { kind: "external", txid: b, gidx: 3 } }],
     funding: {
       kind: "arkade", origin: "snapshot", sats: "50000", assets: [{ asset: "asset-1", amount: "7" }], expiresAt: clock.now + 518_400,
-      note: `${a}:0, observed 2026-12-01T10:00Z, expiring 2026-12-07 10:00 UTC`,
+      note: `${a}:0, observed 2026-12-01T10:00Z, expiring 2026-12-07 10:00 UTC`, outpoint: `${a}:0`,
     },
   });
   // An asset the plan already has keeps its entry. A flagged output keeps the first state the operator would check.
@@ -462,6 +462,7 @@ test("a pasted output is read as the indexer, the SDK or Esplora writes it, and 
   };
   assert.deepEqual(read(coin).funding, {
     kind: "arkade", origin: "snapshot", sats: "20000", assets: [], note: `${a}:1, observed 2026-12-01T10:00Z, expiring 2026-01-31 00:00 UTC`, expiresAt: clock.now + 1_769_817_600 - seen,
+    outpoint: `${a}:1`,
   });
   assert.equal(read({ ...coin, isUnrolled: true }).funding.state, "unrolled");
   assert.deepEqual(read({ ...coin, assets: [{ assetId: `${b}0000`, amount: 5 }] }).funding.assets, [{ asset: "asset-1", amount: "5" }]);
@@ -470,6 +471,7 @@ test("a pasted output is read as the indexer, the SDK or Esplora writes it, and 
   const utxo = { txid: a, vout: 2, value: 100_000, status: { confirmed: true, block_height: 870_000, block_hash: b, block_time: 1_767_225_600 } };
   assert.deepEqual(read([utxo]).funding, {
     kind: "bitcoin", origin: "snapshot", sats: "100000", assets: [], confirmedAt: 100, note: `${a}:2, confirmed at Bitcoin height 870000, observed 2026-12-01T10:00Z`,
+    outpoint: `${a}:2`,
   });
   assert.deepEqual(read(utxo).remarks, ["The mock chain keeps its own heights, so Studio places it at the scenario's tip, height 100."]);
   assert.deepEqual([read({ ...utxo, status: { confirmed: false } }).funding.confirmedAt, read({ ...utxo, status: { confirmed: false } }).remarks],
@@ -537,6 +539,96 @@ test("a snapshot's spent, swept or unrolled output limits what can spend it, and
     "spend #2: input 1 is Deposit, a Bitcoin UTXO. It becomes a virtual output through a Boarding step before an offchain step can spend it."]]);
   assert.equal(failed(simulateStep(doc, direct, definitions)!.checks).some(({ label }) => label === "Input 1: needs boarding"), true);
   assert.equal(find(timelineOf(doc, new World(doc, definitions)), direct).waits.some(({ what }) => what === "a Boarding step: this input is a Bitcoin UTXO"), true);
+});
+
+test("a version 1 graph opens as written: paths at different holdings, slots named alike, and the argument it names", async () => {
+  const pubkey = (name: string) => ({ name, type: "pubkey" });
+  const single = (field: string) => ({ kind: "import", file: "single_sig/single_sig.ark", contract: "SingleSig", parameters: [pubkey("user")], arguments: [{ kind: "state", field }] });
+  const spend = (id: string, vault: string, wallet: string, target: unknown) => ({
+    id, name: id,
+    inputs: [
+      { actor: "vault", sats: vault, assets: [], witness: [{ name: "ownerSig", type: "signature" }], authorization: { signature: "ownerSig", key: "owner" } },
+      { external: "wallet", sats: wallet, assets: [] },
+    ],
+    outputs: [{ target, sats: String(BigInt(vault) + BigInt(wallet)), assets: [] }],
+  });
+  const graph = GraphIRSchema.parse({
+    version: 1, assets: [], destinations: [],
+    actors: [{ id: "vault", name: "Vault", state: [pubkey("owner"), pubkey("user"), pubkey("maker")], exit: { id: "vault-exit", key: "owner", delay: { kind: "operator" } }, assetBindings: [] }],
+    transitions: [
+      spend("small", "330", "500", single("user")),
+      // This successor's key is the spent contract's `maker`, although that contract also has a field named like the parameter.
+      spend("large", "660", "700", single("maker")),
+    ],
+  });
+  const doc = fromGraph(graph);
+  assert.deepEqual(doc.funding.map(({ id, label, sats }) => [id, label, sats]), [["wallet", "wallet", "500"], ["wallet-2", "wallet", "700"]]);
+  assert.deepEqual(doc.cards.filter(({ definition }) => definition.kind === "graph").map(({ assumed }) => assumed.sats), ["330", "660"]);
+
+  const { graph: derived, issues } = await workspaceFor(doc);
+  assert.deepEqual(issues, []);
+  assert.deepEqual(derived!.transitions.map(({ inputs }) => inputs.map(({ sats }) => sats)), [["330", "500"], ["660", "700"]]);
+  assert.deepEqual(derived!.transitions.map(({ outputs: [{ target }] }) => target.kind === "import" && target.arguments[0]), [{ kind: "state", field: "user" }, { kind: "state", field: "maker" }]);
+  // Only the second slot's name differs, which the generated source carries in a comment.
+  assert.equal(lowerGraphToArk(derived!).files["Vault.ark"].replace("wallet-2", "wallet"), lowerGraphToArk(graph).files["Vault.ark"]);
+});
+
+test("one output is spent once, however a step names it, and a removed step leaves no record behind", async () => {
+  const doc = emptyDoc();
+  const [funded, other] = [addSourceContract(doc, "single_sig/single_sig.ark", {}), addSourceContract(doc, "single_sig/single_sig.ark", {})];
+  const funding = addFunding(doc, "arkade");
+  cardOf(doc, funded)!.funding = funding;
+  const viaCard = addStep(doc, funded, "spend", "arkade", [{}]);
+  const viaFunding = addStep(doc, other, "spend", "arkade", [{}]);
+  stepOf(doc, viaFunding).inputs.push({ from: { kind: "funding", id: funding }, witness: {} });
+  const definitions = await definitionsFor(doc);
+  const labels = (id: string) => simulateStep(doc, id, definitions)!.checks.filter(({ layer, status }) => layer === "plan" && status !== "pass").map(({ label }) => label);
+  const waits = (id: string) => timelineOf(doc, new World(doc, definitions)).find((entry) => entry.id === id)!.waits.map(({ what }) => what);
+
+  // The funding input and the contract it funds are one output: the two steps are alternatives, and running one blocks the other.
+  assert.equal(labels(viaCard).includes("Input 0: spent by an alternative"), true);
+  doc.scenario.executed[viaFunding] = { height: 101, time: doc.scenario.now };
+  assert.equal(labels(viaCard).includes("Input 0: already spent"), true);
+  assert.deepEqual(waits(viaCard), ["nothing: this input is already spent"]);
+
+  // The same output twice in one step is refused before the balance could count it twice.
+  stepOf(doc, viaCard).inputs.push({ from: { kind: "funding", id: funding }, witness: {} });
+  assert.equal(labels(viaCard).includes("Input 1: spent twice"), true);
+
+  // Removing a contract removes the step that lost its only input, with its scenario record and position, so a reused ID starts clean.
+  doc.positions[viaFunding] = { x: 1, y: 1 };
+  stepOf(doc, viaFunding).inputs.pop();
+  removeItem(doc, other);
+  assert.deepEqual([doc.steps.map(({ id }) => id), doc.scenario.executed, doc.positions[viaFunding]], [[viaCard], {}, undefined]);
+
+  // Removing a contract whose successors share its values hands the values to the first of them.
+  const family = emptyDoc();
+  const root = addSourceContract(family, "single_sig/single_sig.ark", { user: "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798" });
+  const [first, second] = [addSuccessor(family, root), addSuccessor(family, root)];
+  removeItem(family, root);
+  assert.deepEqual(family.cards.map(({ id, sameAs, bindings }) => [id, sameAs, Object.keys(bindings)]), [[first, undefined, ["user"]], [second, first, []]]);
+
+  // A card is one output: a file in which two outputs create it does not open.
+  const twice = emptyDoc();
+  const [spent, made] = [addSourceContract(twice, "single_sig/single_sig.ark", {}), addSourceContract(twice, "single_sig/single_sig.ark", {})];
+  stepOf(twice, addStep(twice, spent, "spend", "arkade", [{}, {}])).outputs.forEach((output) => { output.target = { kind: "card", id: made }; });
+  assert.throws(() => parseDoc(twice), /Two outputs create the contract/);
+
+  // Steps of an example do not share one guard object, which an edit to one would change in all.
+  const [mint, reissue] = example("mint-authority").steps;
+  assert.notEqual(mint.inputs[0].guard, reissue.inputs[0].guard);
+});
+
+test("a hand-entered asset ID binds the same bytes as following the plan's asset", async () => {
+  const doc = emptyDoc();
+  const [token, ctrl] = ["0123456789abcdef".repeat(4), "fedcba9876543210".repeat(4)];
+  doc.assets.push({ id: "token", label: "TOKEN", origin: { kind: "external", txid: token, gidx: 3 } }, { id: "ctrl", label: "CTRL", origin: { kind: "external", txid: ctrl, gidx: 0 } });
+  const issuerPk = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+  const followed = addSourceContract(doc, "controlled_mint/controlled_mint.ark", { tokenAssetId: { $asset: "token" }, ctrlAssetId: { $asset: "ctrl" }, issuerPk });
+  // Typed as asset IDs read everywhere in Studio: the txid in display byte order.
+  const typed = addSourceContract(doc, "controlled_mint/controlled_mint.ark", { tokenAssetId: { txid: token, gidx: "3" }, ctrlAssetId: { txid: ctrl, gidx: "0" }, issuerPk });
+  const world = new World(doc, await definitionsFor(doc));
+  assert.equal(hex(world.scriptOf(cardOf(doc, typed)!).program), hex(world.scriptOf(cardOf(doc, followed)!).program));
 });
 
 test("a graph-authored path waits for its recipient's key, and its simulation says what is missing", async () => {

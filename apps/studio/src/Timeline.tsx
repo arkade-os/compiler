@@ -10,6 +10,9 @@ interface Props {
   update(change: (draft: StudioDoc) => void): void;
   select(selection: Selection): void;
   selected?: string;
+  /** Why a step's simulation fails, when it does: a step that fails does not run in the scenario. */
+  refusal(stepId: string): string | undefined;
+  onRefuse(text: string): void;
 }
 
 const statusText = { done: "done", ready: "ready", blocked: "blocked", upcoming: "upcoming" } as const;
@@ -50,13 +53,15 @@ function Lane({ title, note, events, selected, onSelect, onAction }: {
   </section>;
 }
 
-export function Timeline({ doc, events, update, select, selected }: Props) {
+export function Timeline({ doc, events, update, select, selected, refusal, onRefuse }: Props) {
   const [focus, setFocus] = useState<"both" | "bitcoin" | "arkade">("both");
   const { scenario } = doc;
   const edit = (change: (target: StudioDoc["scenario"]) => void) => update((draft) => change(draft.scenario));
   const lanes = useRef<HTMLDivElement>(null);
-  const act = ({ id, action }: TimelineEvent) => {
+  const act = ({ id, title, action }: TimelineEvent) => {
     if (!action) return;
+    const failing = action.kind === "run" ? refusal(action.id) : undefined;
+    if (failing) return onRefuse(`${title} did not run. Its simulation fails at: ${failing}`);
     // The button goes once its event is done, so focus moves to that event's title.
     requestAnimationFrame(() => lanes.current?.querySelector<HTMLElement>(`[data-event="${CSS.escape(id)}"] .link`)?.focus());
     edit((target) => {

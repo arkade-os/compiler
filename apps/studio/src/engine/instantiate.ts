@@ -1,5 +1,5 @@
 import type { CompilerArtifact, Parameter } from "@arkade-os/compiler";
-import { concat, empty, encodeNum, sha256, unhex, utf8, type Bytes } from "./bytes.ts";
+import { concat, empty, encodeNum, reversed, sha256, unhex, utf8, type Bytes } from "./bytes.ts";
 import type { Item, Script } from "./vm.ts";
 
 /** Ints are decimal strings and bytes are hex without a prefix, as Studio stores constructor values. */
@@ -40,10 +40,18 @@ export function leaves(name: string, type: string, structs: Structs): [string, s
   return fields ? fields.flatMap((field) => leaves(`${name}.${field.name}`, field.type, structs)) : [[name, type]];
 }
 
+/** Leaves that hold an asset ID's txid. Studio stores and shows a txid in display byte order; a script holds it reversed. */
+export function txidLeaves(name: string, type: string, structs: Structs): string[] {
+  const array = arrayType(type);
+  if (array) return Array.from({ length: Number(array[2]) }, (_, i) => txidLeaves(`${name}.${i}`, array[1] + array[3], structs)).flat();
+  if (type === "AssetId") return [`${name}.txid`];
+  return (structs.get(type) ?? []).flatMap((field) => txidLeaves(`${name}.${field.name}`, field.type, structs));
+}
+
 export function lookup(bindings: Bindings, path: string): Value | undefined {
   let value: Value | undefined = bindings[path.split(".")[0]];
   for (const part of path.split(".").slice(1)) {
-    if (value === undefined || typeof value !== "object") return undefined;
+    if (value === undefined || value === null || typeof value !== "object") return undefined;
     value = Array.isArray(value) ? value[Number(part)] : value[part];
   }
   return value;
@@ -76,7 +84,8 @@ export const badSignature: Bytes = new Uint8Array(64).fill(0xff);
  * operator key and the leaf tree, which a plan does not have.
  */
 export function mockScript(codeHash: string, scalars: readonly Bytes[]): Script {
-  const framed = scalars.flatMap((scalar) => [encodeNum(BigInt(scalar.length)), Uint8Array.of(0xff), scalar]);
+  // A fixed-width length frames each scalar, so two different argument lists never share their bytes.
+  const framed = scalars.flatMap((scalar) => [new Uint8Array(new Uint32Array([scalar.length]).buffer), scalar]);
   return { program: sha256(concat(utf8(`arkade-studio/mock-script/${codeHash}/`), ...framed)), version: 1 };
 }
 
@@ -91,6 +100,7 @@ export class Resolver {
   readonly assumptions: Assumption[] = [];
   private readonly structs: Structs;
   private readonly types: Map<string, string>;
+  private readonly txids: Set<string>;
   private readonly instance: Instance;
   private readonly environment: Environment;
 
@@ -99,6 +109,7 @@ export class Resolver {
     this.environment = environment;
     this.structs = structsOf(instance.artifact);
     this.types = new Map(instance.artifact.constructorInputs.flatMap(({ name, type }) => leaves(name, type, this.structs)));
+    this.txids = new Set(instance.artifact.constructorInputs.flatMap(({ name, type }) => txidLeaves(name, type, this.structs)));
   }
 
   scalar(path: string): Bytes {
@@ -107,7 +118,7 @@ export class Resolver {
     const inherited = this.instance.inherit?.(path);
     if (inherited) return inherited;
     const bound = lookup(this.instance.bindings, path);
-    if (bound !== undefined && bound !== "") return encodeScalar(bound, type);
+    if (bound !== undefined && bound !== "") return this.txids.has(path) ? reversed(encodeScalar(bound, type)) : encodeScalar(bound, type);
     const value = assumedScalar(path, type);
     if (!this.assumptions.some((entry) => entry.path === path)) {
       this.assumptions.push({ path, type, value: type === "int" ? "1" : type === "bool" ? "false" : "mock bytes" });

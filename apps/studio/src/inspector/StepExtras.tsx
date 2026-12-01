@@ -6,7 +6,7 @@ import { unused, type Step, type StudioDoc } from "../engine/plan.ts";
 import type { SimulationReport } from "../engine/simulate.ts";
 import { CheckRows } from "../Simulation";
 import { inputLabel, pathLookup } from "../view";
-import { Add, Chip, Field, Pick, refocus, Remove, Section, type InspectorContext } from "./common";
+import { Add, Chip, DraftField, Field, Pick, refocus, Remove, Section, type InspectorContext } from "./common";
 
 const stepOf = (draft: StudioDoc, id: string) => draft.steps.find((step) => step.id === id)!;
 
@@ -25,7 +25,8 @@ export function AssetOperations({ context, step, report }: { context: InspectorC
     .map((statement) => ({ input: index, statement })));
   const edit = (change: (target: Step, draft: StudioDoc) => void) => update((draft) => change(stepOf(draft, step.id), draft));
   const allocate = (target: Step, asset: string, output: number, amount: bigint) => {
-    const slot = target.outputs[output] ?? target.outputs[0];
+    const slot = target.outputs[output];
+    if (!slot) return;
     const entry = slot.assets.find((allocation) => allocation.asset === asset);
     if (entry) entry.amount = String(BigInt(entry.amount || "0") + amount); else slot.assets.push({ asset, amount: String(amount) });
   };
@@ -87,6 +88,8 @@ export function AssetOperations({ context, step, report }: { context: InspectorC
     </div>}
     {issue && <form className="inspector-slot" aria-label="Issue new asset" onSubmit={(event) => {
       event.preventDefault();
+      // The receiving output may have been removed since it was picked.
+      if (!step.outputs[Number(issue.output)]) return;
       edit((target, draft) => {
         const taken = draft.assets.map(({ id }) => id);
         const id = unused("asset-", taken);
@@ -139,6 +142,8 @@ export function Extensions({ context, step, report }: { context: InspectorContex
     .map((statement) => ({ input: index, statement, entry: input.from.kind === "card" ? doc.cards.find(({ id }) => id === input.from.id)?.definition : undefined })));
   const state = step.state;
   const view = report?.state;
+  // Application packets take types 2 to 255, one packet per type.
+  const freeType = Array.from({ length: 254 }, (_, at) => at + 2).find((type) => !step.packets.some((packet) => packet.type === type));
   const show = (data: string | undefined, type: number) => {
     if (data === undefined) return "absent";
     const format = formatOf(step.packets.find((packet) => packet.type === type)?.format ?? "raw");
@@ -158,26 +163,30 @@ export function Extensions({ context, step, report }: { context: InspectorContex
           if (target.state?.type === packet.type) delete target.state;
         })} /></div>
         <div className="field-row">
-          <Field label="Type ID (2 to 255)" inputLabel={`Packet ${index} type`} value={packet.type} numeric onChange={(value) => edit((target) => { target.packets[index].type = Math.min(255, Number(value)); })} />
+          <Field label="Type ID (2 to 255)" inputLabel={`Packet ${index} type`} value={packet.type} numeric onChange={(value) => edit((target) => {
+            const type = Math.min(255, Number(value));
+            // The state binding names its packet by type, so it follows the packet.
+            if (target.state?.type === packet.type) target.state.type = type;
+            target.packets[index].type = type;
+          })} />
           <Pick label={`Packet ${index} format`} value={packet.format} values={formats.map(({ id, name, version }) => ({ value: id, label: version ? `${name} v${version}` : name }))}
             onChange={(id) => edit((target) => { target.packets[index].format = id; })} />
         </div>
-        {Array.isArray(decoded) && decoded.map((field) => <Field key={field.name} label={`${field.name} (${field.kind}${field.kind === "bytes" ? `, ${field.size} bytes` : ""})`}
-          inputLabel={`Packet ${packet.type} ${field.name}`} value={field.value} onChange={(value) => edit((target) => {
-            try {
-              target.packets[index].hex = hex(encodeFields(format, { ...Object.fromEntries(decoded.map(({ name, value: current }) => [name, current])), [field.name]: value }));
-            } catch { /* Keep the last valid bytes while the field is mid-edit. */ }
-          })} />)}
+        {Array.isArray(decoded) && decoded.map((field) => {
+          const encoded = (value: string) => hex(encodeFields(format, { ...Object.fromEntries(decoded.map(({ name, value: current }) => [name, current])), [field.name]: value }));
+          return <DraftField key={field.name} label={`${field.name} (${field.kind}${field.kind === "bytes" ? `, ${field.size} bytes` : ""})`}
+            inputLabel={`Packet ${packet.type} ${field.name}`} value={field.value}
+            check={(value) => { try { encoded(value); return undefined; } catch { return "This is not yet a value the field can hold."; } }}
+            onChange={(value) => edit((target) => { target.packets[index].hex = encoded(value); })} />;
+        })}
         {typeof decoded === "string" && <p className="inline-issue">Does not match {format.name}. {decoded}</p>}
-        <Field label="Exact encoded bytes (hex)" inputLabel={`Packet ${packet.type} bytes`} value={packet.hex} multiline
-          onChange={(value) => { if (/^(?:[0-9a-f]{2})*$/i.test(value.trim())) edit((target) => { target.packets[index].hex = value.trim().toLowerCase(); }); }} />
+        <DraftField label="Exact encoded bytes (hex)" inputLabel={`Packet ${packet.type} bytes`} value={packet.hex} multiline
+          check={(value) => (/^(?:[0-9a-f]{2})*$/i.test(value.trim()) ? undefined : "Enter whole bytes: an even number of hex digits.")}
+          onChange={(value) => edit((target) => { target.packets[index].hex = value.trim().toLowerCase(); })} />
         <p className="muted">{packet.hex.length / 2} byte(s). A script reads at most 520.</p>
       </div>;
     })}
-    <Add onClick={() => edit((target) => {
-      const type = [2, ...target.packets.map((packet) => packet.type + 1)].find((candidate) => !target.packets.some((packet) => packet.type === candidate)) ?? 2;
-      target.packets.push({ type, format: "raw", hex: "" });
-    })}>Add application packet</Add>
+    <Add disabled={freeType === undefined} onClick={() => edit((target) => { target.packets.push({ type: freeType!, format: "raw", hex: "" }); })}>Add application packet</Add>
     {step.packets.length > 0 && <>
       <h4>State carried by a packet</h4>
       <Pick label="State packet" value={state ? String(state.type) : ""} values={[{ value: "", label: "This step carries no state" }, ...step.packets.map(({ type }) => ({ value: String(type), label: `Packet type ${type}` }))]}

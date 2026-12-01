@@ -34,7 +34,7 @@ export const reported: Record<NonNullable<FundingInput["state"]>, string> = {
 };
 
 export interface Snapshot {
-  funding: Pick<FundingInput, "kind" | "origin" | "sats" | "assets" | "note"> & Partial<Pick<FundingInput, "expiresAt" | "confirmedAt" | "state">>;
+  funding: Pick<FundingInput, "kind" | "origin" | "sats" | "assets" | "note"> & Partial<Pick<FundingInput, "expiresAt" | "confirmedAt" | "state" | "outpoint">>;
   /** Assets the plan did not know, to add with it. */
   assets: PlanAsset[];
   format: string;
@@ -100,7 +100,10 @@ export function readSnapshot(text: string, known: readonly PlanAsset[], clock: P
     const { real = "", ...expires } = expiry(expiresAt === undefined ? undefined : Number(expiresAt));
     return {
       format: "the operator's indexer", assets, remarks,
-      funding: { kind: "arkade", origin: "snapshot", sats: amount, assets: allocate(held), note: `${outpoint.txid}:${outpoint.vout}, ${at}${real}`, ...expires, ...flags(parsed.data) },
+      funding: {
+        kind: "arkade", origin: "snapshot", sats: amount, assets: allocate(held), note: `${outpoint.txid}:${outpoint.vout}, ${at}${real}`,
+        outpoint: `${outpoint.txid.toLowerCase()}:${outpoint.vout}`, ...expires, ...flags(parsed.data),
+      },
     };
   }
   if ("script" in json) {
@@ -115,7 +118,7 @@ export function readSnapshot(text: string, known: readonly PlanAsset[], clock: P
       format: "the SDK", assets, remarks,
       funding: {
         kind: "arkade", origin: "snapshot", sats: String(value), assets: allocate(readable.success ? readable.data ?? [] : []), note: `${hash}:${vout}, ${at}${real}`,
-        ...expires, ...flags(parsed.data),
+        outpoint: `${hash.toLowerCase()}:${vout}`, ...expires, ...flags(parsed.data),
       },
     };
   }
@@ -128,7 +131,7 @@ export function readSnapshot(text: string, known: readonly PlanAsset[], clock: P
   return {
     format: "an Esplora API", assets, remarks,
     funding: {
-      kind: "bitcoin", origin: "snapshot", sats: String(value), assets: [], confirmedAt: status.confirmed ? clock.height : clock.height + 1,
+      kind: "bitcoin", origin: "snapshot", sats: String(value), assets: [], confirmedAt: status.confirmed ? clock.height : clock.height + 1, outpoint: `${hash.toLowerCase()}:${vout}`,
       note: `${hash}:${vout}, ${status.confirmed && status.block_height ? `confirmed at Bitcoin height ${status.block_height}, ` : ""}${at}`,
     },
   };

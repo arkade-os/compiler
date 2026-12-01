@@ -35,7 +35,7 @@ function rejects(graph: GraphIR, code: string, section: string): void {
 // UPDATE_GOLDEN=1 rewrites them.
 function golden(name: string, files: Record<string, string>): void {
   const directory = new URL(`../../test/golden/${name}/`, import.meta.url);
-  if (process.env.UPDATE_GOLDEN) {
+  if (process.env.UPDATE_GOLDEN === '1') {
     rmSync(directory, { recursive: true, force: true });
     mkdirSync(directory, { recursive: true });
     for (const [file, source] of Object.entries(files)) writeFileSync(new URL(file, directory), source);

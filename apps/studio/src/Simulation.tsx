@@ -6,7 +6,7 @@ import { assetFlows } from "./engine/assets.ts";
 import { cardOf, definesPath, producerOf, stepTitle, type StudioDoc } from "./engine/plan.ts";
 import { pathName } from "./engine/routes.ts";
 import { defaultPreimage, issuedGroups, simulateStep, type Check as Result, type Definitions, type Layer, type SimulationReport } from "./engine/simulate.ts";
-import { Field, Pick, Section } from "./inspector/common";
+import { DraftField, Field, Pick, Section } from "./inspector/common";
 import type { Workspace } from "./useWorkspace";
 import { sats } from "./values";
 import { cardTitle, inputLabel, targetLabel } from "./view";
@@ -74,6 +74,8 @@ export function SimulationPanel({ doc, workspace, definitions, stepId, onClose, 
   const [changed, setChanged] = useState(false);
   const outcome = useRef<HTMLDivElement>(null);
   useEffect(() => { setSandbox(structuredClone(doc)); setReport(undefined); setChanged(false); onReport(undefined); }, [doc]);
+  // A result belongs to the compiled contracts it ran: a source edit or another Optimize setting retires it.
+  useEffect(() => { setReport(undefined); onReport(undefined); }, [definitions]);
   const step = sandbox.steps.find(({ id }) => id === stepId);
   if (!step) return <div className="simulation-panel"><p className="inspector-section inline-issue" role="alert">This step is no longer on the graph.</p></div>;
 
@@ -176,8 +178,9 @@ export function SimulationPanel({ doc, workspace, definitions, stepId, onClose, 
               {Array.isArray(decoded) && format.fields.length === 1
                 ? <Field label={`Packet ${packet.type} ${decoded[0].name}`} value={decoded[0].value} numeric
                     onChange={(value) => editStep((target) => { target.packets[index].hex = hex(encodeFields(format, { [decoded[0].name]: value || "0" })); })} />
-                : <Field label={`Packet ${packet.type} bytes (hex)`} value={packet.hex}
-                    onChange={(value) => { if (/^(?:[0-9a-f]{2})*$/i.test(value)) editStep((target) => { target.packets[index].hex = value.toLowerCase(); }); }} />}
+                : <DraftField label={`Packet ${packet.type} bytes (hex)`} value={packet.hex}
+                    check={(value) => (/^(?:[0-9a-f]{2})*$/i.test(value) ? undefined : "Enter whole bytes: an even number of hex digits.")}
+                    onChange={(value) => editStep((target) => { target.packets[index].hex = value.toLowerCase(); })} />}
               <button type="button" className="button inspector-add" onClick={() => editStep((target) => { target.packets.splice(index, 1); })}>Omit packet {packet.type}</button>
             </div>;
           })}

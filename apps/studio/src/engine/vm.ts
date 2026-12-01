@@ -9,6 +9,8 @@ export interface AssetGroup {
   assetId?: AssetId;
   control?: { assetId: AssetId } | { group: number };
   metadataHash?: Bytes;
+  /** The group carries metadata. This mock does not build its Merkle root. */
+  metadata?: boolean;
   inputs: GroupInput[];
   outputs: GroupOutput[];
 }
@@ -317,7 +319,7 @@ export function run(items: readonly Item[], witness: readonly Bytes[], ctx: RunC
       if (!segments.every((segment) => /^(?:0|[1-9]\d*|[a-z_][a-z0-9_]*)$/.test(segment))) fail(`invalid intent message path "${path}"`);
       let value: unknown = parseMessage(ctx.intentMessage);
       for (const segment of segments) {
-        value = value !== null && typeof value === "object" && !(value instanceof JsonNumber) ? (value as Record<string, unknown>)[segment] : undefined;
+        value = value !== null && typeof value === "object" && !(value instanceof JsonNumber) && Object.hasOwn(value, segment) ? (value as Record<string, unknown>)[segment] : undefined;
       }
       if (value === undefined || value === null) return miss();
       if (typeof value === "string") return found(utf8(value), JSON.stringify(value));
@@ -392,7 +394,12 @@ export function run(items: readonly Item[], witness: readonly Bytes[], ctx: RunC
       pushNum(Math.max(k, 0));
       pushNum(k < 0 ? 0 : 1);
     },
-    OP_INSPECTASSETGROUPMETADATAHASH: () => push(group(popInt()).metadataHash ?? new Uint8Array(32)),
+    OP_INSPECTASSETGROUPMETADATAHASH: () => {
+      const { metadataHash, metadata } = group(popInt());
+      // The root of no metadata is 32 zero bytes (emulator `computeMetadataMerkleRoot`). A real root is reported as unsupported, never guessed.
+      if (metadata && !metadataHash) throw new ScriptFailure("OP_INSPECTASSETGROUPMETADATAHASH needs the metadata root, which Studio's mock VM does not compute", "OP_INSPECTASSETGROUPMETADATAHASH");
+      push(metadataHash ?? new Uint8Array(32));
+    },
     OP_INSPECTASSETGROUPNUM: () => {
       const side = popInt(); const k = popInt(); const g = group(k);
       if (side < 0 || side > 2) fail("invalid source value");
