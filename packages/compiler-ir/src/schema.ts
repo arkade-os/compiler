@@ -36,6 +36,8 @@ const graphId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(?![\s\S])/);
 const decimal = z.string().regex(/^[1-9][0-9]{0,18}(?![\s\S])/, "Expected a positive decimal string of at most 19 digits");
 const hex32 = z.string().length(64).regex(/^[A-Fa-f0-9]+(?![\s\S])/);
 const assetTxid = hex32.refine((value) => !/^0+$/.test(value), "Asset transaction ID cannot be zero");
+// No segment starts with a dot, so the path names a file below the generated sources and cannot leave them.
+const importPath = z.string().max(255).regex(/^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.ark(?![\s\S])/);
 
 const StateFieldSchema = z.strictObject({
   name: identifier,
@@ -65,6 +67,11 @@ export const ContractActorNodeSchema = z.strictObject({
   state: z.array(StateFieldSchema),
   assetBindings: z.array(graphId),
   exit: UnilateralExitNodeSchema,
+  // An unsigned path by which anyone moves the output into a new batch within `window` seconds of its expiry, for at most `maxFee` sats.
+  renewal: z.strictObject({
+    window: z.int().min(1).max(4_294_967_295),
+    maxFee: z.string().regex(/^(?:0|[1-9][0-9]{0,15})(?![\s\S])/),
+  }).optional(),
 });
 
 export const PubkeyDestinationSchema = z.strictObject({
@@ -72,7 +79,7 @@ export const PubkeyDestinationSchema = z.strictObject({
   outputKey: hex32.refine(isXOnlyPublicKey, "Expected a valid x-only secp256k1 output key"),
 });
 
-const TransitionInputSchema = z.strictObject({
+const ActorInputSchema = z.strictObject({
   actor: graphId,
   sats: decimal,
   assets: z.array(AssetAllocationSchema),
@@ -86,15 +93,35 @@ const TransitionInputSchema = z.strictObject({
   equals: z.array(z.strictObject({ witness: identifier, state: identifier })).optional(),
 });
 
+// An input no graph actor controls, such as a wallet input or an imported contract.
+// A path binds its amount and assets, not its script.
+const ExternalInputSchema = z.strictObject({
+  external: graphId,
+  sats: decimal,
+  assets: z.array(AssetAllocationSchema),
+});
+
+const TransitionInputSchema = z.union([ActorInputSchema, ExternalInputSchema]);
+
 const TransitionOutputSchema = z.strictObject({
   target: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("destination"), id: graphId }),
     z.strictObject({ kind: z.literal("actor"), id: graphId, arguments: z.array(ValueSchema) }),
     z.strictObject({ kind: z.literal("preserve"), actor: graphId }),
+    // A contract the graph does not author: the caller supplies `file`, and `parameters` is its constructor.
+    z.strictObject({
+      kind: z.literal("import"), file: importPath, contract: contractName,
+      parameters: z.array(StateFieldSchema), arguments: z.array(ValueSchema),
+    }),
   ]),
   sats: decimal,
   assets: z.array(AssetAllocationSchema),
 });
+
+// Units of an existing asset that enter or leave its supply in this transition.
+const SupplyChangeSchema = z.strictObject({ asset: graphId, kind: z.enum(["reissue", "burn"]), amount: decimal });
+// A new asset the transition issues. Its outputs allocate it by `id`; the real ID exists only once the transaction does.
+const IssueSchema = z.strictObject({ id: graphId, control: graphId.optional() });
 
 export const TransitionEdgeSchema = z.strictObject({
   id: graphId,
@@ -102,6 +129,8 @@ export const TransitionEdgeSchema = z.strictObject({
   notBefore: z.union([z.int().positive(), StateReferenceSchema]).optional(),
   inputs: z.array(TransitionInputSchema).min(1),
   outputs: z.array(TransitionOutputSchema).min(1),
+  supply: z.array(SupplyChangeSchema).optional(),
+  issues: z.array(IssueSchema).optional(),
 });
 
 export const GraphIRSchema = z.strictObject({
@@ -120,6 +149,8 @@ export type ContractActorNode = z.infer<typeof ContractActorNodeSchema>;
 export type UnilateralExitNode = z.infer<typeof UnilateralExitNodeSchema>;
 export type PubkeyDestination = z.infer<typeof PubkeyDestinationSchema>;
 export type TransitionInput = z.infer<typeof TransitionInputSchema>;
+export type ActorInput = z.infer<typeof ActorInputSchema>;
+export const isActorInput = (slot: TransitionInput): slot is ActorInput => "actor" in slot;
 export type TransitionOutput = z.infer<typeof TransitionOutputSchema>;
 export type TransitionEdge = z.infer<typeof TransitionEdgeSchema>;
 export type GraphIR = z.infer<typeof GraphIRSchema>;

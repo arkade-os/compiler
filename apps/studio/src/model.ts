@@ -1,56 +1,29 @@
 import type { SourceBundle } from "@arkade-os/compiler";
-import type { GraphIR } from "@arkade-os/compiler-ir";
 
-export type Selection = { kind: "actor" | "sourceActor" | "transition" | "exit" | "destination"; id: string };
-export type Primitive = "actor" | "transition" | "exit" | "asset" | "timelock" | "destination";
+export type Selection =
+  | { kind: "card" | "step" | "funding" | "recipient"; id: string }
+  | { kind: "path"; id: string; path: string }
+  | { kind: "output"; id: string; index: number };
 
 export interface StudioCompilerSettings {
   url: string;
   optimize: boolean;
 }
 
+/** The Playground Explorer's files, with the editor's current file as `entry`. */
+export type ExplorerSources = SourceBundle & { entries: string[] };
+
 export interface StudioHost {
   compiler: StudioCompilerSettings | null;
-  explorer: SourceProjectInput;
-  sourceActors: readonly SourceActor[];
-  openInEditor(bundle: SourceBundle, graph?: GraphIR): void;
-  revealSource(path: string): boolean;
-  openSource(): void;
-  openExplorer(): void;
-  addSourceActor(actor: SourceActor): void;
+  explorer: ExplorerSources;
+  openInEditor(bundle: SourceBundle): void;
+  /** Adds files to an Explorer project without leaving Studio; returns the folder they live in. */
+  addSources(name: string, files: Record<string, string>): string;
+  revealSource(path: string, line?: number): boolean;
 }
-
-export type SourceProjectInput = SourceBundle & { entries: string[]; availableEntries?: string[]; fromEditor?: boolean; explorer?: boolean };
-
-export type SourceConstructorValue = string | boolean | SourceConstructorValue[] | { [key: string]: SourceConstructorValue };
-
-export interface SourceActor {
-  id: string;
-  entry: string;
-  contract: string;
-  arguments: Record<string, SourceConstructorValue>;
-  abi: string;
-  parametersPending?: boolean;
-}
-
-export interface SourceOutputRoute {
-  entry: string;
-  contract: string;
-  sats: string;
-  arguments: Record<string, SourceConstructorValue>;
-  actorId?: string;
-}
-
-export interface SourceActorRoute {
-  sourceId: string;
-  spend: string;
-  route: SourceOutputRoute;
-}
-
-export const sourceActorNodeId = (id: string) => `source:${id}`;
 
 export interface StudioIssue {
-  severity: "error" | "warning";
+  severity: "error" | "warning" | "info";
   message: string;
   code?: string;
   path?: readonly (string | number)[];
@@ -58,3 +31,5 @@ export interface StudioIssue {
   file?: string;
   line?: number;
 }
+
+export const sameSelection = (a: Selection | null, b: Selection | null) => JSON.stringify(a) === JSON.stringify(b);

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { GraphIRSchema, GraphLoweringError, lowerGraphToArk, type GraphIR } from '../src/index.js';
+import { GraphIRSchema, GraphLoweringError, lowerGraphToArk, type ActorInput, type GraphIR } from '../src/index.js';
 
 const fixtureUrl = new URL('../../examples/escrow-orderbook.json', import.meta.url);
 
@@ -12,9 +12,11 @@ function fixture(): GraphIR {
   return GraphIRSchema.parse(JSON.parse(readFileSync(fixtureUrl, 'utf8')));
 }
 
+const slot = (graph: GraphIR, index: number) => graph.transitions[0]!.inputs[index] as ActorInput;
+
 function withContractPeer(): GraphIR {
   const graph = fixture();
-  graph.transitions[0]!.inputs[1]!.peer = { kind: 'contract', arguments: [
+  slot(graph, 1).peer = { kind: 'contract', arguments: [
     { kind: 'literal', value: graph.destinations[0]!.outputKey },
     { kind: 'state', field: 'settlementKey' },
   ] };
@@ -28,6 +30,23 @@ function rejects(graph: GraphIR, code: string, section: string): void {
     return true;
   });
 }
+
+// Generated source is a covenant, so any change to it must show as a reviewed diff of these files.
+// UPDATE_GOLDEN=1 rewrites them.
+function golden(name: string, files: Record<string, string>): void {
+  const directory = new URL(`../../test/golden/${name}/`, import.meta.url);
+  if (process.env.UPDATE_GOLDEN) {
+    rmSync(directory, { recursive: true, force: true });
+    mkdirSync(directory, { recursive: true });
+    for (const [file, source] of Object.entries(files)) writeFileSync(new URL(file, directory), source);
+  }
+  const reviewed = readdirSync(directory).sort().map((file) => [file, readFileSync(new URL(file, directory), 'utf8').replaceAll('\r\n', '\n')]);
+  assert.deepEqual(Object.fromEntries(reviewed), Object.fromEntries(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1))));
+}
+
+test('the lowered source of the example graph matches its reviewed copy', () => {
+  golden('escrow-orderbook', lowerGraphToArk(fixture()).files);
+});
 
 test('lowers an atomic escrow and order book fill with identical routing on both inputs', () => {
   const graph = fixture();
@@ -105,17 +124,185 @@ test('rejects excess satoshis and creation of asset units in a transfer', () => 
 
 test('rejects absent peer credentials and credentials not allocated to the peer slot', () => {
   const missingPeer = fixture();
-  delete missingPeer.transitions[0]!.inputs[0]!.peer;
+  delete slot(missingPeer, 0).peer;
   rejects(missingPeer, 'invalid-peer', 'transitions');
 
   const wrongPeer = fixture();
-  wrongPeer.transitions[0]!.inputs[0]!.peer = { kind: 'asset', asset: 'bid-asset' };
+  slot(wrongPeer, 0).peer = { kind: 'asset', asset: 'bid-asset' };
   rejects(wrongPeer, 'invalid-peer', 'transitions');
+});
+
+test('binds an external input by amount and assets, and asks a lone actor for no peer identity', () => {
+  const topUp = fixture();
+  topUp.transitions[0]!.inputs.push({ external: 'wallet', sats: '500', assets: [] });
+  topUp.transitions[0]!.outputs[1]!.sats = '1700';
+  const escrow = lowerGraphToArk(topUp).files['Escrow.ark']!;
+  assert.match(escrow, /require\(tx\.numInputs == 3\);/);
+  assert.match(escrow, /\/\/ Graph external input: wallet \(input 2\), bound by amount and assets only\n\s+require\(tx\.inputs\[2\]\.value == 500\);\n\s+require\(tx\.inputs\[2\]\.assets\.length == 0\);/);
+  assert.doesNotMatch(escrow, /tx\.inputs\[2\]\.script/);
+
+  // The order book leaves the graph: its slot becomes an external input that still carries the bid asset.
+  const solo = fixture();
+  solo.actors = solo.actors.filter(({ id }) => id !== 'order-book');
+  solo.transitions[0]!.inputs[1] = { external: 'maker-wallet', sats: '4000', assets: [{ asset: 'bid-asset', amount: '9' }] };
+  delete slot(solo, 0).peer;
+  const project = lowerGraphToArk(solo);
+  assert.deepEqual(project.entries, ['Escrow.ark', 'FilledEscrow.ark']);
+  assert.match(project.files['Escrow.ark']!, /tx\.inputs\[1\]\.assets\.lookup\([^)]+\) == 9/);
+  if (arkadec) compile(solo);
+
+  const unowned = fixture();
+  unowned.transitions[0]!.inputs = [{ external: 'wallet', sats: '5200', assets: [] }];
+  rejects(unowned, 'no-contract-input', 'transitions');
+
+  const repeated = fixture();
+  repeated.transitions[0]!.inputs.push({ external: 'escrow', sats: '500', assets: [] });
+  repeated.transitions[0]!.outputs[1]!.sats = '1700';
+  rejects(repeated, 'duplicate-name', 'transitions');
+});
+
+test('constructs an imported contract as a successor and names the file to supply', () => {
+  const imported = (change: (target: Extract<GraphIR['transitions'][number]['outputs'][number]['target'], { kind: 'import' }>) => void = () => {}) => {
+    const graph = fixture();
+    const target = {
+      kind: 'import' as const, file: 'vaults/receiver.ark', contract: 'Receiver',
+      parameters: [{ name: 'owner', type: 'pubkey' }, { name: 'unlockAt', type: 'int' }],
+      arguments: [{ kind: 'state' as const, field: 'settlementKey' }, { kind: 'literal' as const, value: '1800000000' }],
+    };
+    change(target);
+    graph.transitions[0]!.outputs[1]!.target = target;
+    return graph;
+  };
+  const project = lowerGraphToArk(imported());
+  assert.deepEqual(project.imports, ['vaults/receiver.ark']);
+  for (const name of ['Escrow', 'OrderBook']) {
+    assert.match(project.files[`${name}.ark`]!, /import "\.\/vaults\/receiver\.ark";/);
+    assert.match(project.files[`${name}.ark`]!, /tx\.outputs\[1\]\.script == new Receiver\(settlementKey, 1800000000\)/);
+  }
+  assert.doesNotMatch(project.files['FilledEscrow.ark']!, /receiver/);
+  if (arkadec) {
+    const receiver = `contract Receiver(pubkey owner, int unlockAt) {
+  function spend(signature ownerSig) {
+    require(checkTime(unlockAt));
+    require(checkSig(ownerSig, owner));
+  }
+  function unilateral(signature ownerSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(ownerSig, owner));
+  }
+}
+`;
+    const fill = compile(imported(), { 'vaults/receiver.ark': receiver }).get('Escrow')!.functions.find((group) => group.name === 'fill')!;
+    assert.ok(fill.arkade!.asm.includes('<CONTRACT:Receiver(<settlementKey>,1800000000)>'), fill.arkade!.asm.join(' '));
+  }
+
+  rejects(imported((target) => { target.file = '../receiver.ark'; }), 'invalid-graph', 'transitions');
+  rejects(imported((target) => { target.file = 'Escrow.ark'; }), 'invalid-import', 'transitions');
+  rejects(imported((target) => { target.contract = 'OrderBook'; }), 'duplicate-name', 'transitions');
+  rejects(imported((target) => { target.parameters[1]!.type = 'AssetId'; }), 'invalid-import', 'transitions');
+  rejects(imported((target) => { target.arguments.pop(); }), 'invalid-constructor', 'transitions');
+  rejects(imported((target) => { target.arguments[0] = { kind: 'literal', value: 'not-a-key' }; }), 'invalid-constructor', 'transitions');
+});
+
+// One contract whose paths change supply: a controlled issue, a burn, a reissue, and two issues where one controls the other.
+function mintGraph(): GraphIR {
+  const slot = (assets: { asset: string; amount: string }[]) => ({
+    actor: 'minter', sats: '10000', assets,
+    witness: [{ name: 'issuerSig', type: 'signature' }], authorization: { signature: 'issuerSig', key: 'issuer' },
+  });
+  const kept = (sats: string, assets: { asset: string; amount: string }[]) => ({ target: { kind: 'preserve' as const, actor: 'minter' }, sats, assets });
+  const paid = (asset: string, amount: string) => ({ target: { kind: 'destination' as const, id: 'holder' }, sats: '330', assets: [{ asset, amount }] });
+  return GraphIRSchema.parse({
+    version: 1,
+    assets: [{ id: 'ctrl', txid: '0123456789abcdef'.repeat(4), gidx: 0 }, { id: 'old', txid: 'fedcba9876543210'.repeat(4), gidx: 3 }],
+    actors: [{
+      id: 'minter', name: 'Minter', state: [{ name: 'issuer', type: 'pubkey' }], assetBindings: ['ctrl', 'old'],
+      exit: { id: 'minter-exit', key: 'issuer', delay: { kind: 'operator' } },
+    }],
+    destinations: [{ id: 'holder', outputKey: '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798' }],
+    transitions: [
+      { id: 'mint', name: 'mint', inputs: [slot([{ asset: 'ctrl', amount: '1' }])],
+        outputs: [kept('9670', [{ asset: 'ctrl', amount: '1' }]), paid('token', '1000')], issues: [{ id: 'token', control: 'ctrl' }] },
+      { id: 'burn', name: 'burn', inputs: [slot([{ asset: 'old', amount: '1000' }])],
+        outputs: [kept('10000', [{ asset: 'old', amount: '600' }])], supply: [{ asset: 'old', kind: 'burn', amount: '400' }] },
+      { id: 'reissue', name: 'reissue', inputs: [slot([{ asset: 'ctrl', amount: '1' }])],
+        outputs: [kept('9670', [{ asset: 'ctrl', amount: '1' }]), paid('old', '500')], supply: [{ asset: 'old', kind: 'reissue', amount: '500' }] },
+      { id: 'pair', name: 'pair', inputs: [slot([])],
+        outputs: [kept('9340', []), paid('badge', '1'), paid('series', '21')], issues: [{ id: 'badge' }, { id: 'series', control: 'badge' }] },
+    ],
+  });
+}
+
+test('a path that changes supply fixes both sums, and an issue is a fresh group the spender names', () => {
+  const minter = lowerGraphToArk(mintGraph()).files['Minter.ark']!;
+  golden('mint', { 'Minter.ark': minter });
+  const body = (name: string) => minter.slice(minter.indexOf(`function ${name}(`), minter.indexOf('\n  }', minter.indexOf(`function ${name}(`)));
+  assert.match(body('mint'), /function mint\(signature issuerSig, AssetGroup studioIssue0\)/);
+  for (const line of ['tx.assetGroups.length == 2', 'tx.outputs[1].assets.lookup(studioIssue0.assetId) == 1000', 'studioIssue0.isFresh',
+    'studioIssue0.inputs.length == 0', 'studioIssue0.outputs.length == 1', 'studioIssue0.sumOutputs == 1000']) {
+    assert.ok(body('mint').includes(`require(${line});`), line);
+  }
+  assert.match(body('mint'), /require\(studioIssue0\.controlIs\(AssetId \{ txid: 0x(?:efcdab8967452301){4}, gidx: 0 \}\)\);/);
+  assert.match(body('burn'), /studioGroup0\.sumInputs == 1000\);\n\s+require\(studioGroup0\.sumOutputs == 600\);/);
+  assert.match(body('reissue'), /studioGroup1\.inputs\.length == 0\);\n\s+require\(studioGroup1\.outputs\.length == 1\);\n\s+require\(studioGroup1\.sumInputs == 0\);\n\s+require\(studioGroup1\.sumOutputs == 500\);/);
+  for (const line of ['!studioIssue0.hasControl', 'studioIssue1.controlIs(studioIssue0.assetId)', 'studioIssue1 != studioIssue0', 'tx.assetGroups.length == 2']) {
+    assert.ok(body('pair').includes(`require(${line});`), line);
+  }
+  if (arkadec) {
+    const groups = compile(mintGraph()).get('Minter')!.functions;
+    assert.deepEqual(groups.find(({ name }) => name === 'pair')!.arkade!.inputs.map(({ type }) => type), ['signature', 'AssetGroup', 'AssetGroup']);
+  }
+
+  const changed = (change: (graph: GraphIR) => void) => { const graph = mintGraph(); change(graph); return graph; };
+  const edge = (graph: GraphIR, id: string) => graph.transitions.find((transition) => transition.id === id)!;
+  rejects(changed((graph) => { delete edge(graph, 'burn').supply; }), 'asset-imbalance', 'transitions');
+  rejects(changed((graph) => { edge(graph, 'reissue').supply![0]!.amount = '499'; }), 'asset-imbalance', 'transitions');
+  rejects(changed((graph) => { edge(graph, 'burn').supply!.push({ asset: 'old', kind: 'reissue', amount: '1' }); }), 'invalid-supply', 'transitions');
+  rejects(changed((graph) => { edge(graph, 'mint').outputs.pop(); edge(graph, 'mint').outputs[0]!.sats = '10000'; }), 'invalid-supply', 'transitions');
+  rejects(changed((graph) => { edge(graph, 'mint').issues![0]!.id = 'old'; edge(graph, 'mint').outputs[1]!.assets[0]!.asset = 'old'; }), 'duplicate-name', 'transitions');
+  rejects(changed((graph) => { edge(graph, 'mint').issues![0]!.control = 'nobody'; }), 'unknown-asset', 'transitions');
+  rejects(changed((graph) => { edge(graph, 'pair').issues![0]!.control = 'badge'; }), 'unknown-asset', 'transitions');
+  rejects(changed((graph) => { edge(graph, 'mint').inputs[0]!.assets.push({ asset: 'token', amount: '1' }); }), 'unbound-asset', 'transitions');
+  // An issued asset the contract keeps could never be spent by one of its paths, and two issues cannot control each other.
+  rejects(changed((graph) => { edge(graph, 'mint').outputs[0]!.assets.push({ asset: 'token', amount: '5' }); }), 'unbound-asset', 'transitions');
+  rejects(changed((graph) => { edge(graph, 'pair').issues![0]!.control = 'series'; }), 'cyclic-control', 'transitions');
+});
+
+function renewable(): GraphIR {
+  return GraphIRSchema.parse({
+    version: 1, assets: [], destinations: [], transitions: [],
+    actors: [{
+      id: 'keeper', name: 'Keeper', state: [{ name: 'owner', type: 'pubkey' }], assetBindings: [],
+      exit: { id: 'keeper-exit', key: 'owner', delay: { kind: 'operator' } }, renewal: { window: 7200, maxFee: '100' },
+    }],
+  });
+}
+
+test('an actor that opts in gets an unsigned renewal path with a fee bound', () => {
+  const keeper = lowerGraphToArk(renewable()).files['Keeper.ark']!;
+  golden('renewable', { 'Keeper.ark': keeper });
+  for (const line of ['require(checkTime(this.expiry - 7200));', 'require(tx.proof.field("type") == "register");', 'require(tx.proof.field("onchain_output_indexes") == "[]");',
+    'require(this.tunnel(this.activeInputIndex - 1, {script: true, value: false, assets: true}));', 'require(tx.outputs[this.activeInputIndex - 1].value + 100 >= tx.input.current.value);']) {
+    assert.ok(keeper.includes(line), line);
+  }
+  assert.doesNotMatch(lowerGraphToArk(fixture()).files['Escrow.ark']!, /function renew\(/);
+  if (arkadec) assert.deepEqual(compile(renewable()).get('Keeper')!.functions.map(({ name }) => name), ['renew', 'unilateralExit']);
+
+  const named = renewable();
+  named.destinations.push({ id: 'holder', outputKey: '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798' });
+  named.transitions.push({
+    id: 'clash', name: 'renew', outputs: [{ target: { kind: 'destination', id: 'holder' }, sats: '1000', assets: [] }],
+    inputs: [{ actor: 'keeper', sats: '1000', assets: [], witness: [{ name: 'ownerSig', type: 'signature' }], authorization: { signature: 'ownerSig', key: 'owner' } }],
+  });
+  rejects(named, 'duplicate-name', 'transitions');
+  const closed = renewable();
+  closed.actors[0]!.renewal!.window = 0;
+  rejects(closed, 'invalid-graph', 'actors');
 });
 
 test('rejects actor templates whose peer checks create a circular instantiation', () => {
   const graph = withContractPeer();
-  const escrow = graph.transitions[0]!.inputs[0]!;
+  const escrow = slot(graph, 0);
   const publicKey = graph.destinations[0]!.outputKey;
   escrow.peer = { kind: 'contract', arguments: [
     { kind: 'literal', value: publicKey },
@@ -188,11 +375,12 @@ type Artifact = {
 
 const arkadec = process.env.ARKADEC_BIN;
 
-function compile(graph: GraphIR): Map<string, Artifact> {
+function compile(graph: GraphIR, supplied: Record<string, string> = {}): Map<string, Artifact> {
   const project = lowerGraphToArk(graph);
   const directory = mkdtempSync(join(tmpdir(), 'arkade-studio-test-'));
   try {
-    for (const [name, source] of Object.entries(project.files)) {
+    for (const [name, source] of Object.entries({ ...supplied, ...project.files })) {
+      mkdirSync(dirname(join(directory, name)), { recursive: true });
       writeFileSync(join(directory, name), source);
     }
     const artifacts = new Map<string, Artifact>();

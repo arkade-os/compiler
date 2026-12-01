@@ -1,6 +1,7 @@
 export { lowerGraphToArk } from "./lower.js";
 export type { ArkProject } from "./lower.js";
-export { GraphLoweringError } from "./validate.js";
+export { exitName, GraphLoweringError, renewName } from "./validate.js";
+export { isActorInput } from "./schema.js";
 export type { GraphIssue } from "./validate.js";
 export { maxInt, renderValue } from "./values.js";
 export * from "./schema.js";

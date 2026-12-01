@@ -1,0 +1,694 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { test } from "node:test";
+import { compile } from "@arkade-os/compiler";
+import { GraphIRSchema, lowerGraphToArk } from "@arkade-os/compiler-ir";
+import { hex, ripemd160, sha256, utf8 } from "../src/engine/bytes.ts";
+import { checkAssets } from "../src/engine/assets.ts";
+import { examples } from "../src/engine/examples.ts";
+import { inspectArtifact, outputRules } from "../src/engine/inspect.ts";
+import {
+  addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, defaultBatchLifetime, definitionKey, deriveGraph, emptyDoc, expiryOf, fromGraph, fundingIssues,
+  parseDoc,
+  type StudioDoc,
+} from "../src/engine/plan.ts";
+import { advanceBlocks, timelineOf } from "../src/engine/timeline.ts";
+import { routeOf } from "../src/engine/routes.ts";
+import { assetBindingIssues, missingPackets, simulateStep, World, type Check, type Definition, type Definitions } from "../src/engine/simulate.ts";
+import { readSnapshot } from "../src/engine/snapshot.ts";
+
+const repo = new URL("../../../", import.meta.url);
+const source = (path: string) => readFileSync(new URL(path, repo), "utf8");
+const explorer: Record<string, string> = {
+  "single_sig/single_sig.ark": source("examples/single_sig/single_sig.ark"),
+  "htlc/htlc.ark": source("examples/htlc/htlc.ark"),
+  "escrow/escrow.ark": source("examples/escrow/escrow.ark"),
+  "controlled_mint/controlled_mint.ark": source("examples/controlled_mint/controlled_mint.ark"),
+  "studio/counter.ark": source("tests/e2e/contracts/counter.ark"),
+  "studio/counter_rules.ark": source("tests/e2e/contracts/counter_rules.ark"),
+  "studio/renewable_vault.ark": source("apps/studio/examples/renewable_vault.ark"),
+};
+const sample = () => GraphIRSchema.parse(JSON.parse(source("packages/compiler-ir/examples/escrow-orderbook.json")));
+
+async function compiled(entry: string, files: Record<string, string>): Promise<Definition> {
+  const { artifact, debug, diagnostics } = await compile({ entry, files }, { optimize: true, debug: true });
+  assert.ok(artifact, `${entry}: ${diagnostics.map(({ message }) => message).join("\n")}`);
+  return { artifact: artifact!, debug, paths: inspectArtifact(artifact!, debug), entry };
+}
+
+// Mirrors the workspace: Explorer contracts compile first, then the graph that may construct them.
+async function workspaceFor(doc: StudioDoc) {
+  const byKey = new Map<string, Definition>();
+  for (const { definition } of doc.cards) {
+    if (definition.kind === "source" && !byKey.has(definitionKey(definition))) byKey.set(definitionKey(definition), await compiled(definition.entry, explorer));
+  }
+  const imported = (entry: string) => {
+    const artifact = byKey.get(`source:${entry}`)?.artifact;
+    return artifact && { name: artifact.contractName, parameters: artifact.constructorInputs };
+  };
+  const derived = deriveGraph(doc, imported);
+  const files: Record<string, string> = {};
+  if (derived.graph) {
+    const project = lowerGraphToArk(derived.graph);
+    for (const file of project.imports) Object.assign(files, byKey.get(`source:${file}`)?.artifact.source?.files);
+    Object.assign(files, project.files);
+    for (const actor of derived.graph.actors) byKey.set(`graph:${actor.id}`, await compiled(`${actor.name}.ark`, files));
+  }
+  const definitions: Definitions = (card) => byKey.get(definitionKey(card.definition));
+  return { definitions, imported, files, ...derived };
+}
+
+const definitionsFor = async (doc: StudioDoc) => (await workspaceFor(doc)).definitions;
+
+const failed = (checks: Check[]) => checks.filter(({ status }) => status === "fail" || status === "unsupported");
+const example = (id: string) => examples.find((entry) => entry.id === id)!.build("studio");
+const stepOf = (doc: StudioDoc, id: string) => doc.steps.find((step) => step.id === id)!;
+
+// Fixtures written by the build before expiry, snapshots and supply changes existed. UPDATE_GOLDEN is not offered here:
+// a saved document that stops opening is the regression.
+const fixtures = new URL("./fixtures/", import.meta.url);
+const saved = (id: string) => parseDoc(JSON.parse(readFileSync(new URL(`saved/${id}.json`, fixtures), "utf8")));
+
+test("documents saved by an earlier build still open, and their generated source is unchanged", () => {
+  for (const file of readdirSync(new URL("saved/", fixtures))) {
+    const doc = saved(file.replace(/\.json$/, ""));
+    assert.deepEqual(parseDoc(JSON.parse(JSON.stringify(doc))), doc, file);
+  }
+  const reviewed = new URL("funded-asset/", fixtures);
+  const lowered = lowerGraphToArk(deriveGraph(saved("funded-asset")).graph!).files;
+  assert.deepEqual(Object.fromEntries(readdirSync(reviewed).map((name) => [name, readFileSync(new URL(name, reviewed), "utf8").replaceAll("\r\n", "\n")])), lowered);
+});
+
+test("a version 1 graph lowers to the same source after a round trip through the plan", () => {
+  const derived = deriveGraph(fromGraph(sample()));
+  assert.deepEqual(derived.issues, []);
+  assert.deepEqual(lowerGraphToArk(derived.graph!).files, lowerGraphToArk(sample()).files);
+});
+
+test("path inspection names what fixes each Escrow output and which paths stay open", async () => {
+  const escrow = await compiled("escrow/escrow.ark", explorer);
+  const complete = escrow.paths.find(({ name }) => name === "complete")!;
+  const rules = outputRules(complete, 0);
+  assert.deepEqual(rules.get(0)!.map(({ rule }) => [rule.subject, rule.script?.kind === "parameter" ? rule.script.name : rule.script?.kind]),
+    [["value", undefined], ["script", "partyBScript"]]);
+  assert.equal(rules.get(1)!.some(({ rule }) => rule.script?.kind === "parameter" && rule.script.name === "partyAScript"), true);
+  assert.equal(rules.get(0)![1].statement.message, "output 0 not party B");
+  assert.deepEqual([rules.get(0)![1].statement.when, rules.get(1)![0].statement.when], [undefined, "surplus > DUST"]);
+  assert.deepEqual(escrow.paths.find(({ name }) => name === "cancel")!.timeGates, ["<timeoutAt>"]);
+  const exit = escrow.paths.find(({ name }) => name === "unilateral")!;
+  assert.deepEqual([exit.enforcement, exit.exit, exit.leaves[0].signers], ["bitcoin", true, ["<partyAPk>", "<partyBPk>"]]);
+
+  const single = await compiled("single_sig/single_sig.ark", explorer);
+  assert.equal(single.paths.find(({ name }) => name === "spend")!.outputs, "open");
+});
+
+test("a rule names the if or else it sits under, and a compiler-made branch names none", async () => {
+  const folder = new URL("examples/option/", repo);
+  const files = Object.fromEntries(readdirSync(folder).filter((name) => name.endsWith(".ark")).map((name) => [name, readFileSync(new URL(name, folder), "utf8")]));
+  const settle = (await compiled("option_vault.ark", files)).paths.find(({ name }) => name === "settle")!;
+  const when = (text: string) => settle.statements.filter((statement) => statement.text.includes(text)).map((statement) => statement.when);
+  assert.deepEqual(when("writer short"), ["ph <= DUST", "not (writerAmt <= DUST)"]);
+  assert.deepEqual(when("writerAmt <= DUST")[0], "not (ph <= DUST)");
+  // An early return makes the compiler wrap what follows in a branch of its own, which is no source condition.
+  assert.deepEqual(when("a <= c && c <= b")[0], undefined);
+});
+
+test("an open output is planned, and an HTLC claim fixes its successor's key", async () => {
+  const doc = emptyDoc();
+  const single = addSourceContract(doc, "single_sig/single_sig.ark", {});
+  const preimage = utf8("secret");
+  const htlc = addSourceContract(doc, "htlc/htlc.ark", { preimageHash: hex(ripemd160(sha256(preimage))) });
+  const spend = addStep(doc, single, "spend", "arkade", [{}]);
+  stepOf(doc, spend).outputs[0].target = { kind: "card", id: htlc };
+  const claim = addStep(doc, htlc, "claim", "arkade", [{}]);
+  const unproven = failed(simulateStep(doc, claim, await definitionsFor(doc))!.checks);
+  assert.deepEqual(unproven.map(({ layer, label }) => [layer, label]), [["bitcoin", "Input 0 · HTLC.claim: tapscript leaf claim"]]);
+  stepOf(doc, claim).inputs[0].witness.preimage = hex(preimage);
+  const definitions = await definitionsFor(doc);
+  const pathOf = (id: string) => (input: StudioDoc["steps"][number]["inputs"][number]) =>
+    definitions(cardOf(doc, input.from.id)!)!.paths.find(({ name }) => name === (input.path ?? id));
+
+  assert.equal(routeOf(doc, stepOf(doc, spend), 0, pathOf(spend)).status, "planned");
+  assert.equal(routeOf(doc, stepOf(doc, claim), 0, pathOf(claim)).status, "enforced");
+  assert.deepEqual(failed(simulateStep(doc, spend, definitions)!.checks), []);
+  assert.deepEqual(failed(simulateStep(doc, claim, definitions)!.checks), []);
+
+  const receiver = addSourceContract(doc, "single_sig/single_sig.ark", {});
+  stepOf(doc, claim).outputs[0].target = { kind: "card", id: receiver };
+  const routed = simulateStep(doc, claim, definitions)!;
+  assert.deepEqual(failed(routed.checks), []);
+  const next = addStep(doc, receiver, "spend", "arkade", [{}]);
+  assert.deepEqual(failed(simulateStep(doc, next, definitions)!.checks).map(({ label }) => label), ["Output 0: no recipient"]);
+  doc.recipients.push({ id: "payee", label: "Payee", outputKey: "" });
+  stepOf(doc, next).outputs[0].target = { kind: "recipient", id: "payee" };
+  assert.deepEqual(failed(simulateStep(doc, next, definitions)!.checks), []);
+
+  stepOf(doc, claim).outputs[0].target = { kind: "card", id: htlc };
+  const wrong = failed(simulateStep(doc, claim, definitions)!.checks).find(({ layer }) => layer === "contract")!;
+  assert.match(wrong.label, /new SingleSig\(receiver\)/);
+});
+
+test("a chain of two graph-authored spends derives its paths from the steps and simulates", async () => {
+  const doc = emptyDoc();
+  const cards = [addGraphContract(doc), addGraphContract(doc), addGraphContract(doc)];
+  const steps = [0, 1].map((index) => {
+    const step = addStep(doc, cards[index], undefined, "arkade", [{}]);
+    assert.equal(deriveGraph(doc).issues.at(-1)?.code, "unresolved-output");
+    stepOf(doc, step).outputs[0].target = { kind: "card", id: cards[index + 1] };
+    return step;
+  });
+  assert.deepEqual(deriveGraph(doc).issues, []);
+  const definitions = await definitionsFor(doc);
+  for (const step of steps) {
+    assert.deepEqual(failed(simulateStep(doc, step, definitions)!.checks), [], step);
+    // A BTC-only generated path tests `tx.packet.has(0)`; that is not a required packet.
+    assert.deepEqual(missingPackets(doc, stepOf(doc, step), new World(doc, definitions)), []);
+  }
+  assert.equal(definitions(cardOf(doc, cards[1])!)!.paths.map(({ name }) => name).join(), "spend2,unilateralExit");
+});
+
+test("a graph-authored path shares its transaction with a wallet input and an imported contract", async () => {
+  const doc = emptyDoc();
+  const [vault, next] = [addGraphContract(doc), addGraphContract(doc)];
+  const wallet = addFunding(doc, "arkade");
+  const single = addSourceContract(doc, "single_sig/single_sig.ark", {});
+  const step = addStep(doc, vault, undefined, "arkade", [{}]);
+  const target = stepOf(doc, step);
+  target.inputs.push({ from: { kind: "funding", id: wallet }, witness: {} }, { from: { kind: "card", id: single }, path: "spend", witness: {} });
+  const total = [10_000n, BigInt(doc.funding[0].sats), 10_000n].reduce((sum, sats) => sum + sats);
+  Object.assign(target.outputs[0], { target: { kind: "card", id: next }, sats: String(total) });
+
+  const { graph, issues } = deriveGraph(doc);
+  assert.deepEqual(issues, []);
+  assert.deepEqual(graph!.transitions[0].inputs.map((slot) => ("actor" in slot ? "actor" : slot.external)), ["actor", wallet, single]);
+  const definitions = await definitionsFor(doc);
+  assert.deepEqual(failed(simulateStep(doc, step, definitions)!.checks), []);
+
+  // The generated path binds the wallet input's amount, so a different one fails the statement that reads it.
+  const short = structuredClone(doc);
+  short.funding[0].sats = String(BigInt(doc.funding[0].sats) - 1n);
+  const stopped = failed(simulateStep(short, step, definitions)!.checks).find(({ layer, first }) => layer === "contract" && first)!;
+  assert.equal(stopped.label, `require(tx.inputs[1].value == ${doc.funding[0].sats});`);
+
+  // A version 1 file with an external input opens with that input as funding.
+  assert.deepEqual(fromGraph(graph!).steps[0].inputs.map(({ from }) => from.kind), ["card", "funding", "funding"]);
+});
+
+test("a graph-authored path constructs an imported contract from that contract's own values", async () => {
+  const doc = emptyDoc();
+  const vault = addGraphContract(doc);
+  const keys = ["79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"];
+  const htlc = addSourceContract(doc, "htlc/htlc.ark", { sender: keys[0], receiver: keys[1], preimageHash: "11".repeat(20), refundTime: "1800000000" });
+  const step = addStep(doc, vault, undefined, "arkade", [{}]);
+  stepOf(doc, step).outputs[0].target = { kind: "card", id: htlc };
+
+  const { definitions, imported, files, issues } = await workspaceFor(doc);
+  assert.deepEqual(issues, []);
+  assert.match(files["Vault1.ark"], new RegExp(`tx\\.outputs\\[0\\]\\.script == new HTLC\\(0x${keys[0]}, 0x${keys[1]}, 0x${"11".repeat(20)}, 1800000000\\)`));
+  assert.deepEqual(Object.keys(files).sort(), ["Vault1.ark", "htlc/htlc.ark", "single_sig/single_sig.ark"]);
+  assert.deepEqual(failed(simulateStep(doc, step, definitions)!.checks), []);
+
+  // Another contract in that output is not the one the path constructs.
+  const swapped = structuredClone(doc);
+  const other = addSourceContract(swapped, "single_sig/single_sig.ark", { user: keys[1] });
+  stepOf(swapped, step).outputs[0].target = { kind: "card", id: other };
+  const stopped = failed(simulateStep(swapped, step, definitions)!.checks).find(({ layer, first }) => layer === "contract" && first)!;
+  assert.match(stopped.label, /tx\.outputs\[0\]\.script == new HTLC\(/);
+
+  // A constructor value neither set nor shared with the spent contract leaves nothing to generate.
+  delete cardOf(doc, htlc)!.bindings.receiver;
+  assert.match(deriveGraph(doc, imported).issues[0].message, /constructs HTLC, and the generated path must fix its script\. Set receiver on that contract/);
+  assert.match(deriveGraph(doc).issues[0].message, /constructs htlc\/htlc\.ark, which has not compiled\./);
+});
+
+test("a graph-authored contract issues, reissues and burns under its control asset", async () => {
+  const doc = example("mint-authority");
+  const { definitions, graph, issues } = await workspaceFor(doc);
+  assert.deepEqual(issues, []);
+  assert.deepEqual(graph!.transitions.map((edge) => [edge.id, edge.supply, edge.issues]), [
+    ["mint", undefined, [{ id: "badge", control: "ctrl" }]],
+    ["reissue", [{ asset: "points", kind: "reissue", amount: "500" }], undefined],
+    ["burn", [{ asset: "points", kind: "burn", amount: "300" }], undefined],
+  ]);
+  const reports = Object.fromEntries(doc.steps.map(({ id }) => [id, simulateStep(doc, id, definitions)!]));
+  for (const [id, report] of Object.entries(reports)) assert.deepEqual(failed(report.checks), [], id);
+  // A read names an asset by its txid in display byte order, as the inspector shows it.
+  const points = doc.assets.find(({ id }) => id === "points")!.origin as { txid: string; gidx: number };
+  assert.equal(reports.reissue.checks.flatMap(({ reads }) => reads ?? []).some(({ what }) => what.includes(`.assets.lookup(${points.txid.slice(0, 8)}…:${points.gidx})`)), true);
+  // A reissue needs a control asset: CTRL has none, POINTS has CTRL.
+  const fixed = structuredClone(doc);
+  stepOf(fixed, "mint").ops.push({ asset: "ctrl", kind: "reissue", amount: "1" }, { asset: "points", kind: "reissue", amount: "1" });
+  assert.deepEqual(checkAssets(fixed, stepOf(fixed, "mint")).filter(({ code }) => code === "fixed-supply").map(({ message }) => message),
+    ["mint: CTRL has no control asset, so its supply is fixed and it cannot be reissued."]);
+  // Studio passes the issued group's packet position to the generated path.
+  assert.equal(reports.mint.checks.find(({ label }) => label === "require(studioIssue0.isFresh);")?.status, "pass");
+  assert.deepEqual(reports.mint.flows.map(({ label, fresh }) => [label, fresh]), [["CTRL", false], ["POINTS", false], ["BADGE", true]]);
+
+  const stoppedAt = (id: string, change: (step: StudioDoc["steps"][number]) => void) => {
+    const changed = structuredClone(doc);
+    change(stepOf(changed, id));
+    return failed(simulateStep(changed, id, definitions)!.checks).find(({ layer, first }) => layer === "contract" && first)!.label;
+  };
+  assert.equal(stoppedAt("mint", (step) => { step.ops[0].amount = "20"; step.outputs[1].assets[0].amount = "20"; }),
+    "require(tx.outputs[1].assets.lookup(studioIssue0.assetId) == 21);");
+  assert.match(stoppedAt("burn", (step) => { step.ops[0].amount = "301"; step.outputs[0].assets[1].amount = "699"; }),
+    /^require\(tx\.outputs\[0\]\.assets\.lookup\(AssetId \{ txid: 0x1032547698badcfe.*\}\) == 700\);$/);
+  assert.match(stoppedAt("reissue", (step) => { step.ops[0].amount = "501"; step.outputs[1].assets[0].amount = "501"; }),
+    /^require\(tx\.outputs\[1\]\.assets\.lookup\(AssetId \{ txid: 0x1032547698badcfe.*\}\) == 500\);$/);
+
+  // A Graph IR file with an issue opens with the asset and its operation.
+  const opened = fromGraph(graph!);
+  assert.deepEqual([opened.steps[0].ops, opened.assets.find(({ id }) => id === "badge")], [
+    [{ asset: "badge", kind: "issue", amount: "21" }], { id: "badge", label: "badge", origin: { kind: "issued", step: "mint" }, control: "ctrl" },
+  ]);
+  assert.deepEqual(opened.steps[1].ops, [{ asset: "points", kind: "reissue", amount: "500" }]);
+
+  // Nor can the issuing step hand its new asset to a graph-authored contract, whose paths could never spend it.
+  const kept = structuredClone(doc);
+  stepOf(kept, "mint").outputs[0].assets.push({ asset: "badge", amount: "1" });
+  assert.deepEqual(deriveGraph(kept).issues.filter(({ ids }) => ids[0] === "mint").map(({ code }) => code), ["issued-to-graph"]);
+
+  // An asset issued on the graph has no ID a later generated path could name: not the step that holds it, nor the one that spends it.
+  const later = structuredClone(doc);
+  stepOf(later, "reissue").outputs[0].assets.push({ asset: "badge", amount: "1" });
+  assert.deepEqual(deriveGraph(later).issues.map(({ code, ids }) => [code, ids]), [["draft-asset", ["reissue"]], ["draft-asset", ["burn"]]]);
+});
+
+test("the atomic fill passes with pending values and names the failing assertion", async () => {
+  const doc = fromGraph(sample());
+  const definitions = await definitionsFor(doc);
+  const report = simulateStep(doc, "atomic-fill", definitions)!;
+  assert.deepEqual(failed(report.checks), []);
+  assert.equal(report.checks.filter(({ layer, status }) => layer === "contract" && status === "pass").length > 40, true);
+  assert.equal(report.assumptions.some(({ path }) => path === "maker"), true);
+  assert.deepEqual(report.outputs.map(({ label }) => label), ["Output 0", "Output 1", "Output 2 · extension", "Output 3 · P2A anchor"]);
+
+  stepOf(doc, "atomic-fill").inputs[0].witness.makerSig = "missing";
+  const unsigned = failed(simulateStep(doc, "atomic-fill", definitions)!.checks);
+  const first = unsigned.find((check) => check.first)!;
+  assert.deepEqual([first.input, first.label], [0, "require(checkSig(makerSig, maker));"]);
+  assert.equal(unsigned.some(({ layer, input }) => layer === "bitcoin" && input === 0), true);
+  assert.equal(unsigned.some(({ input, layer }) => input === 1 && layer === "contract"), false);
+  const rows = simulateStep(doc, "atomic-fill", definitions)!.checks.filter(({ layer, line }) => layer === "contract" && line !== undefined);
+  const stop = rows.findIndex((check) => check.first);
+  assert.deepEqual(rows.map(({ input, context }, at) => input === 0 && at > stop ? context : !context), rows.map(() => true));
+});
+
+test("less asset funding than the path expects fails the lookup that reads it", async () => {
+  const doc = example("funded-asset");
+  const definitions = await definitionsFor(doc);
+  assert.deepEqual(failed(simulateStep(doc, "settle", definitions)!.checks), []);
+
+  const short = structuredClone(doc);
+  short.funding[0].assets[0].amount = "11";
+  const checks = failed(simulateStep(short, "settle", definitions)!.checks);
+  const assertion = checks.find(({ layer, first }) => layer === "contract" && first)!;
+  assert.match(assertion.label, /tx\.inputs\[0\]\.assets\.lookup\(.*\) == 12/);
+  assert.equal(assertion.reads!.at(-1)!.value, "11 units");
+  assert.equal(checks.some(({ layer, label }) => layer === "plan" && /TOKEN/.test(label)), true);
+});
+
+test("the Bitcoin exit is blocked until the relative lock passes, and the operator gates the offchain spend", async () => {
+  const doc = example("bitcoin-exit");
+  const definitions = await definitionsFor(doc);
+  const [spend, exit] = doc.steps.filter(({ scope }) => scope !== "boarding");
+  const card = spend.inputs[0].from.id;
+  const lock = (target: StudioDoc) => simulateStep(target, exit.id, definitions)!.checks.find(({ layer }) => layer === "bitcoin")!;
+
+  assert.deepEqual(failed(simulateStep(doc, spend.id, definitions)!.checks), []);
+  assert.match(lock(doc).detail!, /not onchain yet/);
+
+  doc.scenario.published[card] = { height: 101, time: doc.scenario.tipTime + 600 };
+  Object.assign(doc.scenario, { height: 101, tipTime: doc.scenario.tipTime + 600 });
+  assert.match(lock(doc).detail!, /relative lock not reached: 0 of 1024 s of median time past since confirmation at height 101/);
+  Object.assign(doc.scenario, { height: 102, tipTime: doc.scenario.tipTime + 600 });
+  assert.equal(lock(doc).status, "fail");
+  Object.assign(doc.scenario, { height: 103, tipTime: doc.scenario.tipTime + 600 });
+  assert.equal(lock(doc).status, "pass");
+
+  doc.scenario.operatorAvailable = false;
+  const blocked = failed(simulateStep(doc, spend.id, definitions)!.checks);
+  assert.equal(blocked.some(({ detail }) => /operator is unavailable/.test(detail ?? "")), true);
+  assert.equal(lock(doc).status, "pass");
+});
+
+test("boarding and exit steps cannot create asset units, and only an offchain step reports a loss", () => {
+  const doc = example("bitcoin-exit");
+  doc.assets.push({ id: "token", label: "TOKEN", origin: { kind: "external", txid: "ab".repeat(32), gidx: 0 } });
+  const [boarding, pay, exit] = doc.steps;
+  boarding.outputs[0].assets = [{ asset: "token", amount: "5" }];
+  const codes = (step: StudioDoc["steps"][number]) => checkAssets(doc, step).map(({ severity, code }) => `${severity} ${code}`);
+  assert.deepEqual([codes(boarding), codes(pay), codes(exit)], [["error asset-imbalance"], ["error asset-loss"], []]);
+});
+
+test("a vault renews inside its window into a new batch, and an expired output can only be renewed", async () => {
+  const doc = example("expiry-renewal");
+  const definitions = await definitionsFor(doc);
+  const [renew, spend] = doc.steps;
+  const funding = { kind: "funding" as const, id: doc.funding[0].id };
+  const stopsAt = (target: StudioDoc, id: string) => failed(simulateStep(target, id, definitions)!.checks).find(({ layer, first }) => layer === "contract" && first);
+  const event = (target: StudioDoc, id: string) => timelineOf(target, new World(target, definitions)).find((entry) => entry.id === id)!;
+
+  // Two days to expiry and a one-day window: the renewal path is closed.
+  assert.deepEqual(expiryOf(doc, funding), { at: doc.scenario.now + 172_800, batch: funding.id, basis: "set" });
+  assert.equal(stopsAt(doc, renew.id)!.label, 'require(checkTime(this.expiry - renewalWindow), "renewal window not open");');
+  assert.equal(event(doc, renew.id).status, "blocked");
+  assert.match(event(doc, renew.id).waits[0].what, /86400 s before the batch expiry$/);
+  assert.equal(event(doc, `expiry:${funding.id}`).status, "upcoming");
+
+  // A day later it is open. The path runs as input 1 of a proof and pairs with output 0.
+  advanceBlocks(doc.scenario, 144);
+  const report = simulateStep(doc, renew.id, definitions)!;
+  assert.deepEqual(failed(report.checks), []);
+  assert.equal(report.checks.find(({ label }) => label.startsWith("require(this.tunnel("))!.reads!.at(-1)!.value, "output 0 against input 1");
+  assert.equal(event(doc, renew.id).status, "ready");
+
+  const change = (edit: (target: StudioDoc) => void) => { const next = structuredClone(doc); edit(next); return stopsAt(next, renew.id)!; };
+  assert.match(change((target) => { target.steps[0].outputs[0].sats = "19499"; }).label, /"fee above the bound"\);$/);
+  const elsewhere = change((target) => { target.steps[0].outputs[0].target = { kind: "recipient", id: addRecipient(target) }; });
+  assert.deepEqual([elsewhere.label.endsWith('"output does not continue this vault");'), elsewhere.detail!.includes("selected output does not preserve source script")], [true, true]);
+
+  // Confirming it starts a batch: the output expires one lifetime after the confirmation, and the later spend keeps that expiry.
+  advanceBlocks(doc.scenario, 1);
+  doc.scenario.executed[renew.id] = { height: doc.scenario.height, time: doc.scenario.now };
+  const renewed = { kind: "card" as const, id: renew.outputs[0].target!.id };
+  assert.deepEqual(expiryOf(doc, renewed), { at: doc.scenario.now + defaultBatchLifetime, batch: renew.id, basis: "set" });
+  assert.deepEqual(failed(simulateStep(doc, spend.id, definitions)!.checks), []);
+
+  // Left alone the output expires: the operator rejects an offchain spend, still accepts a renewal, and can sweep the batch.
+  const late = example("expiry-renewal");
+  advanceBlocks(late.scenario, 300);
+  const direct = addStep(late, late.cards[0].id, "spend", "arkade", [{}]);
+  stepOf(late, direct).outputs[0].target = { kind: "recipient", id: late.recipients[0].id };
+  assert.deepEqual(failed(simulateStep(late, direct, definitions)!.checks).map(({ label }) => label), ["Input 0: expired"]);
+  assert.match(event(late, direct).waits[0].what, /^a renewal: this input's batch has expired$/);
+  assert.deepEqual(failed(simulateStep(late, late.steps[0].id, definitions)!.checks), []);
+  assert.deepEqual([event(late, `expiry:${funding.id}`).status, event(late, `sweep:${funding.id}`).action?.kind], ["done", "sweep"]);
+
+  // An output is expired once the clock is past its expiry, not at it.
+  const edge = example("expiry-renewal");
+  edge.scenario.now = edge.funding[0].expiresAt!;
+  assert.equal(event(edge, `expiry:${funding.id}`).status, "upcoming");
+  edge.scenario.now += 1;
+  assert.equal(event(edge, `expiry:${funding.id}`).status, "done");
+
+  // An Arkade transaction's outputs keep the earliest expiry among what it spends.
+  const mixed = emptyDoc();
+  const cards = [100_000, 50_000].map((ahead) => {
+    const id = addSourceContract(mixed, "single_sig/single_sig.ark", {});
+    cardOf(mixed, id)!.funding = addFunding(mixed, "arkade");
+    mixed.funding.at(-1)!.expiresAt = mixed.scenario.now + ahead;
+    return id;
+  });
+  const joined = addStep(mixed, cards[0], "spend", "arkade", [{}]);
+  stepOf(mixed, joined).inputs.push({ from: { kind: "card", id: cards[1] }, path: "spend", witness: {} });
+  const merged = addSourceContract(mixed, "single_sig/single_sig.ark", {});
+  stepOf(mixed, joined).outputs[0].target = { kind: "card", id: merged };
+  assert.deepEqual(expiryOf(mixed, { kind: "card", id: merged }), { at: mixed.scenario.now + 50_000, batch: mixed.funding[1].id, basis: "set" });
+});
+
+test("a graph-authored contract that opts in gets a renewal path anyone can use near expiry", async () => {
+  const doc = emptyDoc();
+  const vault = addGraphContract(doc);
+  doc.definitions[0].renewal = { window: 7200, maxFee: "100" };
+  cardOf(doc, vault)!.funding = addFunding(doc, "arkade");
+  doc.funding[0].expiresAt = doc.scenario.now + 3600;
+  const renew = addStep(doc, vault, "renew", "renewal", [{ sats: "9900" }]);
+  stepOf(doc, renew).outputs[0].target = { kind: "card", id: addSuccessor(doc, vault) };
+
+  const { definitions, files, graph, issues } = await workspaceFor(doc);
+  assert.deepEqual([issues, graph!.transitions], [[], []]);
+  assert.match(files["Vault1.ark"], /\/\/ Graph renewal: contract-1\n.*\n\s+function renew\(\) \{/);
+  assert.deepEqual(failed(simulateStep(doc, renew, definitions)!.checks), []);
+  stepOf(doc, renew).outputs[0].sats = "9899";
+  assert.equal(failed(simulateStep(doc, renew, definitions)!.checks).find(({ layer, first }) => layer === "contract" && first)!.label,
+    "require(tx.outputs[this.activeInputIndex - 1].value + 100 >= tx.input.current.value);");
+});
+
+test("a pasted output is read as the indexer, the SDK or Esplora writes it, and anything else is refused", () => {
+  const observed = new Date("2026-12-01T10:00:00Z");
+  const [seen, clock] = [observed.getTime() / 1000, { height: 100, now: 1_800_000_000 }];
+  const [a, b] = ["ab".repeat(32), "cd".repeat(32)];
+  const read = (value: unknown, known: StudioDoc["assets"] = []) => readSnapshot(JSON.stringify(value), known, clock, observed);
+  // Six days left when observed. The mock clock starts in 2027, so the output keeps the time it had left instead of reading as expired.
+  const indexer = {
+    outpoint: { txid: a, vout: 0 }, createdAt: "1767225600", expiresAt: String(seen + 518_400), amount: "50000", script: `5120${b}`,
+    isPreconfirmed: true, isSwept: false, isUnrolled: false, isSpent: false, spentBy: "", commitmentTxids: [], settledBy: "", arkTxid: "",
+    assets: [{ assetId: `${b}0300`, amount: "7" }], depth: 1,
+  };
+  assert.deepEqual(read({ vtxos: [indexer, indexer], page: { current: 0, next: 0, total: 1 } }), {
+    format: "the operator's indexer",
+    remarks: ["The first of 2 outputs was read.", "Its batch expires 2026-12-07 10:00 UTC, 518400 s after it was observed. The scenario keeps its own clock, where that is 2027-01-21 08:00 UTC."],
+    assets: [{ id: "asset-1", label: "ASSET1", origin: { kind: "external", txid: b, gidx: 3 } }],
+    funding: {
+      kind: "arkade", origin: "snapshot", sats: "50000", assets: [{ asset: "asset-1", amount: "7" }], expiresAt: clock.now + 518_400,
+      note: `${a}:0, observed 2026-12-01T10:00Z, expiring 2026-12-07 10:00 UTC`,
+    },
+  });
+  // An asset the plan already has keeps its entry. A flagged output keeps the first state the operator would check.
+  const known: StudioDoc["assets"] = [{ id: "token", label: "TOKEN", origin: { kind: "external", txid: b.toUpperCase(), gidx: 3 } }];
+  const spent = read({ ...indexer, isSpent: true, isSwept: true, expiresAt: "144" }, known);
+  assert.deepEqual([spent.assets, spent.funding.assets, spent.funding.expiresAt, spent.funding.state], [[], [{ asset: "token", amount: "7" }], undefined, "spent"]);
+  assert.deepEqual(spent.remarks, ["Its expiry is block height 144, which Studio does not model, so its expiry is assumed.", "The source reports this output as spent: nothing can spend it again."]);
+  const swept = read({ ...indexer, isSwept: true, expiresAt: String(seen - 3600) }).funding;
+  assert.deepEqual([swept.state, swept.expiresAt], ["swept", clock.now - 3600]);
+
+  const coin = {
+    txid: a, vout: 1, value: 20_000, status: { confirmed: false, isLeaf: false }, createdAt: "2026-01-01T00:00:00.000Z", script: `5120${b}`,
+    isUnrolled: false, expiresAt: "2026-01-31T00:00:00.000Z",
+  };
+  assert.deepEqual(read(coin).funding, {
+    kind: "arkade", origin: "snapshot", sats: "20000", assets: [], note: `${a}:1, observed 2026-12-01T10:00Z, expiring 2026-01-31 00:00 UTC`, expiresAt: clock.now + 1_769_817_600 - seen,
+  });
+  assert.equal(read({ ...coin, isUnrolled: true }).funding.state, "unrolled");
+  assert.deepEqual(read({ ...coin, assets: [{ assetId: `${b}0000`, amount: 5 }] }).funding.assets, [{ asset: "asset-1", amount: "5" }]);
+  assert.equal(read({ ...coin, assets: [{ assetId: "token", amount: {} }] }).remarks.at(-1), "Its assets were not read: their amounts are not decimal strings or numbers.");
+
+  const utxo = { txid: a, vout: 2, value: 100_000, status: { confirmed: true, block_height: 870_000, block_hash: b, block_time: 1_767_225_600 } };
+  assert.deepEqual(read([utxo]).funding, {
+    kind: "bitcoin", origin: "snapshot", sats: "100000", assets: [], confirmedAt: 100, note: `${a}:2, confirmed at Bitcoin height 870000, observed 2026-12-01T10:00Z`,
+  });
+  assert.deepEqual(read(utxo).remarks, ["The mock chain keeps its own heights, so Studio places it at the scenario's tip, height 100."]);
+  assert.deepEqual([read({ ...utxo, status: { confirmed: false } }).funding.confirmedAt, read({ ...utxo, status: { confirmed: false } }).remarks],
+    [101, ["It is unconfirmed, so Studio mines it in the scenario's next block."]]);
+
+  const refused = (value: unknown) => { try { read(value); } catch (error) { return (error as Error).message; } return "accepted"; };
+  assert.throws(() => readSnapshot("vtxo ab:0", [], clock), /^Error: That is not JSON\./);
+  const unread = "This is not an output Studio reads. It reads an indexer output (with outpoint), an SDK coin (with script) or an Esplora UTXO (with status).";
+  assert.deepEqual([
+    refused([]), refused("text"), refused({ ...indexer, outpoint: { txid: "ab", vout: 0 } }), refused({ ...indexer, amount: "-5" }),
+    refused({ ...indexer, assets: [{ assetId: b, amount: "7" }] }), refused({ ...utxo, value: "100000" }), refused({ txid: a, vout: 0 }), refused({}),
+    refused({ ...indexer, expiresAt: "9999999999999999" }),
+  ], [
+    "The list is empty.", "Expected one output object.", "outpoint.txid: expected a 64-character hex transaction ID", "amount: expected a whole number",
+    "assets.0.assetId: expected a 68-character hex asset ID", "value: Invalid input: expected number, received string", unread, unread,
+    "expiresAt: expected a Unix time in seconds",
+  ]);
+});
+
+test("a snapshot's spent, swept or unrolled output limits what can spend it, and a Bitcoin UTXO needs boarding", async () => {
+  const doc = example("expiry-renewal");
+  const definitions = await definitionsFor(doc);
+  const [renew, spend] = doc.steps;
+  const vault = doc.cards[0].id;
+  const direct = addStep(doc, vault, "spend", "arkade", [{}]);
+  stepOf(doc, direct).outputs[0].target = { kind: "recipient", id: doc.recipients[0].id };
+  const exit = addStep(doc, vault, "unilateral", "exit", [{}]);
+  // A day in, the renewal window is open and nothing has expired.
+  advanceBlocks(doc.scenario, 144);
+  const observed = (state: StudioDoc["funding"][number]["state"]) => {
+    const next = structuredClone(doc);
+    next.funding[0].state = state;
+    const verdict = (id: string) => simulateStep(next, id, definitions)!.checks.flatMap(({ status, label }) => (/: (spent|swept|unrolled)$/.test(label) ? [`${status} ${label.split(": ")[1]}`] : []));
+    return { next, verdicts: [verdict(direct), verdict(renew.id), verdict(exit)], events: timelineOf(next, new World(next, definitions)) };
+  };
+  // arkd rejects a spent input everywhere, an unrolled one offchain, and a swept one offchain but not in a new batch.
+  assert.deepEqual(observed(undefined).verdicts, [[], [], []]);
+  assert.deepEqual(observed("spent").verdicts, [["fail spent"], ["fail spent"], ["fail spent"]]);
+  assert.deepEqual(observed("swept").verdicts, [["fail swept"], [], ["fail swept"]]);
+  assert.deepEqual(observed("unrolled").verdicts, [["fail unrolled"], ["warn unrolled"], []]);
+
+  const find = (events: ReturnType<typeof timelineOf>, id: string) => events.find((entry) => entry.id === id)!;
+  const funding = doc.funding[0].id;
+  const swept = observed("swept").events;
+  assert.match(find(swept, funding).detail, /^Swept, as its snapshot reports\. Only a renewal can recover it\.$/);
+  assert.deepEqual([find(swept, `sweep:${funding}`).status, find(swept, renew.id).status], ["done", "ready"]);
+  assert.equal(find(swept, direct).waits.some(({ what }) => what === "a renewal: the operator swept this input's batch"), true);
+  const spent = observed("spent").events;
+  assert.match(find(spent, funding).detail, /^Spent already, as its snapshot reports\./);
+  assert.equal(find(spent, renew.id).waits.some(({ what }) => what === "nothing: its snapshot reports this input as spent"), true);
+
+  // The funding row follows the scenario: available, then spent by the step that ran.
+  assert.match(find(observed(undefined).events, funding).detail, /^Available now\. Its batch expires /);
+  const ran = structuredClone(doc);
+  ran.scenario.executed[renew.id] = { height: 245, time: ran.scenario.now };
+  assert.equal(find(timelineOf(ran, new World(ran, definitions)), funding).detail, "Spent by renew at height 245.");
+  // A step whose input another step has yet to create says so, since its simulation assumes that step ran.
+  const waiting = (target: StudioDoc) => simulateStep(target, spend.id, definitions)!.checks.filter(({ label }) => label === "Input 0: not created yet").map(({ status, detail }) => [status, detail]);
+  assert.deepEqual([waiting(doc), waiting(ran)], [[["warn", "renew creates this input and has not run in the scenario. This run assumes it has."]], []]);
+
+  // A Bitcoin UTXO spent offchain is a plan error, a failing check and a wait, whichever way it got there.
+  doc.funding.push({ id: "utxo", label: "Deposit", kind: "bitcoin", origin: "fixture", sats: "5000", assets: [], packets: [], confirmedAt: 100 });
+  stepOf(doc, direct).inputs.push({ from: { kind: "funding", id: "utxo" }, witness: {} });
+  assert.deepEqual(fundingIssues(doc).map(({ code, ids, message }) => [code, ids, message]), [["funding-kind", [direct, "utxo"],
+    "spend #2: input 1 is Deposit, a Bitcoin UTXO. It becomes a virtual output through a Boarding step before an offchain step can spend it."]]);
+  assert.equal(failed(simulateStep(doc, direct, definitions)!.checks).some(({ label }) => label === "Input 1: needs boarding"), true);
+  assert.equal(find(timelineOf(doc, new World(doc, definitions)), direct).waits.some(({ what }) => what === "a Boarding step: this input is a Bitcoin UTXO"), true);
+});
+
+test("a graph-authored path waits for its recipient's key, and its simulation says what is missing", async () => {
+  const doc = emptyDoc();
+  const step = addStep(doc, addGraphContract(doc), undefined, "arkade", [{}]);
+  stepOf(doc, step).outputs[0].target = { kind: "recipient", id: addRecipient(doc) };
+  // Generated source can be exported, so a blank key leaves the path out instead of lowering a stand-in nobody holds.
+  const pending = await workspaceFor(doc);
+  assert.deepEqual([pending.issues.map(({ severity, code }) => [severity, code]), pending.graph!.transitions], [[["info", "pending-recipient"]], []]);
+  const blocked = failed(simulateStep(doc, step, pending.definitions, pending.issues[0].message)!.checks).find(({ layer }) => layer === "contract")!;
+  assert.equal(blocked.detail, "This step defines the path, and the path is not generated yet. spend1: output 0 pays Recipient 1, whose key is not set. Enter the key to generate this path.");
+
+  doc.recipients[0].outputKey = "79be";
+  assert.deepEqual(deriveGraph(doc).issues.map(({ severity, message }) => [severity, message]), [["error", "Recipient 1: a Taproot output key is 64 hex characters (32 bytes)."]]);
+  doc.recipients[0].outputKey = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+  const ready = await workspaceFor(doc);
+  assert.deepEqual(ready.issues, []);
+  assert.deepEqual(failed(simulateStep(doc, step, ready.definitions)!.checks), []);
+});
+
+test("an AssetId field follows a plan asset, but not one its own creating transaction issues", async () => {
+  const follows = { tokenAssetId: { $asset: "token" }, ctrlAssetId: { $asset: "ctrl" }, issuerPk: "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798" };
+  const entry = "controlled_mint/controlled_mint.ark";
+  // The transfer step pays 300 TOKEN, an asset issued on the graph, to a contract that names it through the plan.
+  const doc = example("asset-lifecycle");
+  const mint = addSourceContract(doc, entry, follows);
+  stepOf(doc, "transfer").outputs[0].target = { kind: "card", id: mint };
+  const burn = addStep(doc, mint, "burn", "arkade", [{}]);
+  Object.assign(stepOf(doc, burn), { ops: [{ asset: "token", kind: "burn", amount: "100" }] });
+  stepOf(doc, burn).inputs[0].witness = { amount: "100" };
+  Object.assign(stepOf(doc, burn).outputs[0], { target: { kind: "card", id: addSuccessor(doc, mint) }, assets: [{ asset: "token", amount: "200" }] });
+
+  const definitions = await definitionsFor(doc);
+  assert.deepEqual(assetBindingIssues(doc, new World(doc, definitions)), []);
+  const report = simulateStep(doc, burn, definitions)!;
+  assert.deepEqual(failed(report.checks), []);
+  assert.equal(report.assumptions.some(({ path }) => path.startsWith("tokenAssetId")), false);
+  assert.equal(report.checks.flatMap(({ reads }) => reads ?? []).find(({ what }) => what.startsWith("tx.assetGroups.lookup("))!.value, "group 0");
+
+  // An ID typed by hand that is not TOKEN's makes the group lookup miss.
+  const typed = structuredClone(doc);
+  cardOf(typed, mint)!.bindings.tokenAssetId = { txid: "11".repeat(32), gidx: "0" };
+  assert.match(failed(simulateStep(typed, burn, definitions)!.checks).find(({ layer, first }) => layer === "contract" && first)!.label, /tx\.assetGroups\.lookup\(tokenAssetId\)/);
+
+  // An asset's ID is its issuing transaction's ID, which commits to the scripts that transaction creates.
+  const cyclic = example("asset-lifecycle");
+  const self = addSourceContract(cyclic, entry, follows);
+  stepOf(cyclic, "issue").outputs[0].target = { kind: "card", id: self };
+  const spend = addStep(cyclic, self, "burn", "arkade", [{}]);
+  const world = new World(cyclic, definitions);
+  assert.deepEqual(assetBindingIssues(cyclic, world).map(({ ids, message }) => [ids, message]), [
+    [[self], "tokenAssetId: TOKEN is issued by issue, whose transaction ID depends on this contract's own script. Bind it in a contract created later."],
+    [[self], "ctrlAssetId: CTRL is issued by issue, whose transaction ID depends on this contract's own script. Bind it in a contract created later."],
+  ]);
+  assert.equal(failed(simulateStep(cyclic, spend, definitions)!.checks).filter(({ label }) => label === "Input 0: unresolved asset binding").length, 2);
+});
+
+test("an asset is issued, reissued under its control asset, transferred and burned", async () => {
+  const doc = example("asset-lifecycle");
+  const definitions = await definitionsFor(doc);
+  const reports = Object.fromEntries(doc.steps.map(({ id }) => [id, simulateStep(doc, id, definitions)!]));
+  for (const [id, report] of Object.entries(reports)) assert.deepEqual(failed(report.checks), [], id);
+
+  const token = (id: string) => reports[id].flows.find(({ label }) => label === "TOKEN")!;
+  assert.deepEqual([token("issue").fresh, token("issue").out], [true, 1000n]);
+  assert.equal(token("issue").id, `${reports.issue.txid}:1`);
+  assert.equal(token("reissue").id, token("issue").id);
+  assert.deepEqual([token("reissue").in, token("reissue").issued, token("reissue").out], [1000n, 500n, 1500n]);
+  assert.deepEqual([token("burn").in, token("burn").burned, token("burn").out], [1200n, 200n, 1000n]);
+  assert.equal(reports.issue.packets.some(({ kind }) => kind === "asset"), true);
+
+  const uncontrolled = structuredClone(doc);
+  stepOf(uncontrolled, "reissue").inputs.splice(1, 1);
+  const rejected = failed(simulateStep(uncontrolled, "reissue", definitions)!.checks);
+  assert.equal(rejected.find(({ label }) => label === "Reissue TOKEN")!.detail, "control asset CTRL is not spent in the tx");
+  assert.equal(rejected.find(({ label }) => label === "Outputs exceed inputs: CTRL")!.detail,
+    "1 unit(s) have no source, which the protocol treats as a reissue: asset CTRL does not have a control asset");
+  assert.deepEqual(rejected.filter(({ layer }) => layer === "asset").map(({ label }) => label), ["Reissue TOKEN", "Outputs exceed inputs: CTRL"]);
+
+  const lost = structuredClone(doc);
+  stepOf(lost, "burn").ops = [];
+  assert.equal(failed(simulateStep(lost, "burn", definitions)!.checks).some(({ label }) => /would be lost/.test(label)), true);
+
+  const held = stepOf(doc, "burn").outputs[0].target!.id;
+  const next = addStep(doc, held, "spend", "arkade", [{}, {}]);
+  assert.deepEqual(stepOf(doc, next).outputs.map(({ assets }) => assets), [[{ asset: "token", amount: "1000" }], []]);
+});
+
+test("the packet counter carries 1, 2, 3 and rejects a skipped value, a missing packet and a wrong successor", async () => {
+  const doc = example("packet-counter");
+  const definitions = await definitionsFor(doc);
+  const [first, second] = doc.steps;
+  for (const { id } of doc.steps) assert.deepEqual(failed(simulateStep(doc, id, definitions)!.checks), [], id);
+  assert.deepEqual(simulateStep(doc, first.id, definitions)!.state, { type: 2, input: 0, output: 0, previous: "01", proposed: "02", origin: "funding input Counter at 1" });
+  assert.equal(simulateStep(doc, second.id, definitions)!.state!.previous, "02");
+
+  const change = (edit: (target: StudioDoc) => void) => {
+    const next = structuredClone(doc);
+    edit(next);
+    return failed(simulateStep(next, first.id, definitions)!.checks).find(({ layer }) => layer === "contract")!;
+  };
+  const skipped = change((target) => { target.steps[0].packets[0].hex = "03"; });
+  assert.deepEqual([skipped.label, skipped.line], ["CounterRules.increments();", 5]);
+  assert.match(skipped.detail!, /OP_NUMEQUALVERIFY failed/);
+  assert.deepEqual(skipped.reads!.map(({ what, value }) => [what, value]), [["tx.inputs[0].packet(2)", "0x01"], ["tx.packet(2)", "0x03"]]);
+
+  const omitted = change((target) => { target.steps[0].packets = []; });
+  assert.match(omitted.detail!, /OP_VERIFY failed/);
+  assert.equal(omitted.reads!.at(-1)!.value, "absent");
+
+  const missing = (target: StudioDoc) => missingPackets(target, target.steps[0], new World(target, definitions)).map(({ message }) => message);
+  assert.deepEqual(missing(doc), []);
+  const bare = structuredClone(doc);
+  bare.steps[0].packets = [];
+  bare.funding[0].packets = [];
+  assert.deepEqual(missing(bare), [
+    "increment #1: increment on input 0 reads packet 2 of the transaction that created input 0, but that transaction carries none.",
+    "increment #1: increment on input 0 reads packet 2 of this transaction, but the step carries none.",
+  ]);
+
+  const elsewhere = change((target) => {
+    target.recipients.push({ id: "other", label: "Other", outputKey: "" });
+    target.steps[0].outputs[0].target = { kind: "recipient", id: "other" };
+  });
+  assert.deepEqual([elsewhere.label, elsewhere.line], ["CounterRules.persists();", 6]);
+  assert.match(elsewhere.detail!, /OP_EQUALVERIFY failed/);
+});
+
+test("without a source map, results fall back to one row per script", async () => {
+  const doc = example("packet-counter");
+  const mapped = await definitionsFor(doc);
+  const definitions: Definitions = (card) => {
+    const { artifact, entry } = mapped(card)!;
+    return { artifact, entry, debug: null, paths: inspectArtifact(artifact, null) };
+  };
+  const passing = simulateStep(doc, doc.steps[0].id, definitions)!.checks.filter(({ layer }) => layer === "contract");
+  assert.deepEqual(passing.map(({ status, label }) => [status, label]), [["pass", "Input 0 · Counter.increment: Arkade Script"]]);
+  doc.steps[0].packets[0].hex = "03";
+  const failing = simulateStep(doc, doc.steps[0].id, definitions)!.checks.filter(({ layer }) => layer === "contract");
+  assert.deepEqual(failing.map(({ status, label, detail }) => [status, label, detail]),
+    [["fail", "Input 0 · Counter.increment: Arkade Script", "at OP_NUMEQUALVERIFY · OP_NUMEQUALVERIFY failed"]]);
+  assert.deepEqual(failing[0].reads!.slice(0, 2).map(({ what }) => what), ["tx.inputs[0].packet(2)", "tx.packet(2)"]);
+});
+
+test("an opened document must resolve every reference it makes", () => {
+  for (const { id, build } of examples) assert.deepEqual(parseDoc(JSON.parse(JSON.stringify(build("studio")))), build("studio"), id);
+  assert.deepEqual(parseDoc(JSON.parse(JSON.stringify(fromGraph(sample())))), fromGraph(sample()));
+  const broken = (edit: (doc: StudioDoc) => void) => {
+    const doc = example("packet-counter");
+    edit(doc);
+    return () => parseDoc(JSON.parse(JSON.stringify(doc)));
+  };
+  assert.throws(broken((doc) => { doc.steps[0].inputs[0].from.id = "gone"; }), /Step step-1 refers to "gone", which is not in the file\./);
+  assert.throws(broken((doc) => { doc.steps[0].outputs[0].target = { kind: "card", id: "gone" }; }), /refers to "gone"/);
+  assert.throws(broken((doc) => { doc.cards[1].sameAs = "gone"; }), /refers to "gone"/);
+  assert.throws(broken((doc) => { doc.cards[1].id = doc.cards[0].id; }), /share the ID/);
+  assert.throws(broken((doc) => { (doc as { version: number }).version = 1; }), /version/);
+});

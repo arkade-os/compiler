@@ -1,6 +1,6 @@
-import { GraphIRSchema } from "./schema.js";
+import { GraphIRSchema, isActorInput } from "./schema.js";
 import type { AssetAllocation, ContractActorNode, GraphIR, StateField, Value } from "./schema.js";
-import { isType, maxInt, renderValue } from "./values.js";
+import { isType, maxInt, renderValue, scalarTypes } from "./values.js";
 
 type Path = readonly (string | number)[];
 
@@ -19,9 +19,10 @@ export class GraphLoweringError extends Error {
 
 const maxSats = 2_100_000_000_000_000n;
 const exitName = "unilateralExit";
+const renewName = "renew";
 const typesFile = "Types.ark";
 
-export { exitName, typesFile };
+export { exitName, renewName, typesFile };
 
 export function validateGraph(input: GraphIR) {
   const parsed = GraphIRSchema.safeParse(input);
@@ -49,7 +50,10 @@ export function validateGraph(input: GraphIR) {
   const structs = new Map((graph.structs ?? []).map((struct) => [struct.name, struct.fields]));
   const dependencies = new Map(graph.actors.map(({ id }) => [id, new Set<string>()]));
   const committed = new Map(graph.actors.map(({ id }) => [id, new Set<string>()]));
-  const functions = new Map(graph.actors.map(({ id }) => [id, new Set([exitName])]));
+  const functions = new Map(graph.actors.map(({ id, renewal }) => [id, new Set(renewal ? [exitName, renewName] : [exitName])]));
+  const imports = new Map(graph.actors.map(({ id }) => [id, new Set<string>()]));
+  const imported = new Map<string, string>();
+  const generated = new Set([typesFile, ...graph.actors.map(({ name }) => `${name}.ark`)].map((file) => file.toLowerCase()));
   const assetIds = new Set<string>();
   const canonicalAssetIds = new Set<string>();
 
@@ -115,20 +119,24 @@ export function validateGraph(input: GraphIR) {
     });
   });
 
-  function checkInstance(target: ContractActorNode, args: readonly Value[], source: ContractActorNode, path: Path) {
-    dependencies.get(source.id)?.add(target.id);
-    if (args.length !== target.state.length) {
-      fail("invalid-constructor", path, `${target.name} expects ${target.state.length} constructor arguments.`);
+  function checkArguments(name: string, parameters: readonly StateField[], args: readonly Value[], source: ContractActorNode, path: Path) {
+    if (args.length !== parameters.length) {
+      fail("invalid-constructor", path, `${name} expects ${parameters.length} constructor arguments.`);
       return;
     }
     args.forEach((arg, i) => {
       try {
-        renderValue(arg, target.state[i].type, source.state, structs);
+        renderValue(arg, parameters[i].type, source.state, structs);
         if (arg.kind === "state") committed.get(source.id)?.add(arg.field);
       } catch (error) {
-        fail("invalid-constructor", [...path, i], `${source.name} -> ${target.name}: ${(error as Error).message}`);
+        fail("invalid-constructor", [...path, i], `${source.name} -> ${name}: ${(error as Error).message}`);
       }
     });
+  }
+
+  function checkInstance(target: ContractActorNode, args: readonly Value[], source: ContractActorNode, path: Path) {
+    dependencies.get(source.id)?.add(target.id);
+    checkArguments(target.name, target.state, args, source, path);
   }
 
   function checkSats(value: string, path: Path) {
@@ -144,11 +152,16 @@ export function validateGraph(input: GraphIR) {
     totals: Map<string, bigint>,
     actor: ContractActorNode | undefined,
     path: Path,
+    issued?: ReadonlySet<string>,
   ) {
     const seen = new Set<string>();
     allocations.forEach(({ asset, amount }, i) => {
       unique(seen, asset, [...path, i, "asset"]);
-      if (!assets.has(asset) || (actor && !actor.assetBindings.includes(asset))) {
+      if (issued?.has(asset)) {
+        // An issued asset has no ID before its transaction exists, so no later path of an actor could name it:
+        // an actor output holding it could only exit or renew.
+        if (actor) fail("unbound-asset", [...path, i, "asset"], `Issued asset "${asset}" cannot go to ${actor.name}: no path of that contract could spend it. Send it to a destination or an imported contract.`);
+      } else if (!assets.has(asset) || (actor && !actor.assetBindings.includes(asset))) {
         fail("unbound-asset", [...path, i, "asset"], `Asset "${asset}" is not bound to this slot.`);
       }
       const total = (totals.get(asset) ?? 0n) + BigInt(amount);
@@ -160,16 +173,34 @@ export function validateGraph(input: GraphIR) {
   graph.transitions.forEach((edge, edgeIndex) => {
     const path = ["transitions", edgeIndex];
     unique(ids, edge.id, [...path, "id"]);
+    const slots = new Set<string>();
     const inputs = new Set<string>();
+    const actorSlots = edge.inputs.filter(isActorInput).length;
+    if (!actorSlots) fail("no-contract-input", [...path, "inputs"], "A transition needs at least one graph actor input.");
     const assetIn = new Map<string, bigint>();
     const assetOut = new Map<string, bigint>();
+    const issued = new Set<string>();
+    (edge.issues ?? []).forEach(({ id, control }, i) => {
+      const at = [...path, "issues", i];
+      if (assets.has(id)) fail("duplicate-name", [...at, "id"], `"${id}" is already an asset of the graph.`);
+      unique(issued, id, [...at, "id"]);
+      const known = control === undefined || assets.has(control) || (control !== id && edge.issues!.some((issue) => issue.id === control));
+      if (!known) fail("unknown-asset", [...at, "control"], `Unknown control asset "${control}".`);
+    });
+    validateCycles(new Map((edge.issues ?? []).map(({ id, control }) => [id, new Set(control === undefined ? [] : [control])])), [...path, "issues"], "cyclic-control");
     let satsIn = 0n;
     let satsOut = 0n;
     edge.inputs.forEach((slot, i) => {
       const at = [...path, "inputs", i];
-      unique(inputs, slot.actor, [...at, "actor"]);
-      const actor = actors.get(slot.actor);
       satsIn += checkSats(slot.sats, [...at, "sats"]);
+      if (!isActorInput(slot)) {
+        unique(slots, slot.external, [...at, "external"]);
+        addAssets(slot.assets, assetIn, undefined, [...at, "assets"]);
+        return;
+      }
+      unique(slots, slot.actor, [...at, "actor"]);
+      inputs.add(slot.actor);
+      const actor = actors.get(slot.actor);
       addAssets(slot.assets, assetIn, actor, [...at, "assets"]);
       if (!actor) {
         fail("unknown-actor", [...at, "actor"], `Unknown actor "${slot.actor}".`);
@@ -213,7 +244,7 @@ export function validateGraph(input: GraphIR) {
         }
       }
 
-      if (!slot.peer && edge.inputs.length > 1) {
+      if (!slot.peer && actorSlots > 1) {
         fail("invalid-peer", [...at, "peer"], "Every input in a multi-actor transition needs a peer identity.");
       } else if (slot.peer?.kind === "asset") {
         // The exact holding at this slot is the credential for an asset peer.
@@ -225,7 +256,7 @@ export function validateGraph(input: GraphIR) {
       } else if (slot.peer?.kind === "contract") {
         const { arguments: args } = slot.peer;
         edge.inputs.forEach((other, j) => {
-          const verifier = actors.get(other.actor);
+          const verifier = isActorInput(other) ? actors.get(other.actor) : undefined;
           if (j !== i && verifier) checkInstance(actor, args, verifier, [...at, "peer", "arguments"]);
         });
       }
@@ -234,9 +265,33 @@ export function validateGraph(input: GraphIR) {
     edge.outputs.forEach(({ target, sats, assets: allocations }, i) => {
       const at = [...path, "outputs", i];
       satsOut += checkSats(sats, [...at, "sats"]);
-      const actor = target.kind === "destination" ? undefined : actors.get(target.kind === "actor" ? target.id : target.actor);
+      const actor = target.kind === "actor" ? actors.get(target.id) : target.kind === "preserve" ? actors.get(target.actor) : undefined;
       if (target.kind === "destination") {
         if (!destinations.has(target.id)) fail("unknown-destination", [...at, "target"], `Unknown destination "${target.id}".`);
+      } else if (target.kind === "import") {
+        const signature = JSON.stringify([target.contract, target.parameters]);
+        if (imported.get(target.file) === undefined) {
+          imported.set(target.file, signature);
+          unique(sourceNames, target.contract.toLowerCase(), [...at, "target", "contract"]);
+          validateFields(target.parameters, [...at, "target", "parameters"]);
+          if (generated.has(target.file.toLowerCase())) {
+            fail("invalid-import", [...at, "target", "file"], `"${target.file}" is also the name of a generated file.`);
+          }
+          target.parameters.forEach(({ type }, j) => {
+            // A compound type would need its struct loaded once for both files; literals cover scalars only.
+            if (!scalarTypes.has(type)) {
+              fail("invalid-import", [...at, "target", "parameters", j], `An imported successor takes scalar constructor types only, not "${type}".`);
+            }
+          });
+        } else if (imported.get(target.file) !== signature) {
+          fail("invalid-import", [...at, "target"], `"${target.file}" is imported with two different constructors.`);
+        }
+        for (const id of inputs) {
+          const verifier = actors.get(id);
+          if (!verifier) continue;
+          imports.get(id)!.add(target.file);
+          checkArguments(target.contract, target.parameters, target.arguments, verifier, [...at, "target", "arguments"]);
+        }
       } else if (target.kind === "preserve") {
         if (!inputs.has(target.actor)) fail("unknown-input", [...at, "target"], `No such input actor "${target.actor}".`);
       } else if (!actor) {
@@ -247,15 +302,27 @@ export function validateGraph(input: GraphIR) {
           if (verifier) checkInstance(actor, target.arguments, verifier, [...at, "target", "arguments"]);
         }
       }
-      addAssets(allocations, assetOut, actor, [...at, "assets"]);
+      addAssets(allocations, assetOut, actor, [...at, "assets"], issued);
     });
     if (satsIn !== satsOut || satsIn > maxSats) {
       fail("sats-imbalance", path, `Satoshis must balance within the monetary limit (${satsIn} in, ${satsOut} out).`);
     }
-    for (const id of new Set([...assetIn.keys(), ...assetOut.keys()])) {
-      if (assetIn.get(id) !== assetOut.get(id)) {
-        fail("asset-imbalance", path, `Asset "${id}" must balance (${assetIn.get(id) ?? 0n} in, ${assetOut.get(id) ?? 0n} out).`);
+    const declared = new Map<string, bigint>();
+    (edge.supply ?? []).forEach(({ asset, kind, amount }, i) => {
+      const at = [...path, "supply", i];
+      if (!assets.has(asset)) fail("unknown-asset", [...at, "asset"], `Unknown asset "${asset}".`);
+      if (declared.has(asset)) fail("invalid-supply", at, `Asset "${asset}" has more than one supply change.`);
+      declared.set(asset, kind === "reissue" ? BigInt(amount) : -BigInt(amount));
+    });
+    for (const id of new Set([...assetIn.keys(), ...assetOut.keys(), ...declared.keys()])) {
+      if (issued.has(id)) continue;
+      const [held, placed, change] = [assetIn.get(id) ?? 0n, assetOut.get(id) ?? 0n, declared.get(id) ?? 0n];
+      if (held + change !== placed) {
+        fail("asset-imbalance", path, `Asset "${id}" must balance (${held} in, ${placed} out${change ? `, ${change > 0n ? "+" : ""}${change} declared` : ""}).`);
       }
+    }
+    for (const id of issued) {
+      if (!assetOut.get(id)) fail("invalid-supply", path, `Issued asset "${id}" must go to at least one output.`);
     }
   });
 
@@ -266,5 +333,5 @@ export function validateGraph(input: GraphIR) {
     }
   }));
   if (issues.length) throw new GraphLoweringError(issues);
-  return { graph, actors, destinations, assets, structs, dependencies };
+  return { graph, actors, destinations, assets, structs, dependencies, imports };
 }

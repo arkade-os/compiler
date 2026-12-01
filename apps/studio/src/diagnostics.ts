@@ -1,13 +1,16 @@
 import type { Diagnostic } from "@arkade-os/compiler";
-import type { ArkProject, GraphIR, GraphIssue, TransitionEdge } from "@arkade-os/compiler-ir";
+import { isActorInput, type ArkProject, type GraphIR, type GraphIssue, type TransitionEdge } from "@arkade-os/compiler-ir";
 import type { StudioIssue } from "./model";
 
-function outputId(output: TransitionEdge["outputs"][number]): string {
-  return output.target.kind === "preserve" ? output.target.actor : output.target.id;
+/** The graph item an output names; an imported contract is none. */
+function outputId({ target }: TransitionEdge["outputs"][number]): string[] {
+  return target.kind === "preserve" ? [target.actor] : target.kind === "import" ? [] : [target.id];
 }
 
+const inputId = (slot: TransitionEdge["inputs"][number]) => (isActorInput(slot) ? slot.actor : slot.external);
+
 function transitionIds(edge: TransitionEdge): string[] {
-  return [edge.id, ...edge.inputs.map(({ actor }) => actor), ...edge.outputs.map(outputId)];
+  return [edge.id, ...edge.inputs.map(inputId), ...edge.outputs.flatMap(outputId)];
 }
 
 function affectedIds(graph: GraphIR, path: GraphIssue["path"]): readonly string[] {
@@ -25,10 +28,10 @@ function affectedIds(graph: GraphIR, path: GraphIssue["path"]): readonly string[
     const edge = graph.transitions[index];
     if (!edge) return [];
     if (part === "inputs" && typeof slot === "number" && edge.inputs[slot]) {
-      return [edge.id, edge.inputs[slot].actor];
+      return [edge.id, inputId(edge.inputs[slot])];
     }
     if (part === "outputs" && typeof slot === "number" && edge.outputs[slot]) {
-      return [edge.id, outputId(edge.outputs[slot])];
+      return [edge.id, ...outputId(edge.outputs[slot])];
     }
     return transitionIds(edge);
   }
@@ -64,7 +67,7 @@ export function compilerDiagnostic(graph: GraphIR, project: ArkProject, issue: D
   if (source && line !== undefined) {
     const lines = source.split("\n").slice(0, line);
     for (const text of lines.reverse()) {
-      const match = /^\s*\/\/ Graph (?:actor|transition|exit): (\S+)/.exec(text);
+      const match = /^\s*\/\/ Graph (?:actor|transition|exit|renewal): (\S+)/.exec(text);
       if (match) {
         ids.add(match[1]);
         break;

@@ -1,35 +1,28 @@
-import { useState, type ComponentProps } from "react";
+import { Component, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import flowStyles from "@xyflow/react/dist/style.css?inline";
 import studioStyles from "./studio.css?inline";
-import { lowerGraphToArk, type GraphIR } from "@arkade-os/compiler-ir";
-import { App, type WalkthroughStage } from "./App";
-import { SourceProject } from "./SourceProject";
-import type { SourceActor, SourceProjectInput, StudioHost } from "./model";
-import { loadGraph } from "./workspace";
+import { App, loadDraft } from "./App";
+import type { ExplorerSources, StudioHost } from "./model";
 
-function sourceKey(files: SourceProjectInput["files"], entries = Object.keys(files)) {
-  const dir = entries[0]?.slice(0, entries[0].lastIndexOf("/") + 1);
-  if (dir === undefined || entries.some((path) => path.slice(0, path.lastIndexOf("/") + 1) !== dir)) return;
-  // Recognize projects with Studio's original generated header.
-  return JSON.stringify(entries.map((path) => [path.slice(dir.length), files[path].replace(/^pragma arkade \^0\.1\.0;\n\n?/, "")]).sort());
+/** Keeps a render failure from blanking Studio. The draft is saved before it renders, so nothing is lost. */
+class Recover extends Component<{ children: ReactNode }, { failure?: string }> {
+  state: { failure?: string } = {};
+  static getDerivedStateFromError(error: unknown) {
+    return { failure: error instanceof Error ? error.message : String(error) };
+  }
+  render() {
+    if (this.state.failure === undefined) return this.props.children;
+    return <div className="studio-crash" role="alert">
+      <h2>Studio could not draw this graph</h2>
+      <p>{this.state.failure}</p>
+      <p>Your draft is still saved in this browser. Reload the page to try again.</p>
+    </div>;
+  }
 }
 
-function savedGraphFor(key: string) {
-  const { graph, firstRun, problem } = loadGraph();
-  try {
-    if (!firstRun && !problem && sourceKey(lowerGraphToArk(graph).files) === key) return graph;
-  } catch { /* A saved draft may have unresolved diagnostics. */ }
-}
-
-function GraphDesigner({ visible, ...props }: ComponentProps<typeof App> & { visible: boolean }) {
-  const [opened, setOpened] = useState(visible);
-  if (visible && !opened) setOpened(true);
-  return visible || opened ? <div className="studio-root" hidden={!visible}><App {...props} /></div> : null;
-}
-
-export function mountStudio(container: HTMLElement, { compiler, openInEditor, revealSource, explorerSources }:
-  Pick<StudioHost, "compiler" | "openInEditor" | "revealSource"> & { explorerSources(): SourceProjectInput }) {
+export function mountStudio(container: HTMLElement, { compiler, openInEditor, revealSource, addSources, explorerSources }:
+  Pick<StudioHost, "compiler" | "openInEditor" | "revealSource" | "addSources"> & { explorerSources(): ExplorerSources }) {
   const shadow = container.attachShadow({ mode: "open" });
   const styles = document.createElement("style");
   styles.textContent = [flowStyles, studioStyles].join("\n");
@@ -37,81 +30,41 @@ export function mountStudio(container: HTMLElement, { compiler, openInEditor, re
   target.className = "studio-root";
   shadow.append(styles, target);
   const root = createRoot(target);
+  const draft = loadDraft();
   let explorer = explorerSources();
-  let sourceActors: SourceActor[] = [];
-  let source: SourceProjectInput | null | undefined;
-  let draft = loadGraph();
-  let walkthrough: WalkthroughStage = draft.firstRun ? "active" : undefined;
   let error: string | undefined;
-  let revision = 0;
-  let sourceRevision = 0;
-  const graphSources = new Map<string, GraphIR>();
-  function setSource(project?: SourceProjectInput | null) {
-    sourceRevision++;
-    const key = project && !project.explorer && sourceKey(project.files, project.entries);
-    const existing = key && (graphSources.get(key) ?? savedGraphFor(key));
-    if (existing) {
-      draft = { graph: existing };
-      walkthrough = undefined;
-      revision++;
-      source = undefined;
-    } else {
-      source = project;
-    }
-    render();
-  }
-  function refreshExplorer() {
-    const next = explorerSources();
-    const filesChanged = Object.keys(explorer.files).length !== Object.keys(next.files).length ||
-      Object.entries(next.files).some(([path, text]) => explorer.files[path] !== text);
-    const entriesChanged = explorer.entries.length !== next.entries.length || explorer.entries.some((path, i) => path !== next.entries[i]);
-    if (!filesChanged && !entriesChanged && explorer.entry === next.entry) return;
-    explorer = filesChanged ? next : { ...next, files: explorer.files };
-    if (source?.fromEditor && (filesChanged || entriesChanged)) {
-      source = { ...source, files: explorer.files, availableEntries: explorer.entries,
-        entry: explorer.entries.includes(source.entry) ? source.entry : explorer.entry };
-    }
-    render();
-  }
-  function addSourceActor(actor: SourceActor) {
-    const exists = sourceActors.some(({ id }) => id === actor.id);
-    sourceActors = exists ? sourceActors.map((item) => item.id === actor.id ? actor : item) : [...sourceActors, actor];
-    render();
-  }
-  function setWalkthrough(stage: WalkthroughStage) {
-    if (walkthrough === stage) return;
-    walkthrough = stage;
-    render();
-  }
+  let request: { entry: string; revision: number } | undefined;
+
   function render() {
     const host: StudioHost = {
-      compiler,
-      explorer,
-      sourceActors,
-      revealSource,
-      openSource: () => setSource(null),
-      openExplorer: () => { refreshExplorer(); setSource(explorer); },
-      addSourceActor,
-      openInEditor(bundle, graph) {
-        const key = graph && sourceKey(bundle.files);
-        if (graph && key) graphSources.set(key, graph);
-        openInEditor(bundle);
+      compiler, explorer, openInEditor, revealSource,
+      addSources(name, files) {
+        const folder = addSources(name, files);
+        explorer = explorerSources();
+        render();
+        return folder;
       },
     };
-    root.render(<>
-      <GraphDesigner key={revision} visible={source === undefined} host={host} compilerError={error} draft={draft}
-        walkthrough={walkthrough} setWalkthrough={setWalkthrough} />
-      {source !== undefined && <SourceProject key={sourceRevision} project={source} host={host} compilerError={error}
-        open={setSource} close={() => setSource()} openWalkthrough={() => {
-          walkthrough ??= "intro";
-          setSource();
-        }} />}
-    </>);
+    root.render(<Recover><App host={host} compilerError={error} draft={draft} request={request} /></Recover>);
   }
   render();
   return {
-    openSource: setSource,
-    refreshExplorer,
+    /** Opens the contract picker on an Explorer file, as "Open in Studio" does for the editor's file. */
+    openSource(source: { entry: string }) {
+      explorer = explorerSources();
+      request = { entry: source.entry, revision: (request?.revision ?? 0) + 1 };
+      render();
+    },
+    refreshExplorer() {
+      const next = explorerSources();
+      const filesChanged = Object.keys(explorer.files).length !== Object.keys(next.files).length ||
+        Object.entries(next.files).some(([path, text]) => explorer.files[path] !== text);
+      const entriesChanged = explorer.entries.length !== next.entries.length || explorer.entries.some((path, i) => path !== next.entries[i]);
+      if (!filesChanged && !entriesChanged && explorer.entry === next.entry) return;
+      // Keep the file map's identity when its content is unchanged, so nothing recompiles.
+      explorer = filesChanged ? next : { ...next, files: explorer.files };
+      render();
+    },
     updateCompiler(next: StudioHost["compiler"], failure?: string) {
       compiler = next;
       error = failure;

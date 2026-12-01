@@ -1,0 +1,21 @@
+// A vault its owner spends, and that anyone may move into a new batch shortly before it expires.
+// The four checks of renew() are what requireRenewal() compiles to, written out so each one reads on its own.
+contract RenewableVault(pubkey owner, int renewalWindow, int maxFee) {
+  function spend(signature ownerSig) {
+    require(checkSig(ownerSig, owner), "owner signature");
+  }
+
+  @allow(unsigned-spend-path, "renewal keeps the script and assets, and bounds the fee")
+  function renew() {
+    require(checkTime(this.expiry - renewalWindow), "renewal window not open");
+    require(tx.proof.field("type") == "register", "not a registration proof");
+    require(tx.proof.field("onchain_output_indexes") == "[]", "proof exits an output onchain");
+    require(this.tunnel(this.activeInputIndex - 1, {script: true, value: false, assets: true}), "output does not continue this vault");
+    require(tx.outputs[this.activeInputIndex - 1].value + maxFee >= tx.input.current.value, "fee above the bound");
+  }
+
+  function unilateral(signature ownerSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(ownerSig, owner));
+  }
+}

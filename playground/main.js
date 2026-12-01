@@ -861,18 +861,27 @@ function openStudioProject(bundle) {
     else pendingStudioBundle = bundle;
 }
 
+// Adds files to the project `name` for Studio's examples, keeping the user's own edits to them.
+function addStudioSources(name, files) {
+    const id = generateId(name);
+    const project = projects[id] ?? (projects[id] = { name, description: '', files: {} });
+    for (const [file, source] of Object.entries(files)) {
+        if (!Object.hasOwn(project.files, file)) project.files[file] = source;
+    }
+    saveToStorage();
+    renderFileTree();
+    return id;
+}
+
 function explorerSources() {
     const { entry, files } = sourceFiles();
-    const entries = Object.keys(workspaceIndex().locations).sort();
-    return { entry, files, entries, fromEditor: true, explorer: true };
+    return { entry, files, entries: Object.keys(workspaceIndex().locations).sort() };
 }
 
 function openEditorInStudio() {
     if (!sourceReady) return;
     saveCurrentFile();
-    const { entry, files, entries: availableEntries } = explorerSources();
-    const entries = currentProject ? Object.keys(projects[currentProject].files).map(name => `${currentProject}/${name}`) : [entry];
-    const source = { entry, files, entries, availableEntries, fromEditor: true };
+    const source = { entry: currentSourceEntry() };
     setWorkspace('studio');
     if (studio) studio.openSource(source);
     else pendingStudioSource = source;
@@ -888,10 +897,15 @@ function loadStudio() {
         studio = mountStudio(document.getElementById('studio-host'), {
             compiler: studioCompilerSettings(),
             openInEditor: openStudioProject,
+            addSources: addStudioSources,
             explorerSources,
-            revealSource(path) {
+            revealSource(path, line) {
                 if (!sourceReady || (currentSourceEntry() !== path && !openSourcePath(path))) return false;
                 setWorkspace('source');
+                if (line) {
+                    editor.setPosition({ lineNumber: line, column: 1 });
+                    editor.revealLineInCenter(line);
+                }
                 editor.focus();
                 return true;
             },
