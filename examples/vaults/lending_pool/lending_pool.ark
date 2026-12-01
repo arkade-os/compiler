@@ -122,6 +122,8 @@ contract LendingPool(
     require(tx.inputs[1].value == DUST, "coll carrier");
     require(tx.inputs[1].assets.length == 1, "coll only");
     int coll = tx.inputs[1].assets.lookup({ txid: collTxid, gidx: collGidx });
+    // take * satsPerUnit and (debt + take) * satsPerUnit fail the spend
+    // when the product does not fit in a signed 128-bit value.
     require(coll >= take * satsPerUnit, "collateral");
     require(tx.inputs[2].assets.length == 0, "sats");
     require(tx.inputs[2].value == DUST, "carrier");

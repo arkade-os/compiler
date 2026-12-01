@@ -1,6 +1,9 @@
 pragma arkade ^0.2.0;
 
 // Integer constant-product helpers. Division rounds down.
+// A product that does not fit in a signed 128-bit value fails the spend.
+// Two amounts within the bitcoin supply do. An asset count above 2^64
+// times a reserve of that size can fail it. The pool's exit uses the same bound.
 // A swap pays reserveOut * dxFee / (reserveIn + dxFee), where
 // dxFee = sold * (BPS - feeBps) / BPS. The unpaid fraction stays in the pool,
 // so the product rises by the LP fee. A deposit mints supply * dx / base
