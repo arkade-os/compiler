@@ -539,7 +539,8 @@ export function App({ host, compilerError, draft, request }: {
       if (revision !== opened.current) return;
       const json: unknown = JSON.parse(text);
       // A version 1 file is Graph IR alone, as earlier builds exported it.
-      const parsed = (json as { version?: unknown } | null)?.version === 1 ? fromGraph(GraphIRSchema.parse(json)) : parseDoc(json);
+      // A graph whose items share an ID opens into a plan that could not be saved, so the plan passes the same checks as a saved one.
+      const parsed = parseDoc((json as { version?: unknown } | null)?.version === 1 ? fromGraph(GraphIRSchema.parse(json)) : json);
       if (hasWork() && !window.confirm("Replace the current graph with this file?")) return;
       replace(parsed);
       setNotice({ text: "Graph opened", error: false });

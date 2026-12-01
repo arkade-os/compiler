@@ -476,7 +476,7 @@ test("J10 change supply from a graph-authored contract: issue, reissue and burn 
 });
 
 test("J11 renew before expiry: the renewal path opens on the operator's clock, starts a new batch, and an expired output cannot be spent offchain", options, async () => {
-  const { studio, props, node, drawer, example, simulate, run, failures, errors } = await openStudio(playground);
+  const { studio, props, drawer, example, pick, simulate, run, failures, errors } = await openStudio(playground);
   await example("Expiry and renewal");
   await props.getByRole("heading", { name: "renew", exact: true }).waitFor();
   await props.getByText("Renewal in a new batch").waitFor();
@@ -519,7 +519,8 @@ test("J11 renew before expiry: the renewal path opens on the operator's clock, s
   await event(arkade, "Batch expiry: RenewableVault #2 (batch of renew)").getByText(/^Expires 2027-01-23 08:07 UTC\./).waitFor();
   await event(arkade, "Virtual output: Vault's virtual output").getByText(/^Spent by renew at height \d+\.$/).waitFor();
   assert.equal(await event(arkade, "spend: operator-enforced spend").getAttribute("data-status"), "ready");
-  await node("Contract RenewableVault #2").locator(".flow-card__title").click();
+  // Selected through the outline: after a step was picked there, a neighbouring card can sit partly outside the canvas.
+  await pick("RenewableVault #2");
   await props.getByText(/^Expires 2027-01-23 08:07 UTC/).waitFor();
 
   // Left alone, the renewed output expires too: the operator then rejects the offchain spend and can sweep the batch.

@@ -817,6 +817,12 @@ test("opening a graph file: a slow, older read never replaces a newer one", opti
   graph.transitions[0].name = "legacy";
   await input.setInputFiles({ name: "graph.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(graph)) });
   await node("Transaction step legacy").waitFor();
+
+  // A version 1 file in which a transition has an actor's ID could not be saved once opened, so it does not open.
+  graph.transitions[0].id = graph.actors[0].id;
+  await input.setInputFiles({ name: "clash.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(graph)) });
+  await studio.getByRole("alert").getByText(`Could not open that file. Two items share the ID "${graph.actors[0].id}".`).waitFor();
+  await node("Transaction step legacy").waitFor();
   assert.deepEqual(errors, []);
 });
 
