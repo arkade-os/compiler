@@ -222,10 +222,12 @@ assert.equal(context.compilerUrl('0.1.0-rc.1'), 'https://cdn.jsdelivr.net/npm/@a
 // The bundled build is named for where the page is served; `master` marks production, whose default is the latest release.
 const bundledAt = (hostname, pathname) => context.bundledBuild({ hostname, pathname });
 assert.equal(bundledAt('arkade-os.github.io', '/compiler/'), 'master');
-assert.equal(bundledAt('arkade-os.github.io', '/compiler/pr-previews/pr-312/'), 'PR #312');
-assert.equal(bundledAt('arkade-os.github.io', '/compiler/pr-previews/pr-312/index.html'), 'PR #312');
+assert.equal(bundledAt('arkade-playground.account.workers.dev', '/'), 'master');
+assert.equal(bundledAt('feat-swap-arkade-playground.account.workers.dev', '/'), 'feat-swap');
+assert.equal(bundledAt('abc123-arkade-playground.account.workers.dev', '/index.html'), 'abc123');
 assert.equal(bundledAt('localhost', '/'), 'local');
-assert.equal(bundledAt('127.0.0.1', '/compiler/pr-previews/'), 'local');
+assert.equal(bundledAt('127.0.0.1', '/'), 'local');
+assert.equal(bundledAt('other.workers.dev', '/'), 'local');
 context.URLSearchParams = URLSearchParams;
 context.Option = class { constructor(text, value) { Object.assign(this, { text, value }); } };
 elements['compiler-select'].replaceChildren = () => {};

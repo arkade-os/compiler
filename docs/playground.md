@@ -45,7 +45,7 @@ The Explorer ships the single-file examples (SingleSig, HTLC, Escrow, NonInterac
 
 The link button compiles the selected contract and, when it compiles, copies a URL containing it, its dependencies and the compiler that compiled it. Shared bundles support up to 1 MiB of encoded URL content and 4 MiB of decompressed source data.
 
-Every pull request to `master` from a branch of this repository gets its own build at `https://arkade-os.github.io/compiler/pr-previews/pr-<number>/`, posted as a comment on the PR. A preview starts with the pull request's compiler, labelled `PR #<number>`.
+Every pull request gets a Workers Preview. Cloudflare posts its URL on the pull request. A preview starts with the compiler built for that pull request, labelled with the preview name. Production starts with the latest release.
 
 ## Run it locally
 
@@ -61,3 +61,18 @@ cargo install wasm-pack
 - `playground/contracts.js` and `playground/pkg/` are generated and git-ignored.
 
 To add a contract to the playground, add a `.ark` file under `examples/` and register it in `playground/main.js`: a single-file example needs entries in both `examples` and `examplePaths`. `contracts.js` exports each file by its basename, so the basename must be unique and a valid JavaScript identifier.
+
+## Deploy
+
+Production and pull-request previews are the `arkade-playground` Worker, built by [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/). Connect this repository with the root directory at the repository root, production branch `master`, and preview builds turned on.
+
+| Setting | Value |
+|---|---|
+| Build command | `./playground/workers-build.sh` |
+| Deploy command | `npx wrangler deploy` |
+| Preview command | `npx wrangler preview` |
+| Include paths | `playground/*`, `examples/*`, `src/*`, `npm/*`, `Cargo.toml`, `Cargo.lock`, `wrangler.jsonc` |
+
+A push deploys when it changes the playground or something the build compiles into it: an example, the compiler, or the npm package. Other commits do not. `workers-build.sh` installs Rust and wasm-pack 0.15.1, builds the site, and runs the playground tests. The Worker serves `playground/`, including generated `contracts.js` and `pkg/`. `playground/.assetsignore` keeps the build scripts and tests off the site.
+
+Production is `arkade-os.github.io` and `arkade-playground.<account>.workers.dev`. A preview is `<preview>-arkade-playground.<account>.workers.dev`. Add a custom domain to `PRODUCTION_HOSTS` in `playground/main.js` when one is attached.

@@ -1,0 +1,7 @@
+# Build scripts and tests are not part of the site. contracts.js and pkg/ are.
+build.sh
+generate_contracts.sh
+serve.sh
+workers-build.sh
+*.test.mjs
+.gitignore
