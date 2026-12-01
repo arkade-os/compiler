@@ -473,9 +473,9 @@ function deleteFolder(folderId) {
 function deleteFileInFolder(folderId, fileName) {
     const project = projects[folderId];
     if (!project || !project.files[fileName]) return;
-    const tabId = `${folderId}:${fileName}`;
-    closeTab(tabId);
+    // The file goes first, so closing its tab can neither pick it as the default file nor save the editor back into it.
     delete project.files[fileName];
+    closeTab(`${folderId}:${fileName}`, true);
     saveToStorage();
     renderFileTree();
 }
@@ -1458,7 +1458,7 @@ function switchToTab(tabId) {
 }
 
 // Close a tab
-function closeTab(tabId) {
+function closeTab(tabId, deleted = false) {
     const idx = openTabs.findIndex(t => t.id === tabId);
     if (idx === -1) return;
 
@@ -1468,6 +1468,7 @@ function closeTab(tabId) {
     // If closing active tab, switch to another
     const activeTabId = currentProject ? `${currentProject}:${currentFile}` : currentFile;
     if (tabId === activeTabId) {
+        if (deleted) currentProject = currentFile = null;
         if (openTabs.length > 0) {
             const newTab = openTabs[Math.min(idx, openTabs.length - 1)];
             switchToTab(newTab.id);
