@@ -806,15 +806,6 @@ function compilerChoice(value) {
     return value === 'master' || /^\d+\.\d+\.\d+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/.test(value) ? value : null;
 }
 
-// Whether `left` is an older major.minor.patch than `right`. A pre-release suffix does not count.
-function versionOlder(left, right) {
-    const parts = version => version.split(/[.+-]/).slice(0, 3).map(part => Number(part) || 0);
-    const a = parts(left);
-    const b = parts(right);
-    for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] < b[i];
-    return false;
-}
-
 // master is the build bundled with this page; a version is that npm release.
 function compilerUrl(choice) {
     return choice === 'master'
@@ -910,34 +901,21 @@ async function useCompiler(choice, request) {
     return true;
 }
 
-// Start the compiler `?compiler=` names, else the bundled build. In production the default is the
-// latest release when it is at least as new as the compiler built with the page, so the examples
-// still compile while the page is ahead of npm. The bundled build stands in when no release is
-// listed or loads. Both then start in the background, so picking either is instant.
+// Start the compiler `?compiler=` names, else the build bundled with this page. Production and
+// every preview therefore match the commit that built them. Published releases stay in the picker.
+// The bundled build and the latest release then start in the background, so picking either is instant.
 async function loadCompiler() {
     const request = ++compilerRequest;
     const requested = compilerChoice(new URLSearchParams(location.search).get('compiler'));
     const releases = compilerReleases();
-    let latest = null;
-    if (!requested && productionHost(location.hostname)) {
-        const published = compilerChoice((await releases).latest);
-        try {
-            const bundled = published && await (await importCompiler('master')).version();
-            latest = published && !versionOlder(published, bundled) ? published : null;
-        } catch {
-            latest = published;
-        }
-    }
-    const choice = requested ?? latest ?? 'master';
+    const choice = requested ?? 'master';
     listCompilers([], choice);
     releases.then(({ stable }) => listCompilers(stable, document.getElementById('compiler-select').value));
     try {
         await useCompiler(choice, request);
     } catch (err) {
         if (request !== compilerRequest) return;
-        if (!latest) throw err;
-        console.warn(`Failed to load compiler ${latest}, so the bundled build is used:`, err);
-        await useCompiler('master', request);
+        throw err;
     } finally {
         releases.then(({ latest: release }) => {
             for (const name of ['master', compilerChoice(release)]) {
