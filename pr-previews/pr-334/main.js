@@ -854,6 +854,7 @@ function installStudioProject(bundle) {
     void doCompile();
 }
 
+// Throws on a bundle the editor cannot open. Studio catches that and shows the message.
 function openStudioProject(bundle) {
     validateSourceBundle(bundle);
     setWorkspace('source');
@@ -1321,7 +1322,8 @@ function selectDefaultFile() {
     currentProject = null;
     currentFile = null;
     editor?.setValue('');
-    document.getElementById('current-file').textContent = 'No file open';
+    const label = document.getElementById('current-file');
+    if (label) label.textContent = 'No file open';
     updateFileTabs();
     renderFileTree();
 }
