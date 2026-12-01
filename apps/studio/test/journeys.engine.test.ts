@@ -19,11 +19,14 @@ import { readSnapshot } from "../src/engine/snapshot.ts";
 
 const repo = new URL("../../../", import.meta.url);
 const source = (path: string) => readFileSync(new URL(path, repo), "utf8");
+// These tests load the published compiler, which can trail the tree: the tree's examples pin the version it will release next.
+// A pragma only gates the compiler version, so it is blanked, which keeps line numbers. Drop this once the dependency is the tree's version.
+const unpinned = (text: string) => text.replace(/^pragma arkade .*;/m, "");
 const explorer: Record<string, string> = {
-  "single_sig/single_sig.ark": source("examples/single_sig/single_sig.ark"),
-  "htlc/htlc.ark": source("examples/htlc/htlc.ark"),
-  "escrow/escrow.ark": source("examples/escrow/escrow.ark"),
-  "controlled_mint/controlled_mint.ark": source("examples/controlled_mint/controlled_mint.ark"),
+  "single_sig/single_sig.ark": unpinned(source("examples/single_sig/single_sig.ark")),
+  "htlc/htlc.ark": unpinned(source("examples/htlc/htlc.ark")),
+  "escrow/escrow.ark": unpinned(source("examples/escrow/escrow.ark")),
+  "controlled_mint/controlled_mint.ark": unpinned(source("examples/controlled_mint/controlled_mint.ark")),
   "studio/counter.ark": source("tests/e2e/contracts/counter.ark"),
   "studio/counter_rules.ark": source("tests/e2e/contracts/counter_rules.ark"),
   "studio/renewable_vault.ark": source("apps/studio/examples/renewable_vault.ark"),
@@ -104,7 +107,7 @@ test("path inspection names what fixes each Escrow output and which paths stay o
 
 test("a rule names the if or else it sits under, and a compiler-made branch names none", async () => {
   const folder = new URL("examples/option/", repo);
-  const files = Object.fromEntries(readdirSync(folder).filter((name) => name.endsWith(".ark")).map((name) => [name, readFileSync(new URL(name, folder), "utf8")]));
+  const files = Object.fromEntries(readdirSync(folder).filter((name) => name.endsWith(".ark")).map((name) => [name, unpinned(readFileSync(new URL(name, folder), "utf8"))]));
   const settle = (await compiled("option_vault.ark", files)).paths.find(({ name }) => name === "settle")!;
   const when = (text: string) => settle.statements.filter((statement) => statement.text.includes(text)).map((statement) => statement.when);
   assert.deepEqual(when("writer short"), ["ph <= DUST", "not (writerAmt <= DUST)"]);
