@@ -4,6 +4,9 @@ pragma arkade ^0.2.0;
 // One sweep spends this output once and up to four standing outputs. Output i settles input i.
 // feeBps is the fixed fee paid on repay. satsPerUnit is the collateral sats required per stable unit.
 // Lender supply and debt supply are ledger assets on this output, so this script stays fixed.
+// A batch spend does not check the script of inputs 1..4. The operator must put a deposit
+// or exit output there. A coin that only holds the token can be taken, and this contract
+// does not pin where that payout goes.
 // tx.numOutputs also counts the extension output and the anchor of an offchain spend, so each check adds 2.
 // The operator refuses a mint unless the transaction spends the control asset, and this output keeps it.
 contract LendingPool(
@@ -38,6 +41,16 @@ contract LendingPool(
     return 0;
   }
 
+  // An untouched ledger stays on output 0. A zero balance stays absent.
+  private function carry(bytes32 txid, int gidx) {
+    int amount = held(txid, gidx);
+    if (amount == 0) {
+      require(!tx.outputs[0].assets.has({ txid: txid, gidx: gidx }), "ledger");
+    } else {
+      require(tx.outputs[0].assets.lookup({ txid: txid, gidx: gidx }) == amount, "ledger");
+    }
+  }
+
   private function keepCtrl() {
     require(tx.outputs[0].assets.lookup({ txid: ctrlTxid, gidx: ctrlGidx }) == 1, "ctrl");
     let ctrlGroup = tx.assetGroups.lookup({ txid: ctrlTxid, gidx: ctrlGidx });
@@ -68,6 +81,7 @@ contract LendingPool(
     require(shareGroup.delta == added, "issued");
     let ledgGroup = tx.assetGroups.lookup({ txid: lenderLedgTxid, gidx: lenderLedgGidx });
     require(ledgGroup.delta == added, "ledger");
+    carry(debtLedgTxid, debtLedgGidx);
   }
 
   // Sweep standing bitcoin deposits. Mint one collateral token per sat above the carrier.
@@ -94,6 +108,8 @@ contract LendingPool(
     }
     let collGroup = tx.assetGroups.lookup({ txid: collTxid, gidx: collGidx });
     require(collGroup.delta == added, "issued");
+    carry(lenderLedgTxid, lenderLedgGidx);
+    carry(debtLedgTxid, debtLedgGidx);
   }
 
   // Take stablecoin against collateral tokens the holder keeps.
@@ -142,6 +158,7 @@ contract LendingPool(
     require(ledgGroup.delta == take, "ledger");
     let stableGroup = tx.assetGroups.lookup({ txid: stableTxid, gidx: stableGidx });
     require(stableGroup.delta == 0, "stable supply");
+    carry(lenderLedgTxid, lenderLedgGidx);
   }
 
   // Burn debt. The stablecoin returned is the debt plus the fixed fee.
@@ -180,6 +197,7 @@ contract LendingPool(
     require(ledgGroup.delta == 0 - owed, "ledger");
     let stableGroup = tx.assetGroups.lookup({ txid: stableTxid, gidx: stableGidx });
     require(stableGroup.delta == 0, "stable supply");
+    carry(lenderLedgTxid, lenderLedgGidx);
   }
 
   // Sweep lender staging outputs. Burn the shares and pay each its fraction of the stablecoin.
@@ -223,6 +241,7 @@ contract LendingPool(
     require(ledgGroup.delta == 0 - burned, "ledger");
     let stableGroup = tx.assetGroups.lookup({ txid: stableTxid, gidx: stableGidx });
     require(stableGroup.delta == 0, "stable supply");
+    carry(debtLedgTxid, debtLedgGidx);
   }
 
   // Sweep borrower staging outputs. Burn the collateral tokens and pay that many sats.
@@ -254,5 +273,7 @@ contract LendingPool(
     let collGroup = tx.assetGroups.lookup({ txid: collTxid, gidx: collGidx });
     require(collGroup.sumInputs == burned, "coll in");
     require(collGroup.sumOutputs == 0, "burned");
+    carry(lenderLedgTxid, lenderLedgGidx);
+    carry(debtLedgTxid, debtLedgGidx);
   }
 }

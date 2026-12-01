@@ -314,6 +314,44 @@ fn all_examples_compile_and_satisfy_invariants() {
 }
 
 #[test]
+fn loan_oracle_library_matches_the_oracle_copy() {
+    let root = examples_dir();
+    let oracle = fs::read(root.join("oracles/dia_btc_usd_cents.ark")).unwrap();
+    let loan = fs::read(root.join("vaults/loans/dia_btc_usd_cents.ark")).unwrap();
+    assert_eq!(
+        oracle, loan,
+        "the loan copy of DiaBtcUsdCents must stay identical"
+    );
+}
+
+#[test]
+fn lending_pool_carries_ledgers_it_does_not_change() {
+    let output = compile_example("vaults/lending_pool/lending_pool.ark");
+    let carries = [
+        ("sweepLender", &["<debtLedgTxid>"][..]),
+        ("sweepBorrower", &["<lenderLedgTxid>", "<debtLedgTxid>"]),
+        ("borrow", &["<lenderLedgTxid>"]),
+        ("repay", &["<lenderLedgTxid>"]),
+        ("withdrawLender", &["<debtLedgTxid>"]),
+        ("withdrawColl", &["<lenderLedgTxid>", "<debtLedgTxid>"]),
+    ];
+    for (function, needles) in carries {
+        let asm = crate::common::group(&output, function)
+            .arkade
+            .as_ref()
+            .unwrap()
+            .asm
+            .join(" ");
+        for needle in needles {
+            assert!(
+                asm.contains(needle),
+                "{function} must keep {needle} on the pool output"
+            );
+        }
+    }
+}
+
+#[test]
 fn no_example_has_a_security_finding() {
     use arkade_compiler::lint::Category;
     for path in collect_ark_files(&examples_dir()) {

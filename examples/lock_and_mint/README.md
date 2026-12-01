@@ -127,6 +127,8 @@ The Asset ID constructor parameters (`endpointCtrlAssetId`, `endpointIDAssetId`,
 
 ## Nonce monotonicity
 
+Do not deploy this for real value until the nonce increment below is checked on chain. Until then, a verifier set that signs one header twice can mint the bridged asset again.
+
 The only deliberately-deferred check is **strict nonce monotonicity**
 (inbound nonce in next state = previous inbound nonce + 1, and the same
 for outbound on `send`). Expressing that needs access to the *previous*
