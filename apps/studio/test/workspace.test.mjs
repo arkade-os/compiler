@@ -628,6 +628,23 @@ test("a contract has one source of funds, and a step that fails a plan check doe
   assert.deepEqual(errors, []);
 });
 
+test("resetting a simulation drops an unfinished packet entry, also when the packet itself did not change", options, async () => {
+  const { studio, props, toolbar, addContract, errors } = await openStudio(playground);
+  await addContract("single_sig.ark", { user: key });
+  await toolbar.getByRole("button", { name: /^Spend…/ }).click();
+  await studio.getByRole("menuitem", { name: /^spend/ }).click();
+  await props.getByRole("button", { name: "Add application packet" }).click();
+  await toolbar.getByRole("button", { name: /^Simulate/ }).click();
+  await props.getByText("Mock transaction", { exact: true }).first().click();
+  await props.getByLabel("Output 0 mock sats").fill("9000");
+  const bytes = props.getByLabel("Packet 2 bytes (hex)");
+  await bytes.pressSequentially("a");
+  assert.equal(await bytes.getAttribute("aria-invalid"), "true");
+  await props.getByRole("button", { name: "Reset to plan" }).click();
+  assert.deepEqual([await bytes.inputValue(), await bytes.getAttribute("aria-invalid")], ["", null]);
+  assert.deepEqual(errors, []);
+});
+
 test("a graph-authored step whose recipient has no key yet is a step to finish, and its simulation says why", options, async () => {
   const { studio, props, picker, toolbar, simulate, run, errors } = await openStudio(playground);
   await studio.locator(".graph-actions").getByRole("button", { name: "Add contract" }).click();

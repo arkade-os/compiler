@@ -72,8 +72,11 @@ export function SimulationPanel({ doc, workspace, definitions, stepId, onClose, 
   const [sandbox, setSandbox] = useState(() => structuredClone(doc));
   const [report, setReport] = useState<SimulationReport>();
   const [changed, setChanged] = useState(false);
+  // Counts returns to the plan, so a field holding an unfinished entry lets go of it even when its value did not change.
+  const [resets, setResets] = useState(0);
   const outcome = useRef<HTMLDivElement>(null);
-  useEffect(() => { setSandbox(structuredClone(doc)); setReport(undefined); setChanged(false); onReport(undefined); }, [doc]);
+  const reset = () => { setSandbox(structuredClone(doc)); setReport(undefined); setChanged(false); setResets((count) => count + 1); onReport(undefined); };
+  useEffect(reset, [doc]);
   // A result belongs to the compiled contracts it ran: a source edit or another Optimize setting retires it.
   useEffect(() => { setReport(undefined); onReport(undefined); }, [definitions]);
   const step = sandbox.steps.find(({ id }) => id === stepId);
@@ -178,7 +181,7 @@ export function SimulationPanel({ doc, workspace, definitions, stepId, onClose, 
               {Array.isArray(decoded) && format.fields.length === 1
                 ? <Field label={`Packet ${packet.type} ${decoded[0].name}`} value={decoded[0].value} numeric
                     onChange={(value) => editStep((target) => { target.packets[index].hex = hex(encodeFields(format, { [decoded[0].name]: value || "0" })); })} />
-                : <DraftField label={`Packet ${packet.type} bytes (hex)`} value={packet.hex} resetKey={step.packets.length}
+                : <DraftField label={`Packet ${packet.type} bytes (hex)`} value={packet.hex} resetKey={`${step.packets.length}:${resets}`}
                     check={(value) => (/^(?:[0-9a-f]{2})*$/i.test(value) ? undefined : "Enter whole bytes: an even number of hex digits.")}
                     onChange={(value) => editStep((target) => { target.packets[index].hex = value.toLowerCase(); })} />}
               <button type="button" className="button inspector-add" onClick={() => editStep((target) => { target.packets.splice(index, 1); })}>Omit packet {packet.type}</button>
@@ -192,7 +195,7 @@ export function SimulationPanel({ doc, workspace, definitions, stepId, onClose, 
         </details>
         <div className="inspector-section simulation-actions">
           <button className="button primary" type="submit"><Play size={14} aria-hidden="true" />Run simulation</button>
-          {changed && <button className="button" type="button" onClick={() => { setSandbox(structuredClone(doc)); setReport(undefined); setChanged(false); onReport(undefined); }}>
+          {changed && <button className="button" type="button" onClick={reset}>
             <RotateCcw size={14} aria-hidden="true" />Reset to plan</button>}
           {changed && <p className="muted" role="note">This run differs from the plan. The graph is unchanged.</p>}
           <div ref={outcome}>{report && <Outcome report={report} />}</div>
