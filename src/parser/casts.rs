@@ -1,9 +1,10 @@
 //! Cast calls such as `bytes32(x)`, parsed into `ExprKind::Cast`.
 
+use pest::iterators::Pair;
+
 use super::{expr, Rule};
 use crate::diagnostics::Span;
 use crate::models::{ExprKind, Expression};
-use pest::iterators::Pair;
 
 /// Whether a one-argument call of `name` is a cast; no function can be named after a cast type.
 pub(crate) fn is_cast(name: &str) -> bool {

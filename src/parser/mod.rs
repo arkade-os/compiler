@@ -634,7 +634,6 @@ fn parse_statements<'a>(
     Ok(statements)
 }
 
-/// `requireRenewal(...);` is one `require` for each check it makes, all at its span.
 fn parse_statement(
     function_name: &str,
     pair: Pair<Rule>,

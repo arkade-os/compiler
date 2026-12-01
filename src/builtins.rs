@@ -1,6 +1,8 @@
 //! Builtin functions and the calls and members the parser resolves itself. Each entry is the
 //! one description of a builtin, read by the parser, type checks, code generation and the docs.
 
+use serde_json::{json, Map, Value};
+
 use crate::opcodes::Opcode;
 use crate::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
@@ -702,9 +704,7 @@ pub(crate) fn members_of(owner: &str) -> Vec<String> {
         .collect()
 }
 
-fn documented() -> serde_json::Value {
-    use serde_json::{json, Map};
-
+fn documented() -> Value {
     let mut functions = Map::new();
     for builtin in BUILTINS {
         let mut params: Vec<String> = builtin

@@ -1,12 +1,15 @@
 //! Expressions: folds the grammar's precedence levels into left-associative `BinaryOp`s and
 //! resolves each operand's suffix chain into a binding path, access, call or introspection.
 
+use std::fmt::Write;
+
+use pest::iterators::Pair;
+
 use super::{casts, introspection, Rule};
 use crate::builtins;
 use crate::diagnostics::Span;
 use crate::models::{ExprKind, Expression, Path};
-use crate::operators::BinaryOperator;
-use pest::iterators::Pair;
+use crate::operators::{BinaryOperator, UnaryOperator};
 
 pub(crate) fn is_operator_level(rule: Rule) -> bool {
     matches!(
@@ -103,9 +106,7 @@ pub(crate) fn parse_named_operand(pair: Pair<Rule>) -> Result<String, String> {
     }
 }
 
-/// The hex literal of `text`'s UTF-8 bytes.
 pub(crate) fn bytes_literal(text: &str) -> String {
-    use std::fmt::Write;
     let mut hex = String::from("0x");
     for byte in text.bytes() {
         write!(hex, "{byte:02x}").expect("writing to String");
@@ -133,7 +134,6 @@ pub(crate) fn parse_primary_expr(pair: Pair<Rule>) -> Result<Expression, String>
             let operand = inner.next_back().ok_or("Empty unary expression")?;
             let mut value = parse_primary_expr(operand)?;
             for operator in inner.rev() {
-                use crate::operators::UnaryOperator;
                 let op = match operator.as_rule() {
                     Rule::sub_op => UnaryOperator::Neg,
                     Rule::not_op => UnaryOperator::Not,

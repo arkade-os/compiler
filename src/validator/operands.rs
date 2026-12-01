@@ -43,8 +43,7 @@ pub(crate) const CONSTANT_DOMAINS: &[Domain] = &[
     ("requireRenewal", 0, "window", &[(1, i128::MAX)]),
 ];
 
-/// Why `operand`, the one at `index` of builtin `name`, is outside its domain, when it has one
-/// and `constant` evaluates it.
+/// `None` also when `operand` has no domain or is not constant.
 pub(crate) fn constant_domain_error(
     name: &str,
     index: usize,

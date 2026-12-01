@@ -4,6 +4,8 @@
 use std::collections::HashSet;
 use std::{iter, slice};
 
+use pest::iterators::Pair;
+
 use super::{expr, Rule};
 use crate::builtins;
 use crate::compiler::constants;
@@ -13,7 +15,6 @@ use crate::models::{
     TimeUnit,
 };
 use crate::types::ArkType;
-use pest::iterators::Pair;
 
 pub(crate) fn function_pair_is_tapscript(pair: &Pair<Rule>) -> bool {
     pair.clone()
@@ -179,7 +180,6 @@ fn arkade_script_member(pair: &Pair<Rule>) -> Option<String> {
 }
 
 pub(crate) fn parse_tap_item(pair: Pair<Rule>, constants: &[Constant]) -> Result<TapItem, String> {
-    use crate::models::{HashFn, TapItem, TapOperand};
     match pair.as_rule() {
         Rule::primary_expr if pair.clone().into_inner().nth(1).is_some() => Err(format!(
             "a tapscript require can check only signatures, hashes and timelocks, not `{}`",
@@ -278,7 +278,6 @@ fn parse_time_operand(
     arg: Pair<Rule>,
     constants: &[Constant],
 ) -> Result<(TapOperand, Option<TimeUnit>), String> {
-    use crate::models::TimeUnit;
     let text = super::trim_trivia_end(arg.as_str());
     let Some(wrapper) = arg
         .clone()
@@ -310,7 +309,6 @@ fn parse_time_operand(
 
 /// A timelock value: a literal, with constants folded in, or the binding it reads.
 fn parse_time_value(pair: Pair<Rule>, constants: &[Constant]) -> Result<TapOperand, String> {
-    use crate::models::TapOperand;
     let value = expr::parse_general_expression(pair)?;
     let mut constant = |path: &Path| constant_value(path, constants);
     if let Ok(literal) = constants::evaluate(&value, &mut constant) {
@@ -372,7 +370,6 @@ pub(crate) fn parse_tap_multisig(
     pair: Pair<Rule>,
     constants: &[Constant],
 ) -> Result<TapItem, String> {
-    use crate::models::TapItem;
     let mut keys = Vec::new();
     let mut sigs = Vec::new();
     for child in pair.into_inner() {
@@ -395,7 +392,6 @@ pub(crate) fn parse_tap_multisig(
 
 /// A `key_expr`: a pubkey binding, a 32-byte pubkey constant or `tweak(base, func)`.
 pub(crate) fn parse_key_expr(pair: Pair<Rule>, constants: &[Constant]) -> Result<KeyExpr, String> {
-    use crate::models::KeyExpr;
     match pair.as_rule() {
         Rule::named_binding => {
             let path = parse_binding(pair, constants)?;

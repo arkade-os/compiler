@@ -3,6 +3,7 @@
 
 use super::ir::Op;
 use super::{asset, introspection};
+use crate::builtins::Lowering;
 use crate::models::{self, ExprKind, Expression, GroupIOSource};
 use crate::opcodes::Opcode;
 use crate::operators::{BinaryOperator, OperatorClass};
@@ -220,7 +221,6 @@ pub(crate) fn emit_expression_asm(expr: &Expression, asm: &mut Vec<Op>) {
             emit_contract_instance_asm(contract_name, args, asm);
         }
         ExprKind::Builtin { builtin, args } => {
-            use crate::builtins::Lowering;
             let (Lowering::Opcodes(opcodes) | Lowering::Check(opcodes)) = builtin.lowering else {
                 unreachable!("pairings are extracted before raw emission")
             };

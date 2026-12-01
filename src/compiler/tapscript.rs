@@ -695,7 +695,6 @@ pub(crate) fn build_function_groups(
     mut scripts: HashMap<String, ArkadeScript>,
 ) -> Result<Vec<AbiFunctionGroup>, String> {
     // A tweak joins that function's group. A leaf that tweaks nothing keeps its own name.
-    use std::collections::BTreeMap;
     let mut grouped: BTreeMap<String, Vec<AbiLeaf>> = BTreeMap::new();
 
     // A shorter list would silently drop leaves from the artifact.

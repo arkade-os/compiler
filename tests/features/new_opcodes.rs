@@ -427,7 +427,6 @@ const RENEWAL_POLICY: &str = "{ script: true, value: false, assets: true }";
 
 #[test]
 fn renew_compiles_as_its_four_requirements() {
-    // Each script, and the lints that fire on it.
     let scripts = |body: &str| {
         let source = format!(
             "contract Vault(int window, int maxFee, AssetId feeAsset) {{ private function twice(int x) int {{ return x * 2; }} function renew() {{ require(twice(maxFee) >= 0); {body} }} }}"
@@ -694,7 +693,6 @@ fn renew_validates_its_arguments_and_window() {
         below.contains("requireRenewal window must be at least 1, got 0"),
         "{below}"
     );
-    // The policy and exceptions are the tunnel's, and fail as its own do.
     for (literals, message) in [
         (
             "{value: true, assets: true}",

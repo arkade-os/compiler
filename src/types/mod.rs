@@ -2,12 +2,12 @@
 //! `Expression::ty`, resolving call results, `.length` and asset-group members on the way; the
 //! validator and emission read only that field. An expression it cannot type stays `Unknown`.
 
-use crate::builtins;
-use crate::models::{self, GroupIOSource, HashFn, Parameter, StructDefinition};
 use std::collections::HashMap;
 
+use crate::builtins;
 use crate::models::{
-    AssignmentTarget, Contract, ExprKind, Expression, LocatedStatement, Path, Statement, TypeName,
+    self, AssignmentTarget, Contract, ExprKind, Expression, GroupIOSource, HashFn,
+    LocatedStatement, Parameter, Path, Statement, StructDefinition, TypeName,
 };
 use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::properties::{GroupIoProperty, GroupProperty};

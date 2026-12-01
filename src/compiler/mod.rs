@@ -13,7 +13,7 @@ use crate::lint::{self, Lints};
 use crate::models::{
     self, ArkadeScript, CompilerInfo, Contract, ContractJson, Cost, ExprKind, Expression, Function,
     FunctionInput, GroupIOSource, LocatedStatement, Parameter, Path, SourceBundle, SourceRange,
-    Statement, StructDefinition, TypeName, ARTIFACT_FORMAT_VERSION,
+    Statement, StructDefinition, TypeName, ARTIFACT_FORMAT_VERSION, RESERVED_PLACEHOLDERS,
 };
 use crate::opcodes::Opcode;
 use crate::validator::{self, references};
@@ -589,7 +589,7 @@ pub(crate) fn emit(
 /// The structs `json`'s types name, each after the structs its fields name, in order of first use,
 /// so names, declaration order and imports never decide the position `codeHash` names a struct by.
 /// Validation has rejected recursive layouts.
-// ponytail: lookups scan the lists, quadratic in the struct count; index by name if that grows.
+// LIMITATION: lookups scan the lists, quadratic in the struct count; index by name if that grows.
 fn used_structs(json: &ContractJson, structs: &[StructDefinition]) -> Vec<StructDefinition> {
     fn visit(name: &str, structs: &[StructDefinition], used: &mut Vec<StructDefinition>) {
         let Some(definition) = structs.iter().find(|s| s.name == name) else {
@@ -621,6 +621,10 @@ fn used_structs(json: &ContractJson, structs: &[StructDefinition]) -> Vec<Struct
     used
 }
 
+fn placeholder_name(token: &str) -> Option<&str> {
+    token.strip_prefix('<')?.strip_suffix('>')
+}
+
 /// The copy of `json` that `codeHash` hashes: every identifier is renamed to `$` and its position,
 /// each `<CONTRACT:...>` names its child by `codeHash`, and `contracts` is empty. Placeholders are
 /// renamed, never replaced by values, so a parameter read never hashes like a literal.
@@ -630,7 +634,7 @@ fn canonical(json: &ContractJson) -> Result<ContractJson> {
         .structs
         .iter()
         .enumerate()
-        .map(|(k, definition)| (definition.name.as_str(), position(k)))
+        .map(|(index, definition)| (definition.name.as_str(), position(index)))
         .collect();
     // A struct type keeps its array suffixes: `Policy[2]` becomes `$0[2]`.
     let retype = |ty: &str| {
@@ -638,8 +642,8 @@ fn canonical(json: &ContractJson) -> Result<ContractJson> {
         format!("{}{sizes}", structs.get(base).map_or(base, String::as_str))
     };
     let rename = |parameters: &mut [Parameter]| {
-        for (i, parameter) in parameters.iter_mut().enumerate() {
-            parameter.name = position(i);
+        for (index, parameter) in parameters.iter_mut().enumerate() {
+            parameter.name = position(index);
             parameter.param_type = TypeName::parse(&retype(&parameter.param_type.to_string()));
         }
     };
@@ -664,22 +668,22 @@ fn canonical(json: &ContractJson) -> Result<ContractJson> {
         .functions
         .iter()
         .enumerate()
-        .map(|(g, group)| (group.name.as_str(), position(g)))
+        .map(|(index, group)| (group.name.as_str(), position(index)))
         .collect();
     let unknown = |name: &str| CompileError::internal(format!("codeHash: unknown name '{name}'"));
     let path = |name: &str| paths.get(name).ok_or_else(|| unknown(name));
     let group = |name: &str| groups.get(name).ok_or_else(|| unknown(name));
     let placeholder = |token: &str| -> Result<String> {
-        let Some(name) = token.strip_prefix('<').and_then(|t| t.strip_suffix('>')) else {
+        let Some(name) = placeholder_name(token) else {
             return Ok(token.to_string());
         };
         Ok(format!("<{}>", path(name)?))
     };
     let token = |token: &String| -> Result<String> {
-        let Some(inner) = token.strip_prefix('<').and_then(|t| t.strip_suffix('>')) else {
+        let Some(inner) = placeholder_name(token) else {
             return Ok(token.clone());
         };
-        if inner == "OPERATOR_KEY" || inner == "OPERATOR_EXIT_DELAY" {
+        if RESERVED_PLACEHOLDERS.contains(&inner) {
             return Ok(token.clone());
         }
         if let Some(func) = inner.strip_prefix("OPERATOR_KEY:") {
@@ -707,19 +711,19 @@ fn canonical(json: &ContractJson) -> Result<ContractJson> {
         }
         placeholder(token)
     };
-    for (g, function) in canonical.functions.iter_mut().enumerate() {
-        function.name = position(g);
+    for (index, function) in canonical.functions.iter_mut().enumerate() {
+        function.name = position(index);
         if let Some(arkade) = &mut function.arkade {
-            for (i, input) in arkade.inputs.iter_mut().enumerate() {
-                input.name = position(i);
+            for (index, input) in arkade.inputs.iter_mut().enumerate() {
+                input.name = position(index);
                 input.param_type = retype(&input.param_type);
             }
             arkade.asm = arkade.asm.iter().map(token).collect::<Result<_>>()?;
         }
-        for (l, leaf) in function.leaves.iter_mut().enumerate() {
-            leaf.name = position(l);
-            for (i, element) in leaf.witness.iter_mut().enumerate() {
-                element.name = position(i);
+        for (index, leaf) in function.leaves.iter_mut().enumerate() {
+            leaf.name = position(index);
+            for (index, element) in leaf.witness.iter_mut().enumerate() {
+                element.name = position(index);
                 element.elem_type = retype(&element.elem_type);
             }
             leaf.asm = leaf.asm.iter().map(token).collect::<Result<_>>()?;

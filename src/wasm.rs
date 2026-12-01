@@ -9,6 +9,7 @@ use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 
 use crate::diagnostics::{self, Span};
+use crate::symbols::SymbolKind;
 use crate::{compiler, imports};
 
 /// Sends Rust panic messages to the browser console.
@@ -217,7 +218,6 @@ pub fn completions_at(
     line: usize,
     column: usize,
 ) -> Result<String, String> {
-    use crate::symbols::SymbolKind;
     let (entry, analysis) = analyzed(entry, files)?;
     let symbols = analysis.symbols();
     let offset = analysis
