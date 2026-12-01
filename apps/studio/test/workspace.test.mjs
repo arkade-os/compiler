@@ -629,7 +629,7 @@ test("a contract has one source of funds, and a step that fails a plan check doe
 });
 
 test("resetting a simulation drops an unfinished packet entry, also when the packet itself did not change", options, async () => {
-  const { studio, props, toolbar, addContract, errors } = await openStudio(playground);
+  const { page, studio, props, toolbar, node, addContract, settle, errors } = await openStudio(playground);
   await addContract("single_sig.ark", { user: key });
   await toolbar.getByRole("button", { name: /^Spend…/ }).click();
   await studio.getByRole("menuitem", { name: /^spend/ }).click();
@@ -640,6 +640,13 @@ test("resetting a simulation drops an unfinished packet entry, also when the pac
   const bytes = props.getByLabel("Packet 2 bytes (hex)");
   await bytes.pressSequentially("a");
   assert.equal(await bytes.getAttribute("aria-invalid"), "true");
+  // Moving a card changes no value a simulation reads, so the run's edits stay.
+  const before = await node("Transaction step spend").boundingBox();
+  await node("Transaction step spend").focus();
+  await page.keyboard.press("ArrowRight");
+  await settle();
+  assert.notEqual((await node("Transaction step spend").boundingBox()).x, before.x);
+  assert.deepEqual([await props.getByLabel("Output 0 mock sats").inputValue(), await bytes.inputValue()], ["9000", "a"]);
   await props.getByRole("button", { name: "Reset to plan" }).click();
   await props.locator('[aria-invalid="true"]').waitFor({ state: "detached" });
   assert.equal(await bytes.inputValue(), "");
@@ -698,6 +705,13 @@ test("focus and messages stay with the user: reissue, timeline actions, scenario
   // A reserved type stays in the field with the reason, and the packet keeps the type it had.
   await props.getByLabel("Packet 0 type").fill("1");
   await props.getByText("Enter a type from 2 to 255.").waitFor();
+  // A type another packet has is refused too, and the entry goes when that other packet's type changes, since it never took effect.
+  await props.getByRole("button", { name: "Add application packet" }).click();
+  await props.getByLabel("Packet 0 type").fill("3");
+  await props.getByText("Another packet of this step has that type.").waitFor();
+  await props.getByLabel("Packet 1 type").fill("4");
+  assert.equal(await props.getByLabel("Packet 0 type").inputValue(), "2");
+  await props.getByRole("button", { name: "Remove packet 4" }).click();
   const bytes = props.getByLabel("Packet 2 bytes");
   await bytes.pressSequentially("a");
   assert.deepEqual([await bytes.inputValue(), await bytes.getAttribute("aria-invalid")], ["a", "true"]);

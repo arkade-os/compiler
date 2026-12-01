@@ -76,6 +76,8 @@ export function DraftField({ label, inputLabel, value, multiline, check, onChang
   // in that same render, with no effect to wait for.
   const scope = JSON.stringify([value, resetKey]);
   const [entry, setEntry] = useState<{ text: string; scope: string }>();
+  // Discarded here, during render, so it cannot come back when the earlier value does.
+  if (entry && entry.scope !== scope) setEntry(undefined);
   const draft = entry?.scope === scope ? entry.text : undefined;
   const id = useId();
   const problem = draft === undefined ? undefined : check(draft);

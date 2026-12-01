@@ -163,7 +163,7 @@ export function Extensions({ context, step, report }: { context: InspectorContex
           if (target.state?.type === packet.type) delete target.state;
         })} /></div>
         <div className="field-row">
-          <DraftField label="Type ID (2 to 255)" inputLabel={`Packet ${index} type`} value={String(packet.type)} resetKey={step.packets.length}
+          <DraftField label="Type ID (2 to 255)" inputLabel={`Packet ${index} type`} value={String(packet.type)} resetKey={step.packets.map(({ type }) => type).join()}
             check={(text) => (!/^\d+$/.test(text) || Number(text) < 2 || Number(text) > 255 ? "Enter a type from 2 to 255."
               : step.packets.some((other, at) => at !== index && other.type === Number(text)) ? "Another packet of this step has that type." : undefined)}
             onChange={(text) => edit((target) => {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Ban, Check, CircleHelp, Play, RotateCcw, TriangleAlert, X } from "lucide-react";
 import { formatOf, decodePacket, encodeFields } from "./engine/packets.ts";
 import { hex, unhex } from "./engine/bytes.ts";
@@ -76,7 +76,9 @@ export function SimulationPanel({ doc, workspace, definitions, stepId, onClose, 
   const [resets, setResets] = useState(0);
   const outcome = useRef<HTMLDivElement>(null);
   const reset = () => { setSandbox(structuredClone(doc)); setReport(undefined); setChanged(false); setResets((count) => count + 1); onReport(undefined); };
-  useEffect(reset, [doc]);
+  // Moving a card makes a new plan object but changes nothing a simulation reads, so this run's edits stay.
+  const plan = useMemo(() => JSON.stringify({ ...doc, positions: null }), [doc]);
+  useEffect(reset, [plan]);
   // A result belongs to the compiled contracts it ran: a source edit or another Optimize setting retires it.
   useEffect(() => { setReport(undefined); onReport(undefined); }, [definitions]);
   const step = sandbox.steps.find(({ id }) => id === stepId);

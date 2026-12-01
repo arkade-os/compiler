@@ -655,15 +655,17 @@ export function fromGraph(graph: GraphIR): StudioDoc {
       const { sats, assets } = slot;
       if (!isActorInput(slot)) {
         // An external slot is named within its transition, so each one is its own funding input.
-        const id = allIds(doc).includes(slot.external) ? unused(`${slot.external}-`, taken(), 2) : slot.external;
+        const id = taken().includes(slot.external) ? unused(`${slot.external}-`, taken(), 2) : slot.external;
         doc.funding.push({ id, label: slot.external, kind: "arkade", origin: "fixture", sats, assets, packets: [] });
         return { kind: "funding", id };
       }
       // Paths of one actor can spend different holdings. Each holding is its own output of that contract, sharing its values.
       const held = holding(sats, assets);
       // An earlier output that constructs this actor with the same holding is the output this path spends.
-      const built = producerOf(doc, slot.actor);
-      const chained = built && holding(built.step.outputs[built.index].sats, built.step.outputs[built.index].assets) === held ? cardOf(doc, slot.actor) : undefined;
+      const chained = [...constructed].map((id) => cardOf(doc, id)!).find((card) => {
+        const built = card.definition.kind === "graph" && card.definition.id === slot.actor ? producerOf(doc, card.id) : undefined;
+        return built !== undefined && holding(built.step.outputs[built.index].sats, built.step.outputs[built.index].assets) === held;
+      });
       const instances = doc.cards.filter((card) => rootOf(doc, card).id === slot.actor && !producerOf(doc, card.id));
       const card = chained ?? instances.find(({ id }) => holdings.get(id) === held) ?? instances.find(({ id }) => !holdings.has(id)) ?? settled(addSuccessor(doc, slot.actor));
       holdings.set(card.id, held);

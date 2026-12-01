@@ -576,19 +576,38 @@ test("a version 1 graph opens as written: paths at different holdings, slots nam
 test("a version 1 graph that constructs one actor twice, or names a transition like a card, opens into a file that reopens", () => {
   const state = [{ name: "owner", type: "pubkey" }];
   const actor = (id: string, name: string) => ({ id, name, state, exit: { id: `${id}-exit`, key: "owner", delay: { kind: "operator" } }, assetBindings: [] });
-  const build = (id: string, sats: string) => ({
-    id, name: id.replace("-", ""),
-    inputs: [{ actor: "vault", sats, assets: [], witness: [{ name: "ownerSig", type: "signature" }], authorization: { signature: "ownerSig", key: "owner" } }],
-    outputs: [{ target: { kind: "actor", id: "box", arguments: [{ kind: "state", field: "owner" }] }, sats, assets: [] }],
+  const signed = (id: string, sats: string) => ({ actor: id, sats, assets: [], witness: [{ name: "ownerSig", type: "signature" }], authorization: { signature: "ownerSig", key: "owner" } });
+  const build = (id: string, sats: string, wallet: object[] = []) => ({
+    id, name: id.replace("-", ""), inputs: [signed("vault", sats), ...wallet],
+    outputs: [{ target: { kind: "actor", id: "box", arguments: [{ kind: "state", field: "owner" }] }, sats: String(BigInt(sats) + (wallet.length ? 500n : 0n)), assets: [] }],
   });
-  // The second path spends another holding, so it needs a second vault card, whose generated ID is the one this transition already has.
-  const graph = GraphIRSchema.parse({ version: 1, assets: [], destinations: [], actors: [actor("vault", "Vault"), actor("box", "Box")], transitions: [build("first", "330"), build("card-1", "660")] });
+  const graph = GraphIRSchema.parse({
+    version: 1, assets: [], actors: [actor("vault", "Vault"), actor("box", "Box")],
+    destinations: [{ id: "payee", outputKey: "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798" }],
+    transitions: [
+      // Its external slot is named like a transition still to come.
+      build("first", "330", [{ external: "last", sats: "500", assets: [] }]),
+      // It spends another holding, so it needs a second vault card, whose generated ID is the one this transition already has.
+      build("card-1", "660"),
+      // It spends the box at 660 sats, which only the second transition constructs.
+      { id: "last", name: "last", inputs: [signed("box", "660")], outputs: [{ target: { kind: "destination", id: "payee" }, sats: "660", assets: [] }] },
+    ],
+  });
   const doc = fromGraph(graph);
-  const ids = [...doc.cards, ...doc.steps].map(({ id }) => id);
+  const ids = [...doc.cards, ...doc.steps, ...doc.funding, ...doc.recipients].map(({ id }) => id);
   assert.equal(new Set(ids).size, ids.length, ids.join());
-  assert.deepEqual(doc.steps.map(({ outputs: [{ target }] }) => target!.id), ["box", "card-3"]);
+  assert.deepEqual([doc.funding.map(({ id }) => id), doc.steps.map(({ outputs: [{ target }] }) => target!.id), doc.steps[2].inputs[0].from.id], [["last-2"], ["box", "card-3", "payee"], "card-3"]);
   assert.doesNotThrow(() => parseDoc(structuredClone(doc)));
-  assert.deepEqual(lowerGraphToArk(deriveGraph(doc).graph!).files, lowerGraphToArk(graph).files);
+  assert.equal(lowerGraphToArk(deriveGraph(doc).graph!).files["Vault.ark"].replace("last-2", "last"), lowerGraphToArk(graph).files["Vault.ark"]);
+  assert.equal(lowerGraphToArk(deriveGraph(doc).graph!).files["Box.ark"], lowerGraphToArk(graph).files["Box.ark"]);
+
+  // An actor spent and constructed in one transition gets a card of its own for that output, so the file still reopens.
+  // The lowering refuses such a graph as a circular reference either way.
+  const loop = GraphIRSchema.parse({ ...graph, transitions: [{ ...build("again", "330"), inputs: [signed("box", "330")] }, build("later", "330")] });
+  const looped = fromGraph(loop);
+  assert.doesNotThrow(() => parseDoc(structuredClone(looped)));
+  assert.equal(new Set(looped.cards.map(({ id }) => id)).size, looped.cards.length);
+  assert.throws(() => lowerGraphToArk(loop), /Circular reference/);
 });
 
 test("one output is spent once, however a step names it, and a removed step leaves no record behind", async () => {
