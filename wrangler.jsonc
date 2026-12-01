@@ -3,6 +3,13 @@
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
   "preview_urls": true,
+  "routes": [
+    {
+      "pattern": "arkade.run",
+      "custom_domain": true,
+      "previews_enabled": true
+    }
+  ],
   "assets": {
     "directory": "./playground"
   }

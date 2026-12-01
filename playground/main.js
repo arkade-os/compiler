@@ -813,14 +813,19 @@ function compilerUrl(choice) {
         : `https://cdn.jsdelivr.net/npm/@arkade-os/compiler@${choice}/dist/browser/index.js`;
 }
 
-// Production hosts start on the latest npm release. Add a custom domain here when one is attached.
-const PRODUCTION_HOSTS = new Set(['arkade-os.github.io']);
+// Production hosts start on the latest npm release.
+const PRODUCTION_HOSTS = new Set(['arkade.run', 'arkade-os.github.io']);
+const PREVIEW_DOMAIN = 'arkade.run';
 const WORKER = 'arkade-playground';
 
-// The bundled build's name where the page is served: `master` in production, the preview name on a
-// Workers Preview (`<preview>-arkade-playground.<account>.workers.dev`), and `local` anywhere else.
+// The bundled build's name where the page is served: `master` in production, the preview name on
+// `<preview>.arkade.run` or `<preview>-arkade-playground.<account>.workers.dev`, and `local` elsewhere.
 function bundledBuild({ hostname }) {
     if (PRODUCTION_HOSTS.has(hostname)) return 'master';
+    if (hostname.endsWith(`.${PREVIEW_DOMAIN}`)) {
+        const preview = hostname.slice(0, -(PREVIEW_DOMAIN.length + 1));
+        return preview.includes('.') ? 'local' : preview;
+    }
     const workersDev = hostname.match(/^(.+)\.[^.]+\.workers\.dev$/);
     if (!workersDev) return 'local';
     const name = workersDev[1];

@@ -1,0 +1,4 @@
+{
+  "private": true,
+  "description": "Marks the repository as npm so Workers Builds persists ~/.npm, where the playground build keeps its Rust toolchain."
+}
