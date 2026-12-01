@@ -33,6 +33,7 @@ contract DiaBtcUsdExpiryOracle(
     }
   }
 
+  @allow(unsigned-spend-path, "a DIA signature publishes the fixing, and the output continues the oracle")
   function attest(
     int expiry,
     int rawPrice,
@@ -60,6 +61,7 @@ contract DiaBtcUsdExpiryOracle(
     continues();
   }
 
+  @allow(unsigned-spend-path, "anyone may read a stored fixing, and the output continues the oracle with the read fee")
   function read() {
     require(this.activeInputIndex == 1, "oracle is input 1");
     require(tx.packet(STATE) == tx.inputs[1].packet(STATE), "state carried");

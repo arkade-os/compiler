@@ -12,6 +12,7 @@ contract DiaBtcUsdOracle(
   bytes oraclePk,
   pubkey adminPk
 ) {
+  @allow(unsigned-spend-path, "a DIA signature authorizes the quote, and the output continues the oracle")
   function verify(
     int rawPrice,
     int time,

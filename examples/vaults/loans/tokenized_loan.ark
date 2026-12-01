@@ -12,10 +12,12 @@ contract TokenizedLoan(
   int startAt,
   int maturity
 ) {
+  @allow(unsigned-spend-path, "the oracle price resolves the loan, and the outputs pay the claim vault and the borrower")
   function resolve() {
     Loan.resolve(oracleId, principal, marginCall, startAt, maturity, new ClaimVault(claimId), borrowerScript);
   }
 
+  @allow(unsigned-spend-path, "burning the claim authorizes the close, and the output pays the borrower")
   function close() {
     require(this.activeInputIndex == 0, "loan is input 0");
     let claim = tx.assetGroups.lookup(claimId);
@@ -24,6 +26,7 @@ contract TokenizedLoan(
     require(tx.outputs[0].script == borrowerScript, "borrower script");
   }
 
+  @allow(unsigned-spend-path, "a renewal proof continues this output")
   function renew() {
     Loan.renew();
   }

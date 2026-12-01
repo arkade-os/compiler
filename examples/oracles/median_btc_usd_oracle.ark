@@ -20,6 +20,7 @@ contract MedianBtcUsdOracle(
     return c;
   }
 
+  @allow(unsigned-spend-path, "three oracle signatures authorize the median, and the output continues the oracle")
   function verify(int[3] prices, int[3] times, signature[3] sigs) {
     require(signers[0] != signers[1] && signers[0] != signers[2] && signers[1] != signers[2], "duplicate signer");
 

@@ -13,6 +13,7 @@ contract BilateralLoan(
   int startAt,
   int maturity
 ) {
+  @allow(unsigned-spend-path, "the oracle price resolves the loan, and the outputs pay the lender and the borrower")
   function resolve() {
     Loan.resolve(oracleId, principal, marginCall, startAt, maturity, lenderScript, borrowerScript);
   }
@@ -24,6 +25,7 @@ contract BilateralLoan(
     require(tx.outputs[0].script == borrowerScript, "borrower script");
   }
 
+  @allow(unsigned-spend-path, "a renewal proof continues this output")
   function renew() {
     Loan.renew();
   }

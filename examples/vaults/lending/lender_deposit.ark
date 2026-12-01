@@ -26,6 +26,7 @@ contract LenderDeposit(
     ), "pool");
   }
 
+  @allow(unsigned-spend-path, "the deposit funds the pool, and the outputs pay the pool and the lender shares")
   function open() {
     require(tx.numInputs == 1, "one input");
     require(this.activeInputIndex == 0, "deposit input");
@@ -57,6 +58,7 @@ contract LenderDeposit(
     require(ctrlGroup.isFresh, "fresh ctrl");
   }
 
+  @allow(unsigned-spend-path, "the pool at input 0 is the counterparty, and the output pays the lender shares")
   function sweep() {
     require(tx.numInputs >= 2, "batch");
     require(tx.numInputs <= 5, "batch");
@@ -74,6 +76,7 @@ contract LenderDeposit(
     require(tx.outputs[idx].assets.length == 1, "share assets");
   }
 
+  @allow(unsigned-spend-path, "anyone may return the deposit, and the output pays the depositor")
   function refund() {
     require(tx.numInputs == 1, "one input");
     require(this.activeInputIndex == 0, "this output");

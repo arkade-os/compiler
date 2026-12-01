@@ -14,6 +14,7 @@ contract LimitedPut(
   int readFee
 ) {
   // Holder amount is collateral * (K - ST) / ST when ST is below the strike, and at most collateral.
+  @allow(unsigned-spend-path, "the expiry oracle fixes the payout, and the outputs pay the holder and the writer")
   function settle() {
     Option.open(strike, collateral, expiry, oracleId);
     int st = Option.price(expiry);

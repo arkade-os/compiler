@@ -45,6 +45,7 @@ contract LendingPool(
   }
 
   // Sweep standing stablecoin deposits. Mint one lender share per unit.
+  @allow(unsigned-spend-path, "the standing deposits at inputs 1..4 fund the pool, and each output pays that deposit's shares")
   function sweepLender() {
     batch();
     int added = 0;
@@ -70,6 +71,7 @@ contract LendingPool(
   }
 
   // Sweep standing bitcoin deposits. Mint one collateral token per sat above the carrier.
+  @allow(unsigned-spend-path, "the standing deposits at inputs 1..4 fund the pool, and each output pays that deposit's collateral token")
   function sweepBorrower() {
     batch();
     int added = 0;
@@ -95,6 +97,7 @@ contract LendingPool(
   }
 
   // Take stablecoin against collateral tokens the holder keeps.
+  @allow(unsigned-spend-path, "the collateral input authorizes the borrow, and the outputs pay the stablecoin and keep the pool")
   function borrow(int take) {
     require(this.activeInputIndex == 0, "pool input");
     require(tx.numInputs == 3, "pool, collateral, carrier");
@@ -142,6 +145,7 @@ contract LendingPool(
   }
 
   // Burn debt. The stablecoin returned is the debt plus the fixed fee.
+  @allow(unsigned-spend-path, "the debt input and the stablecoin payment authorize the repay, and the outputs keep the pool")
   function repay() {
     require(this.activeInputIndex == 0, "pool input");
     require(tx.numInputs == 3, "pool, debt, payment");
@@ -179,6 +183,7 @@ contract LendingPool(
   }
 
   // Sweep lender staging outputs. Burn the shares and pay each its fraction of the stablecoin.
+  @allow(unsigned-spend-path, "each staged share input is burned, and its output pays that lender's stablecoin")
   function withdrawLender() {
     batch();
     int supply = tx.inputs[0].assets.lookup({ txid: lenderLedgTxid, gidx: lenderLedgGidx });
@@ -221,6 +226,7 @@ contract LendingPool(
   }
 
   // Sweep borrower staging outputs. Burn the collateral tokens and pay that many sats.
+  @allow(unsigned-spend-path, "each staged collateral input is burned, and its output pays that many sats")
   function withdrawColl() {
     batch();
     int burned = 0;

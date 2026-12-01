@@ -18,6 +18,7 @@ contract LenderExit(
 ) {
   const int DUST = 330;
 
+  @allow(unsigned-spend-path, "the pool at input 0 pays the stablecoin, and the output pays the lender")
   function exit() {
     require(tx.numInputs >= 2, "batch");
     require(tx.numInputs <= 5, "batch");
@@ -43,6 +44,7 @@ contract LenderExit(
     require(tx.outputs[idx].assets.length == 1, "stable only");
   }
 
+  @allow(unsigned-spend-path, "anyone may return the staged shares, and the output pays the lender")
   function refund() {
     require(tx.numInputs == 1, "one input");
     require(this.activeInputIndex == 0, "this output");

@@ -25,6 +25,7 @@ contract BorrowerDeposit(
     ), "pool");
   }
 
+  @allow(unsigned-spend-path, "the deposit funds the pool, and the outputs pay the pool and the collateral token")
   function open() {
     require(tx.numInputs == 1, "one input");
     require(this.activeInputIndex == 0, "deposit input");
@@ -49,6 +50,7 @@ contract BorrowerDeposit(
     require(ctrlGroup.isFresh, "fresh ctrl");
   }
 
+  @allow(unsigned-spend-path, "the pool at input 0 is the counterparty, and the output pays the collateral token")
   function sweep() {
     require(tx.numInputs >= 2, "batch");
     require(tx.numInputs <= 5, "batch");
@@ -66,6 +68,7 @@ contract BorrowerDeposit(
   }
 
   // refund reads no assets. A spend that moves none has no asset packet, and an asset check fails without one.
+  @allow(unsigned-spend-path, "anyone may return the deposit, and the output pays the depositor")
   function refund() {
     require(tx.numInputs == 1, "one input");
     require(this.activeInputIndex == 0, "this output");

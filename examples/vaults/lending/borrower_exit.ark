@@ -18,6 +18,7 @@ contract BorrowerExit(
 ) {
   const int DUST = 330;
 
+  @allow(unsigned-spend-path, "the pool at input 0 pays the bitcoin, and the output pays the borrower")
   function exit() {
     require(tx.numInputs >= 2, "batch");
     require(tx.numInputs <= 5, "batch");
@@ -38,6 +39,7 @@ contract BorrowerExit(
     require(tx.outputs[idx].assets.length == 0, "sats");
   }
 
+  @allow(unsigned-spend-path, "anyone may return the staged collateral, and the output pays the borrower")
   function refund() {
     require(tx.numInputs == 1, "one input");
     require(this.activeInputIndex == 0, "this output");

@@ -101,7 +101,6 @@ const examples = {
     swap: { name: 'NonInteractiveSwap', code: contracts.non_interactive_swap },
     swap_want_asset: { name: 'SwapWantAsset', code: contracts.swap_want_asset },
     swap_want_btc: { name: 'SwapWantBtc', code: contracts.swap_want_btc },
-    tokenized: { name: 'Tokenized', code: contracts.tokenized },
 };
 
 const examplePaths = {
@@ -111,7 +110,6 @@ const examplePaths = {
     swap: 'non_interactive_swap/non_interactive_swap.ark',
     swap_want_asset: 'intents/swap_want_asset.ark',
     swap_want_btc: 'intents/swap_want_btc.ark',
-    tokenized: 'vaults/tokenized/tokenized.ark',
 };
 
 const bundledExamples = Object.fromEntries(

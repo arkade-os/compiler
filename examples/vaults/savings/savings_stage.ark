@@ -9,6 +9,7 @@ contract SavingsStage(
   ScriptPubKey recipientScript,
   int unlockAt
 ) {
+  @allow(unsigned-spend-path, "the clock authorizes the payment, and the output pays the recipient")
   function release() {
     require(tx.numInputs == 1, "one input");
     require(this.activeInputIndex == 0, "this output");
