@@ -813,13 +813,20 @@ function compilerUrl(choice) {
         : `https://cdn.jsdelivr.net/npm/@arkade-os/compiler@${choice}/dist/browser/index.js`;
 }
 
-// The bundled build's name where the page is served: `master` in production, the only place whose
-// default is the latest release, a pull request in its preview, which pr-preview.yml deploys
-// to pr-previews/pr-<n>/, and `local` anywhere else.
-function bundledBuild({ hostname, pathname }) {
-    const preview = pathname.match(/\/pr-previews\/pr-(\d+)\//);
-    if (preview) return `PR #${preview[1]}`;
-    return hostname === 'arkade-os.github.io' ? 'master' : 'local';
+// Production hosts start on the latest npm release. Add a custom domain here when one is attached.
+const PRODUCTION_HOSTS = new Set(['arkade-os.github.io']);
+const WORKER = 'arkade-playground';
+
+// The bundled build's name where the page is served: `master` in production, the preview name on a
+// Workers Preview (`<preview>-arkade-playground.<account>.workers.dev`), and `local` anywhere else.
+function bundledBuild({ hostname }) {
+    if (PRODUCTION_HOSTS.has(hostname)) return 'master';
+    const workersDev = hostname.match(/^(.+)\.[^.]+\.workers\.dev$/);
+    if (!workersDev) return 'local';
+    const name = workersDev[1];
+    if (name === WORKER) return 'master';
+    const suffix = `-${WORKER}`;
+    return name.endsWith(suffix) && name.length > suffix.length ? name.slice(0, -suffix.length) : 'local';
 }
 
 // The latest and the stable npm releases; none when jsDelivr does not answer.
