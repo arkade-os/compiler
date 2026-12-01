@@ -57,8 +57,9 @@ export interface PathInfo {
 }
 
 const outputOps = /^OP_(?:INSPECTOUTPUT|INSPECTOUTASSET|INSPECTNUMOUTPUTS|TUNNEL|INSPECTASSETGROUP|FINDASSETGROUP|INSPECTNUMASSETGROUPS)/;
-// A path leaves its outputs open only when every instruction is known not to depend on them.
-const outputIndependentOps = new Set([
+// A path leaves its outputs open only when every instruction is known to read none of them.
+// A signature still commits to the outputs through its sighash; the signer is who chooses them.
+const nonIntrospectingOps = new Set([
   "OP_CHECKSIG", "OP_CHECKSIGVERIFY", "OP_CHECKSIGADD", "OP_CHECKSIGFROMSTACK", "OP_CHECKSIGFROMSTACKVERIFY",
   "OP_CHECKLOCKTIMEVERIFY", "OP_CHECKSEQUENCEVERIFY", "OP_CHECKTIME", "OP_TRUE", "OP_FALSE", "OP_VERIFY",
   "OP_IF", "OP_NOTIF", "OP_ELSE", "OP_ENDIF", "OP_EQUAL", "OP_EQUALVERIFY", "OP_NUMEQUAL", "OP_NUMEQUALVERIFY",
@@ -179,7 +180,7 @@ export function inspectArtifact(artifact: CompilerArtifact, debug: DebugInfo | n
       }),
       leaves,
       outputs: ops.some((token) => outputOps.test(token)) ? "constrained"
-        : ops.every((token) => outputIndependentOps.has(token)) ? "open" : "unknown",
+        : ops.every((token) => nonIntrospectingOps.has(token)) ? "open" : "unknown",
       timeGates: asm.flatMap((token, index) => (token === "OP_CHECKTIME" && !isOp(asm[index - 1] ?? "") ? [asm[index - 1]] : [])),
       // `checkTime(this.expiry - window)` compiles to OP_PUSHEXPIRY <window> OP_SUB OP_CHECKTIME.
       expiryGates: asm.flatMap((token, index) =>
