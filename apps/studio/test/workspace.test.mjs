@@ -31,6 +31,14 @@ test("host integration: no iframe, deploy prefix kept, logo loads, ?view=studio 
   await studio.locator(".workspace").waitFor();
   assert.equal(await tab("Studio").getAttribute("aria-selected"), "true");
   assert.equal(await page.evaluate(() => location.pathname), prefix);
+  assert.deepEqual(await page.evaluate(async () => {
+    const { mountStudio } = await import(new URL("studio/studio.js", document.baseURI).href);
+    const host = document.createElement("div");
+    const options = { compiler: null, openInEditor() {}, addSources: () => "", revealSource: () => false };
+    return [() => { throw new Error("no sources"); }, () => ({ entry: "", files: {}, entries: [] })].map((explorerSources) => {
+      try { mountStudio(host, { ...options, explorerSources }); return "mounted"; } catch (error) { return error.message; }
+    });
+  }), ["no sources", "mounted"]);
   assert.deepEqual(errors, []);
 });
 
@@ -780,6 +788,75 @@ test("an unbalanced graph-authored step is flagged on the step and in Problems, 
   assert.deepEqual(errors, []);
 });
 
+test("turning a hashlock off leaves a path that compiles, and an emptied timelock keeps its time", options, async () => {
+  const { page, studio, props, picker, toolbar, compiled, errors } = await openStudio(playground);
+  const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem("arkade-studio-v2")).doc);
+  await studio.locator(".graph-actions").getByRole("button", { name: "Add contract" }).click();
+  await picker.getByRole("button", { name: "New graph-authored contract" }).click();
+  await toolbar.getByRole("button", { name: /^Spend…/ }).click();
+  await studio.getByRole("menuitem", { name: /^Define new path/ }).click();
+  await props.getByRole("button", { name: "New contract", exact: true }).click();
+  await compiled();
+  await props.getByText("Authorization and guards").click();
+  await props.getByLabel("Input 0 hashlock").selectOption("sha256");
+  await props.getByLabel("Input 0 witness 2 name").waitFor();
+  await props.getByLabel("Input 0 hashlock").selectOption("none");
+  await props.getByLabel("Input 0 witness 2 name").waitFor({ state: "detached" });
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("arkade-studio-v2")).doc.definitions[0].state.length === 1);
+
+  await props.getByLabel("Timelock").selectOption("absolute");
+  const time = props.getByLabel("Earliest operator time (Unix seconds)");
+  const set = Number(await time.inputValue());
+  await page.waitForFunction((value) => JSON.parse(localStorage.getItem("arkade-studio-v2")).doc.steps[0].notBefore === value, set);
+  await time.fill("");
+  assert.equal(await time.getAttribute("aria-invalid"), "true");
+  await time.fill(String(set + 60));
+  await page.waitForFunction((value) => JSON.parse(localStorage.getItem("arkade-studio-v2")).doc.steps[0].notBefore === value, set + 60);
+  assert.deepEqual((await saved()).steps[0].inputs[0].guard.witness.map(({ name }) => name), ["ownerSig"]);
+  await studio.locator(".compiler-status.ready", { hasText: /^Compiled$/ }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test("removing an output makes the issue form ask for its output again", options, async () => {
+  const { page, studio, props, toolbar, addContract, errors } = await openStudio(playground);
+  await addContract("single_sig.ark", { user: key });
+  await toolbar.getByRole("button", { name: /^Spend…/ }).click();
+  await studio.getByRole("menuitem", { name: /^spend/ }).click();
+  for (let added = 0; added < 2; added += 1) await props.getByRole("button", { name: "Add output", exact: true }).click();
+  await props.getByRole("button", { name: "Issue new asset" }).click();
+  const output = props.getByLabel("Receiving output");
+  await output.selectOption("1");
+  await props.getByRole("button", { name: "Remove output 0" }).click();
+  await props.locator('button[type="submit"]:disabled', { hasText: "Issue" }).waitFor();
+  assert.equal(await output.inputValue(), "");
+  // An added output moves none, so the pick stays.
+  await output.selectOption("1");
+  await props.getByRole("button", { name: "Add output", exact: true }).click();
+  assert.equal(await output.inputValue(), "1");
+  await props.getByRole("button", { name: "Issue", exact: true }).click();
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("arkade-studio-v2")).doc.steps[0].outputs.map(({ assets }) => assets.length).join() === "0,1,0");
+  assert.deepEqual(errors, []);
+});
+
+test("a packet binding claims only the rules of its type, and reading another output drops the fixture's packets", options, async () => {
+  const { page, props, example, pick, errors } = await openStudio(playground);
+  await example("Packet counter");
+  await pick("increment #1");
+  await props.getByText("Input 0: reads packet state").waitFor();
+  await props.getByRole("button", { name: "Add application packet" }).click();
+  await props.getByLabel("State packet").selectOption("3");
+  await props.getByText("Input 0: reads a packet, not known to be packet 3").waitFor();
+  assert.equal(await props.getByText("Input 0: reads packet state").count(), 0);
+
+  await pick("Counter at 1");
+  await props.getByText("Paste an observed output").click();
+  await props.getByLabel("Snapshot JSON").fill(JSON.stringify({ outpoint: { txid: "ab".repeat(32), vout: 0 }, amount: "20000", script: `5120${"cd".repeat(32)}` }));
+  await props.getByRole("button", { name: "Read snapshot" }).click();
+  await props.getByText("The packets this input carried were removed: they described the transaction that made another output.", { exact: false }).first().waitFor();
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("arkade-studio-v2")).doc.funding[0].packets.length === 0);
+  assert.deepEqual(errors, []);
+});
+
 test("opening a graph file: a slow, older read never replaces a newer one", options, async () => {
   const session = await openStudio(playground);
   const { page, studio, node, example, errors } = session;
@@ -789,6 +866,7 @@ test("opening a graph file: a slow, older read never replaces a newer one", opti
   const fresh = JSON.parse(await readFile(await (await saving).path(), "utf8"));
   const outdated = structuredClone(fresh);
   outdated.steps[0].name = "outdated";
+  fresh.steps[0].name = "newer";
   await page.evaluate(() => {
     const text = File.prototype.text;
     File.prototype.text = function () {
@@ -801,9 +879,9 @@ test("opening a graph file: a slow, older read never replaces a newer one", opti
   await input.setInputFiles({ name: "slow.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(outdated)) });
   await page.waitForFunction(() => window.finishOldRead);
   await input.setInputFiles({ name: "studio.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(fresh)) });
-  await studio.locator(".notice", { hasText: "Graph opened" }).waitFor();
+  await node("Transaction step newer").waitFor();
   await page.evaluate(async () => { await window.finishOldRead(); await new Promise(requestAnimationFrame); });
-  await node("Transaction step fill").waitFor();
+  await node("Transaction step newer").waitFor();
   assert.equal(await node("Transaction step outdated").count(), 0);
 
   const graph = JSON.parse(await readFile(new URL("../../../packages/compiler-ir/examples/escrow-orderbook.json", import.meta.url), "utf8"));

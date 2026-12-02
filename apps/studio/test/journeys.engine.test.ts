@@ -8,8 +8,8 @@ import { checkAssets } from "../src/engine/assets.ts";
 import { examples } from "../src/engine/examples.ts";
 import { inspectArtifact, outputRules } from "../src/engine/inspect.ts";
 import {
-  addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, defaultBatchLifetime, definitionKey, deriveGraph, emptyDoc, expiryOf, fromGraph, fundingIssues,
-  parseDoc, removeItem,
+  addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, clearHashlock, defaultBatchLifetime, definitionKey, deriveGraph, emptyDoc, expiryOf, fromGraph,
+  fundingIssues, parseDoc, removeItem,
   type StudioDoc,
 } from "../src/engine/plan.ts";
 import { advanceBlocks, timelineOf } from "../src/engine/timeline.ts";
@@ -113,7 +113,7 @@ test("a rule names the if or else it sits under, and a compiler-made branch name
   assert.deepEqual(when("writer short"), ["ph <= DUST", "not (writerAmt <= DUST)"]);
   assert.deepEqual(when("writerAmt <= DUST")[0], "not (ph <= DUST)");
   // An early return makes the compiler wrap what follows in a branch of its own, which is no source condition.
-  assert.deepEqual(when("a <= c && c <= b")[0], undefined);
+  assert.deepEqual([...new Set(when("a <= c && c <= b"))], [undefined]);
 });
 
 test("an open output is planned, and an HTLC claim fixes its successor's key", async () => {
@@ -604,6 +604,57 @@ test("a version 1 graph that constructs one actor twice, or names a transition l
   assert.doesNotThrow(() => parseDoc(structuredClone(looped)));
   assert.equal(new Set(looped.cards.map(({ id }) => id)).size, looped.cards.length);
   assert.throws(() => lowerGraphToArk(loop), /Circular reference/);
+
+  // A path keeps the second box constructed, and a path listed first spends the box a later one constructs.
+  const pay = { id: "early", name: "early", inputs: [signed("box", "330")], outputs: [{ target: { kind: "destination", id: "payee" }, sats: "330", assets: [] }] };
+  const keep = { id: "keep", name: "keep", inputs: [signed("box", "660")], outputs: [{ target: { kind: "preserve", actor: "box" }, sats: "660", assets: [] }] };
+  for (const transitions of [[build("first", "830"), build("second", "660"), keep], [pay, build("late", "330")]]) {
+    const given = GraphIRSchema.parse({ ...graph, transitions });
+    const opened = fromGraph(given);
+    assert.doesNotThrow(() => parseDoc(structuredClone(opened)));
+    assert.deepEqual(lowerGraphToArk(deriveGraph(opened).graph!).files, lowerGraphToArk(given).files);
+  }
+});
+
+test("a removed input leaves the packet state on its input, and a new step never takes an ID an issued asset still names", () => {
+  const doc = emptyDoc();
+  const [first, second] = [addSourceContract(doc, "single_sig/single_sig.ark", {}), addSourceContract(doc, "single_sig/single_sig.ark", {})];
+  const funding = addFunding(doc, "arkade");
+  const step = stepOf(doc, addStep(doc, first, "spend", "arkade", [{}]));
+  const wallet = () => ({ from: { kind: "funding" as const, id: funding }, witness: {} });
+  step.inputs.unshift(wallet());
+  step.inputs.push(wallet(), { from: { kind: "card", id: second }, path: "spend", witness: {} });
+  step.state = { type: 2, input: 3, output: 0 };
+  removeItem(doc, funding);
+  assert.deepEqual([step.inputs.map(({ from }) => from.id), step.state], [[first, second], { type: 2, input: 1, output: 0 }]);
+  removeItem(doc, second);
+  assert.deepEqual([step.inputs.length, step.state], [1, undefined]);
+
+  const genesis = addStep(doc, first, "spend", "arkade", [{}]);
+  doc.assets.push({ id: "token", label: "TOKEN", origin: { kind: "issued", step: genesis } });
+  removeItem(doc, genesis);
+  assert.notEqual(addStep(doc, first, "spend", "arkade", [{}]), genesis);
+});
+
+test("clearing a hashlock takes its witness and its field with it, unless something still needs them", () => {
+  const cleared = (prepare: (doc: StudioDoc, card: string, step: StudioDoc["steps"][number]) => void = () => {}) => {
+    const doc = emptyDoc();
+    const card = addGraphContract(doc);
+    const step = stepOf(doc, addStep(doc, card, undefined, "arkade", [{}]));
+    const guard = step.inputs[0].guard!;
+    doc.definitions[0].state.push({ name: "digest1", type: "bytes32" });
+    guard.witness.push({ name: "preimage1", type: "bytes" });
+    guard.hashlock = { digest: "digest1", preimage: "preimage1" };
+    prepare(doc, card, step);
+    clearHashlock(doc, step.inputs[0]);
+    return [guard.hashlock, guard.witness.map(({ name }) => name), doc.definitions[0].state.map(({ name }) => name)];
+  };
+  assert.deepEqual(cleared(), [undefined, ["ownerSig"], ["owner"]]);
+  assert.deepEqual(cleared((doc, card) => { cardOf(doc, card)!.bindings.digest1 = "11".repeat(32); }), [undefined, ["ownerSig"], ["owner", "digest1"]]);
+  assert.deepEqual(cleared((_doc, _card, step) => { step.inputs[0].guard!.equals = [{ witness: "preimage1", state: "digest1" }]; }), [undefined, ["ownerSig", "preimage1"], ["owner", "digest1"]]);
+  assert.deepEqual(cleared((doc, card, step) => {
+    Object.assign(step.outputs[0], { target: { kind: "card", id: addSuccessor(doc, card) }, arguments: [{ kind: "state", field: "owner" }, { kind: "literal", value: "00".repeat(32) }] });
+  }), [undefined, ["ownerSig"], ["owner", "digest1"]]);
 });
 
 test("one output is spent once, however a step names it, and a removed step leaves no record behind", async () => {

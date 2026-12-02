@@ -406,7 +406,8 @@ export interface OutputSeed { sats?: string }
 /** A step that spends one card. Without a `path`, a graph-authored card gets a new path named after the step. */
 export function addStep(doc: StudioDoc, cardId: string, path: string | undefined, scope: Step["scope"], outputs: OutputSeed[]): string {
   const card = cardOf(doc, cardId)!;
-  const stepId = unused("step-", allIds(doc));
+  // An issued asset names its genesis step by ID, so a removed step's ID stays taken while such an asset is on the graph.
+  const stepId = unused("step-", [...allIds(doc), ...doc.assets.flatMap(({ origin }) => (origin.kind === "issued" ? [origin.step] : []))]);
   const definition = graphDefinitionOf(doc, card);
   const { sats, assets } = holdingOf(doc, card);
   doc.steps.push({
@@ -419,9 +420,43 @@ export function addStep(doc: StudioDoc, cardId: string, path: string | undefined
   return stepId;
 }
 
+/** Removes one input. The packet state names its input by position, so it moves with that input or goes with it. */
+export function removeInput(step: Step, index: number) {
+  step.inputs.splice(index, 1);
+  if (step.state?.input === index) delete step.state;
+  else if (step.state && step.state.input > index) step.state.input -= 1;
+}
+
+/** Takes the hashlock off an input's path, with the witness and the constructor field it used when nothing else needs them. */
+export function clearHashlock(doc: StudioDoc, input: StepInput) {
+  const lock = input.guard?.hashlock;
+  const card = cardOf(doc, input.from.id);
+  const definition = card && graphDefinitionOf(doc, card);
+  if (!input.guard || !lock || !definition) return;
+  const guard = input.guard;
+  delete guard.hashlock;
+  if (guard.authorization.signature !== lock.preimage && !guard.equals?.some(({ witness }) => witness === lock.preimage)) {
+    guard.witness = guard.witness.filter(({ name }) => name !== lock.preimage);
+    delete input.witness[lock.preimage];
+  }
+  const cards = doc.cards.filter((entry) => entry.definition.kind === "graph" && entry.definition.id === definition.id);
+  const names = (values: readonly GraphValue[] = []) => values.some((value) => value.kind === "state" && value.field === lock.digest);
+  // The field stays while a card holds a value for it or a guard or an argument names it.
+  const valued = cards.some(({ bindings }) => (bindings[lock.digest] ?? "") !== "");
+  const named = doc.steps.some((step) => step.outputs.some((output) => names(output.arguments)) || step.inputs.some(({ guard: other }) =>
+    other?.hashlock?.digest === lock.digest || other?.equals?.some(({ state }) => state === lock.digest) || (other?.peer?.kind === "contract" && names(other.peer.arguments))));
+  // Constructor arguments are positional, so it also stays while any are spelled out for this contract.
+  const spelled = doc.steps.some((step) => step.outputs.some(({ target, arguments: given }) => given !== undefined && cards.some(({ id }) => id === target?.id)));
+  if (!valued && !named && !spelled) definition.state = definition.state.filter(({ name }) => name !== lock.digest);
+}
+
 export function removeItem(doc: StudioDoc, itemId: string) {
   const dropInput = (kind: "card" | "funding") => {
-    for (const step of doc.steps) step.inputs = step.inputs.filter(({ from }) => from.kind !== kind || from.id !== itemId);
+    // From the last input down, so a step that names the item twice keeps its positions right.
+    for (const step of doc.steps) for (let index = step.inputs.length - 1; index >= 0; index -= 1) {
+      const { from } = step.inputs[index];
+      if (from.kind === kind && from.id === itemId) removeInput(step, index);
+    }
     doc.steps = doc.steps.filter((step) => step.inputs.length > 0);
   };
   const dropTarget = (kind: "card" | "recipient") => {
@@ -702,7 +737,9 @@ export function fromGraph(graph: GraphIR): StudioDoc {
           const named = target.arguments.some(({ kind }) => kind === "state");
           return { target: { kind: "card", id: settled(addSourceContract(doc, target.file, Object.fromEntries(literals))).id }, sats, assets, ...(named ? { arguments: target.arguments } : {}) };
         }
-        return { target: { kind: "card", id: settled(addSuccessor(doc, target.actor)).id }, sats, assets };
+        // The preserved output continues the card this transition spends, which need not be the actor's own card.
+        const kept = spent[edge.inputs.findIndex((slot) => isActorInput(slot) && slot.actor === target.actor)];
+        return { target: { kind: "card", id: settled(addSuccessor(doc, kept?.id ?? target.actor)).id }, sats, assets };
       }),
     });
   }

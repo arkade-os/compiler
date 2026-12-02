@@ -225,7 +225,7 @@ export function run(items: readonly Item[], witness: readonly Bytes[], ctx: RunC
     OP_PICK: () => pick(false),
     OP_ROLL: () => pick(true),
     OP_ROT: () => { const c = pop(); const b = pop(); const a = pop(); push(b); push(c); push(a); },
-    OP_2ROT: () => { const moved = stack.splice(stack.length - 6, 2); if (moved.length < 2) fail("index 5 is invalid for stack size"); stack.push(...moved); },
+    OP_2ROT: () => { peek(5); stack.push(...stack.splice(stack.length - 6, 2)); },
     OP_SWAP: () => { const b = pop(); const a = pop(); push(b); push(a); },
     OP_2SWAP: () => { const d = pop(); const c = pop(); const b = pop(); const a = pop(); push(c); push(d); push(a); push(b); },
     OP_TUCK: () => { const b = pop(); const a = pop(); push(b); push(a); push(b); },

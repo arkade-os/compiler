@@ -23,6 +23,8 @@ class Recover extends Component<{ children: ReactNode }, { failure?: string }> {
 
 export function mountStudio(container: HTMLElement, { compiler, openInEditor, revealSource, addSources, explorerSources }:
   Pick<StudioHost, "compiler" | "openInEditor" | "revealSource" | "addSources"> & { explorerSources(): ExplorerSources }) {
+  // Read first: when this throws, the container is still free for the next attempt, and a shadow root attaches once.
+  let explorer = explorerSources();
   const shadow = container.attachShadow({ mode: "open" });
   const styles = document.createElement("style");
   styles.textContent = [flowStyles, studioStyles].join("\n");
@@ -31,7 +33,6 @@ export function mountStudio(container: HTMLElement, { compiler, openInEditor, re
   shadow.append(styles, target);
   const root = createRoot(target);
   const draft = loadDraft();
-  let explorer = explorerSources();
   let error: string | undefined;
   let request: { entry: string; revision: number } | undefined;
 

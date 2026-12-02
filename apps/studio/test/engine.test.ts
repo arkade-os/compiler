@@ -108,10 +108,19 @@ test("the metadata root is zero without metadata and unsupported with it, never 
     id: new Uint8Array(32), outputs: [], packets: new Map(), groups: [group],
     inputs: [{ value: 1000n, script: { program: new Uint8Array(32), version: 1 }, sequence: 0 }],
   });
-  const items = [{ push: encodeNum(0n) }, { op: "OP_INSPECTASSETGROUPMETADATAHASH" }, { op: "OP_SIZE" }, { push: encodeNum(32n) }, { op: "OP_EQUAL" }, { op: "OP_NIP" }];
+  const items = [{ push: encodeNum(0n) }, { op: "OP_INSPECTASSETGROUPMETADATAHASH" }, { push: new Uint8Array(32) }, { op: "OP_EQUAL" }];
   const read = (group: AssetGroup) => run(items, [], { tx: tx(group), inputIndex: 0, now: 0n, ...signatures });
   assert.equal(read({ inputs: [], outputs: [] }).ok, true);
   assert.equal(read({ inputs: [], outputs: [], metadata: true }).unsupported, "OP_INSPECTASSETGROUPMETADATAHASH");
+});
+
+test("OP_2ROT moves the fifth and sixth items to the top and fails on fewer than six", () => {
+  const tx: MockTx = { id: new Uint8Array(32), outputs: [], packets: new Map(), groups: [], inputs: [{ value: 1000n, script: { program: new Uint8Array(32), version: 1 }, sequence: 0 }] };
+  const pushes = (count: number) => Array.from({ length: count }, (_, at) => ({ push: encodeNum(BigInt(at + 1)) }));
+  const rotate = (count: number, rest: Parameters<typeof run>[0] = []) => run([...pushes(count), { op: "OP_2ROT" }, ...rest], [], { tx, inputIndex: 0, now: 0n, ...signatures });
+  const top = (value: bigint) => [{ push: encodeNum(value) }, { op: "OP_EQUALVERIFY" }];
+  assert.equal(rotate(6, [...top(2n), ...top(1n), ...top(6n), { op: "OP_2DROP" }, { op: "OP_DROP" }, { push: encodeNum(1n) }]).ok, true);
+  for (const count of [2, 4, 5]) assert.equal(rotate(count).error, `index 5 is invalid for stack size ${count}`);
 });
 
 test("mock script identities frame their arguments, and opaque packets hold any bytes", () => {

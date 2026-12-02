@@ -2,7 +2,7 @@ import { useId, useMemo, useRef, useState } from "react";
 import type { StateField, Value as GraphValue } from "@arkade-os/compiler-ir";
 import { ChevronRight } from "lucide-react";
 import {
-  cardOf, defaultArguments, defaultGuard, definesPath, expiryOf, inputHolding, isGraphStep, pathSources, producerOf, rootOf, stamp, stepTitle, unused,
+  cardOf, clearHashlock, defaultArguments, defaultGuard, definesPath, expiryOf, inputHolding, isGraphStep, pathSources, producerOf, removeInput, rootOf, stamp, stepTitle, unused,
   type FundingInput, type GraphDefinition, type Guard, type Recipient, type Step, type StepOutput, type StudioDoc,
 } from "../engine/plan.ts";
 import { assetFlows } from "../engine/assets.ts";
@@ -11,7 +11,7 @@ import { simulateStep } from "../engine/simulate.ts";
 import { readSnapshot, reported } from "../engine/snapshot.ts";
 import { sats } from "../values";
 import { bindingCount, cardTitle, graphDefinition, holdingText, inputLabel, pathLookup, pathsOf, targetLabel } from "../view";
-import { Add, Allocations, Chip, Field, Pick, refocus, Remove, Section, type InspectorContext } from "./common";
+import { Add, Allocations, Chip, Field, NumberField, Pick, refocus, Remove, Section, type InspectorContext } from "./common";
 import { AssetOperations, Extensions } from "./StepExtras";
 
 const stepOf = (draft: StudioDoc, id: string) => draft.steps.find((step) => step.id === id)!;
@@ -63,15 +63,14 @@ function GuardEditor({ context: { update }, step, index, definition, peers }: {
         onChange={(signature) => edit((target) => { target.authorization.signature = signature; })} />
     </div>
     <Pick label={`${label} hashlock`} value={guard.hashlock ? "sha256" : "none"} values={[{ value: "none", label: "None" }, { value: "sha256", label: "SHA-256" }]}
-      onChange={(mode) => edit((target, draft) => {
-        if (mode === "none") { delete target.hashlock; return; }
+      onChange={(mode) => (mode === "none" ? update((draft) => clearHashlock(draft, stepOf(draft, step.id).inputs[index])) : edit((target, draft) => {
         const digest = state.find(({ type }) => type === "bytes32")?.name ?? fresh("digest");
         const preimage = witnessNames("bytes")[0] ?? fresh("preimage");
         const owner = draft.definitions.find(({ id }) => id === definition.id)!;
         if (!owner.state.some(({ name }) => name === digest)) owner.state.push({ name: digest, type: "bytes32" });
         if (!target.witness.some(({ name }) => name === preimage)) target.witness.push({ name: preimage, type: "bytes" });
         target.hashlock = { digest, preimage };
-      })} />
+      }))} />
     {guard.witness.map(({ name, type }, i) => <div className="field-row" key={i}>
       <Field label={`${label} witness ${i + 1} name`} value={name} onChange={(next) => edit((target) => {
         const rename = (current: string) => (current === name ? next : current);
@@ -268,8 +267,8 @@ export function StepSections({ context, step, focus }: { context: InspectorConte
             else target.notBefore = kind === "state" ? { kind: "state", field: timeFields[0] ?? "" } : doc.scenario.now;
           })} />
       </div>
-      {typeof time === "number" && <Field label="Earliest operator time (Unix seconds)" value={time} numeric
-        onChange={(value) => update((draft) => { stepOf(draft, step.id).notBefore = Number(value) || 1; })} />}
+      {typeof time === "number" && <NumberField label="Earliest operator time (Unix seconds)" value={time} min={1}
+        onChange={(value) => update((draft) => { stepOf(draft, step.id).notBefore = value; })} />}
       {typeof time === "object" && <Pick label="Timelock field" value={time.field} values={timeFields}
         onChange={(field) => update((draft) => { stepOf(draft, step.id).notBefore = { kind: "state", field }; })} />}
     </Section>}
@@ -285,12 +284,7 @@ export function StepSections({ context, step, focus }: { context: InspectorConte
         return <div className="inspector-slot" key={index}>
           <div className="slot-title">
             <span>Input {index} <button type="button" className="link" onClick={() => select({ kind: input.from.kind, id: input.from.id })}>{inputLabel(doc, workspace, input)}</button></span>
-            {step.inputs.length > 1 && <Remove label={`Remove input ${index}`} onClick={() => update((draft) => {
-              const target = stepOf(draft, step.id);
-              target.inputs.splice(index, 1);
-              if (target.state?.input === index) delete target.state;
-              else if (target.state && target.state.input > index) target.state.input -= 1;
-            })} />}
+            {step.inputs.length > 1 && <Remove label={`Remove input ${index}`} onClick={() => update((draft) => removeInput(stepOf(draft, step.id), index))} />}
           </div>
           <p className="muted">{holdingText(doc, inputHolding(doc, input))}</p>
           {input.from.kind === "funding" && <p><Chip tone="neutral">Wallet input</Chip> Signed by its owner. No contract path runs for it.</p>}
@@ -347,16 +341,20 @@ export function FundingSections({ context, funding }: { context: InspectorContex
       const snapshot = readSnapshot(pasted, doc.assets, doc.scenario);
       const twin = doc.funding.find((other) => other.id !== funding.id && other.outpoint !== undefined && other.outpoint === snapshot.funding.outpoint);
       if (twin) throw new Error(`${twin.label} already holds this output. One output is one funding input.`);
+      // Packets entered for this input described the transaction that made it. Another output was made by another transaction.
+      const dropped = funding.packets.length > 0 && funding.outpoint !== snapshot.funding.outpoint;
       update((draft) => {
         draft.assets.push(...snapshot.assets);
         const target = draft.funding.find(({ id }) => id === funding.id)!;
         delete target.expiresAt;
         delete target.confirmedAt;
         delete target.state;
+        if (dropped) target.packets = [];
         Object.assign(target, snapshot.funding);
         if (target.kind === "bitcoin") release(draft);
       });
-      const text = [`Read from ${snapshot.format}.`, ...snapshot.remarks, ...(snapshot.funding.kind === "bitcoin" && released ? [released] : [])].join(" ");
+      const text = [`Read from ${snapshot.format}.`, ...snapshot.remarks, ...(snapshot.funding.kind === "bitcoin" && released ? [released] : []),
+        ...(dropped ? ["The packets this input carried were removed: they described the transaction that made another output."] : [])].join(" ");
       setOutcome({ text, error: false });
       announce(text);
       setPasted("");

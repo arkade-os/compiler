@@ -12,7 +12,9 @@ const stepOf = (draft: StudioDoc, id: string) => draft.steps.find((step) => step
 
 export function AssetOperations({ context, step, report }: { context: InspectorContext; step: Step; report?: SimulationReport }) {
   const { doc, workspace, update } = context;
-  const [issue, setIssue] = useState<{ label: string; units: string; control: string; output: string }>();
+  const [issue, setIssue] = useState<{ label: string; units: string; control: string; output: string; outputs: number }>();
+  // Removing an output moves the ones after it, so an output picked before that is picked again.
+  if (issue && issue.outputs !== step.outputs.length) setIssue({ ...issue, outputs: step.outputs.length, ...(step.outputs.length < issue.outputs ? { output: "" } : {}) });
   const [chosen, setChosen] = useState({ reissue: "", burn: "" });
   const flows = report?.flows ?? assetFlows(doc, step);
   const held = flows.filter((flow) => flow.in > 0n);
@@ -66,7 +68,7 @@ export function AssetOperations({ context, step, report }: { context: InspectorC
     {flows.length > 0 && <p className="muted">An asset ID reads txid:group index, with the txid in display byte order, as the asset packet stores it.
       An <code>AssetId</code> literal in Arkade source holds the reversed bytes.</p>}
     <div className="next-actions">
-      <Add onClick={() => setIssue({ label: unused("TOKEN", doc.assets.map(({ label }) => label)), units: "1000", control: "", output: "0" })}>Issue new asset</Add>
+      <Add onClick={() => setIssue({ label: unused("TOKEN", doc.assets.map(({ label }) => label)), units: "1000", control: "", output: "0", outputs: step.outputs.length })}>Issue new asset</Add>
     </div>
     {reissuable.length > 0 && <div className="field-row">
       <Pick label="Asset to reissue" value={chosen.reissue} values={[{ value: "", label: "Reissue an existing asset…" }, ...reissuable.map(({ id, label }) => ({ value: id, label }))]}
@@ -88,8 +90,7 @@ export function AssetOperations({ context, step, report }: { context: InspectorC
     </div>}
     {issue && <form className="inspector-slot" aria-label="Issue new asset" onSubmit={(event) => {
       event.preventDefault();
-      // The receiving output may have been removed since it was picked.
-      if (!step.outputs[Number(issue.output)]) return;
+      if (issue.output === "" || !step.outputs[Number(issue.output)]) return;
       edit((target, draft) => {
         const taken = draft.assets.map(({ id }) => id);
         const id = unused("asset-", taken);
@@ -112,8 +113,9 @@ export function AssetOperations({ context, step, report }: { context: InspectorC
         { value: "", label: "Fixed supply (no control asset)" }, { value: "new", label: "Controlled by a new control asset issued here" },
         ...doc.assets.map(({ id, label }) => ({ value: id, label: `Controlled by ${label}` })),
       ]} />
-      <Pick label="Receiving output" value={issue.output} values={outputs} onChange={(output) => setIssue({ ...issue, output })} />
-      <div className="next-actions"><button type="submit" className="button primary">Issue</button>
+      <Pick label="Receiving output" value={issue.output} values={issue.output === "" ? [{ value: "", label: "Choose the receiving output…" }, ...outputs] : outputs}
+        onChange={(output) => setIssue({ ...issue, output })} />
+      <div className="next-actions"><button type="submit" className="button primary" disabled={issue.output === ""}>Issue</button>
         <button type="button" className="button" onClick={() => setIssue(undefined)}>Cancel</button></div>
     </form>}
     {report && flows.length > 0 && <>
@@ -141,6 +143,8 @@ export function Extensions({ context, step, report }: { context: InspectorContex
     .filter(({ topics, rules }) => topics.includes("packets") || rules.some(({ script }) => script?.kind === "input"))
     .map((statement) => ({ input: index, statement, entry: input.from.kind === "card" ? doc.cards.find(({ id }) => id === input.from.id)?.definition : undefined })));
   const state = step.state;
+  // A path's packet rules count for this binding when the path requires the bound packet type.
+  const reads = (index: number) => (lookup(step.inputs[index])?.packets ?? []).some(({ type }) => type === state?.type);
   const view = report?.state;
   const freeType = Array.from({ length: 254 }, (_, at) => at + 2).find((type) => !step.packets.some((packet) => packet.type === type));
   const show = (data: string | undefined, type: number) => {
@@ -206,13 +210,13 @@ export function Extensions({ context, step, report }: { context: InspectorContex
     </div>}
     {state && <>
       <h4>What makes this binding valid</h4>
-      {continuity.length
-        ? continuity.map(({ input, statement, entry }, index) => <p className="rule" key={index}>
-            <strong>Input {input}: {statement.topics.includes("packets") ? "reads packet state" : "pins the successor"}</strong>
-            <code>{statement.text}</code>
-            {entry?.kind === "source" && <button type="button" className="link" onClick={() => revealSource(entry.entry, statement.line)}>Go to source, line {statement.line}</button>}
-          </p>)
-        : <p className="inline-issue" data-severity="warning">No spent path reads this packet or pins the successor, so the packet is data only. Nothing validates it as state.</p>}
+      {!continuity.some(({ input, statement }) => !statement.topics.includes("packets") || reads(input))
+        && <p className="inline-issue" data-severity="warning">No spent path reads this packet or pins the successor, so the packet is data only. Nothing validates it as state.</p>}
+      {continuity.map(({ input, statement, entry }, index) => <p className="rule" key={index}>
+        <strong>Input {input}: {!statement.topics.includes("packets") ? "pins the successor" : reads(input) ? "reads packet state" : `reads a packet, not known to be packet ${state.type}`}</strong>
+        <code>{statement.text}</code>
+        {entry?.kind === "source" && <button type="button" className="link" onClick={() => revealSource(entry.entry, statement.line)}>Go to source, line {statement.line}</button>}
+      </p>)}
       <p className="muted">Packet contents are validated only by what a spent path checks. Constructor values, by contrast, are committed in the contract's script.
         Packet introspection exists on the operator-enforced path only; a Bitcoin exit ignores packets.</p>
     </>}
