@@ -102,10 +102,10 @@ fn report_aligns_counts_past_long_opcode_names() {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_arkadec"))
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/examples/htlc/htlc.ark"
+            "/examples/vaults/escrow/bilateral_escrow.ark"
         ))
         .arg("-o")
-        .arg(dir.path().join("htlc.json"))
+        .arg(dir.path().join("escrow.json"))
         .arg("--report")
         .output()
         .unwrap();

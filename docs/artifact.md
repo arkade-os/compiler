@@ -2,7 +2,7 @@
 
 `arkadec` writes one JSON artifact per contract. Arkade libraries consume it directly. Typed client code follows the [Arkade Script stack ABI](#arkade-script-stack-abi).
 
-This artifact is `examples/htlc` compiled, with `"..."` marking omitted values:
+This sample is a compiled hash-locked contract, with `"..."` marking omitted values:
 
 ```json
 {
@@ -124,7 +124,7 @@ Warnings are not serialized into artifacts. They remain available on the Rust co
 
 ## Debug file
 
-`--debug` also writes a debug file next to the artifact, with the artifact's extension replaced: `-o out/htlc.json` writes `out/htlc.debug.json`.
+`--debug` also writes a debug file next to the artifact, with the artifact's extension replaced: `-o out/contract.json` writes `out/contract.debug.json`.
 
 - It is not part of the artifact, so the fingerprint does not cover it.
 - No consumer needs it to instantiate or spend a contract.

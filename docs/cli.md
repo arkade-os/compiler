@@ -37,7 +37,7 @@ The source file must have the `.ark` extension.
 - `--check` prints its diagnostics to stdout and exits with status 1 when any of them is an error.
 - A diagnostic with a fix-it prints it as a `help:` line, and `--check --json` gives it as `suggestions`, in the form [the WASM API](api.md#wasm) uses.
 
-From a checkout, `cargo run -- examples/htlc/htlc.ark -o /tmp/htlc.json` is the fastest way to inspect output.
+From a checkout, `cargo run -- examples/single_sig/single_sig.ark -o /tmp/single_sig.json` is the fastest way to inspect output.
 
 ## Script report
 

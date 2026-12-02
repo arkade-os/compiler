@@ -116,10 +116,8 @@ packet-derived value before it is used:
   the contract-baked verifier pubkeys (which are themselves pinned against the
   in-packet verifier pubkey slots in the Endpoint state).
 
-This is the same pattern `htlc.ark`'s `claim(preimage)` uses for hash
-preimages. The witness supplies an unverified value;
-the contract body proves it equals the canonical on-chain value before
-relying on it.
+The witness supplies an unverified value. The contract proves it equals
+the canonical on-chain value before relying on it.
 
 ## Constructor decomposition
 

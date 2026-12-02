@@ -162,4 +162,9 @@ contract ConstantProductPool(
     require(ledgGroup.delta + part == 0, "ledger");
     require(tx.assetGroups.lookup(quoteId).delta == 0, "quote supply");
   }
+
+  @allow(unsigned-spend-path, "anyone may renew the pool before it expires, and the renewal continues it")
+  function renew() {
+    requireRenewal();
+  }
 }

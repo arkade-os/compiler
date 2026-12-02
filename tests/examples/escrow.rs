@@ -9,17 +9,18 @@ use std::path::Path;
 use crate::common::{arkade_asm, arkade_inputs, group, leaf_asm, opcode_count_in_arkade};
 
 fn escrow() -> ContractJson {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/escrow/escrow.ark");
-    compile_file(&path).expect("escrow.ark should compile")
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/vaults/escrow/bilateral_escrow.ark");
+    compile_file(&path).expect("bilateral_escrow.ark should compile")
 }
 
 #[test]
 fn test_escrow_spend_groups() {
     let output = escrow();
 
-    assert_eq!(output.name, "Escrow");
+    assert_eq!(output.name, "BilateralEscrow");
     let names: Vec<&str> = output.functions.iter().map(|g| g.name.as_str()).collect();
-    assert_eq!(names, ["complete", "cancel", "unilateral"]);
+    assert_eq!(names, ["complete", "cancel", "renew", "unilateral"]);
 }
 
 #[test]
@@ -130,5 +131,33 @@ fn test_unilateral_exit_is_two_of_two() {
             && leaf.contains("<partyBPk>")
             && !leaf.contains("<oraclePk>"),
         "the exit requires both parties after the CSV delay: {leaf}"
+    );
+}
+
+#[test]
+fn test_tokenized_release_pays_the_claim_and_the_buyer_exits() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/vaults/escrow/tokenized_escrow.ark");
+    let output = compile_file(&path).expect("tokenized_escrow.ark should compile");
+
+    assert_eq!(output.name, "TokenizedEscrow");
+    let complete = arkade_asm(&output, "complete");
+    assert!(
+        complete.contains("CONTRACT:ClaimVault"),
+        "the release must pay the seller's claim vault: {complete}"
+    );
+    assert!(
+        complete.contains("<partyAScript.program>") && !complete.contains("partyB"),
+        "a surplus still returns to the buyer: {complete}"
+    );
+    let cancel = arkade_asm(&output, "cancel");
+    assert!(
+        cancel.contains("<partyAScript.program>") && !cancel.contains("CONTRACT:ClaimVault"),
+        "a timeout refund pays the buyer and does not require the claim: {cancel}"
+    );
+    let leaf = leaf_asm(&output, "unilateral", "unilateral");
+    assert!(
+        leaf.contains(OP_CHECKSEQUENCEVERIFY) && leaf.contains("<partyAPk>"),
+        "the tokenized exit is the buyer's after the CSV delay: {leaf}"
     );
 }

@@ -12,7 +12,7 @@ import (
 )
 
 func TestCompiledHTLC(t *testing.T) {
-	contract := compileArtifact(t, filepath.Join("..", "..", "examples", "htlc", "htlc.ark"))
+	contract := compileArtifact(t, filepath.Join("htlc", "htlc.ark"))
 	serverKey := fixedPrivateKey(1)
 	emulatorKey := fixedPrivateKey(2)
 	preimage := bytes.Repeat([]byte{0x42}, 32)

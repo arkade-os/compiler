@@ -3,8 +3,9 @@ pragma arkade ^0.2.0;
 // Integer constant-product helpers. Division rounds down.
 // A swap pays reserveOut * dxFee / (reserveIn + dxFee), where
 // dxFee = sold * (BPS - feeBps) / BPS. The unpaid fraction stays in the pool,
-// so the product rises by the LP fee. A deposit mints supply * dx / base
-// only when the quote matches that same ratio.
+// so the product rises by the LP fee. A deposit mints the smaller of
+// supply * dx / base and supply * dy / quote, and only when the quote
+// matches that same ratio.
 library CpMath {
   const int BPS = 10000;
   // The carrier every output keeps. A pool's BTC reserve is its value minus this.
@@ -41,7 +42,12 @@ library CpMath {
     require(dx > 0, "base in");
     require(dy > 0, "quote in");
     require(dy == (dx * quote0) / base0, "price");
-    int share = (supply * dx) / base0;
+    int shareBase = (supply * dx) / base0;
+    int shareQuote = (supply * dy) / quote0;
+    int share = shareBase;
+    if (shareQuote < shareBase) {
+      share = shareQuote;
+    }
     require(share > 0, "share");
     // Reject a mint that could not withdraw one unit of each reserve afterwards.
     require(((base0 + dx) * share) / (supply + share) > 0, "base out");

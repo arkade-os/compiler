@@ -1,0 +1,40 @@
+pragma arkade ^0.2.0;
+
+// Shared release and refund for the bilateral and tokenized escrows.
+library Escrow {
+  const int DUST = 330;
+
+  function release(
+    bytes32 oracleMessageHash,
+    pubkey oraclePk,
+    bytes32 oracleMsg,
+    signature oracleSig,
+    int amount,
+    ScriptPubKey payScript,
+    ScriptPubKey surplusScript
+  ) {
+    require(tx.numInputs == 1, "single-input spend required");
+    require(sha256(oracleMsg) == oracleMessageHash, "unexpected attestation");
+    require(checkSigFromStack(oracleSig, oraclePk, oracleMsg), "invalid oracle signature");
+
+    int locked = tx.input.current.value;
+    require(locked >= amount, "escrow underfunded");
+    int surplus = locked - amount;
+
+    require(tx.outputs[0].value >= amount, "payee underpaid");
+    require(tx.outputs[0].script == payScript, "output 0 not payee");
+
+    // A surplus at or below dust is left unconstrained so it cannot block the release.
+    if (surplus > DUST) {
+      require(tx.outputs[1].value >= surplus, "surplus underpaid");
+      require(tx.outputs[1].script == surplusScript, "output 1 not surplus");
+    }
+  }
+
+  function refund(int timeoutAt, ScriptPubKey refundScript) {
+    require(tx.numInputs == 1, "single-input spend required");
+    require(checkTime(timeoutAt), "timeout not reached");
+    require(tx.outputs[0].value >= tx.input.current.value, "refund underpaid");
+    require(tx.outputs[0].script == refundScript, "output 0 not refund");
+  }
+}

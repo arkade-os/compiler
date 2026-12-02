@@ -65,41 +65,25 @@ const projects = {
             'borrower_exit.ark': contracts.borrower_exit,
         }
     },
-    option: {
-        name: 'Option TWAP',
-        description: 'Cash-settled covered call and limited put. Settlement price is a three-median oracle TWAP',
+    escrow: {
+        name: 'Escrow',
+        description: 'Oracle release to the seller, or a timeout refund to the buyer. The seller is a fixed key or a claim token',
         files: {
-            'option_vault.ark': contracts.option_vault,
-            'option_intent.ark': contracts.option_intent,
-        }
-    },
-    bonds: {
-        name: 'Bonds',
-        description: 'Per-issuance collateral vault for a fixed-maturity bond, with repay, liquidate, auction, and roll paths',
-        files: {
-            'bond_mint.ark': contracts.bond_mint,
+            'escrow.ark': contracts.escrow,
+            'bilateral_escrow.ark': contracts.bilateral_escrow,
+            'tokenized_escrow.ark': contracts.tokenized_escrow,
+            'claim_vault.ark': contracts.vaults_escrow_claim_vault,
         }
     },
     constant_product: {
         name: 'Constant product',
         description: 'Shared BTC/quote pool. One standing swap, deposit, or exit per virtual transaction; the LP fee stays in the reserves',
         files: {
-            'cp_math.ark': contracts.constant_product_cp_math,
-            'cp_pool.ark': contracts.constant_product_cp_pool,
-            'cp_swap.ark': contracts.constant_product_cp_swap,
-            'cp_deposit.ark': contracts.constant_product_cp_deposit,
-            'cp_exit.ark': contracts.constant_product_cp_exit,
-        }
-    },
-    automated_market_maker: {
-        name: 'Automated market maker',
-        description: 'The published constant-product pool. One standing swap, deposit, or exit settles against it at a time',
-        files: {
-            'cp_math.ark': contracts.vaults_automated_market_maker_cp_math,
-            'cp_pool.ark': contracts.vaults_automated_market_maker_cp_pool,
-            'cp_swap.ark': contracts.vaults_automated_market_maker_cp_swap,
-            'cp_deposit.ark': contracts.vaults_automated_market_maker_cp_deposit,
-            'cp_exit.ark': contracts.vaults_automated_market_maker_cp_exit,
+            'cp_math.ark': contracts.cp_math,
+            'cp_pool.ark': contracts.cp_pool,
+            'cp_swap.ark': contracts.cp_swap,
+            'cp_deposit.ark': contracts.cp_deposit,
+            'cp_exit.ark': contracts.cp_exit,
         }
     }
 };
@@ -107,16 +91,10 @@ const projects = {
 // Single file examples
 const examples = {
     single_sig: { name: 'SingleSig', code: contracts.single_sig },
-    htlc: { name: 'HTLC', code: contracts.htlc },
-    escrow: { name: 'Escrow', code: contracts.escrow },
-    swap: { name: 'NonInteractiveSwap', code: contracts.non_interactive_swap },
 };
 
 const examplePaths = {
     single_sig: 'single_sig/single_sig.ark',
-    htlc: 'htlc/htlc.ark',
-    escrow: 'escrow/escrow.ark',
-    swap: 'non_interactive_swap/non_interactive_swap.ark',
 };
 
 const bundledExamples = Object.fromEntries(
@@ -217,6 +195,9 @@ function loadFromStorage() {
                     if (Object.hasOwn(now, name)) proj.files[name] = now[name];
                     else delete proj.files[name];
                 }
+                // A bundled project that this page no longer ships, and that the user
+                // did not edit, must not come back as an empty folder.
+                if (!bundledSnapshot.projects[id] && Object.keys(proj.files || {}).length === 0) continue;
                 projects[id] = proj;
             }
         }

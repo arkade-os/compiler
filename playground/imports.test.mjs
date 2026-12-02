@@ -126,27 +126,31 @@ const sharedFolderCount = () => vm.runInContext(
     `Object.keys(projects).filter(id => id === 'shared' || id.startsWith('shared_')).length`,
     context);
 const foldersBefore = sharedFolderCount();
+vm.runInContext(`
+    examples.single_sig = { name: 'SingleSig', code: contracts.single_sig };
+    examplePaths.single_sig = 'single_sig/single_sig.ark';
+`, context);
 
-context.bundle = { entry: 'escrow/escrow.ark', files: { 'escrow/escrow.ark': contracts.escrow } };
+context.bundle = { entry: 'single_sig/single_sig.ark', files: { 'single_sig/single_sig.ark': contracts.single_sig } };
 let opened = vm.runInContext('resolveSharedBundle(bundle)', context);
-assert.equal(opened.example, 'escrow');
+assert.equal(opened.example, 'single_sig');
 assert.equal(opened.created, undefined);
 opened = vm.runInContext('resolveSharedBundle(bundle)', context);
-assert.equal(opened.example, 'escrow');
+assert.equal(opened.example, 'single_sig');
 assert.equal(sharedFolderCount(), foldersBefore);
 
 context.bundle = {
-    entry: 'shared/escrow/escrow.ark',
-    files: { 'shared/escrow/escrow.ark': contracts.escrow },
+    entry: 'shared/single_sig/single_sig.ark',
+    files: { 'shared/single_sig/single_sig.ark': contracts.single_sig },
 };
 opened = vm.runInContext('resolveSharedBundle(bundle)', context);
-assert.equal(opened.example, 'escrow');
-assert.equal(vm.runInContext('canonicalShareBundle(bundle).entry', context), 'escrow/escrow.ark');
+assert.equal(opened.example, 'single_sig');
+assert.equal(vm.runInContext('canonicalShareBundle(bundle).entry', context), 'single_sig/single_sig.ark');
 assert.equal(sharedFolderCount(), foldersBefore);
 
 context.bundle = {
-    entry: 'escrow/escrow.ark',
-    files: { 'escrow/escrow.ark': `${contracts.escrow}\n// edited\n` },
+    entry: 'single_sig/single_sig.ark',
+    files: { 'single_sig/single_sig.ark': `${contracts.single_sig}\n// edited\n` },
 };
 const imported = vm.runInContext('resolveSharedBundle(bundle)', context);
 assert.equal(imported.created, true);
@@ -164,16 +168,16 @@ const resharedInput = vm.runInContext(`
     compilationSources();
 `, context);
 context.bundle = (await artifactOf(resharedInput)).source;
-assert.equal(context.bundle.entry, `${imported.project}/escrow/escrow.ark`);
-assert.equal(vm.runInContext('canonicalShareBundle(bundle).entry', context), 'escrow/escrow.ark');
+assert.equal(context.bundle.entry, `${imported.project}/single_sig/single_sig.ark`);
+assert.equal(vm.runInContext('canonicalShareBundle(bundle).entry', context), 'single_sig/single_sig.ark');
 const fromReshare = vm.runInContext('resolveSharedBundle(bundle)', context);
 assert.equal(fromReshare.project, imported.project);
 assert.equal(fromReshare.created, undefined);
 assert.equal(sharedFolderCount(), foldersBefore + 1);
 
 const nestedAgain = {
-    entry: `${imported.project}/escrow/escrow.ark`,
-    files: { [`${imported.project}/escrow/escrow.ark`]: `${contracts.escrow}\n// edited\n` },
+    entry: `${imported.project}/single_sig/single_sig.ark`,
+    files: { [`${imported.project}/single_sig/single_sig.ark`]: `${contracts.single_sig}\n// edited\n` },
 };
 context.bundle = {
     entry: `shared_9/${nestedAgain.entry}`,
@@ -453,9 +457,9 @@ vm.runInContext(`
     selectExample = example => opened.push(example);
 `, context);
 assert.ok(vm.runInContext("openSourcePath('lookup/fees.ark')", context));
-assert.ok(vm.runInContext("openSourcePath('htlc/htlc.ark')", context));
+assert.ok(vm.runInContext("openSourcePath('savings/savings.ark')", context));
 assert.equal(vm.runInContext("openSourcePath('lookup/missing.ark')", context), false);
-assert.deepEqual([...context.opened], ['lookup/fees.ark', 'htlc']);
+assert.deepEqual([...context.opened], ['lookup/fees.ark', 'savings/savings.ark']);
 elements['compile-btn'].classList.add('compiled');
 vm.runInContext("lastCompiledSource = editor.getValue(); fileContents['lookup:fees.ark'] = 'open';", context);
 assert.equal(vm.runInContext('sourceRuns()', context), runs);
@@ -472,8 +476,8 @@ elements['compile-btn'].classList.add('compiled');
 vm.runInContext("lastCompiledSource = editor.getValue(); storeSourcePath('lookup/fees.ark', 'peeked');", context);
 assert.equal(vm.runInContext('sourceRuns()', context), runs);
 assert(elements['compile-btn'].classList.contains('compiled'));
-vm.runInContext("storeSourcePath('htlc/htlc.ark', 'peeked');", context);
-assert.equal(vm.runInContext('examples.htlc.code', context), 'peeked');
+vm.runInContext("storeSourcePath('savings/savings.ark', 'peeked');", context);
+assert.equal(vm.runInContext("projects.savings.files['savings.ark']", context), 'peeked');
 
 // Storage failures remain visible and prevent compilation from using unsaved sources.
 context.compilationSources = originalCompilationSources;
@@ -510,44 +514,41 @@ function loadStored(saved) {
 
 const legacy = loadStored({
     projects: {
-        option: { name: 'Option', description: '', files: { 'option_vault.ark': 'stale', 'mine.ark': 'own' } },
+        savings: { name: 'Savings', description: '', files: { 'savings.ark': 'stale', 'mine.ark': 'own' } },
         mine: { name: 'Mine', description: '', files: { 'a.ark': 'own' } },
     },
-    examples: { htlc: { name: 'HTLC', code: 'stale' }, own: { name: 'Own', code: 'own' } },
+    examples: { single_sig: { name: 'SingleSig', code: 'stale' }, own: { name: 'Own', code: 'own' } },
 });
-assert.equal(legacy.read("projects.option.files['option_vault.ark']"), contracts.option_vault);
-assert.equal(legacy.read("projects.option.files['option_intent.ark']"), contracts.option_intent);
-assert.equal(legacy.read("projects.option.files['mine.ark']"), 'own');
+assert.equal(legacy.read("projects.savings.files['savings.ark']"), contracts.savings);
+assert.equal(legacy.read("projects.savings.files['savings_stage.ark']"), contracts.savings_stage);
+assert.equal(legacy.read("projects.savings.files['mine.ark']"), 'own');
 assert.equal(legacy.read("projects.mine.files['a.ark']"), 'own');
-assert.equal(legacy.read('examples.htlc.code'), contracts.htlc);
+assert.equal(legacy.read('examples.single_sig.code'), contracts.single_sig);
 assert.equal(legacy.read('examples.own.code'), 'own');
-assert.equal(JSON.parse(legacy.store['arkade-playground-legacy']).examples.htlc.code, 'stale');
+assert.equal(JSON.parse(legacy.store['arkade-playground-legacy']).examples.single_sig.code, 'stale');
 
 legacy.read('saveToStorage()');
 const saved = JSON.parse(legacy.store['arkade-playground']);
-saved.defaults.examples.htlc.code = saved.examples.htlc.code = 'previous release';
-saved.defaults.examples.escrow.code = 'previous release';
-saved.examples.escrow.code = 'edited';
-delete saved.projects.bonds.files['bond_mint.ark'];
-saved.defaults.projects.bonds.files['retired.ark'] = saved.projects.bonds.files['retired.ark'] = 'retired';
-saved.defaults.projects.bonds.files['kept.ark'] = 'retired';
-saved.projects.bonds.files['kept.ark'] = 'edited';
+saved.defaults.projects.savings.files['savings.ark'] = saved.projects.savings.files['savings.ark'] = 'previous release';
+delete saved.projects.constant_product.files['cp_math.ark'];
+saved.defaults.projects.constant_product.files['retired.ark'] = saved.projects.constant_product.files['retired.ark'] = 'retired';
+saved.defaults.projects.constant_product.files['kept.ark'] = 'retired';
+saved.projects.constant_product.files['kept.ark'] = 'edited';
 saved.defaults.examples.retired = saved.examples.retired = { name: 'Retired', code: 'retired' };
 saved.defaults.examples.kept = { name: 'Kept', code: 'retired' };
 saved.examples.kept = { name: 'Kept', code: 'edited' };
-delete saved.projects.option;
+delete saved.projects.loans;
 delete saved.examples.single_sig;
-delete saved.defaults.examples.swap;
-delete saved.examples.swap;
+delete saved.defaults.projects.escrow;
+delete saved.projects.escrow;
 const upgraded = loadStored(saved);
-assert(!upgraded.read("Object.hasOwn(projects, 'option')"));
+assert(!upgraded.read("Object.hasOwn(projects, 'loans')"));
 assert(!upgraded.read("Object.hasOwn(examples, 'single_sig')"));
-assert.equal(upgraded.read('examples.swap.code'), contracts.non_interactive_swap);
-assert.equal(upgraded.read('examples.htlc.code'), contracts.htlc);
-assert.equal(upgraded.read('examples.escrow.code'), 'edited');
-assert(!upgraded.read("Object.hasOwn(projects.bonds.files, 'bond_mint.ark')"));
-assert(!upgraded.read("Object.hasOwn(projects.bonds.files, 'retired.ark')"));
-assert.equal(upgraded.read("projects.bonds.files['kept.ark']"), 'edited');
+assert.equal(upgraded.read("projects.escrow.files['bilateral_escrow.ark']"), contracts.bilateral_escrow);
+assert.equal(upgraded.read("projects.savings.files['savings.ark']"), contracts.savings);
+assert(!upgraded.read("Object.hasOwn(projects.constant_product.files, 'cp_math.ark')"));
+assert(!upgraded.read("Object.hasOwn(projects.constant_product.files, 'retired.ark')"));
+assert.equal(upgraded.read("projects.constant_product.files['kept.ark']"), 'edited');
 assert(!upgraded.read("Object.hasOwn(examples, 'retired')"));
 assert.equal(upgraded.read('examples.kept.code'), 'edited');
 assert(!Object.hasOwn(upgraded.store, 'arkade-playground-legacy'));
