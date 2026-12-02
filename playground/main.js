@@ -171,8 +171,12 @@ function loadFromStorage() {
             }
             if (!data.projects.lock_and_mint.files) data.projects.lock_and_mint.files = {};
             const dest = data.projects.lock_and_mint.files;
+            // A snapshot with defaults can tell an edit from the old bundle. One
+            // without defaults cannot, so every saved file that is not already the
+            // current source is kept: a new name is copied, and a bundled name
+            // that differs is kept beside it.
             for (const [name, saved] of Object.entries(legacy.files || {})) {
-                if (saved === legacyFiles[name]) continue;
+                if (data.defaults && saved === legacyFiles[name]) continue;
                 if (!Object.hasOwn(dest, name)) {
                     dest[name] = saved;
                     continue;

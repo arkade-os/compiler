@@ -34,15 +34,25 @@ for (const rel of rels) {
   (byBase[base] ||= []).push(rel);
 }
 let out = '// Auto-generated from examples/**/*.ark — do not edit\n// Regenerate: ./playground/generate_contracts.sh\n\n';
+const used = new Set();
+function unique(name) {
+  let next = name;
+  let n = 2;
+  while (used.has(next)) next = name + '_' + n++;
+  used.add(next);
+  return next;
+}
 for (const rel of rels) {
   const base = path.basename(rel, '.ark');
-  // Repeated basenames, such as claim_vault.ark and the two constant-product
-  // pools, are exported from their path so the module still parses.
+  // Repeated basenames, such as claim_vault.ark, are exported from their path.
+  // Path names share the export namespace with unique basenames, so a clash
+  // gets a numeric suffix instead of a second export const.
   let name = base;
   if (byBase[base].length > 1) {
     name = rel.replace(/\.ark$/, '').replace(/[^A-Za-z0-9_]/g, '_');
     if (!/^[A-Za-z_]/.test(name)) name = '_' + name;
   }
+  name = unique(name);
   const code = fs.readFileSync(path.join(root, rel), 'utf-8');
   out += 'export const ' + name + ' = ' + JSON.stringify(code) + ';\n\n';
 }

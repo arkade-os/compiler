@@ -64,11 +64,13 @@ contract LendingPool(
 
   // Sweep standing stablecoin deposits. With no shares outstanding, one unit
   // mints one share. Otherwise a deposit mints shares at the current price,
-  // stable balance per share, so it does not take fees already in the pool.
+  // cash plus outstanding debt per share, so it does not take fees or
+  // principal already owed to existing lenders.
   @allow(unsigned-spend-path, "the standing deposits at inputs 1..4 fund the pool, and each output pays that deposit's shares")
   function sweepLender() {
     batch();
     int prev = held(stableTxid, stableGidx);
+    int debt = held(debtLedgTxid, debtLedgGidx);
     int ledg = held(lenderLedgTxid, lenderLedgGidx);
     int added = 0;
     int minted = 0;
@@ -78,8 +80,8 @@ contract LendingPool(
         int part = tx.inputs[slot].assets.lookup({ txid: stableTxid, gidx: stableGidx });
         int shares = part;
         if (ledg > 0) {
-          require(prev > 0, "price");
-          shares = part * ledg / prev;
+          require(prev + debt > 0, "price");
+          shares = part * ledg / (prev + debt);
         }
         require(shares > 0, "shares");
         require(tx.outputs[slot].assets.lookup({ txid: lenderTxid, gidx: lenderGidx }) == shares, "shares");

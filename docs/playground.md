@@ -60,7 +60,7 @@ cargo install wasm-pack
 - The build script installs locked npm development dependencies and packs `@arkade-os/compiler` locally. It needs no npm publishing credentials. The playground starts with this local build, labelled `local`.
 - `playground/contracts.js` and `playground/pkg/` are generated and git-ignored.
 
-To add a contract to the playground, add a `.ark` file under `examples/` and register it in `playground/main.js`: a single-file example needs entries in both `examples` and `examplePaths`. `contracts.js` exports a file by its basename when that name is unique, so `single_sig.ark` is `single_sig`. A repeated basename is exported from its path: `examples/vaults/options/claim_vault.ark` is `vaults_options_claim_vault`, and `examples/vaults/loans/claim_vault.ark` is `vaults_loans_claim_vault`. Adding a second file with an existing basename renames the first file's export, so update every catalog reference to that export.
+To add a contract to the playground, add a `.ark` file under `examples/` and register it in `playground/main.js`: a single-file example needs entries in both `examples` and `examplePaths`. `contracts.js` exports a file by its basename when that name is unique, so `single_sig.ark` is `single_sig`. A repeated basename is exported from its path: `examples/vaults/options/claim_vault.ark` is `vaults_options_claim_vault`, and `examples/vaults/loans/claim_vault.ark` is `vaults_loans_claim_vault`. Those path names share the export namespace with unique basenames. If a path name matches another export, the generator appends `_2` rather than writing the name twice. Adding a second file with an existing basename renames the first file's export, so update every catalog reference to that export.
 
 ## Deploy
 

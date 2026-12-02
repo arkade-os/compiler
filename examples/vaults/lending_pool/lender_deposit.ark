@@ -80,10 +80,15 @@ contract LenderDeposit(
     if (ledgRow.found) {
       ledg = ledgRow.amount;
     }
+    int debt = 0;
+    let debtRow = tx.inputs[0].assets.tryLookup({ txid: debtLedgTxid, gidx: debtLedgGidx });
+    if (debtRow.found) {
+      debt = debtRow.amount;
+    }
     int shares = mine;
     if (ledg > 0) {
-      require(prev > 0, "price");
-      shares = mine * ledg / prev;
+      require(prev + debt > 0, "price");
+      shares = mine * ledg / (prev + debt);
     }
     require(shares > 0, "shares");
     require(tx.outputs[idx].script == payScript, "lender");

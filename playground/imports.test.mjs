@@ -527,6 +527,20 @@ assert.equal(legacy.read('examples.single_sig.code'), contracts.single_sig);
 assert.equal(legacy.read('examples.own.code'), 'own');
 assert.equal(JSON.parse(legacy.store['arkade-playground-legacy']).examples.single_sig.code, 'stale');
 
+const legacyBridge = loadStored({
+    projects: {
+        layerzero: {
+            name: 'LayerZero',
+            description: '',
+            files: { 'endpoint.ark': 'edited endpoint', 'scratch.ark': 'mine' },
+        },
+    },
+});
+assert.equal(legacyBridge.read("projects.lock_and_mint.files['endpoint.ark']"), contracts.endpoint);
+assert.equal(legacyBridge.read("projects.lock_and_mint.files['endpoint.layerzero.ark']"), 'edited endpoint');
+assert.equal(legacyBridge.read("projects.lock_and_mint.files['scratch.ark']"), 'mine');
+assert.equal(legacyBridge.read('Object.hasOwn(projects, "layerzero")'), false);
+
 legacy.read('saveToStorage()');
 const saved = JSON.parse(legacy.store['arkade-playground']);
 saved.defaults.projects.savings.files['savings.ark'] = saved.projects.savings.files['savings.ark'] = 'previous release';
