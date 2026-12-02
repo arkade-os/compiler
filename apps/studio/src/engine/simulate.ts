@@ -6,7 +6,8 @@ import { outputRules, slotIndex, type LeafInfo, type PathInfo } from "./inspect.
 import { assetRef, badSignature, encodeScalar, leaves, lookup, Resolver, signed, structsOf, txidLeaves, type Assumption, type Bindings, type Environment, type Value } from "./instantiate.ts";
 import { assetPacketType, checkPackets, decodePacket, emulatorPacketType, extensionScript, formatOf, type DecodedField } from "./packets.ts";
 import {
-  cardOf, coinOf, defaultArguments, definesPath, expiryOf, fundingOf, graphDefinitionOf, inputHolding, inputOffset, isExpired, misplaced, pathSources, producerOf, rootOf,
+  cardOf, coinOf, confirmationOf, defaultArguments, definesPath, expiryOf, fundingOf, graphDefinitionOf, inputHolding, inputOffset, isExpired, isOnchain, misplaced, onchainStep, pathSources,
+  producerOf, rootOf,
   spendersOf, stamp, stepTitle, sweptOf, type ContractCard, type PlanIssue, type Step, type StepInput, type StudioDoc,
 } from "./plan.ts";
 import { pathName } from "./routes.ts";
@@ -273,7 +274,8 @@ export class World {
       if (step.inputs.some((input) => this.pathOf(step, input)?.enforcement === "operator")) packets.set(emulatorPacketType, utf8("arkade-studio/emulator-packet"));
       for (const { type, hex: data } of step.packets) if (!packets.has(type)) packets.set(type, unhex(data));
       if (packets.size) outputs.push({ value: 0n, script: { program: sha256(extensionScript(packets)), version: -1 } });
-      if (step.scope === "arkade") outputs.push({ value: 0n, script: anchor });
+      // An onchain spend carries the extension output and no anchor.
+      if (step.scope === "arkade" && !onchainStep(this.doc, step)) outputs.push({ value: 0n, script: anchor });
     }
     const id = sha256(concat(
       utf8(step.scope), ...coins.map((coin) => coin?.outpoint ?? empty),
@@ -361,13 +363,16 @@ function seedHashlocks(world: World): (Assumption & { card: string })[] {
 
 function lockContext(doc: StudioDoc, step: Step, input: StepInput): Pick<RunContext, "relativeLock" | "absoluteLock"> {
   const { scenario } = doc;
-  const published = input.from.kind === "card" ? scenario.published[input.from.id] : undefined;
+  const published = confirmationOf(doc, input.from);
   return {
     relativeLock(sequence) {
       const lock = relativeLock(sequence);
       if (!lock || lock.amount === 0) return undefined;
       if (step.scope !== "exit") return "a relative lock applies to a Bitcoin spend of a confirmed output";
-      if (!published) return `the output is not onchain yet. Start the exit to publish it; the ${lock.amount} ${lock.kind === "seconds" ? "s" : "block"} relative lock then counts from its confirmation`;
+      if (!published) {
+        return `the output is not ${isOnchain(doc, input.from) ? "confirmed" : "onchain"} yet. ${isOnchain(doc, input.from) ? "The" : "Start the exit to publish it; the"} ${lock.amount} ${
+          lock.kind === "seconds" ? "s" : "block"} relative lock ${isOnchain(doc, input.from) ? "counts" : "then counts"} from its confirmation`;
+      }
       const elapsed = lock.kind === "seconds" ? scenario.tipTime - published.time : scenario.height - published.height;
       return elapsed >= lock.amount ? undefined
         : `relative lock not reached: ${elapsed} of ${lock.amount} ${lock.kind === "seconds" ? "s of median time past" : "blocks"} since confirmation at height ${published.height}`;
@@ -515,11 +520,10 @@ export function planChecks(doc: StudioDoc, step: Step, world: World): Check[] {
     } else if (expiry && step.scope === "exit" && isExpired(expiry, doc.scenario.now)) {
       add("warn", `Input ${position}: expired`, `Its batch expired ${stamp(expiry.at)}. The operator can sweep the batch output at any time, which ends this exit.`, { input: position });
     }
-    if (funding && misplaced(funding, step)) {
-      return funding.kind === "bitcoin"
-        ? add("fail", `Input ${position}: needs boarding`, "A Bitcoin UTXO becomes a virtual output through a Boarding step before an offchain step can spend it.", { input: position })
-        : add("fail", `Input ${position}: not a Bitcoin UTXO`, "A boarding spends a Bitcoin UTXO, and this input is a virtual output.", { input: position });
-    }
+    const reason = misplaced(doc, step, input);
+    if (reason) return add("fail", `Input ${position}: cannot be spent here`, reason, { input: position });
+    const mined = fundingOf(doc, from)?.kind === "bitcoin" ? fundingOf(doc, from)!.confirmedAt ?? 0 : 0;
+    if (mined > doc.scenario.height) add("fail", `Input ${position}: not mined yet`, `Its transaction is mined at height ${mined}, and the scenario is at height ${doc.scenario.height}.`, { input: position });
     const creator = card && producerOf(doc, card.id);
     if (creator && !doc.scenario.executed[creator.step.id]) {
       add("warn", `Input ${position}: not created yet`, `${stepTitle(doc, creator.step)} creates this input and has not run in the scenario. This run assumes it has.`, { input: position });
@@ -534,9 +538,10 @@ export function planChecks(doc: StudioDoc, step: Step, world: World): Check[] {
   });
   const satsIn = step.inputs.reduce((total, input) => total + units(inputHolding(doc, input).sats), 0n);
   const satsOut = step.outputs.reduce((total, { sats }) => total + units(sats), 0n);
+  const offchain = step.scope === "arkade" && !onchainStep(doc, step);
   if (satsOut > satsIn) add("fail", "Sats: insufficient funding", `Outputs need ${satsOut} sats but the inputs carry ${satsIn}.`);
-  else if (step.scope === "arkade" && satsIn !== satsOut) add("fail", "Sats: unassigned value", `${satsIn - satsOut} sats are in no output. Studio assumes an offchain step pays no fee.`);
-  else add("pass", "Sats balance", step.scope === "arkade" ? `${satsIn} in, ${satsOut} out.` : `${satsIn} in, ${satsOut} out, fee ${satsIn - satsOut}.`);
+  else if (offchain && satsIn !== satsOut) add("fail", "Sats: unassigned value", `${satsIn - satsOut} sats are in no output. Studio assumes an offchain step pays no fee.`);
+  else add("pass", "Sats balance", offchain ? `${satsIn} in, ${satsOut} out.` : `${satsIn} in, ${satsOut} out, fee ${satsIn - satsOut}.`);
   if (step.scope === "renewal" && step.outputs.length !== step.inputs.length) {
     add("warn", "Outputs: pairing", `A registration proof pairs output k with input k. This step has ${step.inputs.length} input(s) and ${step.outputs.length} output(s).`);
   }
@@ -548,8 +553,8 @@ export function planChecks(doc: StudioDoc, step: Step, world: World): Check[] {
   checkAssets(doc, step).forEach(issue);
   checkPackets(step.id, stepTitle(doc, step), step.packets).forEach(issue);
   missingPackets(doc, step, world).forEach(issue);
-  if ((step.scope === "boarding" || step.scope === "exit") && (step.outputs.some(({ assets }) => assets.length) || step.inputs.some((input) => inputHolding(doc, input).assets.length))) {
-    add("warn", "Assets across scopes", step.scope === "boarding" ? "Boarding is BTC-only. Assets are not tracked across it." : "Asset tracking across a unilateral exit is not modeled.");
+  if (step.scope === "exit" && (step.outputs.some(({ assets }) => assets.length) || step.inputs.some((input) => inputHolding(doc, input).assets.length))) {
+    add("warn", "Assets across scopes", "Studio builds no asset packet for a Bitcoin-enforced spend, so it does not track assets across it. A real one must carry the packet, or indexers treat the assets as burned.");
   }
   return checks;
 }
@@ -566,7 +571,12 @@ export function simulateStep(source: StudioDoc, stepId: string, definitions: Def
   const label = (asset: string) => doc.assets.find(({ id }) => id === asset)?.label ?? asset;
 
   if (built.flows.length && step.scope === "arkade") {
-    for (const { passed, label: name, detail } of validateAssets(built.flows, doc.assets)) checks.push({ layer: "asset", status: passed ? "pass" : "fail", label: name, detail });
+    // The operator rejects an offchain transaction for its asset packet. Onchain nothing does, and indexers apply the rules.
+    const onchain = onchainStep(doc, step);
+    for (const { passed, label: name, detail } of validateAssets(built.flows, doc.assets)) {
+      checks.push({ layer: "asset", status: passed ? "pass" : onchain ? "warn" : "fail", label: name,
+        detail: passed || !onchain ? detail : `${detail}. Bitcoin confirms the transaction all the same, and indexers treat the assets as burned.` });
+    }
   }
 
   step.inputs.forEach((input, position) => {

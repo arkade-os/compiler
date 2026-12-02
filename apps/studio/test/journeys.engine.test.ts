@@ -9,7 +9,7 @@ import { examples } from "../src/engine/examples.ts";
 import { inspectArtifact, outputRules } from "../src/engine/inspect.ts";
 import {
   addBoarding, addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, clearHashlock, defaultBatchLifetime, definitionKey, deriveGraph, emptyDoc, expiryOf, fromGraph,
-  fundingIssues, parseDoc, removeItem,
+  fundingIssues, isOnchain, onchainStep, parseDoc, removeItem,
   type StudioDoc,
 } from "../src/engine/plan.ts";
 import { advanceBlocks, timelineOf } from "../src/engine/timeline.ts";
@@ -491,7 +491,7 @@ test("a pasted output is read as the indexer, the SDK or Esplora writes it, and 
   ]);
 });
 
-test("a snapshot's spent, swept or unrolled output limits what can spend it, and a Bitcoin UTXO needs boarding", async () => {
+test("a snapshot's spent, swept or unrolled output limits what can spend it, and no transaction mixes an onchain input with a virtual one", async () => {
   const doc = example("expiry-renewal");
   const definitions = await definitionsFor(doc);
   const [renew, spend] = doc.steps;
@@ -532,13 +532,117 @@ test("a snapshot's spent, swept or unrolled output limits what can spend it, and
   const waiting = (target: StudioDoc) => simulateStep(target, spend.id, definitions)!.checks.filter(({ label }) => label === "Input 0: not created yet").map(({ status, detail }) => [status, detail]);
   assert.deepEqual([waiting(doc), waiting(ran)], [[["warn", "renew creates this input and has not run in the scenario. This run assumes it has."]], []]);
 
-  // A Bitcoin UTXO spent offchain is a plan error, a failing check and a wait, whichever way it got there.
+  // A Bitcoin UTXO beside a virtual output is a plan error, a failing check and a wait.
   doc.funding.push({ id: "utxo", label: "Deposit", kind: "bitcoin", origin: "fixture", sats: "5000", assets: [], packets: [], confirmedAt: 100 });
   stepOf(doc, direct).inputs.push({ from: { kind: "funding", id: "utxo" }, witness: {} });
-  assert.deepEqual(fundingIssues(doc).map(({ code, ids, message }) => [code, ids, message]), [["funding-kind", [direct, "utxo"],
-    "spend #2: input 1 is Deposit, a Bitcoin UTXO. It becomes a virtual output through a Boarding step before an offchain step can spend it."]]);
-  assert.equal(failed(simulateStep(doc, direct, definitions)!.checks).some(({ label }) => label === "Input 1: needs boarding"), true);
-  assert.equal(find(timelineOf(doc, new World(doc, definitions)), direct).waits.some(({ what }) => what === "a Boarding step: this input is a Bitcoin UTXO"), true);
+  const mixed = "It is an onchain output, and input 0 of this step is a virtual output. One Arkade transaction spends one kind: board the onchain output first, or spend it in a transaction of its own.";
+  assert.deepEqual(fundingIssues(doc).map(({ code, ids, message }) => [code, ids, message]), [["funding-kind", [direct, "utxo"], `spend #2: input 1, Deposit: ${mixed}`]]);
+  assert.deepEqual(failed(simulateStep(doc, direct, definitions)!.checks).filter(({ label }) => label === "Input 1: cannot be spent here").map(({ detail }) => detail), [mixed]);
+  assert.equal(find(timelineOf(doc, new World(doc, definitions)), direct).waits.some(({ since }) => since === mixed), true);
+  assert.equal(onchainStep(doc, stepOf(doc, direct)), false);
+});
+
+const owner = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+// A SingleSig held in a Bitcoin UTXO, with one step that spends it through `path`.
+function onchainSingleSig(path: string, scope: StudioDoc["steps"][number]["scope"]) {
+  const doc = emptyDoc();
+  const card = addSourceContract(doc, "single_sig/single_sig.ark", { user: owner });
+  cardOf(doc, card)!.funding = addFunding(doc, "bitcoin");
+  doc.funding[0].sats = "50000";
+  doc.recipients.push({ id: "payee", label: "Payee", outputKey: owner });
+  const step = stepOf(doc, addStep(doc, card, path, scope, [{}]));
+  step.outputs[0].target = { kind: "recipient", id: "payee" };
+  return { doc, card, step };
+}
+
+test("a contract in a Bitcoin UTXO is spent onchain: the extension and no anchor, a miner fee, no expiry, and the Bitcoin lane", async () => {
+  const { doc, step } = onchainSingleSig("spend", "arkade");
+  doc.assets.push({ id: "token", label: "TOKEN", origin: { kind: "external", txid: "ab".repeat(32), gidx: 0 } });
+  doc.funding[0].assets = [{ asset: "token", amount: "7" }];
+  Object.assign(step.outputs[0], { sats: "49000", assets: [{ asset: "token", amount: "7" }] });
+  const definitions = await definitionsFor(doc);
+  const { from } = step.inputs[0];
+  assert.deepEqual([isOnchain(doc, from), onchainStep(doc, step), expiryOf(doc, from), fundingIssues(doc)], [true, true, undefined, []]);
+
+  const report = simulateStep(doc, step.id, definitions)!;
+  assert.deepEqual(failed(report.checks), []);
+  assert.deepEqual(report.outputs.map(({ label }) => label), ["Output 0", "Output 1 · extension"]);
+  assert.equal(report.checks.find(({ label }) => label === "Sats balance")!.detail, "50000 in, 49000 out, fee 1000.");
+  assert.deepEqual(report.packets.map(({ kind }) => kind), ["asset", "emulator"]);
+
+  const events = timelineOf(doc, new World(doc, definitions));
+  const event = events.find(({ id }) => id === step.id)!;
+  assert.deepEqual([event.lane, event.status, event.action], ["bitcoin", "ready", { kind: "run", id: step.id, label: "Confirm in scenario (mines 1 block)", mines: true }]);
+  assert.deepEqual(events.filter(({ id }) => /^(expiry|sweep):/.test(id)), []);
+  doc.scenario.operatorAvailable = false;
+  assert.equal(timelineOf(doc, new World(doc, definitions)).find(({ id }) => id === step.id)!.status, "blocked");
+
+  // Onchain nothing rejects a transaction for its asset packet, so a protocol violation is reported, not failed.
+  doc.scenario.operatorAvailable = true;
+  step.outputs[0].assets[0].amount = "8";
+  const verdicts = simulateStep(doc, step.id, definitions)!.checks.filter(({ layer }) => layer === "asset");
+  assert.deepEqual([...new Set(verdicts.map(({ status }) => status))].sort(), ["pass", "warn"]);
+  assert.match(verdicts.find(({ status }) => status === "warn")!.detail!, /indexers treat the assets as burned\.$/);
+});
+
+test("a boarding takes a wallet's Bitcoin UTXO without assets, and a renewal takes a virtual output", () => {
+  const doc = example("bitcoin-exit");
+  const [boarding] = doc.steps;
+  const reasons = (target: StudioDoc) => fundingIssues(target).map(({ ids, message }) => [ids[0], message.slice(message.indexOf(": ") + 2)]);
+  assert.deepEqual(reasons(doc), []);
+  doc.assets.push({ id: "token", label: "TOKEN", origin: { kind: "external", txid: "ab".repeat(32), gidx: 0 } });
+  doc.funding[0].assets = [{ asset: "token", amount: "5" }];
+  assert.deepEqual(reasons(doc), [[boarding.id, "input 0, Onchain deposit: It holds assets, and a boarding moves sats only: Arkade does not yet move assets between onchain and virtual outputs."]]);
+  Object.assign(doc.funding[0], { kind: "arkade", assets: [] });
+  assert.deepEqual(reasons(doc), [[boarding.id, "input 0, Onchain deposit: A boarding spends a wallet's Bitcoin UTXO, and this input is not one."]]);
+
+  const { doc: onchain, step } = onchainSingleSig("spend", "renewal");
+  assert.deepEqual(reasons(onchain), [[step.id, "input 0: It is an onchain output, and a renewal moves a virtual output into a new batch."]]);
+});
+
+test("a Bitcoin-enforced path spends an onchain output without an unroll, once its relative lock has passed", async () => {
+  const { doc, step } = onchainSingleSig("unilateral", "exit");
+  const definitions = await definitionsFor(doc);
+  const event = () => timelineOf(doc, new World(doc, definitions)).find(({ id }) => id === step.id)!;
+  const lock = () => simulateStep(doc, step.id, definitions)!.checks.find(({ layer }) => layer === "bitcoin")!;
+  assert.deepEqual([event().status, event().action, event().waits.some(({ what }) => what === "the output to be published onchain")], ["blocked", undefined, false]);
+  assert.match(lock().detail!, /relative lock not reached: 0 of 1024 s of median time past since confirmation at height 100/);
+  advanceBlocks(doc.scenario, 2);
+  assert.deepEqual([event().status, lock().status], ["ready", "pass"]);
+});
+
+test("a path defined by an onchain step is generated for onchain execution, and the mark survives a round trip", async () => {
+  const doc = emptyDoc();
+  const card = addGraphContract(doc);
+  cardOf(doc, card)!.funding = addFunding(doc, "bitcoin");
+  doc.recipients.push({ id: "payee", label: "Payee", outputKey: owner });
+  const step = stepOf(doc, addStep(doc, card, undefined, "arkade", [{}]));
+  Object.assign(step.outputs[0], { target: { kind: "recipient", id: "payee" }, sats: "9500" });
+  const { graph, issues, definitions } = await workspaceFor(doc);
+  assert.deepEqual(issues, []);
+  assert.equal(graph!.transitions[0].onchain, true);
+  const [source] = Object.values(lowerGraphToArk(graph!).files);
+  assert.match(source, /require\(tx\.numOutputs == 2\);/);
+  assert.match(source, /miner fee of 500 sats/);
+  assert.deepEqual(failed(simulateStep(doc, step.id, definitions)!.checks), []);
+
+  const reopened = deriveGraph(fromGraph(graph!)).graph!;
+  assert.deepEqual([reopened.transitions[0].onchain, lowerGraphToArk(reopened).files], [true, lowerGraphToArk(graph!).files]);
+  // One actor spent at one holding, offchain by one path and onchain by another: each path keeps its own execution.
+  const both = GraphIRSchema.parse({ ...graph, transitions: [{ ...graph!.transitions[0], id: "virtual", name: "virtual", onchain: undefined, outputs: [{ ...graph!.transitions[0].outputs[0], sats: "10000" }] }, graph!.transitions[0]] });
+  assert.deepEqual(deriveGraph(fromGraph(both)).graph!.transitions.map(({ onchain }) => onchain), [undefined, true]);
+
+  // An offchain plan carries no mark at all, so its graph is the one earlier builds wrote.
+  doc.funding[0].kind = "arkade";
+  step.outputs[0].sats = "10000";
+  assert.equal("onchain" in deriveGraph(doc).graph!.transitions[0], false);
+});
+
+test("an output is onchain exactly when it has no batch expiry, in every example", () => {
+  for (const { id, build } of examples) {
+    const doc = build("studio");
+    for (const step of doc.steps) for (const { from } of step.inputs) assert.equal(isOnchain(doc, from), expiryOf(doc, from) === undefined, `${id}: ${step.id}`);
+  }
 });
 
 test("a version 1 graph opens as written: paths at different holdings, slots named alike, and the argument it names", async () => {

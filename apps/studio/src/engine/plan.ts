@@ -310,20 +310,60 @@ export function sweptOf(doc: StudioDoc, batch: string): { height?: number } | un
   return doc.scenario.swept?.[batch] ?? (doc.funding.find(({ id }) => id === batch)?.state === "swept" ? {} : undefined);
 }
 
-/** Only a boarding spends a Bitcoin UTXO, and a boarding spends nothing else. */
-export const misplaced = (funding: FundingInput, step: Step) => (funding.kind === "bitcoin") !== (step.scope === "boarding");
+/**
+ * Whether the output an input spends is an ordinary Bitcoin output and not a virtual one in a batch: a Bitcoin UTXO, what it
+ * funds, and what an exit or an onchain transaction creates. A missing item or a loop reads as virtual, the layout with an anchor.
+ */
+export function isOnchain(doc: StudioDoc, from: StepInput["from"], path: readonly string[] = []): boolean {
+  const bitcoin = (id?: string) => doc.funding.find((entry) => entry.id === id)?.kind === "bitcoin";
+  if (from.kind === "funding") return bitcoin(from.id);
+  const card = cardOf(doc, from.id);
+  if (!card || path.includes(card.id)) return false;
+  const produced = producerOf(doc, card.id);
+  if (!produced) return bitcoin(card.funding);
+  return produced.step.scope === "exit" || onchainStep(doc, produced.step, [...path, card.id]);
+}
 
-/** Funding inputs a step cannot spend as they are. */
+/** An Arkade transaction that spends ordinary Bitcoin outputs, which Bitcoin confirms. With any virtual input it executes offchain. */
+export const onchainStep = (doc: StudioDoc, step: Step, path: readonly string[] = []): boolean =>
+  step.scope === "arkade" && step.inputs.every(({ from }) => isOnchain(doc, from, path));
+
+/** When the onchain output an input spends confirmed, which a relative lock counts from. A Bitcoin UTXO stores a height, so its time is that many block intervals before the tip. */
+export function confirmationOf(doc: StudioDoc, from: StepInput["from"]): { height: number; time: number } | undefined {
+  const { scenario } = doc;
+  if (from.kind === "card" && scenario.published[from.id]) return scenario.published[from.id];
+  const funding = fundingOf(doc, from);
+  if (funding?.kind === "bitcoin") {
+    const height = funding.confirmedAt ?? scenario.height;
+    return height > scenario.height ? undefined : { height, time: scenario.tipTime - (scenario.height - height) * scenario.blockSeconds };
+  }
+  const produced = from.kind === "card" ? producerOf(doc, from.id) : undefined;
+  return produced && isOnchain(doc, from) ? scenario.executed[produced.step.id] : undefined;
+}
+
+/** Why a step cannot spend an input where its output is, if it cannot. */
+export function misplaced(doc: StudioDoc, step: Step, { from }: StepInput): string | undefined {
+  const onchain = isOnchain(doc, from);
+  if (step.scope === "boarding") {
+    if (from.kind !== "funding" || !onchain) return "A boarding spends a wallet's Bitcoin UTXO, and this input is not one.";
+    return inputHolding(doc, { from, witness: {} }).assets.length
+      ? "It holds assets, and a boarding moves sats only: Arkade does not yet move assets between onchain and virtual outputs." : undefined;
+  }
+  if (step.scope === "renewal") return onchain ? "It is an onchain output, and a renewal moves a virtual output into a new batch." : undefined;
+  if (step.scope === "exit" || onchain === isOnchain(doc, step.inputs[0].from)) return undefined;
+  return onchain
+    ? "It is an onchain output, and input 0 of this step is a virtual output. One Arkade transaction spends one kind: board the onchain output first, or spend it in a transaction of its own."
+    : "It is a virtual output, and input 0 of this step is an onchain output. One Arkade transaction spends one kind: exit the virtual output first, or spend it in a transaction of its own.";
+}
+
+/** Inputs a step cannot spend where their outputs are. */
 export function fundingIssues(doc: StudioDoc): PlanIssue[] {
-  return doc.steps.flatMap((step) => step.inputs.flatMap(({ from }, index): PlanIssue[] => {
+  return doc.steps.flatMap((step) => step.inputs.flatMap((input, index): PlanIssue[] => {
+    const reason = misplaced(doc, step, input);
+    if (!reason) return [];
+    const { from } = input;
     const funding = from.kind === "funding" ? doc.funding.find(({ id }) => id === from.id) : undefined;
-    if (!funding || !misplaced(funding, step)) return [];
-    return [{
-      severity: "error", code: "funding-kind", ids: [step.id, funding.id],
-      message: funding.kind === "bitcoin"
-        ? `${stepTitle(doc, step)}: input ${index} is ${funding.label}, a Bitcoin UTXO. It becomes a virtual output through a Boarding step before an offchain step can spend it.`
-        : `${stepTitle(doc, step)}: input ${index} is ${funding.label}, a virtual output. A boarding spends a Bitcoin UTXO.`,
-    }];
+    return [{ severity: "error", code: "funding-kind", ids: [step.id, from.id], message: `${stepTitle(doc, step)}: input ${index}${funding ? `, ${funding.label}` : ""}: ${reason}` }];
   }));
 }
 
@@ -565,7 +605,8 @@ export function deriveGraph(doc: StudioDoc, imported?: (entry: string) => Import
   const transitions: TransitionEdge[] = [];
 
   for (const step of doc.steps) {
-    if (!isGraphStep(doc, step)) continue;
+    // A step with an input it cannot spend is reported by `fundingIssues`, and no path is generated from it.
+    if (!isGraphStep(doc, step) || step.inputs.some((input) => misplaced(doc, step, input))) continue;
     const defining = step.inputs.map((input) => (definesPath(doc, input) ? definitionOf(input.from.id) : undefined));
     const inputCards = step.inputs.flatMap((input, index) => (defining[index] ? [cardOf(doc, input.from.id)!] : []));
     const sources = pathSources(doc, step);
@@ -657,7 +698,8 @@ export function deriveGraph(doc: StudioDoc, imported?: (entry: string) => Import
       continue;
     }
     transitions.push({
-      id: step.id, name: step.name, ...(step.notBefore === undefined ? {} : { notBefore: step.notBefore }), inputs, outputs,
+      id: step.id, name: step.name, ...(step.notBefore === undefined ? {} : { notBefore: step.notBefore }),
+      ...(onchainStep(doc, step) ? { onchain: true } : {}), inputs, outputs,
       ...(supply.length ? { supply } : {}),
       ...(issued.length ? { issues: issued.map(({ id, control }) => ({ id, ...(control ? { control } : {}) })) } : {}),
     });
@@ -689,7 +731,9 @@ export function fromGraph(graph: GraphIR): StudioDoc {
   }
   const holdings = new Map<string, string>();
   const constructed = new Set<string>();
-  const holding = (sats: string, assets: readonly Allocation[]) => JSON.stringify([sats, assets]);
+  // An output is onchain or virtual as well as an amount, so a path of each kind gets its own card at one amount.
+  const marked = new Set(graph.transitions.flatMap(({ id, onchain }) => (onchain ? [id] : [])));
+  const holding = (sats: string, assets: readonly Allocation[], onchain: boolean) => JSON.stringify([sats, assets, onchain]);
   // A transition keeps its ID as a step, so no card made here may take the ID of one, including one still to come.
   const steps = new Set(graph.transitions.map(({ id }) => id));
   const taken = () => [...allIds(doc), ...steps];
@@ -704,20 +748,24 @@ export function fromGraph(graph: GraphIR): StudioDoc {
       if (!isActorInput(slot)) {
         // An external slot is named within its transition, so each one is its own funding input.
         const id = taken().includes(slot.external) ? unused(`${slot.external}-`, taken(), 2) : slot.external;
-        doc.funding.push({ id, label: slot.external, kind: "arkade", origin: "fixture", sats, assets, packets: [] });
+        doc.funding.push({ id, label: slot.external, origin: "fixture", sats, assets, packets: [], ...(edge.onchain ? { kind: "bitcoin", confirmedAt: doc.scenario.height } : { kind: "arkade" }) });
         return { kind: "funding", id };
       }
       // Paths of one actor can spend different holdings. Each holding is its own output of that contract, sharing its values.
-      const held = holding(sats, assets);
+      const held = holding(sats, assets, marked.has(edge.id));
       // An earlier output that constructs this actor with the same holding is the output this path spends.
       const chained = [...constructed].map((id) => cardOf(doc, id)!).find((card) => {
         const built = card.definition.kind === "graph" && card.definition.id === slot.actor ? producerOf(doc, card.id) : undefined;
-        return built !== undefined && holding(built.step.outputs[built.index].sats, built.step.outputs[built.index].assets) === held;
+        return built !== undefined && holding(built.step.outputs[built.index].sats, built.step.outputs[built.index].assets, marked.has(built.step.id)) === held;
       });
       const instances = doc.cards.filter((card) => rootOf(doc, card).id === slot.actor && !producerOf(doc, card.id));
       const card = chained ?? instances.find(({ id }) => holdings.get(id) === held) ?? instances.find(({ id }) => !holdings.has(id)) ?? settled(addSuccessor(doc, slot.actor));
       holdings.set(card.id, held);
       if (!chained) card.assumed = { sats, assets };
+      if (!chained && edge.onchain && !card.funding) {
+        card.funding = unused("funding-", taken());
+        doc.funding.push({ id: card.funding, label: "Bitcoin UTXO", kind: "bitcoin", origin: "fixture", sats, assets, packets: [], confirmedAt: doc.scenario.height });
+      }
       return { kind: "card", id: card.id };
     });
     for (const { id: issue, control } of edge.issues ?? []) {
@@ -738,7 +786,7 @@ export function fromGraph(graph: GraphIR): StudioDoc {
         if (target.kind === "actor") {
           // A card is one output. The actor's own card is the first output that constructs it, unless a path spends that card at another
           // holding or in this same transition; any other output gets a card of its own.
-          const free = !constructed.has(target.id) && !spent.some(({ id }) => id === target.id) && [undefined, holding(sats, assets)].includes(holdings.get(target.id));
+          const free = !constructed.has(target.id) && !spent.some(({ id }) => id === target.id) && [undefined, holding(sats, assets, marked.has(edge.id))].includes(holdings.get(target.id));
           const id = free ? target.id : unused("card-", taken());
           if (!free) doc.cards.push({ id, definition: { kind: "graph", id: target.id }, bindings: {}, assumed: { sats: "10000", assets: [] } });
           constructed.add(id);

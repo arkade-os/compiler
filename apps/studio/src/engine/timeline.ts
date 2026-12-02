@@ -1,6 +1,6 @@
 import { decodeNum } from "./bytes.ts";
 import {
-  cardOf, expiryOf, fundingOf, graphDefinitionOf, isExpired, misplaced, producerOf, spendersOf, stamp, stepTitle, sweptOf,
+  cardOf, confirmationOf, expiryOf, fundingOf, graphDefinitionOf, isExpired, isOnchain, misplaced, onchainStep, producerOf, spendersOf, stamp, stepTitle, sweptOf,
   type ContractCard, type Expiry, type Scenario, type Step, type StepInput, type StudioDoc,
 } from "./plan.ts";
 import { relativeLock, type World } from "./simulate.ts";
@@ -68,11 +68,11 @@ export function timelineOf(doc: StudioDoc, world: World, title?: (card: Contract
     if (source?.state === "spent" || (source?.state === "unrolled" && step.scope !== "exit")) {
       waits.push({ what: `nothing: its snapshot reports this input as ${source.state === "spent" ? "spent" : "unrolled onto Bitcoin"}`, since: "the snapshot", clock: "transaction dependency" });
     }
-    if (from.kind === "funding" && source && misplaced(source, step)) {
-      waits.push({
-        what: source.kind === "bitcoin" ? "a Boarding step: this input is a Bitcoin UTXO" : "nothing: a boarding spends a Bitcoin UTXO, and this input is a virtual output",
-        since: "the funding input's kind", clock: "transaction dependency",
-      });
+    const reason = misplaced(doc, step, { from, witness: {} });
+    if (reason) waits.push({ what: "nothing: this step cannot spend this input", since: reason, clock: "transaction dependency" });
+    const mined = source?.kind === "bitcoin" ? source.confirmedAt ?? 0 : 0;
+    if (mined > scenario.height && step.scope !== "boarding") {
+      waits.push({ what: "the funding transaction to be mined", since: `height ${mined}`, clock: blockClock, progress: `height ${scenario.height} of ${mined}` });
     }
     return waits;
   };
@@ -109,16 +109,17 @@ export function timelineOf(doc: StudioDoc, world: World, title?: (card: Contract
     const executed = done(step);
     const waits = step.inputs.flatMap((input) => coinWaits(step, input));
     const cleared: Wait[] = [];
-    let lane: TimelineEvent["lane"] = "arkade";
+    // Bitcoin confirms an onchain transaction; an offchain one executes once the operator cosigns it.
+    const offchain = step.scope === "arkade" && !onchainStep(doc, step);
+    let lane: TimelineEvent["lane"] = offchain || step.scope === "renewal" ? "arkade" : "bitcoin";
     const name = stepTitle(doc, step);
-    let title = `${name}: operator-enforced spend`;
-    let detail = "The operator evaluates each spent path and cosigns.";
+    let title = `${name}: operator-enforced spend${offchain ? "" : ", onchain"}`;
+    let detail = `The operator evaluates each spent path and cosigns.${offchain ? "" : " Bitcoin then confirms the transaction."}`;
     let basis: TimelineEvent["basis"] = "simulated";
-    let action: TimelineEvent["action"] = step.scope === "arkade" ? { kind: "run", id: step.id, label: "Run in scenario" }
+    let action: TimelineEvent["action"] = offchain ? { kind: "run", id: step.id, label: "Run in scenario" }
       : { kind: "run", id: step.id, label: "Confirm in scenario (mines 1 block)", mines: true };
 
     if (step.scope === "boarding") {
-      lane = "bitcoin";
       title = `${name}: commitment transaction`;
       detail = "The onchain output is registered in a batch. The commitment transaction spends it and creates the virtual output.";
       for (const { from } of step.inputs) {
@@ -133,19 +134,20 @@ export function timelineOf(doc: StudioDoc, world: World, title?: (card: Contract
       }
       if (!scenario.operatorAvailable) waits.push({ what: "the operator, to include the output in a batch", since: "the operator became unavailable", clock: "operator availability (scenario setting)" });
     } else if (step.scope === "exit") {
-      lane = "bitcoin";
-      title = `${name}: Bitcoin exit`;
+      title = `${name}: ${step.inputs.every(({ from }) => isOnchain(doc, from)) ? "Bitcoin-enforced spend" : "Bitcoin exit"}`;
       detail = "Bitcoin-enforced. No operator signature, no packet or asset introspection.";
       for (const input of step.inputs) {
         if (input.from.kind !== "card") continue;
         const card = cardOf(doc, input.from.id);
         const leaf = world.pathOf(step, input)?.leaves[0];
         const resolver = card && world.resolver(card);
-        const published = scenario.published[input.from.id];
+        const published = confirmationOf(doc, input.from);
+        const onchain = isOnchain(doc, input.from);
         const batch = expiryOf(doc, input.from)?.batch;
         const swept = batch === undefined ? undefined : sweptOf(doc, batch);
         if (swept) waits.push({ what: "nothing: the operator swept this output's batch", since: sweepOf(swept), clock: "transaction dependency" });
-        if (!published) {
+        // An onchain output has nothing to publish: it waits only for whatever creates or mines it.
+        if (!published && !onchain) {
           if (!waits.length) action = { kind: "start-exit", id: input.from.id, label: "Start exit (mines 1 block)", mines: true };
           waits.push({ what: "the output to be published onchain", since: "Start exit broadcasts the presigned transactions down to this output", clock: "your action" });
         }
@@ -159,7 +161,7 @@ export function timelineOf(doc: StudioDoc, world: World, title?: (card: Contract
         if (pending) basis = "estimated";
         (pending ? waits : cleared).push({
           what: seconds ? `${lock.amount} s of median time past (exit delay${leaf?.csv === "<OPERATOR_EXIT_DELAY>" ? ", set by the operator" : ""})` : `${lock.amount} block(s)`,
-          since: published ? `confirmation of the output at height ${published.height}` : "confirmation of the output, once published",
+          since: published ? `confirmation of the output at height ${published.height}` : onchain ? "confirmation of the output" : "confirmation of the output, once published",
           clock: seconds ? "Bitcoin median time past (BIP68 relative lock, 512 s units)" : "Bitcoin block height (BIP68 relative lock)",
           progress: `${Math.min(elapsed, lock.amount)} of ${lock.amount} ${seconds ? "s" : "blocks"}${pending && published ? `, about ${blocksLeft} more block(s) at ${scenario.blockSeconds} s each` : ""}`,
         });
@@ -167,6 +169,7 @@ export function timelineOf(doc: StudioDoc, world: World, title?: (card: Contract
     } else {
       const renewal = step.scope === "renewal";
       if (renewal) {
+        lane = "arkade";
         title = `${name}: renewal in a new batch`;
         detail = "A registration proof moves the outputs into a new batch. The operator evaluates each spent path, then the commitment transaction confirms.";
       }
@@ -211,7 +214,7 @@ export function timelineOf(doc: StudioDoc, world: World, title?: (card: Contract
     events.push({
       id: step.id, lane, title, basis: executed ? "simulated" : basis, target: { kind: "step", id: step.id },
       status: executed ? "done" : waits.length ? "blocked" : "ready",
-      detail: executed ? `${step.scope === "arkade" ? "Ran" : "Confirmed"} at height ${executed.height}, ${stamp(executed.time)}.` : detail,
+      detail: executed ? `${offchain ? "Ran" : "Confirmed"} at height ${executed.height}, ${stamp(executed.time)}.` : detail,
       waits: executed ? [] : waits, cleared,
       action: executed ? undefined : action.kind === "start-exit" ? action : waits.length ? undefined : action,
     });

@@ -71,7 +71,7 @@ export function checkAssets(doc: StudioDoc, step: Step): PlanIssue[] {
     } else if (delta <= 0n && entry.issued > 0n) {
       flag("error", "asset-imbalance", `the step declares ${entry.issued} ${label} issued, but the outputs do not hold them.`);
     }
-    // Assets are not tracked across boarding or an exit, so only an offchain step can lose units; no scope can create them.
+    // Assets are not tracked across boarding or an exit, so only an Arkade transaction or a renewal can lose units; no scope can create them.
     if (delta < 0n && entry.burned !== -delta && (step.scope === "arkade" || step.scope === "renewal")) {
       flag("error", "asset-loss", entry.burned === 0n
         ? `${-delta} unit(s) of ${label} are spent but not allocated to any output. They would be lost. Allocate them, or declare a burn.`
