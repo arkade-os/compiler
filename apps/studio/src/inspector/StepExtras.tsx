@@ -120,7 +120,7 @@ export function AssetOperations({ context, step, report }: { context: InspectorC
     </form>}
     {report && flows.length > 0 && <>
       <h4>Who enforces what</h4>
-      <p className="muted">{onchainStep(doc, step) ? "Asset protocol. Bitcoin does not read the asset packet, so an onchain transaction confirms either way:" : "Asset protocol, checked by the operator:"}</p>
+      <p className="muted">{onchainStep(doc, step) ? "Asset protocol. The operator cosigns an onchain transaction without checking it yet, and that support is planned:" : "Asset protocol, checked by the operator:"}</p>
       <CheckRows checks={report.checks.filter(({ layer }) => layer === "asset")} />
       <p className="muted">{contractRules.length ? "Contract, in the spent paths:" : "Contract: no spent path checks assets, so only the protocol rules apply."}</p>
       {contractRules.map(({ input, statement }, index) => <p className="rule" key={index}><strong>Input {input}</strong><code>{statement.text}</code></p>)}

@@ -553,8 +553,12 @@ export function planChecks(doc: StudioDoc, step: Step, world: World): Check[] {
   checkAssets(doc, step).forEach(issue);
   checkPackets(step.id, stepTitle(doc, step), step.packets).forEach(issue);
   missingPackets(doc, step, world).forEach(issue);
-  if (step.scope === "exit" && (step.outputs.some(({ assets }) => assets.length) || step.inputs.some((input) => inputHolding(doc, input).assets.length))) {
-    add("warn", "Assets across scopes", "Studio builds no asset packet for a Bitcoin-enforced spend, so it does not track assets across it. A real one must carry the packet, or indexers treat the assets as burned.");
+  const held = step.outputs.some(({ assets }) => assets.length) || step.inputs.some((input) => inputHolding(doc, input).assets.length);
+  if (held && step.scope === "exit") {
+    add("warn", "Assets: untracked after the exit", "A unilateral exit stops the tracking of assets, for now. What this step spends is not tracked after it, whatever its outputs list.");
+  } else if (held && step.scope === "arkade" && !offchain) {
+    add("warn", "Assets: not checked onchain yet", "The operator cosigns an onchain transaction, but does not check its asset packet yet: asset support for onchain contracts is planned. "
+      + "Until then a broken asset protocol rule is a warning here.");
   }
   return checks;
 }
@@ -571,11 +575,11 @@ export function simulateStep(source: StudioDoc, stepId: string, definitions: Def
   const label = (asset: string) => doc.assets.find(({ id }) => id === asset)?.label ?? asset;
 
   if (built.flows.length && step.scope === "arkade") {
-    // The operator rejects an offchain transaction for its asset packet. Bitcoin cannot reject an onchain one for it.
+    // The operator checks the asset packet offchain only for now, so onchain a broken rule warns. Make it fail when the operator checks onchain transactions too.
     const onchain = onchainStep(doc, step);
     for (const { passed, label: name, detail } of validateAssets(built.flows, doc.assets)) {
       checks.push({ layer: "asset", status: passed ? "pass" : onchain ? "warn" : "fail", label: name,
-        detail: passed || !onchain ? detail : `${detail}. Onchain, Bitcoin confirms the transaction all the same: it does not read the asset packet.` });
+        detail: passed || !onchain ? detail : `${detail}. The operator does not check this on an onchain transaction yet.` });
     }
   }
 

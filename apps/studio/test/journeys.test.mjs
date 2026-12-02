@@ -338,6 +338,7 @@ test("J12 spend an onchain output: a Bitcoin UTXO with an asset funds a contract
   await simulate("pay");
   assert.match(await run(), /Simulation passed/);
   await props.getByText("50000 in, 49000 out, fee 1000.").waitFor();
+  await props.getByText(/asset support for onchain contracts is planned/).waitFor();
   assert.equal(await props.getByText(/P2A anchor/).count(), 0);
   await props.getByRole("button", { name: "Close simulation" }).click();
 

@@ -575,6 +575,7 @@ test("a contract in a Bitcoin UTXO is spent onchain: the extension and no anchor
   assert.deepEqual(report.outputs.map(({ label }) => label), ["Output 0", "Output 1 · extension"]);
   assert.equal(report.checks.find(({ label }) => label === "Sats balance")!.detail, "50000 in, 49000 out, fee 1000.");
   assert.deepEqual(report.packets.map(({ kind }) => kind), ["asset", "emulator"]);
+  assert.match(report.checks.find(({ label }) => label === "Assets: not checked onchain yet")!.detail!, /asset support for onchain contracts is planned/);
 
   const events = timelineOf(doc, new World(doc, definitions));
   const event = events.find(({ id }) => id === step.id)!;
@@ -583,13 +584,12 @@ test("a contract in a Bitcoin UTXO is spent onchain: the extension and no anchor
   doc.scenario.operatorAvailable = false;
   assert.equal(timelineOf(doc, new World(doc, definitions)).find(({ id }) => id === step.id)!.status, "blocked");
 
-  // Bitcoin does not read the asset packet, so onchain a protocol rule warns. Studio's own balance rule still fails the step.
   doc.scenario.operatorAvailable = true;
   step.outputs[0].assets[0].amount = "8";
   const unbalanced = simulateStep(doc, step.id, definitions)!.checks;
   const verdicts = unbalanced.filter(({ layer }) => layer === "asset");
   assert.deepEqual([...new Set(verdicts.map(({ status }) => status))].sort(), ["pass", "warn"]);
-  assert.match(verdicts.find(({ status }) => status === "warn")!.detail!, /it does not read the asset packet\.$/);
+  assert.match(verdicts.find(({ status }) => status === "warn")!.detail!, /The operator does not check this on an onchain transaction yet\.$/);
   assert.deepEqual(failed(unbalanced).map(({ layer, label }) => [layer, label.split(",")[0]]), [["plan", "1 unit(s) of TOKEN leave in outputs"]]);
 });
 
@@ -624,6 +624,9 @@ test("a Bitcoin-enforced path spends an onchain output without an unroll, once i
   assert.match(lock().detail!, /relative lock not reached: 0 of 1024 s of median time past since confirmation at height 100/);
   advanceBlocks(doc.scenario, 2);
   assert.deepEqual([event().status, lock().status], ["ready", "pass"]);
+  doc.assets.push({ id: "token", label: "TOKEN", origin: { kind: "external", txid: "ab".repeat(32), gidx: 0 } });
+  doc.funding[0].assets = [{ asset: "token", amount: "7" }];
+  assert.match(simulateStep(doc, step.id, definitions)!.checks.find(({ label }) => label === "Assets: untracked after the exit")!.detail!, /^A unilateral exit stops the tracking of assets, for now\./);
 
   // What an onchain transaction creates is confirmed when that transaction is.
   const { doc: chain, step: pay } = onchainSingleSig("spend", "arkade");
