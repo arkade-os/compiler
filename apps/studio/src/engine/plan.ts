@@ -355,7 +355,8 @@ export const noAssetMove = "Arkade does not yet move assets between onchain and 
  * unrolled is forfeited, as arkd's `RequiresForfeit` reads it. The commitment transaction spends a Bitcoin UTXO or an unrolled output itself.
  */
 export function finalizationOf(doc: StudioDoc, { from }: StepInput): "forfeit" | "commitment" | "none" {
-  const unrolled = fundingOf(doc, from)?.state === "unrolled" || (from.kind === "card" && doc.scenario.published[from.id] !== undefined);
+  const coin = coinOf(doc, from);
+  const unrolled = fundingOf(doc, from)?.state === "unrolled" || Object.keys(doc.scenario.published).some((id) => coinOf(doc, { kind: "card", id }) === coin);
   if (unrolled || isOnchain(doc, from)) return "commitment";
   const expiry = expiryOf(doc, from);
   return expiry && sweptOf(doc, expiry.batch) ? "none" : "forfeit";

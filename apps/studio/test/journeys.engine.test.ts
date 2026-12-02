@@ -733,7 +733,9 @@ test("a batch asks a forfeit of a virtual output that could still be unrolled, a
   const reported = example("expiry-renewal");
   reported.funding[0].state = "unrolled";
   const started = example("expiry-renewal");
-  started.scenario.published[started.steps[0].inputs[0].from.id] = { height: started.scenario.height, time: started.scenario.now };
+  const twin = addSourceContract(started, "single_sig/single_sig.ark", {});
+  cardOf(started, twin)!.funding = started.funding[0].id;
+  started.scenario.published[twin] = { height: started.scenario.height, time: started.scenario.now };
   assert.deepEqual([need(reported), need(started)], ["commitment", "commitment"]);
 
   const { doc: held, step: board } = onchainSingleSig("spend", "batch");
@@ -754,7 +756,7 @@ test("a step lists an extension output exactly when its transaction carries a pa
     const world = new World(doc, await definitionsFor(doc));
     for (const step of doc.steps.filter(({ scope }) => scope === "arkade")) {
       const carried = world.build(step)!.tx.outputs.length - step.outputs.length - (onchainStep(doc, step) ? 0 : 1);
-      assert.equal(carriesPackets(doc, step, (input) => world.pathOf(step, input)), carried === 1, `${name}: ${step.id}`);
+      assert.equal(carried, carriesPackets(doc, step, (input) => world.pathOf(step, input)) ? 1 : 0, `${name}: ${step.id}`);
     }
   };
   for (const { id, build } of examples) await check(build("studio"), id);
@@ -789,7 +791,7 @@ test("a path that spends an actor at the holding a preserved output has spends t
   const chain = [keep("trim", "10000", "9500"), keep("again", "9500", "9000")];
   assert.deepEqual(producers(chain), [[undefined, "trim"], 1, lowerGraphToArk(graph(chain)).files]);
   // At the holding an unproduced output has, the paths stay alternatives of that output.
-  const same = [keep("hold", "10000", "9500"), keep("other", "10000", "9000")];
+  const same = [keep("hold", "10000", "10000"), keep("other", "10000", "9000")];
   assert.deepEqual(producers(same).slice(0, 2), [[undefined, undefined], 1]);
 });
 
