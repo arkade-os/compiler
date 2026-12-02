@@ -2,7 +2,7 @@ import { useId, useMemo, useRef, useState } from "react";
 import type { StateField, Value as GraphValue } from "@arkade-os/compiler-ir";
 import { ChevronRight } from "lucide-react";
 import {
-  cardOf, clearHashlock, defaultArguments, defaultGuard, definesPath, expiryOf, inputHolding, isGraphStep, pathSources, producerOf, removeInput, rootOf, stamp, stepTitle, unused,
+  cardOf, clearHashlock, defaultArguments, defaultGuard, definesPath, expiryOf, inputHolding, isGraphStep, onchainStep, pathSources, producerOf, removeInput, rootOf, stamp, stepTitle, unused,
   type FundingInput, type GraphDefinition, type Guard, type Recipient, type Step, type StepOutput, type StudioDoc,
 } from "../engine/plan.ts";
 import { assetFlows } from "../engine/assets.ts";
@@ -25,7 +25,7 @@ export function stepBalance(doc: StudioDoc, step: Step) {
 
 function Balance({ doc, step }: { doc: StudioDoc; step: Step }) {
   const { satsIn, satsOut, fee } = stepBalance(doc, step);
-  const offchain = step.scope === "arkade";
+  const offchain = step.scope === "arkade" && !onchainStep(doc, step);
   const ok = offchain ? fee === 0n : fee >= 0n;
   const amount = (keep: (output: StepOutput) => boolean) => step.outputs.filter(keep).reduce((total, { sats: value }) => total + BigInt(/^\d+$/.test(value) ? value : "0"), 0n);
   const sum = (keep: (output: StepOutput) => boolean) => sats(String(amount(keep)));
@@ -34,7 +34,7 @@ function Balance({ doc, step }: { doc: StudioDoc; step: Step }) {
     <span>{sats(String(satsIn))} sats in · {sats(String(satsOut))} sats out</span>
     <span>Carried forward to contracts {sum(({ target, change }) => target?.kind === "card" && !change)} · paid to recipients {sum(({ target, change }) => target?.kind === "recipient" && !change)} · returned as change {sum(({ change }) => Boolean(change))}{amount(open) > 0n ? ` · in outputs with no planned recipient ${sum(open)}` : ""} · fee {sats(String(fee > 0n && !offchain ? fee : 0n))}</span>
     <strong>{fee === 0n ? "Balanced" : fee < 0n ? `Outputs exceed inputs by ${sats(String(-fee))} sats`
-      : offchain ? `${sats(String(fee))} sats unassigned. Studio assumes an offchain step pays no fee.` : `Fee ${sats(String(fee))} sats`}</strong>
+      : offchain ? `${sats(String(fee))} sats unassigned. Studio assumes an offchain step pays no fee.` : `Miner fee ${sats(String(fee))} sats`}</strong>
   </output>;
 }
 
@@ -242,7 +242,7 @@ export function StepSections({ context, step, focus }: { context: InspectorConte
   const candidates = [
     ...doc.cards.filter((card) => !spent.has(card.id) && !step.outputs.some(({ target }) => target?.id === card.id))
       .map((card) => ({ value: `card:${card.id}`, label: `Contract · ${cardTitle(doc, workspace, card)}` })),
-    ...doc.funding.filter((funding) => !spent.has(funding.id) && funding.kind === "arkade" && !doc.cards.some((card) => card.funding === funding.id))
+    ...doc.funding.filter((funding) => !spent.has(funding.id) && (funding.kind === "bitcoin") === onchainStep(doc, step) && !doc.cards.some((card) => card.funding === funding.id))
       .map((funding) => ({ value: `funding:${funding.id}`, label: `Wallet input · ${funding.label}` })),
   ];
   const timeFields = (pathSources(doc, step)[0]?.state ?? []).filter(({ type }) => type === "int").map(({ name }) => name);
@@ -262,7 +262,8 @@ export function StepSections({ context, step, focus }: { context: InspectorConte
   return <>
     <Section title="Balance"><Balance doc={doc} step={step} /></Section>
     {graph && <Section title="Path">
-      <p className="muted">This step defines the path. Studio generates a function of this name in each spent contract.</p>
+      <p className="muted">This step defines the path. Studio generates a function of this name in each spent contract.{onchainStep(doc, step)
+        ? ` The path runs onchain only. It pins every amount and the output count, so its miner fee is fixed at ${sats(String(stepBalance(doc, step).fee))} sats.` : ""}</p>
       {generated && <p className="muted" role="note">Generated statements on input {defining}: {generated}. Select the path on the contract card to read each one.</p>}
       <div className="field-row">
         <Field label="Path name" value={step.name} onChange={(name) => update((draft) => { stepOf(draft, step.id).name = name; })} />
@@ -340,9 +341,10 @@ export function FundingSections({ context, funding }: { context: InspectorContex
   // An observed output is a copy of what the source reported, so its values are not edited here.
   const observed = funding.origin === "snapshot";
   const expiry = expiryOf(doc, { kind: "funding", id: funding.id });
-  // A Bitcoin UTXO funds a contract only through boarding, so becoming one releases the contracts it funded, and says so.
-  const release = (draft: StudioDoc) => { for (const card of draft.cards) if (card.funding === funding.id) delete card.funding; };
-  const released = funded.length ? `It no longer funds ${funded.map((card) => cardTitle(doc, workspace, card)).join(", ")}: a Bitcoin UTXO funds a contract only through a Boarding step.` : "";
+  // The kind decides where everything downstream executes, so a change says what it moved.
+  const moved = (kind: FundingInput["kind"]) => (funded.length + spentBy.length === 0 ? "" : kind === "bitcoin"
+    ? "What this input funds is now onchain: transactions that spend it confirm on Bitcoin, carry no anchor, pay a miner fee and have no batch expiry."
+    : "What this input funds is now a virtual output: transactions that spend it execute offchain, carry the anchor and pay no fee.");
   function read() {
     try {
       const snapshot = readSnapshot(pasted, doc.assets, doc.scenario);
@@ -358,9 +360,8 @@ export function FundingSections({ context, funding }: { context: InspectorContex
         delete target.state;
         if (dropped) target.packets = [];
         Object.assign(target, snapshot.funding);
-        if (target.kind === "bitcoin") release(draft);
       });
-      const text = [`Read from ${snapshot.format}.`, ...snapshot.remarks, ...(snapshot.funding.kind === "bitcoin" && released ? [released] : []),
+      const text = [`Read from ${snapshot.format}.`, ...snapshot.remarks, ...(snapshot.funding.kind !== funding.kind && moved(snapshot.funding.kind) ? [moved(snapshot.funding.kind)] : []),
         ...(dropped ? ["The packets this input carried were removed: they described the transaction that made another output."] : [])].join(" ");
       setOutcome({ text, error: false });
       announce(text);
@@ -376,11 +377,12 @@ export function FundingSections({ context, funding }: { context: InspectorContex
       <Field label="Label" value={funding.label} onChange={(label) => edit((target) => { target.label = label; })} />
       <Pick label="Kind" disabled={observed} value={funding.kind} values={[{ value: "arkade", label: "Existing Arkade virtual output" }, { value: "bitcoin", label: "Mock Bitcoin UTXO" }]}
         onChange={(kind) => {
-          edit((target, draft) => {
+          edit((target) => {
             target.kind = kind as FundingInput["kind"];
-            if (kind === "bitcoin") { target.assets = []; target.confirmedAt ??= doc.scenario.height; release(draft); } else delete target.confirmedAt;
+            if (kind === "bitcoin") target.confirmedAt ??= doc.scenario.height; else delete target.confirmedAt;
           });
-          if (kind === "bitcoin" && released) { setOutcome({ text: released, error: false }); announce(released); }
+          const text = moved(kind as FundingInput["kind"]);
+          if (text) { setOutcome({ text, error: false }); announce(text); }
         }} />
       {/* Only reading a pasted output makes an input observed, so the choice here is one way. */}
       {observed
@@ -403,8 +405,7 @@ export function FundingSections({ context, funding }: { context: InspectorContex
     </Section>
     <Section title="Value">
       <Field label="BTC amount in sats" value={funding.sats} numeric readOnly={observed} describedBy={observed ? note : undefined} onChange={(value) => edit((target) => { target.sats = value; })} />
-      {funding.kind !== "arkade" ? <p className="muted">A Bitcoin UTXO carries no Arkade assets. Assets are tracked across offchain steps only.</p>
-        : observed ? <p className="muted">{funding.assets.length ? `Holds ${holdingText(doc, funding)}.` : "Holds no assets."}</p>
+      {observed ? <p className="muted">{funding.assets.length ? `Holds ${holdingText(doc, funding)}.` : "Holds no assets."}</p>
           : <Allocations doc={doc} label="Funding" assets={funding.assets} update={update} onChange={(assets) => edit((target) => { target.assets = assets; })} />}
     </Section>
     <Section title="Availability">
@@ -413,7 +414,8 @@ export function FundingSections({ context, funding }: { context: InspectorContex
             <Field label="Mined at Bitcoin height" value={funding.confirmedAt ?? doc.scenario.height} numeric readOnly={observed} describedBy={observed ? note : undefined}
               onChange={(value) => edit((target) => { target.confirmedAt = Number(value); })} />
             <p className="muted">{observed ? "A height of the mock chain: Studio placed the observed output at the scenario's tip when it was read. " : ""}
-              Usable offchain only through a Boarding step, after {doc.scenario.confirmations} confirmation(s) (scenario assumption) and with the operator available.</p>
+              An onchain Arkade transaction or a Bitcoin-enforced path can spend it once it is mined. A Boarding step takes its sats offchain, after {doc.scenario.confirmations} confirmation(s)
+              (scenario assumption) and with the operator available. Arkade does not yet move assets between onchain and virtual outputs.</p>
           </>
         : <>
             <Field label="Batch expiry (Unix seconds)" value={funding.expiresAt ?? ""} numeric readOnly={observed} describedBy={observed ? note : undefined} placeholder={`${expiry?.at ?? ""} (assumed)`}
@@ -429,7 +431,7 @@ export function FundingSections({ context, funding }: { context: InspectorContex
       {spentBy.map((step) => <p key={step.id}>Wallet input of <button type="button" className="link" onClick={() => select({ kind: "step", id: step.id })}>{stepTitle(doc, step)}</button></p>)}
       {funded.length + spentBy.length === 0 && <p className="inline-issue" data-severity="warning">Not assigned. Assign it to a contract, or add it as an input of a transaction step.</p>}
       {funded.length + spentBy.length > 1 && <p className="inline-issue">Consumed {funded.length + spentBy.length} times. One output can be spent once.</p>}
-      {funding.kind === "arkade" && <div className="field-row">
+      <div className="field-row">
         <Pick label="Assign to contract" value={assignee} values={[{ value: "", label: "Choose a contract to fund…" }, ...assignable.map((card) => ({ value: card.id, label: cardTitle(doc, workspace, card) }))]}
           onChange={setAssignee} />
         <button type="button" className="button pick-commit" disabled={!assignee} onClick={(event) => {
@@ -437,8 +439,8 @@ export function FundingSections({ context, funding }: { context: InspectorContex
           setAssignee("");
           event.currentTarget.closest(".field-row")?.querySelector("select")?.focus();
         }}>Assign</button>
-      </div>}
-      {funding.kind === "bitcoin" && !spentBy.length && <button type="button" className="button" onClick={() => context.board(funding.id)}>Add boarding step</button>}
+      </div>
+      {funding.kind === "bitcoin" && funded.length + spentBy.length === 0 && <button type="button" className="button" onClick={() => context.board(funding.id)}>Add boarding step</button>}
     </Section>
     <div className="inspector-actions"><button type="button" className="button" onClick={() => context.remove(funding.id)}>Remove funding input</button></div>
   </>;

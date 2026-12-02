@@ -530,7 +530,7 @@ test("a pasted indexer output becomes a read-only funding input, and bad text is
   assert.deepEqual(errors, []);
 });
 
-test("a spent snapshot fails the spend it funds, and a Bitcoin snapshot releases the contract it funded", options, async () => {
+test("a spent snapshot fails the spend it funds, and a Bitcoin snapshot moves the contract it funds onchain", options, async () => {
   const { studio, props, toolbar, node, drawer, addContract, pick, simulate, run, settle, errors } = await openStudio(playground);
   await addContract("single_sig.ark", { user: key });
   await toolbar.getByRole("button", { name: /^Add funding/ }).click();
@@ -563,11 +563,11 @@ test("a spent snapshot fails the spend it funds, and a Bitcoin snapshot releases
   assert.match(await run(), /Simulation passed/);
   await props.getByRole("button", { name: "Close simulation" }).click();
 
-  // A Bitcoin UTXO cannot fund a contract directly, so reading one releases the contract and says so.
+  // Reading a Bitcoin UTXO keeps the contract funded and moves it onchain, and says so.
   await read({ txid: "ab".repeat(32), vout: 1, value: 100_000, status: { confirmed: true, block_height: 870_000 } });
   await props.getByText("Read from an Esplora API. The mock chain keeps its own heights, so Studio places it at the scenario's tip, height 100. "
-    + "It no longer funds SingleSig: a Bitcoin UTXO funds a contract only through a Boarding step.").waitFor();
-  await node("Contract SingleSig").getByText("Holds 10,000 sats · assumed").waitFor();
+    + "What this input funds is now onchain: transactions that spend it confirm on Bitcoin, carry no anchor, pay a miner fee and have no batch expiry.").waitFor();
+  await node("Contract SingleSig").getByText("Holds 100,000 sats · funding input · onchain").waitFor();
   await props.getByText(/^A height of the mock chain: Studio placed the observed output at the scenario's tip when it was read\./).waitFor();
 
   await studio.locator(".palette").getByRole("button", { name: "Add funding input" }).click();
@@ -579,7 +579,7 @@ test("a spent snapshot fails the spend it funds, and a Bitcoin snapshot releases
   assert.deepEqual(errors, []);
 });
 
-test("making a funding input a Bitcoin UTXO releases the contract it funded, and says so", options, async () => {
+test("making a funding input a Bitcoin UTXO moves the contract it funds onchain, and a free one can board", options, async () => {
   const { studio, props, toolbar, node, addContract, pick, settle, errors } = await openStudio(playground);
   await addContract("single_sig.ark", { user: key });
   await toolbar.getByRole("button", { name: /^Add funding/ }).click();
@@ -587,10 +587,16 @@ test("making a funding input a Bitcoin UTXO releases the contract it funded, and
   await node("Contract SingleSig").getByText("Holds 10,000 sats · funding input").waitFor();
   await pick("Arkade virtual output");
   await choose(props.getByLabel("Kind"), "Mock Bitcoin UTXO");
-  await props.getByText("It no longer funds SingleSig: a Bitcoin UTXO funds a contract only through a Boarding step.").waitFor();
-  await studio.getByRole("status").filter({ hasText: "It no longer funds SingleSig" }).waitFor({ state: "attached" });
-  await node("Contract SingleSig").getByText("Holds 10,000 sats · assumed").waitFor();
+  await props.getByText(/^What this input funds is now onchain: transactions that spend it confirm on Bitcoin/).waitFor();
+  await studio.getByRole("status").filter({ hasText: "What this input funds is now onchain" }).waitFor({ state: "attached" });
+  await node("Contract SingleSig").getByText("Holds 10,000 sats · funding input · onchain").waitFor();
+  // It funds a contract, so boarding it as well would spend it twice.
+  assert.equal(await toolbar.getByRole("button", { name: /^Add boarding step/ }).count(), 0);
 
+  await node("Contract SingleSig").locator(".flow-card__title").click();
+  await choose(props.getByLabel("Funding input"), "None (assumed amount)");
+  await node("Contract SingleSig").getByText("Holds 10,000 sats · assumed").waitFor();
+  await pick("Arkade virtual output");
   await toolbar.getByRole("button", { name: /^Add boarding step/ }).click();
   await settle();
   await pick("Arkade virtual output");
@@ -598,6 +604,27 @@ test("making a funding input a Bitcoin UTXO releases the contract it funded, and
   await props.getByRole("heading", { name: "boarding", exact: true }).waitFor();
   assert.equal(await studio.locator(".outline-item").filter({ hasText: /^boarding$/ }).count(), 1);
   assert.equal(await studio.locator(".unsaved-status").count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("a path defined by an onchain step runs onchain only, with the miner fee its amounts fix", options, async () => {
+  const { studio, props, picker, toolbar, node, pick, simulate, run, errors } = await openStudio(playground);
+  await studio.locator(".graph-actions").getByRole("button", { name: "Add contract" }).click();
+  await picker.getByRole("button", { name: "New graph-authored contract" }).click();
+  await props.getByRole("button", { name: "Fund from a new Bitcoin UTXO" }).click();
+  await toolbar.getByRole("button", { name: /^Spend…/ }).click();
+  await studio.getByRole("menuitem", { name: /^Define new path/ }).click();
+  await props.getByRole("button", { name: "New recipient key" }).click();
+  await props.getByLabel("Output 0 sats").fill("9500");
+  await pick("Recipient 1");
+  await props.getByLabel("Taproot output key (32 bytes, hex)").fill(key);
+  await studio.locator(".compiler-status.ready", { hasText: /^Compiled$/ }).waitFor();
+  await node("Transaction step spend1").getByText("Arkade transaction, onchain · 1 in / 1 out · 10,000 sats").waitFor();
+  await pick("spend1");
+  await props.getByText("The path runs onchain only. It pins every amount and the output count, so its miner fee is fixed at 500 sats.", { exact: false }).waitFor();
+  await simulate("spend1");
+  assert.match(await run(), /Simulation passed/);
+  await props.getByText("10000 in, 9500 out, fee 500.").waitFor();
   assert.deepEqual(errors, []);
 });
 

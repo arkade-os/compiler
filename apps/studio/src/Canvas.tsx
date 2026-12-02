@@ -7,13 +7,13 @@ import {
 import { ArrowRightLeft, Box, CircleAlert, Coins, Crosshair, Maximize, Minus, Plus, ShieldCheck, TriangleAlert, Wallet } from "lucide-react";
 import { unhex } from "./engine/bytes.ts";
 import { decodePacket, formatOf } from "./engine/packets.ts";
-import { cardOf, holdingOf, producerOf, stepTitle, type StudioDoc } from "./engine/plan.ts";
+import { cardOf, holdingOf, isOnchain, onchainStep, producerOf, stepTitle, type StudioDoc } from "./engine/plan.ts";
 import { pathName, routeOf, type RouteInfo } from "./engine/routes.ts";
 import type { Selection } from "./model";
 import type { Workspace } from "./useWorkspace";
 import { sats } from "./values";
 import {
-  bindingCount, cardHolding, cardTitle, definitionName, holdingSourceText, holdingText, inputLabel, itemSizes, layout, pathLookup, pathsOf, scopeLabel, targetLabel,
+  bindingCount, cardHolding, cardTitle, confirmsOnBitcoin, definitionName, holdingSourceText, holdingText, inputLabel, itemSizes, layout, pathLookup, pathsOf, stepKind, targetLabel,
   type PathRow,
 } from "./view";
 
@@ -50,7 +50,7 @@ type CardData = Flags & {
   kind: "card"; title: string; origin: string; values: string; holding: string; state?: string; paths: (PathRow & { selected: boolean })[];
 };
 type StepData = Flags & {
-  kind: "step"; title: string; scope: string; balance: string;
+  kind: "step"; title: string; scope: string; bitcoin: boolean; exit: boolean; balance: string;
   inputs: { label: string; path: string; exit: boolean }[];
   outputs: { label: string; amount: string; route: RouteInfo["status"]; selected: boolean }[];
   protocol: string[];
@@ -116,9 +116,9 @@ function CardNode({ id, data, selected }: NodeProps<Node<CardData, "card">>) {
 function StepNode({ id, data, selected }: NodeProps<Node<StepData, "step">>) {
   const select = useContext(SelectContext);
   return (
-    <article className={classes(`flow-card flow-card--step ${data.scope === scopeLabel.arkade || data.scope === scopeLabel.renewal ? "" : "flow-card--bitcoin"}`, data, selected)} data-node-kind="step">
+    <article className={classes(`flow-card flow-card--step ${data.bitcoin ? "flow-card--bitcoin" : ""}`, data, selected)} data-node-kind="step">
       <header className="flow-card__heading" onPointerDown={() => { if (!selected) select({ kind: "step", id }); }}>
-        <span className="flow-card__icon">{data.scope === scopeLabel.exit ? <ShieldCheck size={16} aria-hidden /> : <ArrowRightLeft size={16} aria-hidden />}</span>
+        <span className="flow-card__icon">{data.exit ? <ShieldCheck size={16} aria-hidden /> : <ArrowRightLeft size={16} aria-hidden />}</span>
         <div className="flow-card__heading-text">
           <strong className="flow-card__title">{data.title}</strong>
           <span className="flow-card__role">{data.scope} · {data.balance}</span>
@@ -252,7 +252,7 @@ function getFlow({ doc, workspace, selection, issueIds, warningIds, active }: Ca
         kind: "card", title, ...flags(card.id),
         origin: `${card.label ? `${definitionName(doc, workspace, card)} · ` : ""}${card.definition.kind === "source" ? `Source · ${card.definition.entry}` : "Graph-authored"}`,
         values: total === 0 ? "No constructor values" : set === total ? `${total} of ${total} values set` : `${set} of ${total} values set · ${total - set} pending`,
-        holding: `Holds ${holding.text} · ${holdingSourceText[holding.source]}`,
+        holding: `Holds ${holding.text} · ${holdingSourceText[holding.source]}${isOnchain(doc, { kind: "card", id: card.id }) ? " · onchain" : ""}`,
         state: stateText(doc, card.id),
         paths: paths.map((path) => ({ ...path, selected: selection?.kind === "path" && selection.id === card.id && selection.path === path.name })),
       },
@@ -281,7 +281,7 @@ function getFlow({ doc, workspace, selection, issueIds, warningIds, active }: Ca
       id: step.id, type: "step", selected: selection?.kind === "step" && selection.id === step.id,
       ariaLabel: `Transaction step ${title}`,
       data: {
-        kind: "step", title, scope: scopeLabel[step.scope], ...flags(step.id),
+        kind: "step", title, scope: stepKind(doc, step), bitcoin: confirmsOnBitcoin(doc, step), exit: step.scope === "exit", ...flags(step.id),
         balance: `${step.inputs.length} in / ${step.outputs.length} out · ${sats(String(satsIn))} sats`,
         inputs: step.inputs.map((input) => ({
           label: inputLabel(doc, workspace, input),
@@ -292,7 +292,7 @@ function getFlow({ doc, workspace, selection, issueIds, warningIds, active }: Ca
           label: targetLabel(doc, workspace, output.target), amount: holdingText(doc, output), route: routes[index].status,
           selected: selection?.kind === "output" && selection.id === step.id && selection.index === index,
         })),
-        protocol: step.scope === "arkade" ? ["extension · packets", "anchor · P2A"] : [],
+        protocol: step.scope !== "arkade" ? [] : onchainStep(doc, step) ? ["extension · packets"] : ["extension · packets", "anchor · P2A"],
       },
     });
     step.inputs.forEach((input, index) => {

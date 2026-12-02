@@ -81,6 +81,26 @@ function bitcoinExit(): StudioDoc {
   return doc;
 }
 
+function onchainSpend(): StudioDoc {
+  const doc = emptyDoc();
+  doc.assets.push({ id: "token", label: "TOKEN", origin: { kind: "external", txid: "ab".repeat(32), gidx: 0 } });
+  const funding = addFunding(doc, "bitcoin");
+  Object.assign(doc.funding[0], { label: "Onchain UTXO", sats: "50000", assets: [{ asset: "token", amount: "12" }] });
+  const card = addSourceContract(doc, singleSig, { user: key(0x11) });
+  Object.assign(cardOf(doc, card)!, { label: "Alice", funding });
+  const merchant = addRecipient(doc);
+  const cold = addRecipient(doc);
+  Object.assign(doc.recipients[0], { label: "Merchant" });
+  Object.assign(doc.recipients[1], { label: "Cold wallet" });
+  // The operator-enforced path leaves a miner fee; the Bitcoin-enforced one is its alternative, with no unroll to wait for.
+  const pay = addStep(doc, card, "spend", "arkade", [{ sats: "49000" }]);
+  Object.assign(stepOf(doc, pay), { name: "pay" });
+  stepOf(doc, pay).outputs[0].target = { kind: "recipient", id: merchant };
+  const exit = addStep(doc, card, "unilateral", "exit", [{ sats: "49000" }]);
+  stepOf(doc, exit).outputs[0].target = { kind: "recipient", id: cold };
+  return doc;
+}
+
 function assetLifecycle(): StudioDoc {
   const doc = emptyDoc();
   const funding = addFunding(doc, "arkade");
@@ -186,6 +206,7 @@ function renewal(folder: string): StudioDoc {
 export const examples: Example[] = [
   { id: "funded-asset", title: "Funded asset spend", summary: "An Arkade virtual output funds a graph-authored spend with sats and an asset.", build: fundedAsset },
   { id: "bitcoin-exit", title: "Bitcoin funding and exit", summary: "A Bitcoin UTXO boards, then is spent offchain or exits on Bitcoin.", build: bitcoinExit },
+  { id: "onchain-spend", title: "Onchain contract spend", summary: "A contract in a Bitcoin UTXO, with an asset, is spent onchain: no boarding, a miner fee, no batch expiry.", build: onchainSpend },
   { id: "asset-lifecycle", title: "Asset lifecycle", summary: "Issue, reissue with a control asset, transfer and burn across four transactions.", build: assetLifecycle },
   { id: "mint-authority", title: "Mint authority", summary: "A graph-authored contract issues, reissues and burns under its control asset.", build: mintAuthority },
   { id: "expiry-renewal", title: "Expiry and renewal", summary: "A vault nears its batch expiry, is renewed into a new batch, then spent.", files: ["renewable_vault.ark"], build: renewal },

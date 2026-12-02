@@ -19,7 +19,7 @@ import type { Value } from "./engine/instantiate.ts";
 import { examples, type Example } from "./engine/examples.ts";
 import { checkPackets } from "./engine/packets.ts";
 import {
-  addBoarding, addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, emptyDoc, fundingIssues, producerOf, removeItem,
+  addBoarding, addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, emptyDoc, fundingIssues, misplaced, producerOf, removeItem,
   fromGraph, parseDoc, defaultGuard, stepTitle, StudioDocSchema, type Point, type StudioDoc,
 } from "./engine/plan.ts";
 import { constrainedOutputs, routeOf } from "./engine/routes.ts";
@@ -442,12 +442,15 @@ export function App({ host, compilerError, draft, request }: {
     }
     const funding = doc.funding.find(({ id }) => id === source);
     if (!funding) return;
-    if (funding.kind === "bitcoin") return setNotice({ text: "A Bitcoin UTXO enters Arkade through a Boarding step. Select it and choose “Add boarding step”.", error: true });
     if (cardOf(doc, target)) {
       if (producerOf(doc, target)) return setNotice({ text: "A transaction step already creates this output, so it cannot also come from a funding input.", error: true });
       update((next) => { cardOf(next, target)!.funding = source; });
       return select({ kind: "card", id: target });
     }
+    const input = { from: { kind: "funding" as const, id: source }, witness: {} };
+    const step = doc.steps.find(({ id }) => id === target);
+    const reason = step && misplaced(doc, { ...step, inputs: [...step.inputs, input] }, input);
+    if (reason) return setNotice({ text: `${funding.label} cannot be an input of ${stepTitle(doc, step)}. ${reason}`, error: true });
     addInput(target, `funding:${source}`);
     select({ kind: "step", id: target });
   }
@@ -654,8 +657,9 @@ export function App({ host, compilerError, draft, request }: {
   } else if (selection.kind === "funding") {
     const funding = doc.funding.find(({ id }) => id === selection.id);
     const boarded = funding && doc.steps.some((step) => step.scope === "boarding" && step.inputs.some(({ from }) => from.id === funding.id));
-    if (funding?.kind === "bitcoin") actions.push({ label: boarded ? "Open boarding step" : "Add boarding step", shortcut: "B", primary: true, run: () => board(funding.id) });
-    else actions.push({ label: "Assign to…", shortcut: "A", primary: true, run: () => focusProperties('select[aria-label="Assign to contract"]') });
+    actions.push({ label: "Assign to…", shortcut: "A", primary: true, run: () => focusProperties('select[aria-label="Assign to contract"]') });
+    const free = funding && !doc.cards.some((card) => card.funding === funding.id) && !doc.steps.some((step) => step.inputs.some(({ from }) => from.id === funding.id));
+    if (funding?.kind === "bitcoin" && (boarded || free)) actions.push({ label: boarded ? "Open boarding step" : "Add boarding step", shortcut: "B", run: () => board(funding.id) });
   }
 
   const shownMenu = menu && ("spend" in menu ? spendItems(menu, menu.spend) : menu);

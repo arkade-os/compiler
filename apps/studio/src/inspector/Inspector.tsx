@@ -3,7 +3,7 @@ import type { CanvasAction } from "../Canvas";
 import { cardOf, stepTitle } from "../engine/plan.ts";
 import { routeOf } from "../engine/routes.ts";
 import type { Selection, StudioIssue } from "../model";
-import { bindingCount, cardHolding, cardTitle, definitionName, holdingSourceText, holdingText, pathLookup, pathsOf, scopeLabel, targetLabel } from "../view";
+import { bindingCount, cardHolding, cardTitle, confirmsOnBitcoin, definitionName, holdingSourceText, holdingText, pathLookup, pathsOf, stepKind, targetLabel } from "../view";
 import { CardSections, PathSections } from "./CardInspector";
 import { Chip, Frame, type InspectorContext } from "./common";
 import { FundingSections, RecipientSections, StepSections } from "./StepInspector";
@@ -43,7 +43,7 @@ export function Inspector({ context, selection, actions, issues }: {
   if (step) {
     const focus = selection.kind === "output" && step.outputs[selection.index] ? selection.index : undefined;
     const title = stepTitle(doc, step);
-    const scope = <><Chip tone={step.scope === "arkade" || step.scope === "renewal" ? "operator" : "bitcoin"}>{scopeLabel[step.scope]}</Chip> {step.inputs.length} in / {step.outputs.length} out. The inputs are spent together and the outputs are created together.</>;
+    const scope = <><Chip tone={confirmsOnBitcoin(doc, step) ? "bitcoin" : "operator"}>{stepKind(doc, step)}</Chip> {step.inputs.length} in / {step.outputs.length} out. The inputs are spent together and the outputs are created together.</>;
     const output = focus === undefined ? undefined : step.outputs[focus];
     const route = focus === undefined ? undefined : routeOf(doc, step, focus, pathLookup(doc, workspace, step));
     const event = context.events.find(({ id }) => id === step.id);

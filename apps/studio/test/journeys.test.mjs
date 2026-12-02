@@ -322,6 +322,42 @@ test("J7 trace Bitcoin funding and recovery: the exit moves from blocked to elig
   assert.deepEqual(errors, []);
 });
 
+test("J12 spend an onchain output: a Bitcoin UTXO with an asset funds a contract, and its spend pays a miner fee and confirms on Bitcoin", options, async () => {
+  const { studio, props, node, drawer, example, simulate, run, pick, errors } = await openStudio(playground);
+  await example("Onchain contract spend");
+  await node("Funding input Onchain UTXO").getByText("50,000 sats · 12 TOKEN").waitFor();
+  await node("Contract Alice").getByText("Holds 50,000 sats · 12 TOKEN · funding input · onchain").waitFor();
+  const step = node("Transaction step pay");
+  await step.getByText("Arkade transaction, onchain · 1 in / 1 out · 50,000 sats").waitFor();
+  await step.getByText("extension · packets").waitFor();
+  assert.equal(await step.getByText("anchor · P2A").count(), 0);
+  await pick("pay");
+  await props.getByLabel("Satoshi balance").getByText("Miner fee 1,000 sats").waitFor();
+
+  await simulate("pay");
+  assert.match(await run(), /Simulation passed/);
+  await props.getByText("50000 in, 49000 out, fee 1000.").waitFor();
+  assert.equal(await props.getByText(/P2A anchor/).count(), 0);
+  await props.getByRole("button", { name: "Close simulation" }).click();
+
+  await drawer("Timeline").click();
+  const bitcoin = studio.getByLabel("Bitcoin lane");
+  const event = (title) => bitcoin.locator(".timeline-event", { hasText: title });
+  const pay = event("pay: operator-enforced spend, onchain");
+  assert.equal(await pay.getAttribute("data-status"), "ready");
+  assert.equal(await studio.getByLabel("Arkade lane").locator(".timeline-event", { hasText: "Batch expiry" }).count(), 0);
+  // The Bitcoin-enforced path has nothing to unroll: it waits for its relative lock alone.
+  const direct = event("unilateral: Bitcoin-enforced spend");
+  await direct.getByText("confirmation of the output at height 100").waitFor();
+  assert.equal(await direct.getByRole("button", { name: /^Start exit/ }).count(), 0);
+  await studio.getByLabel("Operator available").uncheck();
+  assert.equal(await pay.getAttribute("data-status"), "blocked");
+  await studio.getByLabel("Operator available").check();
+  await pay.getByRole("button", { name: "Confirm in scenario (mines 1 block)" }).click();
+  await pay.getByText(/^Confirmed at height 101,/).waitFor();
+  assert.deepEqual(errors, []);
+});
+
 test("J8 run an asset lifecycle from transactions: issue, reissue, transfer, burn, and a missing control input", options, async () => {
   const { studio, props, toolbar, node, example, simulate, run, failures, settle, errors } = await openStudio(playground);
   await example("Asset lifecycle", { fit: false });

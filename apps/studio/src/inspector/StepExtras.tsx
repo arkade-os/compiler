@@ -2,7 +2,7 @@ import { useState } from "react";
 import { assetFlows, flowKind, validateAssets } from "../engine/assets.ts";
 import { hex, unhex } from "../engine/bytes.ts";
 import { decodePacket, encodeFields, formatOf, formats } from "../engine/packets.ts";
-import { unused, type Step, type StudioDoc } from "../engine/plan.ts";
+import { onchainStep, unused, type Step, type StudioDoc } from "../engine/plan.ts";
 import type { SimulationReport } from "../engine/simulate.ts";
 import { CheckRows } from "../Simulation";
 import { inputLabel, pathLookup } from "../view";
@@ -120,7 +120,7 @@ export function AssetOperations({ context, step, report }: { context: InspectorC
     </form>}
     {report && flows.length > 0 && <>
       <h4>Who enforces what</h4>
-      <p className="muted">Asset protocol, checked by the operator:</p>
+      <p className="muted">{onchainStep(doc, step) ? "Asset protocol, applied by indexers. Onchain nothing rejects the transaction for it:" : "Asset protocol, checked by the operator:"}</p>
       <CheckRows checks={report.checks.filter(({ layer }) => layer === "asset")} />
       <p className="muted">{contractRules.length ? "Contract, in the spent paths:" : "Contract: no spent path checks assets, so only the protocol rules apply."}</p>
       {contractRules.map(({ input, statement }, index) => <p className="rule" key={index}><strong>Input {input}</strong><code>{statement.text}</code></p>)}

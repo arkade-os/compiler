@@ -3,7 +3,7 @@ import type { Parameter } from "@arkade-os/compiler";
 import { P2A_ANCHOR_PROGRAM } from "@arkade-os/compiler-ir";
 import { assetRef, type Value } from "../engine/instantiate.ts";
 import { comparison, type PathInfo, type SlotRef, type StatementInfo } from "../engine/inspect.ts";
-import { cardOf, consumersOf, expiryOf, holdingOf, producerOf, rootOf, stamp, stepTitle, unused, type ContractCard, type StudioDoc } from "../engine/plan.ts";
+import { addFunding, cardOf, consumersOf, expiryOf, holdingOf, isOnchain, producerOf, rootOf, stamp, stepTitle, unused, type ContractCard, type StudioDoc } from "../engine/plan.ts";
 import { isCompound, parseValue, sats, showValue } from "../values";
 import { cardHolding, cardTitle, constructorOf, definitionName, graphDefinition, holdingSourceText, pathsOf, structsFor } from "../view";
 import { Add, Allocations, Chip, Field, NumberField, Pick, Remove, Section, type InspectorContext } from "./common";
@@ -156,8 +156,8 @@ export function CardSections({ context, card }: { context: InspectorContext; car
   const produced = producerOf(doc, card.id);
   const spentBy = consumersOf(doc, "card", card.id);
   const paths = pathsOf(doc, workspace, card);
-  const funding = doc.funding.filter(({ kind }) => kind === "arkade");
   const expiry = expiryOf(doc, { kind: "card", id: card.id });
+  const onchain = isOnchain(doc, { kind: "card", id: card.id });
   return <>
     <Section title="Constructor" label="Constructor values">
       <Field label="Instance label (optional)" value={card.label ?? ""} placeholder={definitionName(doc, workspace, card)}
@@ -188,20 +188,26 @@ export function CardSections({ context, card }: { context: InspectorContext; car
       {expiry && <p className="muted">Expires {stamp(expiry.at)} <Chip tone={expiry.basis === "set" ? "set" : "pending"}>{expiry.basis}</Chip>{" "}
         {expiry.basis === "assumed" ? "One batch lifetime after the scenario's start."
           : expiry.basis === "estimated" ? "Its batch has not confirmed in the scenario: this is one batch lifetime from now, as if it confirmed at once." : ""}</p>}
+      {onchain && <p className="muted">An onchain output: an ordinary Bitcoin output, in no batch. It does not expire, and a transaction that spends it confirms on Bitcoin and pays a miner fee.</p>}
       {produced && <p className="muted">Created by output {produced.index} of <button type="button" className="link"
         onClick={() => select({ kind: "output", id: produced.step.id, index: produced.index })}>{stepTitle(doc, produced.step)}</button>.</p>}
       {!produced && holding.source === "assumed" && <>
-        <p className="muted">Nothing funds this contract yet, so Studio assumes an amount. Attach a funding input to trace real provenance.</p>
+        <p className="muted">Nothing funds this contract yet, so Studio assumes an amount in a virtual output. Attach a funding input to trace real provenance: a Bitcoin UTXO makes this an onchain output.</p>
         <Field label="Assumed sats" value={card.assumed.sats} numeric onChange={(value) => update((draft) => { cardOf(draft, card.id)!.assumed.sats = value; })} />
         <Allocations doc={doc} label="Assumed" assets={card.assumed.assets} update={update}
           onChange={(assets) => update((draft) => { cardOf(draft, card.id)!.assumed.assets = assets; })} />
       </>}
       {!produced && <Pick label="Funding input" value={card.funding ?? ""}
-        values={[{ value: "", label: "None (assumed amount)" }, ...funding.map(({ id, label }) => ({ value: id, label }))]}
+        values={[{ value: "", label: "None (assumed amount)" }, ...doc.funding.map(({ id, label, kind }) => ({ value: id, label: `${label} (${kind === "bitcoin" ? "Bitcoin UTXO, onchain" : "virtual output"})` }))]}
         onChange={(id) => update((draft) => {
           const target = cardOf(draft, card.id)!;
           if (id) target.funding = id; else delete target.funding;
         })} />}
+      {!produced && !card.funding && <Add onClick={() => update((draft) => {
+        const target = cardOf(draft, card.id)!;
+        target.funding = addFunding(draft, "bitcoin");
+        Object.assign(draft.funding.at(-1)!, structuredClone(target.assumed));
+      })}>Fund from a new Bitcoin UTXO</Add>}
       {spentBy.length > 1 && <p className="inline-issue" data-severity="warning">
         {spentBy.map(({ step }) => stepTitle(doc, step)).join(" and ")} all spend this output. They are alternatives: only one can confirm.</p>}
     </Section>
