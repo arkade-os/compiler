@@ -159,8 +159,14 @@ export function App({ host, compilerError, draft, request }: {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [file, setFile] = useState<string>();
   const [picker, setPicker] = useState<{ position?: Point; entry?: string; route?: { step: string; index: number; outputs: number }; request?: number }>();
-  // An index names another output once the step's outputs change, so a route remembers how many there were.
+  // An index names another output once its step gains or loses one, so a route remembers the count and the picker closes when it changes.
   const routeFor = (step: string, index: number) => ({ step, index, outputs: doc.steps.find(({ id }) => id === step)?.outputs.length ?? 0 });
+  const routedOutputs = picker?.route && doc.steps.find(({ id }) => id === picker.route!.step)?.outputs.length;
+  useEffect(() => {
+    if (!picker?.route || routedOutputs === undefined || routedOutputs === picker.route.outputs) return;
+    setPicker(undefined);
+    setNotice({ text: "The step's outputs changed, so the contract picker closed. Choose the output again.", error: false });
+  }, [routedOutputs]);
   const [menu, setMenu] = useState<Menu | { x: number; y: number; spend: string }>();
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
   const [fitVersion, setFitVersion] = useState(0);
@@ -334,8 +340,7 @@ export function App({ host, compilerError, draft, request }: {
     update((next) => {
       created = entry === undefined ? addGraphContract(next, position) : addSourceContract(next, entry, bindings, position);
       // The step or the output may have been removed while the picker was open: the contract is then placed on its own.
-      const routed = route && next.steps.find(({ id }) => id === route.step);
-      const output = routed?.outputs.length === route?.outputs ? routed?.outputs[route!.index] : undefined;
+      const output = route && next.steps.find(({ id }) => id === route.step)?.outputs[route.index];
       if (!output) return;
       // Arguments spelled out for the last target do not fit this one.
       delete output.arguments;
