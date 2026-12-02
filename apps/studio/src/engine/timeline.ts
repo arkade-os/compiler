@@ -1,6 +1,6 @@
 import { decodeNum } from "./bytes.ts";
 import {
-  cardOf, confirmationOf, expiryOf, fundingOf, graphDefinitionOf, isExpired, isOnchain, misplaced, onchainStep, producerOf, spendersOf, stamp, stepTitle, sweptOf,
+  boards, cardOf, confirmationOf, expiryOf, fundingOf, graphDefinitionOf, isExpired, isOnchain, misplaced, onchainStep, producerOf, renews, spendersOf, stamp, stepTitle, sweptOf,
   type ContractCard, type Expiry, type Scenario, type Step, type StepInput, type StudioDoc,
 } from "./plan.ts";
 import { relativeLock, type World } from "./simulate.ts";
@@ -71,7 +71,7 @@ export function timelineOf(doc: StudioDoc, world: World, title?: (card: Contract
     const reason = misplaced(doc, step, { from, witness: {} });
     if (reason) waits.push({ what: "nothing: this step cannot spend this input", since: reason, clock: "transaction dependency" });
     const mined = source?.kind === "bitcoin" ? source.confirmedAt ?? 0 : 0;
-    if (mined > scenario.height && step.scope !== "boarding") {
+    if (mined > scenario.height && !boards(doc, step)) {
       waits.push({ what: "the funding transaction to be mined", since: `height ${mined}`, clock: blockClock, progress: `height ${scenario.height} of ${mined}` });
     }
     return waits;
@@ -111,7 +111,7 @@ export function timelineOf(doc: StudioDoc, world: World, title?: (card: Contract
     const cleared: Wait[] = [];
     // Bitcoin confirms an onchain transaction; an offchain one executes once the operator cosigns it.
     const offchain = step.scope === "arkade" && !onchainStep(doc, step);
-    let lane: TimelineEvent["lane"] = offchain || step.scope === "renewal" ? "arkade" : "bitcoin";
+    let lane: TimelineEvent["lane"] = offchain || renews(doc, step) ? "arkade" : "bitcoin";
     const name = stepTitle(doc, step);
     let title = `${name}: operator-enforced spend${offchain ? "" : ", onchain"}`;
     let detail = `The operator evaluates each spent path and cosigns.${offchain ? "" : " Bitcoin then confirms the transaction."}`;
@@ -119,7 +119,7 @@ export function timelineOf(doc: StudioDoc, world: World, title?: (card: Contract
     let action: TimelineEvent["action"] = offchain ? { kind: "run", id: step.id, label: "Run in scenario" }
       : { kind: "run", id: step.id, label: "Confirm in scenario (mines 1 block)", mines: true };
 
-    if (step.scope === "boarding") {
+    if (boards(doc, step)) {
       title = `${name}: commitment transaction`;
       detail = "The onchain output is registered in a batch. The commitment transaction spends it and creates the virtual output.";
       for (const { from } of step.inputs) {
@@ -167,7 +167,7 @@ export function timelineOf(doc: StudioDoc, world: World, title?: (card: Contract
         });
       }
     } else {
-      const renewal = step.scope === "renewal";
+      const renewal = renews(doc, step);
       if (renewal) {
         lane = "arkade";
         title = `${name}: renewal in a new batch`;
@@ -218,7 +218,7 @@ export function timelineOf(doc: StudioDoc, world: World, title?: (card: Contract
       waits: executed ? [] : waits, cleared,
       action: executed ? undefined : action.kind === "start-exit" ? action : waits.length ? undefined : action,
     });
-    if (step.scope === "boarding") {
+    if (boards(doc, step)) {
       for (const { target } of step.outputs) {
         if (target?.kind !== "card") continue;
         events.push({

@@ -3,7 +3,7 @@ import { exitName } from "@arkade-os/compiler-ir";
 import type { PathInfo } from "./engine/inspect.ts";
 import { structsOf } from "./engine/instantiate.ts";
 import {
-  cardOf, definitionKey, graphDefinitionOf, holdingOf, isOnchain, onchainStep, rootOf, type ContractCard, type Holding, type Point, type Step, type StepInput, type StudioDoc,
+  boards, cardOf, definitionKey, graphDefinitionOf, holdingOf, isOnchain, onchainStep, rootOf, type ContractCard, type Holding, type Point, type Step, type StepInput, type StudioDoc,
 } from "./engine/plan.ts";
 import { pathName, type PathLookup } from "./engine/routes.ts";
 import type { Definitions } from "./engine/simulate.ts";
@@ -113,16 +113,17 @@ export function targetLabel(doc: StudioDoc, workspace: Workspace, target: Step["
   return card ? cardTitle(doc, workspace, card) : "Missing contract";
 }
 
-export const scopeLabel = { arkade: "Arkade transaction", boarding: "Boarding", exit: "Bitcoin exit", renewal: "Renewal in a new batch" } as const;
+export const scopeLabel = { arkade: "Arkade transaction", exit: "Bitcoin exit" } as const;
 
 /** What a step is called. One that spends onchain outputs says so, and its Bitcoin-enforced path is no exit: nothing leaves a batch. */
 export function stepKind(doc: StudioDoc, step: Step): string {
   if (onchainStep(doc, step)) return "Arkade transaction, onchain";
+  if (step.scope === "batch") return boards(doc, step) ? "Boarding" : "Renewal in a new batch";
   return step.scope === "exit" && step.inputs.every(({ from }) => isOnchain(doc, from)) ? "Bitcoin-enforced spend" : scopeLabel[step.scope];
 }
 
 /** Whether Bitcoin confirms the step. An offchain Arkade transaction and a renewal execute once the operator cosigns. */
-export const confirmsOnBitcoin = (doc: StudioDoc, step: Step) => step.scope === "boarding" || step.scope === "exit" || onchainStep(doc, step);
+export const confirmsOnBitcoin = (doc: StudioDoc, step: Step) => boards(doc, step) || step.scope === "exit" || onchainStep(doc, step);
 
 export interface Size { width: number; height: number }
 

@@ -344,19 +344,19 @@ export function App({ host, compilerError, draft, request }: {
     if (!position) setFitVersion((version) => version + 1);
   }
 
-  function usePath(cardId: string, path: string | undefined, position?: Point, as?: "renewal") {
+  function usePath(cardId: string, path: string | undefined, position?: Point, as?: "batch") {
     const card = cardOf(doc, cardId);
     if (!card) return;
     const info = path === undefined ? undefined : pathsOf(doc, workspace, card).find(({ name }) => name === path)?.info;
     let created = "";
     update((next) => {
       const count = info ? Math.max(1, constrainedOutputs(info, 0)) : 1;
-      const scope = info?.exit || path === exitName ? "exit" : info?.proof || as === "renewal" ? "renewal" : "arkade";
+      const scope = info?.exit || path === exitName ? "exit" : info?.proof || as === "batch" ? "batch" : "arkade";
       created = addStep(next, cardId, path, scope, Array.from({ length: count }, () => ({})));
       if (position) next.positions[created] = position;
       else hints.current[created] = near(cardId, 350);
       // A renewal continues its contract, so the output it pairs with starts as that contract's successor.
-      if (scope === "renewal") next.steps.at(-1)!.outputs[0].target = { kind: "card", id: addSuccessor(next, cardId) };
+      if (scope === "batch") next.steps.at(-1)!.outputs[0].target = { kind: "card", id: addSuccessor(next, cardId) };
     });
     select(path === undefined ? { kind: "output", id: created, index: 0 } : { kind: "step", id: created });
     if (!position) setFitVersion((version) => version + 1);
@@ -392,7 +392,7 @@ export function App({ host, compilerError, draft, request }: {
   }
 
   function board(fundingId: string) {
-    const boarded = doc.steps.find((step) => step.scope === "boarding" && step.inputs.some(({ from }) => from.kind === "funding" && from.id === fundingId));
+    const boarded = doc.steps.find((step) => step.scope === "batch" && step.inputs.some(({ from }) => from.kind === "funding" && from.id === fundingId));
     if (boarded) return select({ kind: "step", id: boarded.id });
     let created = "";
     update((next) => {
@@ -656,7 +656,7 @@ export function App({ host, compilerError, draft, request }: {
     if (selection.kind === "step") actions.push({ label: "Add input", shortcut: "A", run: () => focusProperties('select[aria-label="Input to add"]') });
   } else if (selection.kind === "funding") {
     const funding = doc.funding.find(({ id }) => id === selection.id);
-    const boarded = funding && doc.steps.some((step) => step.scope === "boarding" && step.inputs.some(({ from }) => from.id === funding.id));
+    const boarded = funding && doc.steps.some((step) => step.scope === "batch" && step.inputs.some(({ from }) => from.id === funding.id));
     actions.push({ label: "Assign to…", shortcut: "A", primary: true, run: () => focusProperties('select[aria-label="Assign to contract"]') });
     const free = funding && !doc.cards.some((card) => card.funding === funding.id) && !doc.steps.some((step) => step.inputs.some(({ from }) => from.id === funding.id));
     if (funding?.kind === "bitcoin" && (boarded || free)) actions.push({ label: boarded ? "Open boarding step" : "Add boarding step", shortcut: "B", run: () => board(funding.id) });
@@ -742,7 +742,7 @@ export function App({ host, compilerError, draft, request }: {
         // Its renewal path when it declares one, else a path its owner signs: a registration proof can use either.
         const paths = selectedCard ? pathsOf(doc, workspace, selectedCard).filter((path) => path.info && !path.exit && path.enforcement === "operator") : [];
         const path = paths.find(({ info }) => info!.proof) ?? (selectedCard && graphDefinition(doc, selectedCard) ? undefined : paths[0]);
-        if (selectedCard && path) return usePath(selectedCard.id, path.name, undefined, "renewal");
+        if (selectedCard && path) return usePath(selectedCard.id, path.name, undefined, "batch");
         if (!selectedCard || !graphDefinition(doc, selectedCard)) return setNotice({ text: "This contract declares no operator-enforced path a renewal could use.", error: true });
         setNotice({ text: "This contract has no renewal path. Set its Renewal path to “Anyone, near expiry”, then choose Renewal again.", error: true });
         select({ kind: "card", id: selectedCard.id });

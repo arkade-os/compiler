@@ -314,7 +314,7 @@ test("less asset funding than the path expects fails the lookup that reads it", 
 test("the Bitcoin exit is blocked until the relative lock passes, and the operator gates the offchain spend", async () => {
   const doc = example("bitcoin-exit");
   const definitions = await definitionsFor(doc);
-  const [spend, exit] = doc.steps.filter(({ scope }) => scope !== "boarding");
+  const [spend, exit] = doc.steps.filter(({ scope }) => scope !== "batch");
   const card = spend.inputs[0].from.id;
   const lock = (target: StudioDoc) => simulateStep(target, exit.id, definitions)!.checks.find(({ layer }) => layer === "bitcoin")!;
 
@@ -422,7 +422,7 @@ test("a graph-authored contract that opts in gets a renewal path anyone can use 
   doc.definitions[0].renewal = { window: 7200, maxFee: "100" };
   cardOf(doc, vault)!.funding = addFunding(doc, "arkade");
   doc.funding[0].expiresAt = doc.scenario.now + 3600;
-  const renew = addStep(doc, vault, "renew", "renewal", [{ sats: "9900" }]);
+  const renew = addStep(doc, vault, "renew", "batch", [{ sats: "9900" }]);
   stepOf(doc, renew).outputs[0].target = { kind: "card", id: addSuccessor(doc, vault) };
 
   const { definitions, files, graph, issues } = await workspaceFor(doc);
@@ -601,11 +601,12 @@ test("a boarding takes a wallet's Bitcoin UTXO without assets, and a renewal tak
   doc.assets.push({ id: "token", label: "TOKEN", origin: { kind: "external", txid: "ab".repeat(32), gidx: 0 } });
   doc.funding[0].assets = [{ asset: "token", amount: "5" }];
   assert.deepEqual(reasons(doc), [[boarding.id, "input 0, Onchain deposit: It holds assets, and a boarding moves sats only: Arkade does not yet move assets between onchain and virtual outputs."]]);
+  // A batch step has no fixed flow: once its input is a virtual output, the same step renews it.
   Object.assign(doc.funding[0], { kind: "arkade", assets: [] });
-  assert.deepEqual(reasons(doc), [[boarding.id, "input 0, Onchain deposit: A boarding spends a wallet's Bitcoin UTXO, and this input is not one."]]);
+  assert.deepEqual(reasons(doc), []);
 
-  const { doc: onchain, step } = onchainSingleSig("spend", "renewal");
-  assert.deepEqual(reasons(onchain), [[step.id, "input 0: It is an onchain output, and a renewal moves a virtual output into a new batch."]]);
+  const { doc: onchain, step } = onchainSingleSig("spend", "batch");
+  assert.deepEqual(reasons(onchain), [[step.id, "input 0: A boarding spends a wallet's Bitcoin UTXO, and this input is not one."]]);
 
   const named = emptyDoc();
   addFunding(named, "bitcoin");

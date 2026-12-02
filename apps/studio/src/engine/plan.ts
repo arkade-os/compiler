@@ -63,7 +63,8 @@ export const StudioDocSchema = z.strictObject({
   })),
   steps: z.array(z.strictObject({
     id, name: z.string(),
-    scope: z.enum(["arkade", "boarding", "exit", "renewal"]),
+    // Earlier builds wrote a batch step as `boarding` or `renewal`.
+    scope: z.preprocess((scope) => (scope === "boarding" || scope === "renewal" ? "batch" : scope), z.enum(["arkade", "batch", "exit"])),
     inputs: z.array(z.strictObject({
       from: z.strictObject({ kind: z.enum(["card", "funding"]), id }),
       path: z.string().optional(),
@@ -328,6 +329,10 @@ export function isOnchain(doc: StudioDoc, from: StepInput["from"], path: readonl
 export const onchainStep = (doc: StudioDoc, step: Step, path: readonly string[] = []): boolean =>
   step.scope === "arkade" && step.inputs.every(({ from }) => isOnchain(doc, from, path));
 
+/** A batch step boards when its first input is a Bitcoin UTXO. Otherwise it renews: virtual outputs move into the new batch. */
+export const boards = (doc: StudioDoc, step: Step) => step.scope === "batch" && step.inputs.length > 0 && isOnchain(doc, step.inputs[0].from);
+export const renews = (doc: StudioDoc, step: Step) => step.scope === "batch" && !boards(doc, step);
+
 /** When the onchain output an input spends confirmed, which a relative lock counts from. A Bitcoin UTXO stores a height, so its time is that many block intervals before the tip. */
 export function confirmationOf(doc: StudioDoc, from: StepInput["from"]): { height: number; time: number } | undefined {
   const { scenario } = doc;
@@ -344,12 +349,12 @@ export function confirmationOf(doc: StudioDoc, from: StepInput["from"]): { heigh
 /** Why a step cannot spend an input where its output is, if it cannot. */
 export function misplaced(doc: StudioDoc, step: Step, { from }: StepInput): string | undefined {
   const onchain = isOnchain(doc, from);
-  if (step.scope === "boarding") {
+  if (boards(doc, step)) {
     if (from.kind !== "funding" || !onchain) return "A boarding spends a wallet's Bitcoin UTXO, and this input is not one.";
     return inputHolding(doc, { from, witness: {} }).assets.length
       ? "It holds assets, and a boarding moves sats only: Arkade does not yet move assets between onchain and virtual outputs." : undefined;
   }
-  if (step.scope === "renewal") return onchain ? "It is an onchain output, and a renewal moves a virtual output into a new batch." : undefined;
+  if (step.scope === "batch") return onchain ? "It is an onchain output, and a renewal moves a virtual output into a new batch." : undefined;
   if (step.scope === "exit" || onchain === isOnchain(doc, step.inputs[0].from)) return undefined;
   return onchain
     ? "It is an onchain output, and input 0 of this step is a virtual output. One Arkade transaction spends one kind: board the onchain output first, or spend it in a transaction of its own."
@@ -368,7 +373,7 @@ export function fundingIssues(doc: StudioDoc): PlanIssue[] {
 }
 
 /** A registration proof puts its message in input 0, so a renewal's step input k is transaction input k + 1. */
-export const inputOffset = (step: Step) => (step.scope === "renewal" ? 1 : 0);
+export const inputOffset = (step: Step) => (step.scope === "batch" ? 1 : 0);
 
 /** A step's name, numbered when another step shares it, so two are never shown alike. */
 export function stepTitle(doc: StudioDoc, step: Step): string {
@@ -464,7 +469,7 @@ export function addStep(doc: StudioDoc, cardId: string, path: string | undefined
     id: stepId, name: path ?? unused("spend", doc.steps.map((step) => step.name)), scope,
     inputs: [{ from: { kind: "card", id: cardId }, witness: {}, ...(path === undefined ? (definition ? { guard: defaultGuard(definition) } : {}) : { path }) }],
     // A new step carries everything forward in output 0, so nothing is lost until the user says so.
-    outputs: outputs.map((seed, index) => ({ sats: seed.sats ?? (index === 0 ? sats : "330"), assets: index === 0 && (scope === "arkade" || scope === "renewal") ? structuredClone(assets) : [] })),
+    outputs: outputs.map((seed, index) => ({ sats: seed.sats ?? (index === 0 ? sats : "330"), assets: index === 0 && scope !== "exit" ? structuredClone(assets) : [] })),
     ops: [], packets: [],
   });
   return stepId;
@@ -475,7 +480,7 @@ export function addBoarding(doc: StudioDoc, fundingId: string): string {
   const [named, taken] = [`boarding-${fundingId}`, takenIds(doc)];
   const stepId = taken.includes(named) ? unused(`${named}-`, taken, 2) : named;
   doc.steps.push({
-    id: stepId, name: "boarding", scope: "boarding", ops: [], packets: [],
+    id: stepId, name: "boarding", scope: "batch", ops: [], packets: [],
     inputs: [{ from: { kind: "funding", id: fundingId }, witness: {} }], outputs: [{ sats: funding.sats, assets: [] }],
   });
   return stepId;

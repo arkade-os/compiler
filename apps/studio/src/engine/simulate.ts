@@ -7,7 +7,7 @@ import { assetRef, badSignature, encodeScalar, leaves, lookup, Resolver, signed,
 import { assetPacketType, checkPackets, decodePacket, emulatorPacketType, extensionScript, formatOf, type DecodedField } from "./packets.ts";
 import {
   cardOf, coinOf, confirmationOf, defaultArguments, definesPath, expiryOf, fundingOf, graphDefinitionOf, inputHolding, inputOffset, isExpired, isOnchain, misplaced, onchainStep, pathSources,
-  producerOf, rootOf,
+  producerOf, renews, rootOf,
   spendersOf, stamp, stepTitle, sweptOf, type ContractCard, type PlanIssue, type Step, type StepInput, type StudioDoc,
 } from "./plan.ts";
 import { pathName } from "./routes.ts";
@@ -264,7 +264,7 @@ export class World {
     const packets = new Map<number, Bytes>();
     let groups: AssetGroup[] | undefined;
     const offset = inputOffset(step);
-    if (step.scope === "arkade" || step.scope === "renewal") {
+    if (step.scope !== "exit") {
       if (flows.length) {
         const records = flows.map((flow) => ({ ...flow, inputs: flow.inputs.map((record) => ({ ...record, index: record.index + offset })) }));
         const metadata = flows.map(({ asset }) => this.doc.assets.find(({ id }) => id === asset)?.metadata);
@@ -512,7 +512,7 @@ export function planChecks(doc: StudioDoc, step: Step, world: World): Check[] {
     } else if (observed === "unrolled" && step.scope !== "exit") {
       add(step.scope === "arkade" ? "fail" : "warn", `Input ${position}: unrolled`, `Its snapshot reports this output as unrolled onto Bitcoin. ${step.scope === "arkade"
         ? "The operator rejects an offchain spend of it." : "The operator takes such an output into a batch as a boarding input, which Studio does not model."}`, { input: position });
-    } else if (sweep && step.scope !== "renewal") {
+    } else if (sweep && step.scope !== "batch") {
       add("fail", `Input ${position}: swept`, step.scope === "exit" ? `${sweep}, so the output can no longer exit.`
         : `${sweep}. The operator rejects an offchain spend of a swept virtual output; a renewal can still recover it.`, { input: position });
     } else if (expiry && step.scope === "arkade" && isExpired(expiry, doc.scenario.now)) {
@@ -542,7 +542,7 @@ export function planChecks(doc: StudioDoc, step: Step, world: World): Check[] {
   if (satsOut > satsIn) add("fail", "Sats: insufficient funding", `Outputs need ${satsOut} sats but the inputs carry ${satsIn}.`);
   else if (offchain && satsIn !== satsOut) add("fail", "Sats: unassigned value", `${satsIn - satsOut} sats are in no output. Studio assumes an offchain step pays no fee.`);
   else add("pass", "Sats balance", offchain ? `${satsIn} in, ${satsOut} out.` : `${satsIn} in, ${satsOut} out, fee ${satsIn - satsOut}.`);
-  if (step.scope === "renewal" && step.outputs.length !== step.inputs.length) {
+  if (renews(doc, step) && step.outputs.length !== step.inputs.length) {
     add("warn", "Outputs: pairing", `A registration proof pairs output k with input k. This step has ${step.inputs.length} input(s) and ${step.outputs.length} output(s).`);
   }
   step.outputs.forEach(({ sats, target }, index) => {
@@ -616,7 +616,7 @@ export function simulateStep(source: StudioDoc, stepId: string, definitions: Def
         const result = run(items, [...witness].reverse(), {
           tx: built.tx, inputIndex: position + inputOffset(step), now: BigInt(doc.scenario.now),
           ...(expiry ? { expiry: BigInt(expiry.at) } : {}),
-          ...(step.scope === "renewal" ? { intentMessage: proofMessage(doc) } : {}),
+          ...(step.scope === "batch" ? { intentMessage: proofMessage(doc) } : {}),
           checkSig: (signature) => equal(signature, signed), checkSigFromStack: (signature) => equal(signature, signed),
         }, true);
         checks.push(...statementChecks(path, result, items, position, name, file));

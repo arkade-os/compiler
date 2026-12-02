@@ -67,7 +67,7 @@ function bitcoinExit(): StudioDoc {
   const card = addSourceContract(doc, singleSig, { user: key(0x11) });
   cardOf(doc, card)!.label = "Alice";
   doc.steps.push({
-    id: "boarding", name: "boarding", scope: "boarding", ops: [], packets: [],
+    id: "boarding", name: "boarding", scope: "batch", ops: [], packets: [],
     inputs: [{ from: { kind: "funding", id: funding }, witness: {} }], outputs: [{ target: { kind: "card", id: card }, sats: "50000", assets: [] }],
   });
   const merchant = addRecipient(doc);
@@ -193,7 +193,7 @@ function renewal(folder: string): StudioDoc {
   Object.assign(doc.funding[0], { label: "Vault's virtual output", sats: "20000", expiresAt: doc.scenario.now + 172_800 });
   const vault = addSourceContract(doc, `${folder}/renewable_vault.ark`, { owner: key(0x31), renewalWindow: "86400", maxFee: "500" });
   cardOf(doc, vault)!.funding = funding;
-  const renew = addStep(doc, vault, "renew", "renewal", [{ sats: "19700" }]);
+  const renew = addStep(doc, vault, "renew", "batch", [{ sats: "19700" }]);
   const renewed = addSuccessor(doc, vault);
   stepOf(doc, renew).outputs[0].target = { kind: "card", id: renewed };
   const payee = addRecipient(doc);

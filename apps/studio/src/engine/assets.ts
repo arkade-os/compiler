@@ -1,6 +1,6 @@
 import { concat, reversed, utf8, type Bytes } from "./bytes.ts";
 import { uvarint } from "./packets.ts";
-import { inputHolding, stepTitle, type PlanAsset, type PlanIssue, type Step, type StudioDoc } from "./plan.ts";
+import { inputHolding, renews, stepTitle, type PlanAsset, type PlanIssue, type Step, type StudioDoc } from "./plan.ts";
 import type { AssetGroup, AssetId } from "./vm.ts";
 
 export interface AssetFlow {
@@ -72,7 +72,7 @@ export function checkAssets(doc: StudioDoc, step: Step): PlanIssue[] {
       flag("error", "asset-imbalance", `the step declares ${entry.issued} ${label} issued, but the outputs do not hold them.`);
     }
     // Assets are not tracked across boarding or an exit, so only an Arkade transaction or a renewal can lose units; no scope can create them.
-    if (delta < 0n && entry.burned !== -delta && (step.scope === "arkade" || step.scope === "renewal")) {
+    if (delta < 0n && entry.burned !== -delta && (step.scope === "arkade" || renews(doc, step))) {
       flag("error", "asset-loss", entry.burned === 0n
         ? `${-delta} unit(s) of ${label} are spent but not allocated to any output. They would be lost. Allocate them, or declare a burn.`
         : `inputs hold ${-delta} more ${label} than the outputs, but the step declares ${entry.burned} burned.`);
