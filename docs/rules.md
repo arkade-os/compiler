@@ -32,7 +32,7 @@ These rules keep the compiler readable for years. Clippy enforces the ones marke
 
 ## Imports
 
-- No glob imports outside tests, and no `use Enum::*` **(lint)**. Enum variants are written qualified: `Opcode::Drop`, `ParseError::Missing`. Import variants by name only where rustfmt cannot fit the qualified patterns, as `Suffix` in `parser/introspection.rs`.
+- No glob imports outside tests, and no `use Enum::*` **(lint)**. Enum variants are written qualified: `Opcode::Drop`, `ParseError::Missing`. Import variants by name only where qualified paths would bury the patterns: `Suffix` in `parser/introspection.rs` and, scoped to their block, the opcode tables in `compiler/ir.rs` and `compiler/optimization.rs`.
 - Types are imported by name; functions are called through their module: `constants::evaluate(...)`.
 - Paths longer than two segments are imported, not written inline **(lint)**.
 - `super::` within a top-level module, `crate::` across modules.
