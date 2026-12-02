@@ -127,6 +127,8 @@ export const TransitionEdgeSchema = z.strictObject({
   id: graphId,
   name: functionName,
   notBefore: z.union([z.int().positive(), StateReferenceSchema]).optional(),
+  // The transition spends ordinary Bitcoin outputs and confirms on Bitcoin. Absent, it spends virtual outputs offchain.
+  onchain: z.boolean().optional(),
   inputs: z.array(TransitionInputSchema).min(1),
   outputs: z.array(TransitionOutputSchema).min(1),
   supply: z.array(SupplyChangeSchema).optional(),

@@ -304,8 +304,10 @@ export function validateGraph(input: GraphIR) {
       }
       addAssets(allocations, assetOut, actor, [...at, "assets"], issued);
     });
-    if (satsIn !== satsOut || satsIn > maxSats) {
-      fail("sats-imbalance", path, `Satoshis must balance within the monetary limit (${satsIn} in, ${satsOut} out).`);
+    // An onchain transition pays its miner from the difference. Offchain nothing does, so the amounts are equal.
+    if ((edge.onchain ? satsOut > satsIn : satsIn !== satsOut) || satsIn > maxSats) {
+      fail("sats-imbalance", path, edge.onchain ? `An onchain transition cannot pay out more than it spends (${satsIn} in, ${satsOut} out).`
+        : `Satoshis must balance within the monetary limit (${satsIn} in, ${satsOut} out).`);
     }
     const declared = new Map<string, bigint>();
     (edge.supply ?? []).forEach(({ asset, kind, amount }, i) => {

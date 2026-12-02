@@ -26,7 +26,12 @@ function spendSource(project: Project, actor: ContractActorNode, edge: Transitio
   // The spender names each issued group by its packet position, so the path does not fix the packet's order.
   const issues = (edge.issues ?? []).map((issue, index) => ({ ...issue, group: `${localPrefix}Issue${index}` }));
   const parameters = [...slot.witness, ...issues.map(({ group }) => ({ type: "AssetGroup", name: group }))];
-  const lines = [`  // Graph transition: ${edge.id} (input ${active})`, `  function ${edge.name}(${asParams(parameters)}) {`];
+  const lines = [`  // Graph transition: ${edge.id} (input ${active})`];
+  if (edge.onchain) {
+    const sum = (slots: readonly { sats: string }[]) => slots.reduce((total, { sats }) => total + BigInt(sats), 0n);
+    lines.push(`  // Onchain: the amounts this path pins leave a miner fee of ${sum(inputs) - sum(outputs)} sats.`);
+  }
+  lines.push(`  function ${edge.name}(${asParams(parameters)}) {`);
   const check = (condition: string) => lines.push(`    require(${condition});`);
   const construct = (name: string, parameters: readonly StateField[], args: readonly Value[]) => {
     const rendered = args.map((arg, i) => renderValue(arg, parameters[i].type, actor.state, project.structs));
@@ -46,7 +51,8 @@ function spendSource(project: Project, actor: ContractActorNode, edge: Transitio
 
   check(`tx.numInputs == ${inputs.length}`);
   check(`this.activeInputIndex == ${active}`);
-  check(`tx.numOutputs == ${outputs.length + 2}`);
+  // An offchain spend carries the extension output and the anchor; an onchain spend carries the extension output only.
+  check(`tx.numOutputs == ${outputs.length + (edge.onchain ? 1 : 2)}`);
   check(`checkSig(${slot.authorization.signature}, ${slot.authorization.key})`);
   if (slot.hashlock) check(`sha256(${slot.hashlock.preimage}) == ${slot.hashlock.digest}`);
   for (const guard of slot.equals ?? []) check(`${guard.witness} == ${guard.state}`);
@@ -101,15 +107,17 @@ function spendSource(project: Project, actor: ContractActorNode, edge: Transitio
   });
 
   const extension = `tx.outputs[${outputs.length}]`;
-  const anchor = `tx.outputs[${outputs.length + 1}]`;
+  const anchor = edge.onchain ? undefined : `tx.outputs[${outputs.length + 1}]`;
   check(`${extension}.witnessVersion == -1`);
   check(`${extension}.value == 0`);
-  check(`${anchor}.script == ScriptPubKey { program: 0x${P2A_ANCHOR_PROGRAM}, version: 1 }`);
-  check(`${anchor}.value == 0`);
+  if (anchor) {
+    check(`${anchor}.script == ScriptPubKey { program: 0x${P2A_ANCHOR_PROGRAM}, version: 1 }`);
+    check(`${anchor}.value == 0`);
+  }
 
   if (transfer) {
     checkAssets(extension, []);
-    checkAssets(anchor, []);
+    if (anchor) checkAssets(anchor, []);
     const total = (records: readonly AssetAllocation[]) => records.reduce((sum, { amount }) => sum + BigInt(amount), 0n);
     const used = new Set([...inAssets, ...outAssets].map(({ asset }) => asset).filter((asset) => !issues.some(({ id }) => id === asset)));
     check(`tx.assetGroups.length == ${used.size + issues.length}`);

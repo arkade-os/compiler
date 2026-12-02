@@ -300,6 +300,46 @@ test('an actor that opts in gets an unsigned renewal path with a fee bound', () 
   rejects(closed, 'invalid-graph', 'actors');
 });
 
+// One contract held in an onchain output: it pays part of an asset out, keeps the rest and leaves a miner fee.
+function onchainGraph(): GraphIR {
+  return GraphIRSchema.parse({
+    version: 1,
+    assets: [{ id: 'token', txid: 'fedcba9876543210'.repeat(4), gidx: 3 }],
+    actors: [{
+      id: 'vault', name: 'OnchainVault', state: [{ name: 'owner', type: 'pubkey' }], assetBindings: ['token'],
+      exit: { id: 'vault-exit', key: 'owner', delay: { kind: 'operator' } },
+    }],
+    destinations: [{ id: 'payee', outputKey: '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798' }],
+    transitions: [{
+      id: 'pay', name: 'pay', onchain: true,
+      inputs: [{
+        actor: 'vault', sats: '10000', assets: [{ asset: 'token', amount: '1000' }],
+        witness: [{ name: 'ownerSig', type: 'signature' }], authorization: { signature: 'ownerSig', key: 'owner' },
+      }],
+      outputs: [
+        { target: { kind: 'preserve', actor: 'vault' }, sats: '9170', assets: [{ asset: 'token', amount: '600' }] },
+        { target: { kind: 'destination', id: 'payee' }, sats: '330', assets: [{ asset: 'token', amount: '400' }] },
+      ],
+    }],
+  });
+}
+
+test('an onchain transition checks the extension output and no anchor, and leaves the fee its amounts fix', () => {
+  const vault = lowerGraphToArk(onchainGraph()).files['OnchainVault.ark']!;
+  golden('onchain', { 'OnchainVault.ark': vault });
+  for (const line of ['tx.numOutputs == 3', 'tx.outputs[2].witnessVersion == -1', 'tx.outputs[2].value == 0', 'tx.outputs[2].assets.length == 0']) {
+    assert.ok(vault.includes(`require(${line});`), line);
+  }
+  assert.doesNotMatch(vault, /4e73|tx\.outputs\[3\]/);
+  assert.match(vault, /miner fee of 500 sats/);
+  if (arkadec) assert.ok(compile(onchainGraph()).get('OnchainVault')!.functions.some(({ name }) => name === 'pay'));
+
+  const changed = (change: (edge: GraphIR['transitions'][number]) => void) => { const graph = onchainGraph(); change(graph.transitions[0]!); return graph; };
+  // Offchain nothing pays a miner, so the same amounts must balance there.
+  rejects(changed((edge) => { delete edge.onchain; }), 'sats-imbalance', 'transitions');
+  rejects(changed((edge) => { edge.outputs[0]!.sats = '9671'; }), 'sats-imbalance', 'transitions');
+});
+
 test('rejects actor templates whose peer checks create a circular instantiation', () => {
   const graph = withContractPeer();
   const escrow = slot(graph, 0);
