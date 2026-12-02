@@ -209,7 +209,7 @@ export function CardSections({ context, card }: { context: InspectorContext; car
         Object.assign(draft.funding.at(-1)!, structuredClone(target.assumed));
       })}>Fund from a new Bitcoin UTXO</Add>}
       {spentBy.length > 1 && <p className="inline-issue" data-severity="warning">
-        {spentBy.map(({ step }) => stepTitle(doc, step)).join(" and ")} all spend this output. They are alternatives: only one can confirm.</p>}
+        {spentBy.map(({ step }) => stepTitle(doc, step)).join(" and ")} spend this output. They are alternatives: only one can confirm.</p>}
     </Section>
     {graph && <ExitEditor context={context} card={card} />}
     {graph && <RenewalEditor context={context} card={card} />}

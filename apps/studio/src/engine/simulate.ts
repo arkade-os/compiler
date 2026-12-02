@@ -533,7 +533,7 @@ export function planChecks(doc: StudioDoc, step: Step, world: World): Check[] {
     const alternatives = spendersOf(doc, from).filter((consumer) => consumer.step.id !== step.id);
     const executed = alternatives.find((consumer) => doc.scenario.executed[consumer.step.id]);
     if (executed) add("fail", `Input ${position}: already spent`, `${stepTitle(doc, executed.step)} spent this output in the scenario.`, { input: position });
-    else if (alternatives.length) add("warn", `Input ${position}: spent by an alternative`, `${alternatives.map(({ step: other }) => stepTitle(doc, other)).join(", ")} also spend this output. Only one can confirm.`, { input: position });
+    else if (alternatives.length) add("warn", `Input ${position}: spent by an alternative`, `${alternatives.map(({ step: other }) => stepTitle(doc, other)).join(", ")} also spend${alternatives.length === 1 ? "s" : ""} this output. Only one can confirm.`, { input: position });
     add(coin.origin === "an assumed amount" ? "warn" : "pass", `Input ${position}: funding`, `${coin.value} sats from ${coin.origin}.`, { input: position });
   });
   const satsIn = step.inputs.reduce((total, input) => total + units(inputHolding(doc, input).sats), 0n);
