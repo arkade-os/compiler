@@ -361,15 +361,11 @@ export function confirmationOf(doc: StudioDoc, from: StepInput["from"]): { heigh
 /** Why a step cannot spend an input where its output is, if it cannot. */
 export function misplaced(doc: StudioDoc, step: Step, { from }: StepInput): string | undefined {
   const onchain = isOnchain(doc, from);
-  if (step.scope === "batch") {
-    if (!onchain) return undefined;
-    // ponytail: a batch boards a wallet's UTXO only. Arkade sources do not say whether a contract's onchain output can board; allow it here if it can.
-    if (from.kind !== "funding") return "It is a contract's onchain output, and a batch boards a wallet's Bitcoin UTXO only.";
-    return inputHolding(doc, { from, witness: {} }).assets.length ? `It holds assets, and a boarding moves sats only: ${noAssetMove}` : undefined;
-  }
+  // A Bitcoin UTXO boards from a wallet, or from a contract through its operator-enforced path.
+  if (step.scope === "batch") return onchain && inputHolding(doc, { from, witness: {} }).assets.length ? `It holds assets, and a boarding moves sats only: ${noAssetMove}` : undefined;
   if (step.scope === "exit" || onchain === isOnchain(doc, step.inputs[0].from)) return undefined;
   return onchain
-    ? `It is an onchain output, and input 0 of this step is a virtual output. One Arkade transaction spends one kind: ${from.kind === "funding" ? "board it in a batch first, or " : ""}spend it in a transaction of its own.`
+    ? "It is an onchain output, and input 0 of this step is a virtual output. One Arkade transaction spends one kind: board it in a batch first, or spend it in a transaction of its own."
     : "It is a virtual output, and input 0 of this step is an onchain output. One Arkade transaction spends one kind: take it onchain first, in a collaborative exit or a Bitcoin exit, or spend it in a transaction of its own.";
 }
 

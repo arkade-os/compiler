@@ -636,6 +636,19 @@ test("a Bitcoin UTXO wired by hand: a step that spends a virtual output refuses 
   assert.deepEqual(errors, []);
 });
 
+test("a contract's onchain output boards through its operator-enforced path", options, async () => {
+  const { studio, props, node, addContract, simulate, run, errors } = await openStudio(playground);
+  await addContract("single_sig.ark", { user: key });
+  await props.getByRole("button", { name: "Fund from a new Bitcoin UTXO" }).click();
+  await node("Contract SingleSig").getByText("Holds 10,000 sats · funding input · onchain").waitFor();
+  await studio.locator(".palette").getByRole("button", { name: "Boarding", exact: true }).click();
+  await node("Transaction step spend").getByText("Batch: boarding · 1 in / 1 out · 10,000 sats").waitFor();
+  await simulate("spend");
+  assert.match(await run(), /Simulation passed/);
+  assert.equal(await studio.locator(".diagnostic-item.error").count(), 0);
+  assert.deepEqual(errors, []);
+});
+
 test("a draft an earlier build saved with a boarding step opens as a batch", options, async () => {
   const saved = await readFile(new URL("./fixtures/saved/bitcoin-exit.json", import.meta.url), "utf8");
   assert.match(saved, /"scope": ?"boarding"/);

@@ -606,7 +606,9 @@ test("a boarding takes a wallet's Bitcoin UTXO without assets, and a renewal tak
   assert.deepEqual(reasons(doc), []);
 
   const { doc: onchain, step } = onchainSingleSig("spend", "batch");
-  assert.deepEqual(reasons(onchain), [[step.id, "input 0: It is a contract's onchain output, and a batch boards a wallet's Bitcoin UTXO only."]]);
+  assert.deepEqual([reasons(onchain), batchFlows(onchain, step)], [[], ["boarding"]]);
+  onchain.funding[0].assets = [{ asset: "token", amount: "5" }];
+  assert.match(reasons(onchain)[0][1], /^input 0: It holds assets, and a boarding moves sats only/);
 
   const named = emptyDoc();
   addFunding(named, "bitcoin");
@@ -666,6 +668,11 @@ test("one batch boards a wallet's Bitcoin UTXO and renews a virtual output, and 
   assert.deepEqual([event.lane, event.title], ["bitcoin", "renew: boarding and renewal in a new batch"]);
   assert.equal([...event.waits, ...event.cleared].some(({ what }) => what === "1 confirmation(s) of the funding transaction (scenario assumption)"), true);
   assert.equal(events.find(({ id }) => id === `${renew.id}:${renew.outputs[0].target!.id}`)!.title, "Virtual output created in the new batch");
+
+  const { doc: held, step: board } = onchainSingleSig("spend", "batch");
+  const boarded = timelineOf(held, new World(held, await definitionsFor(held))).find(({ id }) => id === board.id)!;
+  assert.deepEqual([failed(simulateStep(held, board.id, await definitionsFor(held))!.checks), boarded.lane, boarded.status, boarded.cleared.map(({ what }) => what)],
+    [[], "bitcoin", "ready", ["1 confirmation(s) of the funding transaction (scenario assumption)"]]);
 
   const earlier = JSON.parse(JSON.stringify(example("expiry-renewal")).replace('"scope":"batch"', '"scope":"renewal"'));
   assert.deepEqual([earlier.steps[0].scope, parseDoc(earlier).steps.map(({ scope }) => scope)], ["renewal", ["batch", "arkade"]]);

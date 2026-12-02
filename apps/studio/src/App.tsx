@@ -367,11 +367,13 @@ export function App({ host, compilerError, draft, request }: {
     else focusNode(created);
   }
 
+  // Its first operator-enforced path that is no renewal path. A graph-authored contract's other paths belong to the steps that define them.
+  const signedPath = (card: ContractCard) => (graphDefinition(doc, card) ? undefined
+    : pathsOf(doc, workspace, card).find((entry) => entry.info && !entry.info.proof && !entry.exit && entry.enforcement === "operator"));
+
   function offboard(card: ContractCard) {
     if (isOnchain(doc, { kind: "card", id: card.id })) return setNotice({ text: "This output is already onchain. A collaborative exit takes a virtual output onchain.", error: true });
-    // A renewal path keeps every output in the batch, and a graph-authored contract's other paths belong to the steps that define them.
-    const path = graphDefinition(doc, card) ? undefined
-      : pathsOf(doc, workspace, card).find((entry) => entry.info && !entry.info.proof && !entry.exit && entry.enforcement === "operator");
+    const path = signedPath(card);
     if (path) return usePath(card.id, path.name, undefined, "offboard");
     setNotice({ text: graphDefinition(doc, card) ? "A graph-authored contract has no path a collaborative exit can use. Pay it to a recipient key or an Explorer contract first."
       : "This contract declares no operator-enforced path a collaborative exit could use.", error: true });
@@ -746,13 +748,19 @@ export function App({ host, compilerError, draft, request }: {
     { kind: "funding", label: "Funding input", description: "External sats and assets", icon: Coins },
     { kind: "recipient", label: "Recipient", description: "A Taproot output key", icon: Wallet },
   ] as const;
+  const boarding = Boolean(selectedCard && isOnchain(doc, { kind: "card", id: selectedCard.id }));
   const applied = [
     { label: "Spend", description: selectedCard ? "Paths of the selected contract" : "Select a contract first", icon: GitBranch, disabled: !selectedCard,
       run: () => selectedCard && spendMenu(selectedCard.id, toolbarAnchor()) },
     { label: "Timelock", description: selectedStep ? "On the selected step's path" : "Select a transaction step", icon: Clock3, disabled: !selectedStep,
       run: () => { if (selectedStep) { select({ kind: "step", id: selectedStep.id }); focusProperties('select[aria-label="Timelock"]'); } } },
-    { label: "Renewal", description: selectedCard ? "Move the selected contract into a new batch" : "Select a contract first", icon: RefreshCw, disabled: !selectedCard,
+    { label: boarding ? "Boarding" : "Renewal", description: selectedCard ? "Move the selected contract into a new batch" : "Select a contract first", icon: RefreshCw, disabled: !selectedCard,
       run: () => {
+        // An onchain output has no batch expiry for a renewal path to read, so it boards through a path its owner signs.
+        if (selectedCard && boarding) {
+          const signed = signedPath(selectedCard);
+          return signed ? usePath(selectedCard.id, signed.name, undefined, "batch") : setNotice({ text: "This contract has no operator-enforced path that boarding could use.", error: true });
+        }
         // Its renewal path when it declares one, else a path its owner signs: a registration proof can use either.
         const paths = selectedCard ? pathsOf(doc, workspace, selectedCard).filter((path) => path.info && !path.exit && path.enforcement === "operator") : [];
         const path = paths.find(({ info }) => info!.proof) ?? (selectedCard && graphDefinition(doc, selectedCard) ? undefined : paths[0]);

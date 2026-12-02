@@ -127,12 +127,12 @@ export function timelineOf(doc: StudioDoc, world: World, title?: (card: Contract
       title = `${name}: ${flows.join(" and ") || "batch"} in a new batch`;
       detail = `A registration proof names what the step gives up and what it expects. The operator evaluates each spent path, then the commitment transaction ${new Intl.ListFormat("en").format(made)}.`;
       for (const { from } of step.inputs) {
-        const funding = isOnchain(doc, from) ? doc.funding.find(({ id }) => id === from.id) : undefined;
-        if (!funding) continue;
-        const mined = funding.confirmedAt ?? scenario.height;
+        const funding = fundingOf(doc, from);
+        const mined = !isOnchain(doc, from) ? undefined : funding ? funding.confirmedAt ?? scenario.height : confirmationOf(doc, from)?.height;
+        if (mined === undefined) continue;
         const confirmations = Math.max(0, scenario.height - mined + 1);
         (confirmations < scenario.confirmations ? waits : cleared).push({
-          what: `${scenario.confirmations} confirmation(s) of the funding transaction (scenario assumption)`, since: `mined at height ${mined}`,
+          what: `${scenario.confirmations} confirmation(s) of the ${funding ? "funding transaction" : "output"} (scenario assumption)`, since: `mined at height ${mined}`,
           clock: blockClock, progress: `${Math.min(confirmations, scenario.confirmations)} of ${scenario.confirmations}`,
         });
       }
