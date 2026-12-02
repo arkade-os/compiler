@@ -833,6 +833,21 @@ contract Main(pubkey x, pubkey y) is A(x), B(y) {
 }
 
 #[test]
+fn sibling_bases_cannot_both_declare_a_constant() {
+    let base = |name: &str, value: u32| {
+        format!("abstract contract {name}(pubkey k) {{\n  const int TIMEOUT = {value};\n  function {}(signature s) {{ require(tx.locktime >= TIMEOUT); require(checkSig(s, k)); }}\n}}", name.to_lowercase())
+    };
+    let (a, b) = (base("A", 10), base("B", 20));
+    let main =
+        "import \"a.ark\"; import \"b.ark\";\ncontract C(pubkey owner) is A(owner), B(owner) {}";
+    let error = compile(&[("main.ark", main), ("a.ark", &a), ("b.ark", &b)]).unwrap_err();
+    assert_eq!(
+        error,
+        "main.ark: line 2, column 39: duplicate constant 'TIMEOUT'"
+    );
+}
+
+#[test]
 fn only_an_abstract_contract_can_be_extended() {
     let child = "contract Child(pubkey owner) { function spend(signature sig) { require(checkSig(sig, owner)); } }";
     let fees = "library Fees { function positive(int value) { require(value > 0); } }";

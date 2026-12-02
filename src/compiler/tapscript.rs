@@ -1042,7 +1042,9 @@ pub(crate) fn build_function_groups(
     // A tweak joins that function's group. A leaf that tweaks nothing keeps its own name.
     let mut grouped: BTreeMap<String, Vec<AbiLeaf>> = BTreeMap::new();
 
-    // A shorter list would silently drop leaves from the artifact.
+    // A shorter list would silently drop leaves from the artifact. `prepare` checks only bodied
+    // leaves, which are all of them here: an abstract contract never emits, and inheritance
+    // rejects a concrete contract that keeps a declaration.
     if leaves.len() != contract.tapscripts.len() {
         return Err(InternalError::LeavesMismatch.into());
     }

@@ -948,6 +948,7 @@ fn load(
                 Ok(())
             })?;
         }
+        // Inherited bodies are not merged yet: each is checked here in its own file's scope.
         let checked = compiler::fold_constants(&mut contract).and_then(|uses| {
             visible_contracts.insert(contract.name.clone(), &contract);
             validate_scope(&contract, &visible_structs, &visible_contracts).map(|()| uses)
