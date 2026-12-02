@@ -2,7 +2,8 @@ import { useId, useMemo, useRef, useState } from "react";
 import type { StateField, Value as GraphValue } from "@arkade-os/compiler-ir";
 import { ChevronRight } from "lucide-react";
 import {
-  cardOf, clearHashlock, defaultArguments, defaultGuard, definesPath, expiryOf, inputHolding, isGraphStep, onchainStep, pathSources, producerOf, removeInput, rootOf, stamp, stepTitle, unused,
+  cardOf, clearHashlock, defaultArguments, defaultGuard, definesPath, expiryOf, inputHolding, isGraphStep, onchainStep, pathSources, producerOf, removeInput, rootOf, setFundingKind, stamp, stepTitle,
+  unused,
   type FundingInput, type GraphDefinition, type Guard, type Recipient, type Step, type StepOutput, type StudioDoc,
 } from "../engine/plan.ts";
 import { assetFlows } from "../engine/assets.ts";
@@ -360,6 +361,7 @@ export function FundingSections({ context, funding }: { context: InspectorContex
         delete target.confirmedAt;
         delete target.state;
         if (dropped) target.packets = [];
+        setFundingKind(target, snapshot.funding.kind);
         Object.assign(target, snapshot.funding);
       });
       const text = [`Read from ${snapshot.format}.`, ...snapshot.remarks, ...(snapshot.funding.kind !== funding.kind && moved(snapshot.funding.kind) ? [moved(snapshot.funding.kind)] : []),
@@ -379,7 +381,7 @@ export function FundingSections({ context, funding }: { context: InspectorContex
       <Pick label="Kind" disabled={observed} value={funding.kind} values={[{ value: "arkade", label: "Existing Arkade virtual output" }, { value: "bitcoin", label: "Mock Bitcoin UTXO" }]}
         onChange={(kind) => {
           edit((target) => {
-            target.kind = kind as FundingInput["kind"];
+            setFundingKind(target, kind as FundingInput["kind"]);
             if (kind === "bitcoin") target.confirmedAt ??= doc.scenario.height; else delete target.confirmedAt;
           });
           const text = moved(kind as FundingInput["kind"]);

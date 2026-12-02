@@ -575,7 +575,7 @@ test("a spent snapshot fails the spend it funds, and a Bitcoin snapshot moves th
   await props.getByText("Paste an observed output").click();
   await props.getByLabel("Snapshot JSON").fill(JSON.stringify({ txid: "ab".repeat(32), vout: 1, value: 100_000, status: { confirmed: true, block_height: 870_000 } }));
   await props.getByRole("button", { name: "Read snapshot" }).click();
-  await props.getByRole("alert").getByText("Arkade virtual output already holds this output. One output is one funding input.").waitFor();
+  await props.getByRole("alert").getByText("Bitcoin UTXO already holds this output. One output is one funding input.").waitFor();
   assert.deepEqual(errors, []);
 });
 
@@ -596,10 +596,10 @@ test("making a funding input a Bitcoin UTXO moves the contract it funds onchain,
   await node("Contract SingleSig").locator(".flow-card__title").click();
   await choose(props.getByLabel("Funding input"), "None (assumed amount)");
   await node("Contract SingleSig").getByText("Holds 10,000 sats · assumed").waitFor();
-  await pick("Arkade virtual output");
+  await pick("Bitcoin UTXO");
   await toolbar.getByRole("button", { name: /^Add boarding step/ }).click();
   await settle();
-  await pick("Arkade virtual output");
+  await pick("Bitcoin UTXO");
   await toolbar.getByRole("button", { name: /^Open boarding step/ }).click();
   await props.getByRole("heading", { name: "boarding", exact: true }).waitFor();
   assert.equal(await studio.locator(".outline-item").filter({ hasText: /^boarding$/ }).count(), 1);
@@ -617,7 +617,7 @@ test("a Bitcoin UTXO wired by hand: a step that spends a virtual output refuses 
   const step = node("Transaction step spend");
   const wire = async (target, at) => {
     await settle();
-    const from = await node("Funding input Arkade virtual output").locator('[data-handleid="out"]').boundingBox();
+    const from = await node("Funding input Bitcoin UTXO").locator('[data-handleid="out"]').boundingBox();
     const to = await target.boundingBox();
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
     await page.mouse.down();
@@ -626,7 +626,7 @@ test("a Bitcoin UTXO wired by hand: a step that spends a virtual output refuses 
   };
 
   await wire(step.locator('[data-handleid="in:new"]'), ({ width, height }) => ({ x: width / 2, y: height / 2 }));
-  await studio.getByRole("alert").getByText("Arkade virtual output cannot be an input of spend. It is an onchain output, and input 0 of this step is a virtual output. "
+  await studio.getByRole("alert").getByText("Bitcoin UTXO cannot be an input of spend. It is an onchain output, and input 0 of this step is a virtual output. "
     + "One Arkade transaction spends one kind: board the onchain output first, or spend it in a transaction of its own.").waitFor();
   assert.deepEqual(await step.locator('[aria-label="Inputs of spend"] .flow-row__name').allInnerTexts(), ["SingleSig · spend"]);
 

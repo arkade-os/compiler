@@ -9,7 +9,7 @@ import { examples } from "../src/engine/examples.ts";
 import { inspectArtifact, outputRules } from "../src/engine/inspect.ts";
 import {
   addBoarding, addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, clearHashlock, confirmationOf, defaultBatchLifetime, definitionKey, deriveGraph, emptyDoc, expiryOf,
-  fromGraph, fundingIssues, isOnchain, onchainStep, parseDoc, producerOf, removeItem,
+  fromGraph, fundingIssues, isOnchain, onchainStep, parseDoc, producerOf, removeItem, setFundingKind,
   type StudioDoc,
 } from "../src/engine/plan.ts";
 import { advanceBlocks, timelineOf } from "../src/engine/timeline.ts";
@@ -606,6 +606,13 @@ test("a boarding takes a wallet's Bitcoin UTXO without assets, and a renewal tak
 
   const { doc: onchain, step } = onchainSingleSig("spend", "renewal");
   assert.deepEqual(reasons(onchain), [[step.id, "input 0: It is an onchain output, and a renewal moves a virtual output into a new batch."]]);
+
+  const named = emptyDoc();
+  addFunding(named, "bitcoin");
+  addFunding(named, "bitcoin");
+  named.funding[1].label = "Savings";
+  named.funding.forEach((funding) => setFundingKind(funding, "arkade"));
+  assert.deepEqual(named.funding.map(({ label, kind }) => [label, kind]), [["Arkade virtual output", "arkade"], ["Savings", "arkade"]]);
 });
 
 test("a Bitcoin-enforced path spends an onchain output without an unroll, once its relative lock has passed", async () => {

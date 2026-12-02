@@ -7,7 +7,7 @@ import {
 import { ArrowRightLeft, Box, CircleAlert, Coins, Crosshair, Maximize, Minus, Plus, ShieldCheck, TriangleAlert, Wallet } from "lucide-react";
 import { unhex } from "./engine/bytes.ts";
 import { decodePacket, formatOf } from "./engine/packets.ts";
-import { cardOf, holdingOf, isOnchain, onchainStep, producerOf, stepTitle, type StudioDoc } from "./engine/plan.ts";
+import { cardOf, fundingLabel, holdingOf, isOnchain, onchainStep, producerOf, stepTitle, type StudioDoc } from "./engine/plan.ts";
 import { pathName, routeOf, type RouteInfo } from "./engine/routes.ts";
 import type { Selection } from "./model";
 import type { Workspace } from "./useWorkspace";
@@ -235,7 +235,7 @@ function getFlow({ doc, workspace, selection, issueIds, warningIds, active }: Ca
       id: funding.id, type: "end", selected: selection?.id === funding.id, ariaLabel: `Funding input ${funding.label}`,
       data: {
         kind: "funding", title: funding.label, ...flags(funding.id),
-        role: `${funding.kind === "bitcoin" ? "Bitcoin UTXO" : "Arkade virtual output"} · ${funding.origin}`,
+        role: `${fundingLabel(funding.kind)} · ${funding.origin}`,
         detail: holdingText(doc, funding),
       },
     });

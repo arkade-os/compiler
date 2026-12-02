@@ -428,10 +428,18 @@ export function addRecipient(doc: StudioDoc, position?: Point): string {
   return recipientId;
 }
 
+export const fundingLabel = (kind: FundingInput["kind"]) => (kind === "bitcoin" ? "Bitcoin UTXO" : "Arkade virtual output");
+
+/** A label nobody chose follows the kind, so it never names the other one. */
+export function setFundingKind(funding: FundingInput, kind: FundingInput["kind"]) {
+  if (funding.label === fundingLabel(funding.kind)) funding.label = fundingLabel(kind);
+  funding.kind = kind;
+}
+
 export function addFunding(doc: StudioDoc, kind: FundingInput["kind"], position?: Point): string {
   const fundingId = unused("funding-", allIds(doc));
   doc.funding.push({
-    id: fundingId, label: kind === "bitcoin" ? "Bitcoin UTXO" : "Arkade virtual output", kind, origin: "fixture",
+    id: fundingId, label: fundingLabel(kind), kind, origin: "fixture",
     sats: "10000", assets: [], packets: [], ...(kind === "bitcoin" ? { confirmedAt: doc.scenario.height } : {}),
   });
   place(doc, fundingId, position);
@@ -764,7 +772,7 @@ export function fromGraph(graph: GraphIR): StudioDoc {
       if (!chained) card.assumed = { sats, assets };
       if (!chained && edge.onchain && !card.funding) {
         card.funding = unused("funding-", taken());
-        doc.funding.push({ id: card.funding, label: "Bitcoin UTXO", kind: "bitcoin", origin: "fixture", sats, assets, packets: [], confirmedAt: doc.scenario.height });
+        doc.funding.push({ id: card.funding, label: fundingLabel("bitcoin"), kind: "bitcoin", origin: "fixture", sats, assets, packets: [], confirmedAt: doc.scenario.height });
       }
       return { kind: "card", id: card.id };
     });
