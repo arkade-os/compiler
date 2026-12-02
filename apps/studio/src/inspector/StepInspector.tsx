@@ -205,8 +205,11 @@ function OutputEditor({ context, step, index, open }: { context: InspectorContex
     <div className="next-actions" role="group" aria-label={`Create a recipient for output ${index}`}>
       {graph && <Add onClick={() => context.routeToNew(step.id, index, "graph")}>New contract</Add>}
       {inputCards.length > 0 && <Add onClick={() => context.routeToNew(step.id, index, "successor")}>Same contract as {cardTitle(doc, workspace, inputCards[0])}</Add>}
+      <Add onClick={() => context.routeToPicked(step.id, index)}>Contract from the Explorer…</Add>
       <Add onClick={() => context.routeToNew(step.id, index, "recipient")}>New recipient key</Add>
     </div>
+    {!output.target && <p className="muted">A recipient key is the finished Taproot key of an output, not a public key.
+      To pay a public key, send the output to a contract that takes it, such as SingleSig.</p>}
     <Field label={`${label} sats`} value={output.sats} numeric onChange={(value) => edit((target) => { target.sats = value; })} />
     <label className="simulation-toggle">
       <input type="checkbox" checked={Boolean(output.change)} onChange={(event) => edit((target) => { if (event.target.checked) target.change = true; else delete target.change; })} />
@@ -444,8 +447,9 @@ export function RecipientSections({ context, recipient }: { context: InspectorCo
     <Section title="Destination">
       <Field label="Label" value={recipient.label} onChange={(label) => edit((target) => { target.label = label; })} />
       <Field label="Taproot output key (32 bytes, hex)" value={recipient.outputKey} multiline onChange={(outputKey) => edit((target) => { target.outputKey = outputKey.trim(); })} />
-      <p className="muted">The final x-only output key, with any tweak already applied. Leave it blank to keep it pending: a simulation then assumes a key,
-        and a graph-authored path that pays this recipient is generated once the key is set.</p>
+      <p className="muted">The final x-only output key, with any tweak already applied. Studio writes it as the output's Taproot key as it is, so a public key
+        does not belong here: to pay a public key, send the output to a contract that takes it, such as SingleSig. Leave it blank to keep it pending:
+        a simulation then assumes a key, and a graph-authored path that pays this recipient is generated once the key is set.</p>
     </Section>
     <div className="inspector-actions"><button type="button" className="button" onClick={() => context.remove(recipient.id)}>Remove recipient</button></div>
   </>;

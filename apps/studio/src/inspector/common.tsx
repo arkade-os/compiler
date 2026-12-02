@@ -24,6 +24,8 @@ export interface InspectorContext {
   board(fundingId: string): void;
   /** Routes an output to a new contract or recipient created for it. */
   routeToNew(stepId: string, index: number, kind: "graph" | "successor" | "recipient"): void;
+  /** Opens the contract picker, whose contract becomes the output's target. */
+  routeToPicked(stepId: string, index: number): void;
   /** Says a result through the one live region, so a message that appears already filled is still announced. */
   announce(text: string): void;
   /** The scenario's timeline, where a step reads when it becomes available. */

@@ -331,7 +331,11 @@ export function App({ host, compilerError, draft, request }: {
     let created = "";
     update((next) => {
       created = entry === undefined ? addGraphContract(next, position) : addSourceContract(next, entry, bindings, position);
-      if (route) next.steps.find(({ id }) => id === route.step)!.outputs[route.index].target = { kind: "card", id: created };
+      if (!route) return;
+      const output = next.steps.find(({ id }) => id === route.step)!.outputs[route.index];
+      // Arguments spelled out for the last target do not fit this one.
+      delete output.arguments;
+      output.target = { kind: "card", id: created };
     });
     setPicker(undefined);
     select({ kind: "card", id: created });
@@ -656,6 +660,7 @@ export function App({ host, compilerError, draft, request }: {
   const shownMenu = menu && ("spend" in menu ? spendItems(menu, menu.spend) : menu);
   const context: InspectorContext = {
     doc, workspace, definitions, update, select, usePath, remove, routeToNew, addInput, board, announce: say, events,
+    routeToPicked: (step, index) => setPicker({ route: { step, index } }),
     revealSource: (path, line) => { if (!host.revealSource(path, line)) setNotice({ text: `${path} is not in the Explorer.`, error: true }); },
   };
 

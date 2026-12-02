@@ -35,10 +35,11 @@ export function Guide({ doc, ready, onAddContract, onSpend, onRoute, onSimulate,
     title = "Spend the new output";
     text = `Output 0 of ${last!.name} now feeds another contract. Spend that contract to make a chain of two steps.`;
     actions = <button className="button primary" type="button" onClick={() => onSpend(next.id)}>Add the second spend</button>;
-  } else if (doc.steps.length >= 2) {
+  } else if (doc.steps.length) {
     progress = 4;
-    title = "Simulate both steps";
-    text = "Each simulation runs the compiled contract on a mock transaction and lists every check.";
+    const chain = doc.steps.length > 1;
+    title = chain ? "Simulate both steps" : `Simulate ${last!.name}`;
+    text = `${chain ? "" : "Its outputs go to recipient keys, so the chain ends here. To continue it, send an output to a contract. "}Each simulation runs the compiled contract on a mock transaction and lists every check.`;
     actions = <>
       {doc.steps.slice(0, 2).map((step) => <button className="button" type="button" key={step.id} disabled={!ready} onClick={() => onSimulate(step.id)}>Simulate {step.name}</button>)}
       <button className="button primary" type="button" onClick={onClose}>Finish</button>

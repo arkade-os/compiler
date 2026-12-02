@@ -857,6 +857,50 @@ test("a packet binding claims only the rules of its type, and reading another ou
   assert.deepEqual(errors, []);
 });
 
+test("an output's panel sends it to a contract from the Explorer, and the guide does not start over when a chain ends at a key", options, async () => {
+  const { page, studio, props, toolbar, picker, addContract, errors } = await openStudio(playground, { guide: true });
+  const guide = studio.getByRole("region", { name: "First chain guide" });
+  const pickSingleSig = async () => {
+    await props.getByRole("button", { name: "Contract from the Explorer…" }).click();
+    const files = await picker.getByLabel("Explorer contract").locator("option").evaluateAll((all) => all.map(({ value }) => value));
+    await picker.getByLabel("Explorer contract").selectOption(files.find((file) => file.endsWith("single_sig.ark")));
+    await picker.getByRole("button", { name: "Place contract" }).click();
+    await picker.waitFor({ state: "hidden" });
+  };
+  await addContract("single_sig.ark", { user: key });
+  await toolbar.getByRole("button", { name: /^Spend…/ }).click();
+  await studio.getByRole("menuitem", { name: /^spend/ }).click();
+  await props.getByText("To pay a public key, send the output to a contract that takes it, such as SingleSig.", { exact: false }).waitFor();
+  await props.getByRole("button", { name: "New recipient key" }).click();
+  await guide.getByText("step 4 of 4").waitFor();
+  await guide.getByRole("button", { name: "Simulate spend", exact: true }).waitFor();
+
+  await pickSingleSig();
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("arkade-studio-v2")).doc.steps[0].outputs[0].target.kind === "card");
+  await guide.getByRole("heading", { name: "Spend the new output" }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test("sending an output to a contract from the Explorer drops the arguments spelled out for its last target", options, async () => {
+  const { page, studio, props, toolbar, picker, errors } = await openStudio(playground);
+  const output = () => page.evaluate(() => JSON.parse(localStorage.getItem("arkade-studio-v2")).doc.steps[0].outputs[0]);
+  await studio.locator(".graph-actions").getByRole("button", { name: "Add contract" }).click();
+  await picker.getByRole("button", { name: "New graph-authored contract" }).click();
+  await toolbar.getByRole("button", { name: /^Spend…/ }).click();
+  await studio.getByRole("menuitem", { name: /^Define new path/ }).click();
+  await props.getByRole("button", { name: "New contract", exact: true }).click();
+  await props.getByLabel("Output 0 owner source").selectOption("literal");
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("arkade-studio-v2")).doc.steps[0].outputs[0].arguments?.length === 1);
+  await props.getByRole("button", { name: "Contract from the Explorer…" }).click();
+  const files = await picker.getByLabel("Explorer contract").locator("option").evaluateAll((all) => all.map(({ value }) => value));
+  await picker.getByLabel("Explorer contract").selectOption(files.find((file) => file.endsWith("single_sig.ark")));
+  await picker.getByRole("button", { name: "Place contract" }).click();
+  await picker.waitFor({ state: "hidden" });
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("arkade-studio-v2")).doc.cards.length === 3);
+  assert.deepEqual(Object.keys(await output()).sort(), ["assets", "sats", "target"]);
+  assert.deepEqual(errors, []);
+});
+
 test("opening a graph file: a slow, older read never replaces a newer one", options, async () => {
   const session = await openStudio(playground);
   const { page, studio, node, example, errors } = session;
