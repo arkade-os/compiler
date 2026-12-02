@@ -16,6 +16,73 @@ use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::properties::GroupIoProperty;
 use crate::types::{self, ArkType};
 
+/// Each error, and where, in the values of builtin `expression`'s operands that are constant: a
+/// value outside the VM's domain for the operand, a `modExp` operand above 64 bytes, a multisig
+/// threshold outside 1 to the key count, and a message or proof of the wrong width. Validation
+/// checks them where constants and base arguments fold into the operand.
+fn value_errors(expression: &Expression) -> Vec<ValidationIssue> {
+    let Some((name, operands)) = operands::operands(expression) else {
+        return Vec::new();
+    };
+    let constant =
+        |operand: &Expression| constants::evaluate(operand, &mut constants::no_names).ok();
+    let mut issues = Vec::new();
+    for (index, operand) in operands.iter().enumerate() {
+        let error = operands::constant_domain_error(name, index, operand, &mut constants::no_names);
+        if let Some(error) = error {
+            issues.push(ValidationError::OperandDomain(error).at(operand.span));
+        }
+    }
+    if name == "modExp" {
+        for (operand, label) in operands.iter().zip(["base", "exponent", "modulus"]) {
+            let value = constant(operand).filter(|_| operand.ty == ArkType::Int);
+            if value.is_some_and(|value| Op::Push(value).pushes_more_than(64)) {
+                let error = ValidationError::ModExpOperandSize { operand: label };
+                issues.push(error.at(operand.span));
+            }
+        }
+    }
+    if let ("checkMultisig", Some(ArkType::Array(_, count)), Some(threshold)) =
+        (name, operands.first().map(|keys| &keys.ty), operands.get(2))
+    {
+        if let Some(value) = constant(threshold) {
+            if value
+                .parse::<usize>()
+                .map_or(true, |t| t == 0 || t > *count)
+            {
+                let error = ValidationError::MultisigThreshold { value };
+                issues.push(error.at(threshold.span));
+            }
+        }
+    }
+    let width = |index: usize| {
+        operands
+            .get(index)
+            .and_then(|o| types::static_byte_width(o))
+    };
+    let byte_rule = match name {
+        "checkSigFromStack" | "checkSigFromStackVerify" => width(2)
+            .filter(|&width| width != 32)
+            .map(|width| ValidationError::MessageWidth {
+                builtin: name,
+                width,
+            }),
+        "merkleRoot" => {
+            width(2)
+                .filter(|width| width % 32 != 0)
+                .map(|width| ValidationError::ProofWidth {
+                    builtin: name,
+                    width,
+                })
+        }
+        _ => None,
+    };
+    if let Some(error) = byte_rule {
+        issues.push(error.at(expression.span));
+    }
+    issues
+}
+
 pub(super) fn validate_binding_requirement(
     expression: &Expression,
     scopes: &BindingScopes,
@@ -329,63 +396,8 @@ pub(super) fn validate_binding_expression(
                     issues.push(error.at(operand.span));
                 }
             }
-            for (index, operand) in operands.iter().enumerate() {
-                let error =
-                    operands::constant_domain_error(name, index, operand, &mut constants::no_names);
-                if let Some(error) = error {
-                    issues.push(ValidationError::OperandDomain(error).at(operand.span));
-                }
-            }
-            if name == "modExp" {
-                for (operand, label) in operands.iter().zip(["base", "exponent", "modulus"]) {
-                    if operand.ty != ArkType::Int {
-                        continue;
-                    }
-                    if let Ok(value) = constants::evaluate(operand, &mut constants::no_names) {
-                        if Op::Push(value).pushes_more_than(64) {
-                            let error = ValidationError::ModExpOperandSize { operand: label };
-                            issues.push(error.at(operand.span));
-                        }
-                    }
-                }
-            }
-            // Checked here rather than in emission, which folding can skip.
-            if let ("checkMultisig", Some(ArkType::Array(_, count)), Some(threshold)) =
-                (name, operands.first().map(|keys| &keys.ty), operands.get(2))
-            {
-                if let Ok(value) = constants::evaluate(threshold, &mut constants::no_names) {
-                    if value
-                        .parse::<usize>()
-                        .map_or(true, |t| t == 0 || t > *count)
-                    {
-                        let error = ValidationError::MultisigThreshold { value };
-                        issues.push(error.at(threshold.span));
-                    }
-                }
-            }
-            let width = |index: usize| {
-                operands
-                    .get(index)
-                    .and_then(|o| types::static_byte_width(o))
-            };
-            let byte_rule = match name {
-                "checkSigFromStack" | "checkSigFromStackVerify" => width(2)
-                    .filter(|&width| width != 32)
-                    .map(|width| ValidationError::MessageWidth {
-                        builtin: name,
-                        width,
-                    }),
-                "merkleRoot" => width(2).filter(|width| width % 32 != 0).map(|width| {
-                    ValidationError::ProofWidth {
-                        builtin: name,
-                        width,
-                    }
-                }),
-                _ => None,
-            };
-            if let Some(error) = byte_rule {
-                issues.push(error.at(expression.span));
-            }
+            // Checked here rather than only in emission, which folding can skip.
+            issues.extend(value_errors(expression));
             // OP_ECPAIRING bounds its work at 16 pairs.
             if let Some(pairs) = length.filter(|&pairs| name == "ecPairing" && pairs > 16) {
                 issues.push(ValidationError::TooManyPairs { pairs }.into());

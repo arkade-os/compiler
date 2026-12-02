@@ -175,10 +175,11 @@ impl Symbols {
             );
             names.member(owner, &constant.name, id, true);
         }
+        // Inherited members are recorded in the file that wrote them.
         let functions: Vec<_> = contract
             .functions
             .iter()
-            .filter(|f| !f.is_imported())
+            .filter(|f| !f.is_imported() && contract.origin(f.span).is_none())
             .collect();
         for function in &functions {
             let ty = function.return_type.clone();
@@ -194,7 +195,11 @@ impl Symbols {
                 names.member(owner, &function.name, id, function.is_exported);
             }
         }
-        for tapscript in &contract.tapscripts {
+        for tapscript in contract
+            .tapscripts
+            .iter()
+            .filter(|t| contract.origin(t.span).is_none())
+        {
             let span = tapscript.span;
             let id = collector.define(&tapscript.name, SymbolKind::Tapscript, None, span, None);
             names.globals.insert(tapscript.name.clone(), id);

@@ -29,6 +29,9 @@ pub(crate) fn parse_named_tapscript(
 ) -> Result<NamedTapscript, CompileError> {
     let declaration = pair.as_span().into();
     let mut inner = pair.into_inner().peekable();
+    let is_override = inner
+        .next_if(|p| p.as_rule() == Rule::override_keyword)
+        .is_some();
     if let Some(visibility) = inner.next_if(|p| p.as_rule() == Rule::function_visibility) {
         let visibility = visibility.as_str().to_string();
         return Err(ParseError::TapscriptVisibility { visibility }.into());
@@ -45,7 +48,8 @@ pub(crate) fn parse_named_tapscript(
     let block = inner.next().ok_or(ParseError::Missing {
         part: "tapscript body",
     })?;
-    let mut items = Vec::new();
+    let has_body = block.as_str() != ";";
+    let (mut items, mut item_spans) = (Vec::new(), Vec::new());
     let mut consumed = HashSet::new();
     for stmt in block.into_inner() {
         if stmt.as_rule() == Rule::tap_require_stmt {
@@ -124,6 +128,7 @@ pub(crate) fn parse_named_tapscript(
                 }
             }
             items.push(item);
+            item_spans.push(at);
             if let Some(message) = inner.next() {
                 expr::parse_string_literal(message.as_str())?;
             }
@@ -136,6 +141,9 @@ pub(crate) fn parse_named_tapscript(
         attributes: Vec::new(),
         inputs,
         items,
+        item_spans,
+        has_body,
+        is_override,
     })
 }
 
@@ -421,14 +429,10 @@ pub(crate) fn parse_key_expr(pair: Pair<Rule>, constants: &[Constant]) -> Result
             if !pubkey {
                 return Ok(KeyExpr::Ident(path));
             }
-            // BIP-342 checks accept any signature for a key of another non-zero length.
             let Some(value) = constant_value(&path, constants) else {
                 return Err(ParseError::UnknownConstant { path });
             };
-            match (value.len() - 2) / 2 {
-                32 => Ok(KeyExpr::Literal(value)),
-                width => Err(ParseError::TapscriptKeyWidth { key: path, width }),
-            }
+            Ok(KeyExpr::Literal(value))
         }
         Rule::key_expr => {
             let inner = pair.into_inner().next().ok_or(ParseError::Empty {

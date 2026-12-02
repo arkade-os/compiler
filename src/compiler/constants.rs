@@ -178,6 +178,11 @@ pub(crate) fn fold(contract: &mut Contract) -> Result<Vec<(Path, Span)>, Compile
             fold_type(&mut input.param_type, &values).map_err(at(input.span))?;
         }
     }
+    for base in &mut contract.bases {
+        for arg in base.args.iter_mut().flatten() {
+            fold_count(arg, &values, &mut uses);
+        }
+    }
     Ok(uses)
 }
 
@@ -489,7 +494,7 @@ fn fold_type(declared_type: &mut TypeName, values: &HashMap<String, String>) -> 
     fold_type(element, values)
 }
 
-fn fold_statements(
+pub(crate) fn fold_statements(
     statements: &mut [LocatedStatement],
     values: &HashMap<String, String>,
     uses: &mut Vec<(Path, Span)>,

@@ -9,8 +9,9 @@ struct Name { ... }          // zero or more, before the contract or library
 contract Name(<params>) {    // entry files require a contract
   function ...
 }
-// Imported files may declare a library instead, or just structs:
+// Imported files may declare a library or an abstract contract instead, or just structs:
 // library Name { ... }
+// abstract contract Name(<params>) is Base(<args>) { ... }
 ```
 
 [Imports and libraries](modules.md) covers how files see each other. A contract, library, function or statement may be preceded by [lint attributes](../lints.md#in-source) such as `@allow(...)`.
@@ -22,7 +23,7 @@ contract Name(<params>) {    // entry files require a contract
 - **Number literals** are decimal integers without leading zeros. `_` may separate two digits, as in `1_000_000`, which is the value `1000000`.
 - **Trailing commas** are accepted once after the last element of every comma-separated list, such as parameters, call arguments, array and struct literals, and attribute arguments.
 - **Double-quoted strings** are `bytes` literals in expressions and declarations (see [Byte literals](#byte-literals)). They also serve as `import` paths and `require` messages.
-- **Reserved names.** Parameters, locals, loop variables and tapscript inputs cannot be named after a keyword or type (`int`, `bool`, `bytes`, `bytes20`, `bytes32`, `pubkey`, `signature`, `contract`, `library`, `function`, `struct`, `require`, `if`, `else`, `for`, `in`, `return`, `const`, `let`, `import`, `pragma`, `true`, `false`, `tapscript`, `private`, `static`, `tx`, `this`) or a placeholder (`OPERATOR_KEY`, `OPERATOR_EXIT_DELAY`). Helpers cannot be named after a builtin or cast. [Tapscript functions](tapscript.md#reserved-names) reserves `operator` and `operatorExitDelay` too.
+- **Reserved names.** Parameters, locals, loop variables and tapscript inputs cannot be named after a keyword or type (`int`, `bool`, `bytes`, `bytes20`, `bytes32`, `pubkey`, `signature`, `contract`, `library`, `function`, `struct`, `require`, `if`, `else`, `for`, `in`, `return`, `const`, `let`, `import`, `pragma`, `true`, `false`, `tapscript`, `private`, `static`, `abstract`, `is`, `override`, `new`, `tx`, `this`) or a placeholder (`OPERATOR_KEY`, `OPERATOR_EXIT_DELAY`). Helpers cannot be named after a builtin or cast. [Tapscript functions](tapscript.md#reserved-names) reserves `operator` and `operatorExitDelay` too.
 
 ## Version pragma
 

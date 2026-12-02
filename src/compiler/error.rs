@@ -97,6 +97,7 @@ pub(crate) enum InternalError {
     UnloweredControlFlow,
     LeavesMismatch,
     ContractNotLoaded { name: String },
+    UnboundBaseArgument { base: String },
 }
 
 impl fmt::Display for CompileErrorKind {
@@ -309,6 +310,9 @@ impl fmt::Display for InternalError {
             }
             InternalError::ContractNotLoaded { name } => {
                 write!(f, "contract '{name}' is not loaded")
+            }
+            InternalError::UnboundBaseArgument { base } => {
+                write!(f, "unbound argument of base '{base}'")
             }
         }
     }

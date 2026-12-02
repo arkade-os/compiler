@@ -7,17 +7,16 @@ use pest::iterators::Pair;
 
 use super::error::{ParseError, Result};
 use super::expr::{self, Suffix};
-use super::{tapscript, Rule};
+use super::Rule;
 use crate::builtins;
-use crate::compiler::constants::ConstantError;
 use crate::diagnostics::{CompileError, Span};
-use crate::models::{AssetLookupSource, Constant, ExprKind, Expression, Path};
+use crate::models::{AssetLookupSource, ExprKind, Expression, Path};
 use crate::operators::BinaryOperator;
 use crate::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
     TxProperty,
 };
-use crate::{types, validator};
+use crate::types;
 
 use Suffix::{Call, Field, Index};
 
@@ -428,7 +427,6 @@ const DEFAULT_RENEWAL_WINDOW: &str = "86400";
 pub(crate) fn parse_renewal(
     args: &[Pair<Rule>],
     span: Span,
-    constants: &[Constant],
 ) -> Result<[Expression; 4], CompileError> {
     // A struct or list literal is the tunnel's, so only another first argument is the window.
     let tunnel_rules = [Rule::struct_literal, Rule::array_literal, Rule::empty_list];
@@ -450,13 +448,13 @@ pub(crate) fn parse_renewal(
         Some(window) => expr::parse_general_expression(window.clone())?,
         None => at(ExprKind::Literal(DEFAULT_RENEWAL_WINDOW.to_string())),
     };
-    let mut constant = |path: &Path| {
-        tapscript::constant_value(path, constants).ok_or_else(|| ConstantError::unknown(path))
-    };
-    let range = validator::constant_domain_error("requireRenewal", 0, &window, &mut constant);
-    if let Some(error) = range {
-        return Err(CompileError::from(ParseError::OperandDomain(error)).at(window.span));
-    }
+    let window = Expression::new(
+        ExprKind::Builtin {
+            builtin: &builtins::RENEWAL_WINDOW,
+            args: vec![window.clone()],
+        },
+        window.span,
+    );
     let binary = |left, op, right: Expression| {
         let (left, right) = (Box::new(at(left)), Box::new(right));
         at(ExprKind::BinaryOp { left, op, right })

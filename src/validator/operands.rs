@@ -21,6 +21,7 @@ pub(crate) const BUILTIN_SIGNATURES: &[(&str, &[&str])] = &[
     ("tx.inputs[].assets.lookup", &["int"]),
     ("tx.inputs[].assets.has", &["int"]),
     ("tx.inputs[].assets.tryLookup", &["int"]),
+    ("requireRenewal", &["int"]),
 ];
 
 /// Builtin, operand index, operand name, and the inclusive ranges the VM accepts.

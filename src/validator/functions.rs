@@ -59,7 +59,11 @@ pub(super) fn validate_functions(contract: &Contract, issues: &mut Vec<Validatio
     for function in contract.functions.iter().filter(|f| !f.is_imported()) {
         unrolled_function(function, contract, &mut unrolled, issues);
     }
-    for function in contract.functions.iter().filter(|f| !f.is_imported()) {
+    for function in contract
+        .functions
+        .iter()
+        .filter(|f| !f.is_imported() && f.has_body)
+    {
         let flow = flow_block(&function.statements, Paths::UNENFORCED, &guarantees);
         if function.is_private && function.return_type.is_some() && flow.fallthrough.any() {
             let error = ValidationError::MissingReturnPath {
@@ -394,7 +398,12 @@ fn analyze_function(
     visiting.push(function.name.clone());
     analyze_calls(&function.statements, contract, visiting, guarantees)?;
     let flow = flow_block(&function.statements, Paths::UNENFORCED, guarantees);
-    guarantees.insert(function.name.clone(), !flow.has_unenforced());
+    // A declaration's body is checked in each contract that implements it, so a call to it
+    // counts as one that requires.
+    guarantees.insert(
+        function.name.clone(),
+        !function.has_body || !flow.has_unenforced(),
+    );
     visiting.pop();
     Ok(())
 }

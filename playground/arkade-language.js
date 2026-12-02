@@ -61,6 +61,8 @@ const scriptFields = [{ name: 'program', type: 'bytes' }, { name: 'version', typ
 const arkadeCompletions = [
     // Keywords
     S('contract', 'Keyword', 'contract ${1:Name}(${2:params}) {\n\t$0\n}'),
+    S('abstract', 'Keyword', 'abstract contract ${1:Name}(${2:params}) {\n\t$0\n}', 'A contract that other contracts extend with `is`'),
+    S('override', 'Keyword', 'override function ${1:name}(${2:params}) {\n\t$0\n}', 'Replace an inherited body'),
     S('library', 'Keyword', 'library ${1:Name} {\n\t$0\n}'),
     S('struct', 'Keyword', 'struct ${1:Name} {\n\t${2:int} ${3:field};\n}'),
     S('function', 'Keyword', 'function ${1:name}(${2:params}) {\n\t$0\n}'),
@@ -94,7 +96,7 @@ const arkadeCompletions = [
 const completionLabels = kind => arkadeCompletions.filter(item => item.kind === kind).map(item => item.label);
 const arkadeMonarch = {
     defaultToken: 'invalid',
-    keywords: [...completionLabels('Keyword'), 'in'],
+    keywords: [...completionLabels('Keyword'), 'in', 'is'],
     typeKeywords: completionLabels('TypeParameter'),
     builtinFunctions: [],
     implicitBindings: completionLabels('Variable'),

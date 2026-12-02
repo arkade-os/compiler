@@ -26,11 +26,17 @@ use finding::FindingKind;
 pub(crate) struct Finding {
     span: Span,
     kind: FindingKind,
+    /// The file an inherited member's finding is in; `None` for the checked file.
+    file: Option<String>,
 }
 
 impl Finding {
     fn new(span: Span, kind: FindingKind) -> Self {
-        Self { span, kind }
+        Self {
+            span,
+            kind,
+            file: None,
+        }
     }
 }
 
@@ -39,8 +45,9 @@ impl Finding {
 pub(crate) struct Lints(Vec<(Finding, Option<Level>)>);
 
 impl Lints {
-    /// The findings of `file` that `levels` does not allow; an imported file's are at most
-    /// warnings, since only the file being compiled decides what fails it.
+    /// The findings of `file`'s contract that `levels` does not allow, those in an inherited
+    /// member in the file that wrote it; an imported file's are at most warnings, since only the
+    /// file being compiled decides what fails it.
     pub(crate) fn diagnostics(
         &self,
         file: &str,
@@ -58,6 +65,7 @@ impl Lints {
                 if imported {
                     level = level.min(Level::Warn);
                 }
+                let file = finding.file.as_deref().unwrap_or(file);
                 let diagnostic = match level {
                     Level::Allow => return None,
                     Level::Warn => Diagnostic::warning(file, finding.kind.to_string()),
@@ -66,6 +74,20 @@ impl Lints {
                 Some(diagnostic.with_lint(lint).with_span(finding.span))
             })
             .collect()
+    }
+
+    /// The file, span and lint id of every finding, allowed ones included, as `diagnostics`
+    /// gives them for `file`.
+    pub(crate) fn sites(&self, file: &str) -> Vec<(String, Option<Span>, Option<String>)> {
+        let site = |finding: &Finding| {
+            let file = finding.file.as_deref().unwrap_or(file).to_string();
+            (
+                file,
+                Some(finding.span),
+                Some(finding.kind.lint().id().to_string()),
+            )
+        };
+        self.0.iter().map(|(finding, _)| site(finding)).collect()
     }
 }
 
@@ -78,7 +100,14 @@ pub(crate) fn check(contract: &Contract) -> Lints {
     signatures::check(contract, &mut findings);
     functions::check(contract, &mut findings);
     expressions::check(contract, &mut findings);
-    Lints(attributes::levels(contract, findings))
+    let mut lints = attributes::levels(contract, findings);
+    for (finding, _) in &mut lints {
+        if let Some((file, span)) = contract.origin(finding.span) {
+            finding.file = Some(file.to_string());
+            finding.span = span;
+        }
+    }
+    Lints(lints)
 }
 
 /// A literal or constant timelock without blocks(n) or seconds(n) is pushed raw.

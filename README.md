@@ -74,7 +74,7 @@ arkadec contract.ark                     # writes contract.json
 | Page | Covers |
 |---|---|
 | [Syntax, literals and constants](docs/language/syntax.md) | File layout, lexical rules, the version pragma, byte literals, constants |
-| [Imports and libraries](docs/language/modules.md) | Import scope and loading, libraries |
+| [Imports, libraries and abstract contracts](docs/language/modules.md) | Import scope and loading, libraries, abstract contracts and `override` |
 | [Types](docs/language/types.md) | Scalar and native types, structs, arrays, casts |
 | [Functions and statements](docs/language/functions.md) | Spend groups, helpers, statements, initialization |
 | [Expressions](docs/language/expressions.md) | Operators, precedence, and when evaluation fails |

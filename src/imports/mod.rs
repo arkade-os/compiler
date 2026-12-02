@@ -17,6 +17,10 @@ use crate::parser::ParseError;
 use crate::symbols::Symbols;
 use crate::{compiler, parser, types, validator};
 
+mod inheritance;
+
+use inheritance::{inherit, inherited_constants, InheritanceError};
+
 const MAX_IMPORT_DEPTH: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,9 +57,13 @@ pub(crate) enum LoadError {
     },
     ImportTooDeep,
     LibraryEntry,
+    AbstractEntry,
+    AbstractInstantiated {
+        name: String,
+    },
+    Inheritance(InheritanceError),
     DependencyFails {
         name: String,
-        path: String,
         message: String,
     },
     ReservedContractName {
@@ -141,13 +149,19 @@ impl fmt::Display for LoadError {
             LoadError::LibraryEntry => {
                 f.write_str("entry file must declare a contract, not a library")
             }
-            LoadError::DependencyFails {
-                name,
-                path,
-                message,
-            } => write!(
+            LoadError::AbstractEntry => f.write_str(
+                "entry file must declare a contract, not an abstract contract, which is only \
+                 extended",
+            ),
+            LoadError::AbstractInstantiated { name } => write!(
                 f,
-                "contract '{name}' does not compile on its own: {path}: {message}"
+                "abstract contract '{name}' cannot be instantiated; instantiate a contract that \
+                 extends it"
+            ),
+            LoadError::Inheritance(error) => error.fmt(f),
+            LoadError::DependencyFails { name, message } => write!(
+                f,
+                "contract '{name}' does not compile on its own: {message}"
             ),
             LoadError::ReservedContractName { name } => {
                 write!(f, "contract name '{name}' is reserved")
@@ -212,14 +226,21 @@ struct Module {
     structs: HashSet<String>,
     lints: Lints,
     leaves: Vec<compiler::tapscript::CheckedLeaf>,
+    source: String,
+    /// An abstract contract's own members, constants and `is` clause, before typing, for the
+    /// contracts extending it.
+    section: Option<Contract>,
+    /// The paths of the abstract contracts it extends directly, in `is` order.
+    bases: Vec<String>,
 }
 
 /// `load()`'s failure: one error, or the diagnostics `compiler::prepare` collected for one
-/// file, with that file's source.
+/// file and the files its inherited members came from.
 pub(crate) enum LoadFailure {
     Message(CompileError),
     /// A diagnostic, and the string the `compile_*` functions return.
     Located(Box<Diagnostic>, String),
+    /// Diagnostics, and the string the `compile_*` functions return.
     Diagnostics(Vec<Diagnostic>, String),
 }
 
@@ -291,15 +312,15 @@ impl Analysis {
     /// left out and denied ones are errors.
     pub fn diagnostics_with(&self, levels: &Levels) -> Vec<Diagnostic> {
         match &self.loaded {
-            Ok(loaded) => loaded
-                .warnings(&self.entry, levels)
-                .flat_map(|(_, warnings)| warnings)
-                .collect(),
+            Ok(loaded) => loaded.warnings(&self.entry, levels),
             Err(error) => error.diagnostics(&self.entry),
         }
     }
 
-    /// The entry file's typed AST, when it analyzed without errors.
+    /// The entry file's typed AST, when it analyzed without errors. The members it inherits from
+    /// abstract contracts are merged in, with spans past the end of the entry's text. A local,
+    /// loop variable or helper parameter of theirs named like one of the entry's constructor
+    /// parameters ends in U+FDD0 there, which keeps the two apart; diagnostics drop it.
     pub fn contract(&self) -> Option<&Contract> {
         let loaded = self.loaded.as_ref().ok()?;
         Some(&loaded.modules[&self.entry].contract)
@@ -326,7 +347,8 @@ impl Analysis {
     pub fn check_with(&self, options: crate::CompileOptions, levels: &Levels) -> Vec<Diagnostic> {
         let mut diagnostics = self.diagnostics_with(levels);
         let failed = diagnostics.iter().any(|d| d.severity == Severity::Error);
-        if !failed && self.contract().is_some_and(|contract| !contract.is_library) {
+        let deployable = |contract: &Contract| !contract.is_library && !contract.is_abstract;
+        if !failed && self.contract().is_some_and(deployable) {
             if let Err(errors) = self.compile_with(options, levels) {
                 diagnostics.extend(errors);
             }
@@ -360,23 +382,15 @@ impl Analysis {
                 &mut BTreeMap::new(),
             )
             .map_err(|error| match error {
-                EmitError::Library => {
-                    vec![Diagnostic::error(
-                        &self.entry,
-                        LoadError::LibraryEntry.to_string(),
-                    )]
-                }
+                EmitError::Entry(error) => vec![Diagnostic::error(&self.entry, error.to_string())],
                 EmitError::Lints(errors) => errors,
-                EmitError::Code(error, _) => vec![error.diagnostic(&self.entry)],
+                EmitError::Code(error, file) => vec![error.diagnostic(&file)],
             })
     }
 
     /// `compile`, failing with the message the `compile_*` functions return.
     fn compile_message(&self, options: crate::CompileOptions) -> Result<ContractJson, String> {
-        let loaded = self
-            .loaded
-            .as_ref()
-            .map_err(|error| error.message(&self.entry))?;
+        let loaded = self.loaded.as_ref().map_err(LoadFailure::message)?;
         loaded
             .emit(
                 &self.entry,
@@ -387,14 +401,15 @@ impl Analysis {
                 &mut BTreeMap::new(),
             )
             .map_err(|error| match error {
-                EmitError::Library => format!("{}: {}", self.entry, LoadError::LibraryEntry),
-                EmitError::Lints(errors) => format!(
-                    "{}: {}",
-                    self.entry,
-                    diagnostics::render_errors(&errors, &self.sources[&self.entry])
-                ),
-                EmitError::Code(error, source) => {
-                    diagnostics::located(&error.to_string(), error.span, &source)
+                EmitError::Entry(error) => format!("{}: {error}", self.entry),
+                EmitError::Lints(errors) => render(&errors, |file| &self.sources[file]),
+                EmitError::Code(error, file) => {
+                    let source = &self.sources[&file];
+                    let message = diagnostics::located(&error.to_string(), error.span, source);
+                    match file == self.entry {
+                        true => message,
+                        false => format!("{file}: {message}"),
+                    }
                 }
             })
     }
@@ -410,15 +425,12 @@ impl LoadFailure {
         }
     }
 
-    fn message(&self, entry: &str) -> String {
+    fn message(&self) -> String {
         match self {
             LoadFailure::Message(error) => error.to_string(),
-            LoadFailure::Located(_, message) => message.clone(),
-            LoadFailure::Diagnostics(diagnostics, source) => format!(
-                "{}: {}",
-                diagnostics.first().map_or(entry, |d| d.file.as_str()),
-                diagnostics::render_errors(diagnostics, source)
-            ),
+            LoadFailure::Located(_, message) | LoadFailure::Diagnostics(_, message) => {
+                message.clone()
+            }
         }
     }
 }
@@ -552,11 +564,31 @@ struct Loaded {
 }
 
 enum EmitError {
-    Library,
+    /// The entry declares no deployable contract.
+    Entry(LoadError),
     Lints(Vec<Diagnostic>),
+    /// A code generation error, and the file it is in.
     Code(CompileError, String),
 }
 
+/// The errors of `diagnostics` as the `compile_*` functions report them: each run in one file
+/// after that file's name, located in its text from `source`.
+fn render<'a>(diagnostics: &[Diagnostic], source: impl Fn(&str) -> &'a str) -> String {
+    let errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    errors
+        .chunk_by(|a, b| a.file == b.file)
+        .map(|run| {
+            let file = &run[0].file;
+            let run: Vec<_> = run.iter().map(|d| (*d).clone()).collect();
+            let rendered = diagnostics::render_errors(&run, source(file));
+            format!("{file}: {rendered}")
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
 impl Loaded {
     fn load(
         entry: &str,
@@ -578,14 +610,26 @@ impl Loaded {
         Ok(loaded)
     }
 
-    fn warnings<'a>(
-        &'a self,
-        entry: &'a str,
-        levels: &'a Levels,
-    ) -> impl Iterator<Item = (&'a String, Vec<Diagnostic>)> {
-        self.modules.iter().map(move |(path, module)| {
-            (path, module.lints.diagnostics(path, levels, path != entry))
-        })
+    /// Each module's lint diagnostics at `levels`. A file's lint can fire both in the file and
+    /// in each contract inheriting the member it is in, so it is reported once, at the entry's
+    /// level when the entry inherits it, and not at all when the entry allows it.
+    fn warnings(&self, entry: &str, levels: &Levels) -> Vec<Diagnostic> {
+        let lints = |path: &str| {
+            self.modules[path]
+                .lints
+                .diagnostics(path, levels, path != entry)
+        };
+        let key = |d: &Diagnostic| (d.file.clone(), d.span, d.code.clone());
+        let entry_lints = lints(entry);
+        let mut seen: HashSet<_> = self.modules[entry].lints.sites(entry).into_iter().collect();
+        let mut warnings = Vec::new();
+        for path in self.modules.keys() {
+            match path == entry {
+                true => warnings.extend(entry_lints.iter().cloned()),
+                false => warnings.extend(lints(path).into_iter().filter(|d| seen.insert(key(d)))),
+            }
+        }
+        warnings
     }
 
     /// `files` are the sources of every module, and `hashes` the `codeHash` of each contract
@@ -601,12 +645,14 @@ impl Loaded {
     ) -> Result<ContractJson, EmitError> {
         let root = &self.modules[entry];
         if root.contract.is_library {
-            return Err(EmitError::Library);
+            return Err(EmitError::Entry(LoadError::LibraryEntry));
         }
-        let lints: Vec<_> = self.warnings(entry, levels).collect();
+        if root.contract.is_abstract {
+            return Err(EmitError::Entry(LoadError::AbstractEntry));
+        }
+        let lints = self.warnings(entry, levels);
         let denied: Vec<_> = lints
             .iter()
-            .flat_map(|(_, warnings)| warnings)
             .filter(|d| d.severity == Severity::Error)
             .cloned()
             .collect();
@@ -650,21 +696,18 @@ impl Loaded {
         }
         let warnings = lints
             .into_iter()
-            .flat_map(|(path, warnings)| {
-                let path = Path::new(path)
+            .map(|warning| {
+                let path = Path::new(&warning.file)
                     .strip_prefix(&base)
                     .expect("common root")
                     .to_string_lossy()
                     .replace('\\', "/");
                 let source = bundle.files.get(&path).map(String::as_str).unwrap_or("");
-                warnings.into_iter().map(move |warning| {
-                    let tag = warning.code.as_deref().unwrap_or("general");
-                    let message = diagnostics::located(&warning.message, warning.span, source);
-                    format!("warning[{tag}]: {message} ({path})")
-                })
+                let tag = warning.code.as_deref().unwrap_or("general");
+                let message = diagnostics::located(&warning.message, warning.span, source);
+                format!("warning[{tag}]: {message} ({path})")
             })
             .collect();
-        let source = bundle.files.get(&bundle.entry).cloned().unwrap_or_default();
         compiler::emit(
             &root.contract,
             &root.leaves,
@@ -679,7 +722,16 @@ impl Loaded {
                 })
             },
         )
-        .map_err(|error| EmitError::Code(error, source))
+        .map_err(|mut error| {
+            let span = error.span.and_then(|span| root.contract.origin(span));
+            match span {
+                Some((file, span)) => {
+                    error.span = Some(span);
+                    EmitError::Code(error, file.to_string())
+                }
+                None => EmitError::Code(error, entry.to_string()),
+            }
+        })
     }
 
     /// The `codeHash` of contract `name` compiled as the entry, failing where that compilation
@@ -705,25 +757,28 @@ impl Loaded {
                 let name = name.to_string();
                 CompileError::from(InternalError::ContractNotLoaded { name })
             })?;
-        let source = files.get(path).map_or("", String::as_str);
+        let source = |file: &str| files.get(file).map_or("", String::as_str);
         // Loading prepared this module as an import, without the checks only an entry gets.
         let compiled = match validator::validate_ast(&module.contract, true).first() {
-            Some(issue) => Err(diagnostics::located(&issue.to_string(), issue.span, source)),
+            Some(issue) => Err(format!(
+                "{path}: {}",
+                diagnostics::located(&issue.to_string(), issue.span, source(path))
+            )),
             None => self
                 .emit(path, files, filesystem, options, levels, hashes)
                 .map_err(|error| match error {
-                    EmitError::Library => LoadError::LibraryEntry.to_string(),
-                    EmitError::Lints(errors) => diagnostics::render_errors(&errors, source),
-                    EmitError::Code(error, _) => {
-                        diagnostics::located(&error.to_string(), error.span, source)
-                    }
+                    EmitError::Entry(error) => format!("{path}: {error}"),
+                    EmitError::Lints(errors) => render(&errors, source),
+                    EmitError::Code(error, file) => format!(
+                        "{file}: {}",
+                        diagnostics::located(&error.to_string(), error.span, source(&file))
+                    ),
                 }),
         };
         let hash = compiled
             .map_err(|message| {
                 CompileError::from(LoadError::DependencyFails {
                     name: name.to_string(),
-                    path: path.clone(),
                     message,
                 })
             })?
@@ -833,6 +888,9 @@ fn load(
                 constants.push(constant);
             }
         }
+        let inherited = inherited_constants(&parser::bases(&pairs), &dependencies, loaded);
+        let inherited_names: HashSet<_> = inherited.iter().map(|c| c.name.clone()).collect();
+        constants.extend(inherited);
         let mut contract = match parser::build_ast(pairs, &constants) {
             Ok(contract) => contract,
             Err(error) => return Err(failed.unwrap_or_else(|| error.into())),
@@ -842,9 +900,16 @@ fn load(
             Some(error) => Err(error),
             None => declare(path, &contract, declarations).map_err(LoadFailure::from),
         };
+        // Inherited constants fold into this file's code and are then the defining file's.
+        let own_constants = |contract: &mut Contract| {
+            contract
+                .constants
+                .retain(|c| !inherited_names.contains(&c.name))
+        };
         if let Err(error) = declared {
             // The contract is not typed yet, so an inferred `let` gets no type in its symbol.
             if let Some(symbols) = &mut symbols {
+                own_constants(&mut contract);
                 symbols.collect(path, source, &contract, &own_structs, &dependencies, &[]);
             }
             return Err(error);
@@ -883,6 +948,7 @@ fn load(
                 Ok(())
             })?;
         }
+        // Inherited bodies are not merged yet: each is checked here in its own file's scope.
         let checked = compiler::fold_constants(&mut contract).and_then(|uses| {
             visible_contracts.insert(contract.name.clone(), &contract);
             validate_scope(&contract, &visible_structs, &visible_contracts).map(|()| uses)
@@ -892,6 +958,7 @@ fn load(
             Err(error) => {
                 // The contract is not typed yet, so an inferred `let` gets no type in its symbol.
                 if let Some(symbols) = &mut symbols {
+                    own_constants(&mut contract);
                     symbols.collect(path, source, &contract, &own_structs, &dependencies, &[]);
                 }
                 return Err(error.into());
@@ -906,7 +973,14 @@ fn load(
                 .iter()
                 .filter(|s| seen.insert(s.name.clone()));
             contract.structs.extend(unseen.cloned());
-            for function in imported.functions.iter().filter(|f| f.is_static) {
+            // An abstract contract's inherited helpers are called through their own contract.
+            let own = |f: &&models::Function| f.is_imported() || imported.origin(f.span).is_none();
+            for function in imported
+                .functions
+                .iter()
+                .filter(|f| f.is_static)
+                .filter(own)
+            {
                 let mut function = function.clone();
                 if !function.is_imported() {
                     function.name = format!("{}.{}", imported.name, function.name);
@@ -934,8 +1008,24 @@ fn load(
             })?;
         }
         contract.functions.extend(helpers.into_values());
-        let require_entrypoint = path == entry && !contract.is_library;
+        let section = contract.is_abstract.then(|| {
+            let mut section = contract.clone();
+            own_constants(&mut section);
+            section
+        });
+        let bases = match inherit(&mut contract, path, source.len(), &dependencies, loaded) {
+            Ok(bases) => bases,
+            Err(error) => {
+                if let Some(symbols) = &mut symbols {
+                    own_constants(&mut contract);
+                    symbols.collect(path, source, &contract, &own_structs, &dependencies, &[]);
+                }
+                return Err(error);
+            }
+        };
+        let require_entrypoint = path == entry && !contract.is_library && !contract.is_abstract;
         let prepared = compiler::prepare(&mut contract, require_entrypoint, path);
+        own_constants(&mut contract);
         if let Some(symbols) = &mut symbols {
             symbols.collect(
                 path,
@@ -946,8 +1036,14 @@ fn load(
                 &constant_uses,
             );
         }
-        let prepared = prepared
-            .map_err(|diagnostics| LoadFailure::Diagnostics(diagnostics, source.clone()))?;
+        let prepared = prepared.map_err(|diagnostics| {
+            let text = |file: &str| match file == path {
+                true => source.as_str(),
+                false => loaded.modules[file].source.as_str(),
+            };
+            let message = render(&diagnostics, text);
+            LoadFailure::Diagnostics(diagnostics, message)
+        })?;
         loaded.modules.insert(
             path.to_string(),
             Module {
@@ -955,6 +1051,9 @@ fn load(
                 structs: own_structs,
                 lints: prepared.lints,
                 leaves: prepared.leaves,
+                source: source.clone(),
+                section,
+                bases,
             },
         );
         Ok(())
@@ -1121,6 +1220,9 @@ fn validate_scope(
                     };
                     if target.is_library {
                         return Err(LoadError::LibraryInstantiated { name });
+                    }
+                    if target.is_abstract {
+                        return Err(LoadError::AbstractInstantiated { name });
                     }
                     if contract_name == &contract.name {
                         return Err(LoadError::SelfInstantiation { name });

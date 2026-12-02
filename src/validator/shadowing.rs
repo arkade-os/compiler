@@ -15,7 +15,15 @@ pub(super) fn check_shadowing(contract: &Contract, issues: &mut Vec<ValidationIs
         .collect();
     let const_names: HashSet<&str> = contract.constants.iter().map(|c| c.name.as_str()).collect();
 
-    for tapscript in &contract.tapscripts {
+    // A declaration binds no names, since it has no body. An inherited body was checked against
+    // its own file's names; the inheriting contract marks each name it binds that its own
+    // parameters use, and constants are folded.
+    let own = |span| contract.origin(span).is_none();
+    for tapscript in contract
+        .tapscripts
+        .iter()
+        .filter(|t| t.has_body && own(t.span))
+    {
         for input in &tapscript.inputs {
             let (input_name, tapscript) = (input.name.clone(), tapscript.name.clone());
             if ctor_names.contains(input.name.as_str()) {
@@ -35,7 +43,11 @@ pub(super) fn check_shadowing(contract: &Contract, issues: &mut Vec<ValidationIs
         }
     }
 
-    for func in contract.functions.iter().filter(|f| !f.is_imported()) {
+    for func in contract
+        .functions
+        .iter()
+        .filter(|f| !f.is_imported() && f.has_body && own(f.span))
+    {
         let first = issues.len();
         let mut seed: HashSet<String> = ctor_names
             .iter()

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::{error, fmt};
 
 use super::error::{CompileErrorKind, InternalError};
-use crate::diagnostics::CompileError;
+use crate::diagnostics::{CompileError, Span};
 use crate::models::{
     self, AbiFunctionGroup, AbiLeaf, ArkadeScript, Contract, HashFn, KeyExpr, NamedTapscript,
     Parameter, Path, TapItem, TapOperand, TimeUnit, WitnessElement, OPERATOR, OPERATOR_EXIT_DELAY,
@@ -19,6 +19,11 @@ use crate::types::{self, bytes_of_width, digest_accepts, ArkType};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TapscriptError {
+    KeyWidth {
+        tapscript: String,
+        key: String,
+        bytes: usize,
+    },
     ConditionAfterMultisig {
         tapscript: String,
     },
@@ -143,6 +148,15 @@ pub(crate) enum TapscriptError {
 impl fmt::Display for TapscriptError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            TapscriptError::KeyWidth {
+                tapscript,
+                key,
+                bytes,
+            } => write!(
+                f,
+                "tapscript `{tapscript}`: key {key} is {bytes} bytes; tapscript keys are 32-byte \
+                 x-only public keys"
+            ),
             TapscriptError::ConditionAfterMultisig { tapscript } => write!(
                 f,
                 "tapscript `{tapscript}`: condition must come before the multisig (out of order)"
@@ -981,6 +995,31 @@ pub(crate) struct CheckedLeaf {
     group_key: String,
 }
 
+/// A key of `ts` that is no 32-byte x-only public key once constants and base arguments fold,
+/// and the `require` it is in. BIP-342 checks accept any signature for a key of another
+/// non-zero length.
+pub(crate) fn key_width_error(ts: &NamedTapscript) -> Option<(TapscriptError, Span)> {
+    ts.items
+        .iter()
+        .zip(&ts.item_spans)
+        .find_map(|(item, span)| {
+            let TapItem::Sig { keys, .. } = item else {
+                return None;
+            };
+            keys.iter().find_map(|key| match key {
+                KeyExpr::Literal(key) if key.len().saturating_sub(2) / 2 != 32 => Some((
+                    TapscriptError::KeyWidth {
+                        tapscript: ts.name.clone(),
+                        key: key.clone(),
+                        bytes: key.len().saturating_sub(2) / 2,
+                    },
+                    *span,
+                )),
+                _ => None,
+            })
+        })
+}
+
 pub(crate) fn check_tapscript(
     contract: &Contract,
     ts: &NamedTapscript,
@@ -1003,7 +1042,9 @@ pub(crate) fn build_function_groups(
     // A tweak joins that function's group. A leaf that tweaks nothing keeps its own name.
     let mut grouped: BTreeMap<String, Vec<AbiLeaf>> = BTreeMap::new();
 
-    // A shorter list would silently drop leaves from the artifact.
+    // A shorter list would silently drop leaves from the artifact. `prepare` checks only bodied
+    // leaves, which are all of them here: an abstract contract never emits, and inheritance
+    // rejects a concrete contract that keeps a declaration.
     if leaves.len() != contract.tapscripts.len() {
         return Err(InternalError::LeavesMismatch.into());
     }
@@ -1110,6 +1151,9 @@ mod tests {
 
     fn ts(items: Vec<TapItem>) -> NamedTapscript {
         NamedTapscript {
+            has_body: true,
+            is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1254,6 +1298,9 @@ mod tests {
             span: Default::default(),
             name: "C".into(),
             is_library: false,
+            is_abstract: false,
+            bases: vec![],
+            inherited: vec![],
             declaration: Default::default(),
             attributes: vec![],
             structs: vec![],
@@ -1280,6 +1327,8 @@ mod tests {
                     is_private: false,
                     is_static: false,
                     is_exported: false,
+                    has_body: true,
+                    is_override: false,
                     return_type: None,
                     attributes: vec![],
                 })
@@ -1312,6 +1361,9 @@ mod tests {
 
     fn named(name: &str, keys: Vec<KeyExpr>) -> NamedTapscript {
         NamedTapscript {
+            has_body: true,
+            is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1428,6 +1480,9 @@ mod tests {
     #[test]
     fn pure_standalone_tweaks_nothing() {
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1460,6 +1515,9 @@ mod tests {
     #[test]
     fn forfeit_without_operator_is_rejected() {
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1490,6 +1548,9 @@ mod tests {
     #[test]
     fn csv_exit_without_operator_is_accepted() {
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1512,6 +1573,9 @@ mod tests {
     #[test]
     fn unknown_key_is_rejected() {
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1631,6 +1695,9 @@ mod tests {
                 }
             };
             let leaf = NamedTapscript {
+                has_body: true,
+                is_override: false,
+                item_spans: vec![],
                 span: Default::default(),
                 declaration: Default::default(),
                 attributes: vec![],
@@ -1671,6 +1738,9 @@ mod tests {
     #[test]
     fn misaligned_sig_and_key_count_is_rejected() {
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1698,6 +1768,9 @@ mod tests {
     #[test]
     fn undeclared_signature_operand_is_rejected() {
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1721,6 +1794,9 @@ mod tests {
     #[test]
     fn undeclared_timelock_operand_is_rejected() {
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1747,6 +1823,9 @@ mod tests {
     #[test]
     fn undeclared_hash_value_is_rejected() {
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1794,6 +1873,9 @@ mod tests {
     fn emits_condition_multisig_like_golden_htlc_claim() {
         // ConditionMultisigClosure { HASH160 <preimageHash> EQUAL, [operator(claim)] }
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1847,6 +1929,9 @@ mod tests {
     #[test]
     fn emits_cltv_multisig_like_golden_htlc_refund() {
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],
@@ -1876,6 +1961,9 @@ mod tests {
     #[test]
     fn emits_csv_single_sig_exit() {
         let leaf = NamedTapscript {
+            has_body: true,
+            is_override: false,
+            item_spans: vec![],
             span: Default::default(),
             declaration: Default::default(),
             attributes: vec![],

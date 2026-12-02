@@ -457,23 +457,29 @@ pub(crate) fn prepare(
                         replacement: suggestion.replacement.clone(),
                     })
                 });
-                Diagnostic::error(file, i.to_string())
+                let diagnostic = Diagnostic::error(file, i.to_string())
                     .with_code(i.kind.code())
                     .with_span(i.span)
-                    .with_suggestions(suggestions.collect())
+                    .with_suggestions(suggestions.collect());
+                relocated(contract, diagnostic)
             })
             .collect());
     }
     let mut leaves = Vec::new();
     let mut leaf_errors = Vec::new();
-    for ts in &contract.tapscripts {
-        match tapscript::check_tapscript(contract, ts) {
+    for ts in contract.tapscripts.iter().filter(|ts| ts.has_body) {
+        let checked = match tapscript::key_width_error(ts) {
+            Some(error) => Err(error),
+            None => tapscript::check_tapscript(contract, ts).map_err(|e| (e, ts.span)),
+        };
+        match checked {
             Ok(leaf) => leaves.push(leaf),
-            Err(error) => leaf_errors.push(
+            Err((error, span)) => leaf_errors.push(relocated(
+                contract,
                 Diagnostic::error(file, error.to_string())
                     .with_code("validation")
-                    .with_span(ts.span),
-            ),
+                    .with_span(span),
+            )),
         }
     }
     if !leaf_errors.is_empty() {
@@ -483,6 +489,20 @@ pub(crate) fn prepare(
         lints: lint::check(contract),
         leaves,
     })
+}
+
+/// `diagnostic` in the file that wrote its span, which an inherited member's span names.
+fn relocated(contract: &Contract, mut diagnostic: Diagnostic) -> Diagnostic {
+    if let Some((file, span)) = diagnostic.span.and_then(|span| contract.origin(span)) {
+        diagnostic.file = file.to_string();
+        diagnostic.span = Some(span);
+        for suggestion in &mut diagnostic.suggestions {
+            if let Some((_, span)) = contract.origin(suggestion.span) {
+                suggestion.span = span;
+            }
+        }
+    }
+    diagnostic
 }
 
 pub(crate) fn emit(

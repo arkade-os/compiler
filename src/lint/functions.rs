@@ -114,7 +114,7 @@ pub(super) fn check(contract: &Contract, findings: &mut Vec<Finding>) {
     for function in contract
         .functions
         .iter()
-        .filter(|f| !f.is_private && !f.is_imported())
+        .filter(|f| !f.is_private && !f.is_imported() && f.has_body)
     {
         let mut facts = Facts::default();
         let witness: HashSet<&str> = function
@@ -282,6 +282,13 @@ impl<'a> Visitor<'a> for Facts {
             Some((call, depth)) if depth > 1 => Some((call, depth - 1)),
             _ => None,
         };
+    }
+
+    // A helper without a body may check a signature, so the findings that need an unsigned
+    // function do not fire; each contract implementing it is linted on its body.
+    fn bodiless_call(&mut self) {
+        self.signed = true;
+        self.path.signed = true;
     }
 
     fn expression(&mut self, expression: &'a Expression) {

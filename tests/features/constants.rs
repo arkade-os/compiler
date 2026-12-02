@@ -394,7 +394,7 @@ fn pubkey_constants_are_x_only_tapscript_keys() {
     for (members, message) in [
         (
             "function exit(signature sig) tapscript { require(older(10)); require(checkSig(sig, Keys.WIDE)); }",
-            "tapscript key 'Keys.WIDE' is 33 bytes; tapscript keys are 32-byte x-only public keys",
+            "is 33 bytes; tapscript keys are 32-byte x-only public keys",
         ),
         (
             "function exit(signature sig) tapscript { require(older(10)); require(checkSig(sig, tweak(LOCAL, spend))); }",
@@ -408,6 +408,20 @@ fn pubkey_constants_are_x_only_tapscript_keys() {
         let error = build(members).expect_err(members).to_string();
         assert!(error.contains(message), "{members}: {error}");
     }
+    // The error is at the require that uses the key.
+    let main = "contract Vault(pubkey owner) {
+  const pubkey WIDE = 0x02efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef;
+  function exit(signature sig, signature other) tapscript { require(older(blocks(10))); require(checkMultisig([owner, WIDE], [sig, other])); }
+}";
+    let files = [("main.ark".to_string(), main.to_string())].into();
+    let [error]: [_; 1] = arkade_compiler::check("main.ark", &files)
+        .try_into()
+        .unwrap();
+    let span = error.span.unwrap();
+    assert_eq!(
+        &main[span.start..span.end],
+        "checkMultisig([owner, WIDE], [sig, other])"
+    );
 }
 
 #[test]

@@ -31,7 +31,7 @@ export interface Diagnostic {
     /**
      * A lint's id, such as `"unused-variable"`, an error code's id, such as `"unknown-name"`, or else the pass that
      * raised it: `"validation"`, `"type"`, `"emission"` or `"internal"`; `null` for file, pragma, parse and import errors,
-     * and for a library compiled as the entry.
+     * and for a library or abstract contract compiled as the entry.
      */
     code: string | null;
     message: string;
@@ -227,7 +227,7 @@ export async function compile(input: CompileInput, options?: CompileOptions): Pr
         : { artifact: JSON.parse(artifact), debug: debug === null ? null : JSON.parse(debug), diagnostics };
 }
 
-/** Every diagnostic of a project without generating an artifact; a library entry is not an error. */
+/** Every diagnostic of a project without generating an artifact; a library or abstract contract entry is not an error. */
 export async function check(input: CompileInput, options?: CompileOptions): Promise<Diagnostic[]> {
     const { entry, files } = serializeInput(input);
     const optimize = options?.optimize;
