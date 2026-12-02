@@ -7,7 +7,7 @@ import atomicFixture from "../../../packages/compiler-ir/examples/escrow-orderbo
 import type { ChangeEvent } from "react";
 import {
   ArrowDownToLine, Binary, Boxes, Braces, ChevronDown, CircleAlert, CircleDot, Clock3, Coins, CodeXml, FileCode2, FolderOpen, GitBranch, GripVertical,
-  ListChecks, Network, Plus, RefreshCw, Save, ShieldCheck, Sparkles, TriangleAlert, Upload, Wallet, X,
+  ListChecks, LogOut, Network, Plus, RefreshCw, Save, ShieldCheck, Sparkles, TriangleAlert, Upload, Wallet, X,
 } from "lucide-react";
 import { strToU8, zipSync } from "fflate";
 import { exitName, GraphIRSchema } from "@arkade-os/compiler-ir";
@@ -19,8 +19,8 @@ import type { Value } from "./engine/instantiate.ts";
 import { examples, type Example } from "./engine/examples.ts";
 import { checkPackets } from "./engine/packets.ts";
 import {
-  addBoarding, addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, emptyDoc, fundingIssues, misplaced, producerOf, removeItem,
-  fromGraph, parseDoc, defaultGuard, stepTitle, StudioDocSchema, type Point, type StudioDoc,
+  addBoarding, addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, emptyDoc, fundingIssues, isOnchain, misplaced, producerOf, removeItem,
+  fromGraph, parseDoc, defaultGuard, stepTitle, StudioDocSchema, type ContractCard, type Point, type StudioDoc,
 } from "./engine/plan.ts";
 import { constrainedOutputs, routeOf } from "./engine/routes.ts";
 import { assetBindingIssues, missingPackets, missingPaths, simulateStep, World, type SimulationReport } from "./engine/simulate.ts";
@@ -344,24 +344,37 @@ export function App({ host, compilerError, draft, request }: {
     if (!position) setFitVersion((version) => version + 1);
   }
 
-  function usePath(cardId: string, path: string | undefined, position?: Point, as?: "batch") {
+  function usePath(cardId: string, path: string | undefined, position?: Point, as?: "batch" | "offboard") {
     const card = cardOf(doc, cardId);
     if (!card) return;
     const info = path === undefined ? undefined : pathsOf(doc, workspace, card).find(({ name }) => name === path)?.info;
     let created = "";
     update((next) => {
       const count = info ? Math.max(1, constrainedOutputs(info, 0)) : 1;
-      const scope = info?.exit || path === exitName ? "exit" : info?.proof || as === "batch" ? "batch" : "arkade";
+      const scope = info?.exit || path === exitName ? "exit" : info?.proof || as ? "batch" : "arkade";
       created = addStep(next, cardId, path, scope, Array.from({ length: count }, () => ({})));
       if (position) next.positions[created] = position;
       else hints.current[created] = near(cardId, 350);
-      // A renewal continues its contract, so the output it pairs with starts as that contract's successor.
-      if (scope === "batch") next.steps.at(-1)!.outputs[0].target = { kind: "card", id: addSuccessor(next, cardId) };
+      // A renewal continues its contract, so the output it pairs with starts as that contract's successor. A collaborative exit pays an onchain output instead.
+      const first = next.steps.at(-1)!.outputs[0];
+      if (as === "offboard") Object.assign(first, { onchain: true, assets: [] });
+      else if (scope === "batch") first.target = { kind: "card", id: addSuccessor(next, cardId) };
     });
-    select(path === undefined ? { kind: "output", id: created, index: 0 } : { kind: "step", id: created });
+    const routing = path === undefined || as === "offboard";
+    select(routing ? { kind: "output", id: created, index: 0 } : { kind: "step", id: created });
     if (!position) setFitVersion((version) => version + 1);
-    if (path === undefined) focusProperties('select[aria-label="Output 0 recipient"]');
+    if (routing) focusProperties('select[aria-label="Output 0 recipient"]');
     else focusNode(created);
+  }
+
+  function offboard(card: ContractCard) {
+    if (isOnchain(doc, { kind: "card", id: card.id })) return setNotice({ text: "This output is already onchain. A collaborative exit takes a virtual output onchain.", error: true });
+    // A renewal path keeps every output in the batch, and a graph-authored contract's other paths belong to the steps that define them.
+    const path = graphDefinition(doc, card) ? undefined
+      : pathsOf(doc, workspace, card).find((entry) => entry.info && !entry.info.proof && !entry.exit && entry.enforcement === "operator");
+    if (path) return usePath(card.id, path.name, undefined, "offboard");
+    setNotice({ text: graphDefinition(doc, card) ? "A graph-authored contract has no path a collaborative exit can use. Pay it to a recipient key or an Explorer contract first."
+      : "This contract declares no operator-enforced path a collaborative exit could use.", error: true });
   }
 
   function routeToNew(stepId: string, index: number, kind: "graph" | "successor" | "recipient", position?: Point, of?: string) {
@@ -512,6 +525,7 @@ export function App({ host, compilerError, draft, request }: {
           run: () => usePath(cardId, path.name),
         })),
         ...(graph ? [{ label: "Define new path", detail: "A new transaction step defines it", run: () => usePath(cardId, undefined) }] : []),
+        { label: "Collaborative exit", detail: "Offboarding: a batch pays an onchain output, with the operator", run: () => offboard(card) },
       ],
     };
   }
@@ -748,7 +762,9 @@ export function App({ host, compilerError, draft, request }: {
         select({ kind: "card", id: selectedCard.id });
         focusProperties('select[aria-label="Renewal path"]');
       } },
-    { label: "Bitcoin exit", description: selectedCard ? "Exit path of the selected contract" : "Select a contract first", icon: ShieldCheck, disabled: !selectedCard,
+    { label: "Collaborative exit", description: selectedCard ? "Leave through a batch, with the operator" : "Select a contract first", icon: LogOut, disabled: !selectedCard,
+      run: () => selectedCard && offboard(selectedCard) },
+    { label: "Bitcoin exit", description: selectedCard ? "Unilateral: without the operator" : "Select a contract first", icon: ShieldCheck, disabled: !selectedCard,
       run: () => {
         const exit = selectedCard && pathsOf(doc, workspace, selectedCard).find((path) => path.exit);
         if (selectedCard && exit) select({ kind: "path", id: selectedCard.id, path: exit.name });

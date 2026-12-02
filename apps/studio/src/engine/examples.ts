@@ -81,6 +81,22 @@ function bitcoinExit(): StudioDoc {
   return doc;
 }
 
+function collaborativeExit(): StudioDoc {
+  const doc = emptyDoc();
+  const funding = addFunding(doc, "arkade");
+  Object.assign(doc.funding[0], { label: "Alice's virtual output", sats: "50000" });
+  const card = addSourceContract(doc, singleSig, { user: key(0x11) });
+  Object.assign(cardOf(doc, card)!, { label: "Alice", funding });
+  const cold = addRecipient(doc);
+  Object.assign(doc.recipients[0], { label: "Cold wallet" });
+  // One batch pays the onchain output and keeps the change virtual. The 500 sats between are the operator's fee.
+  const step = stepOf(doc, addStep(doc, card, "spend", "batch", [{ sats: "30000" }, { sats: "19500" }]));
+  Object.assign(step, { name: "offboard" });
+  Object.assign(step.outputs[0], { onchain: true, target: { kind: "recipient", id: cold } });
+  Object.assign(step.outputs[1], { change: true, target: { kind: "card", id: addSuccessor(doc, card) } });
+  return doc;
+}
+
 function onchainSpend(): StudioDoc {
   const doc = emptyDoc();
   doc.assets.push({ id: "token", label: "TOKEN", origin: { kind: "external", txid: "ab".repeat(32), gidx: 0 } });
@@ -206,6 +222,7 @@ function renewal(folder: string): StudioDoc {
 export const examples: Example[] = [
   { id: "funded-asset", title: "Funded asset spend", summary: "An Arkade virtual output funds a graph-authored spend with sats and an asset.", build: fundedAsset },
   { id: "bitcoin-exit", title: "Bitcoin funding and exit", summary: "A Bitcoin UTXO boards, then is spent offchain or exits on Bitcoin.", build: bitcoinExit },
+  { id: "collaborative-exit", title: "Collaborative exit", summary: "A virtual output leaves through a batch: the commitment transaction pays an onchain output, and the change stays virtual.", build: collaborativeExit },
   { id: "onchain-spend", title: "Onchain contract spend", summary: "A contract in a Bitcoin UTXO, with an asset, is spent onchain: no boarding, a miner fee, no batch expiry.", build: onchainSpend },
   { id: "asset-lifecycle", title: "Asset lifecycle", summary: "Issue, reissue with a control asset, transfer and burn across four transactions.", build: assetLifecycle },
   { id: "mint-authority", title: "Mint authority", summary: "A graph-authored contract issues, reissues and burns under its control asset.", build: mintAuthority },

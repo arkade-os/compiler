@@ -8,13 +8,13 @@ import { checkAssets } from "../src/engine/assets.ts";
 import { examples } from "../src/engine/examples.ts";
 import { inspectArtifact, outputRules } from "../src/engine/inspect.ts";
 import {
-  addBoarding, addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, clearHashlock, confirmationOf, defaultBatchLifetime, definitionKey, deriveGraph, emptyDoc, expiryOf,
-  fromGraph, fundingIssues, isOnchain, onchainStep, parseDoc, producerOf, removeItem, setFundingKind,
+  addBoarding, addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, batchFlows, cardOf, clearHashlock, confirmationOf, defaultBatchLifetime, definitionKey, deriveGraph, emptyDoc,
+  expiryOf, fromGraph, fundingIssues, isOnchain, onchainStep, parseDoc, producerOf, removeItem, setFundingKind,
   type StudioDoc,
 } from "../src/engine/plan.ts";
 import { advanceBlocks, timelineOf } from "../src/engine/timeline.ts";
 import { routeOf } from "../src/engine/routes.ts";
-import { assetBindingIssues, missingPackets, simulateStep, World, type Check, type Definition, type Definitions } from "../src/engine/simulate.ts";
+import { assetBindingIssues, missingPackets, proofMessage, simulateStep, World, type Check, type Definition, type Definitions } from "../src/engine/simulate.ts";
 import { readSnapshot } from "../src/engine/snapshot.ts";
 
 const repo = new URL("../../../", import.meta.url);
@@ -541,7 +541,7 @@ test("a snapshot's spent, swept or unrolled output limits what can spend it, and
   // A Bitcoin UTXO beside a virtual output is a plan error, a failing check and a wait.
   doc.funding.push({ id: "utxo", label: "Deposit", kind: "bitcoin", origin: "fixture", sats: "5000", assets: [], packets: [], confirmedAt: 100 });
   stepOf(doc, direct).inputs.push({ from: { kind: "funding", id: "utxo" }, witness: {} });
-  const mixed = "It is an onchain output, and input 0 of this step is a virtual output. One Arkade transaction spends one kind: board the onchain output first, or spend it in a transaction of its own.";
+  const mixed = "It is an onchain output, and input 0 of this step is a virtual output. One Arkade transaction spends one kind: board it in a batch first, or spend it in a transaction of its own.";
   assert.deepEqual(fundingIssues(doc).map(({ code, ids, message }) => [code, ids, message]), [["funding-kind", [direct, "utxo"], `spend #2: input 1, Deposit: ${mixed}`]]);
   assert.deepEqual(failed(simulateStep(doc, direct, definitions)!.checks).filter(({ label }) => label === "Input 1: cannot be spent here").map(({ detail }) => detail), [mixed]);
   assert.equal(find(timelineOf(doc, new World(doc, definitions)), direct).waits.some(({ since }) => since === mixed), true);
@@ -606,7 +606,7 @@ test("a boarding takes a wallet's Bitcoin UTXO without assets, and a renewal tak
   assert.deepEqual(reasons(doc), []);
 
   const { doc: onchain, step } = onchainSingleSig("spend", "batch");
-  assert.deepEqual(reasons(onchain), [[step.id, "input 0: A boarding spends a wallet's Bitcoin UTXO, and this input is not one."]]);
+  assert.deepEqual(reasons(onchain), [[step.id, "input 0: It is a contract's onchain output, and a batch boards a wallet's Bitcoin UTXO only."]]);
 
   const named = emptyDoc();
   addFunding(named, "bitcoin");
@@ -614,6 +614,56 @@ test("a boarding takes a wallet's Bitcoin UTXO without assets, and a renewal tak
   named.funding[1].label = "Savings";
   named.funding.forEach((funding) => setFundingKind(funding, "arkade"));
   assert.deepEqual(named.funding.map(({ label, kind }) => [label, kind]), [["Arkade virtual output", "arkade"], ["Savings", "arkade"]]);
+});
+
+test("a virtual output leaves in a collaborative exit: the proof lists its onchain output, the change stays virtual, and a renewal path refuses it", async () => {
+  const doc = example("collaborative-exit");
+  const definitions = await definitionsFor(doc);
+  const [step] = doc.steps;
+  assert.deepEqual([batchFlows(doc, step), fundingIssues(doc), JSON.parse(proofMessage(doc, step)).onchain_output_indexes], [["renewal", "collaborative exit"], [], [0]]);
+  const report = simulateStep(doc, step.id, definitions)!;
+  assert.deepEqual(failed(report.checks), []);
+  assert.equal(report.checks.find(({ label }) => label === "Sats balance")!.detail, "50000 in, 49500 out, fee 500.");
+
+  // Paid to a contract, the onchain output is an onchain contract: in no batch, and confirmed with the commitment transaction.
+  step.outputs[0].target = { kind: "card", id: addSourceContract(doc, "single_sig/single_sig.ark", { user: owner }) };
+  const [paid, change] = step.outputs.map(({ target }) => ({ kind: "card" as const, id: target!.id }));
+  assert.deepEqual([isOnchain(doc, paid), expiryOf(doc, paid), isOnchain(doc, change), expiryOf(doc, change)?.basis], [true, undefined, false, "estimated"]);
+  const events = () => timelineOf(doc, new World(doc, definitions)).filter(({ id }) => id.startsWith(step.id));
+  assert.deepEqual(events().map(({ lane, title, status }) => [lane, title, status]),
+    [["arkade", "offboard: renewal and collaborative exit in a new batch", "ready"], ["bitcoin", "Onchain output paid by a collaborative exit", "blocked"]]);
+  doc.scenario.operatorAvailable = false;
+  assert.equal(events()[0].waits[0].what, "the operator's signature");
+  doc.scenario.operatorAvailable = true;
+  advanceBlocks(doc.scenario, 1);
+  doc.scenario.executed[step.id] = { height: doc.scenario.height, time: doc.scenario.tipTime };
+  assert.deepEqual([events().map(({ status }) => status), confirmationOf(doc, paid)], [["done", "done"], doc.scenario.executed[step.id]]);
+
+  step.outputs[0].assets = [{ asset: "token", amount: "1" }];
+  assert.match(fundingIssues(doc)[0].message, /^offboard: output 0: It leaves in a collaborative exit and holds assets\. Arkade does not yet move assets/);
+
+  const vault = example("expiry-renewal");
+  advanceBlocks(vault.scenario, 144);
+  vault.steps[0].outputs[0].onchain = true;
+  const stop = failed(simulateStep(vault, vault.steps[0].id, await definitionsFor(vault))!.checks).find(({ layer, first }) => layer === "contract" && first)!;
+  assert.match(stop.label, /"proof exits an output onchain"\);$/);
+});
+
+test("one batch boards a wallet's Bitcoin UTXO and renews a virtual output, and a draft an earlier build saved opens into it", async () => {
+  const doc = example("expiry-renewal");
+  const [renew] = doc.steps;
+  doc.funding.push({ id: "utxo", label: "Deposit", kind: "bitcoin", origin: "fixture", sats: "5000", assets: [], packets: [], confirmedAt: doc.scenario.height });
+  renew.inputs.push({ from: { kind: "funding", id: "utxo" }, witness: {} });
+  renew.outputs.push({ sats: "5000", assets: [] });
+  assert.deepEqual([batchFlows(doc, renew), fundingIssues(doc)], [["boarding", "renewal"], []]);
+  const events = timelineOf(doc, new World(doc, await definitionsFor(doc)));
+  const event = events.find(({ id }) => id === renew.id)!;
+  assert.deepEqual([event.lane, event.title], ["bitcoin", "renew: boarding and renewal in a new batch"]);
+  assert.equal([...event.waits, ...event.cleared].some(({ what }) => what === "1 confirmation(s) of the funding transaction (scenario assumption)"), true);
+  assert.equal(events.find(({ id }) => id === `${renew.id}:${renew.outputs[0].target!.id}`)!.title, "Virtual output created in the new batch");
+
+  const earlier = JSON.parse(JSON.stringify(example("expiry-renewal")).replace('"scope":"batch"', '"scope":"renewal"'));
+  assert.deepEqual([earlier.steps[0].scope, parseDoc(earlier).steps.map(({ scope }) => scope)], ["renewal", ["batch", "arkade"]]);
 });
 
 test("a Bitcoin-enforced path spends an onchain output without an unroll, once its relative lock has passed", async () => {

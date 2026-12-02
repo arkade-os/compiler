@@ -2,8 +2,8 @@ import { useId, useMemo, useRef, useState } from "react";
 import type { StateField, Value as GraphValue } from "@arkade-os/compiler-ir";
 import { ChevronRight } from "lucide-react";
 import {
-  cardOf, clearHashlock, defaultArguments, defaultGuard, definesPath, expiryOf, inputHolding, isGraphStep, onchainStep, pathSources, producerOf, removeInput, renews, rootOf, setFundingKind, stamp,
-  stepTitle, unused,
+  batchFlows, cardOf, clearHashlock, defaultArguments, defaultGuard, definesPath, expiryOf, inputHolding, isGraphStep, onchainStep, pathSources, producerOf, removeInput, rootOf, setFundingKind,
+  stamp, stepTitle, unused,
   type FundingInput, type GraphDefinition, type Guard, type Recipient, type Step, type StepOutput, type StudioDoc,
 } from "../engine/plan.ts";
 import { assetFlows } from "../engine/assets.ts";
@@ -35,7 +35,7 @@ function Balance({ doc, step }: { doc: StudioDoc; step: Step }) {
     <span>{sats(String(satsIn))} sats in · {sats(String(satsOut))} sats out</span>
     <span>Carried forward to contracts {sum(({ target, change }) => target?.kind === "card" && !change)} · paid to recipients {sum(({ target, change }) => target?.kind === "recipient" && !change)} · returned as change {sum(({ change }) => Boolean(change))}{amount(open) > 0n ? ` · in outputs with no planned recipient ${sum(open)}` : ""} · fee {sats(String(fee > 0n && !offchain ? fee : 0n))}</span>
     <strong>{fee === 0n ? "Balanced" : fee < 0n ? `Outputs exceed inputs by ${sats(String(-fee))} sats`
-      : offchain ? `${sats(String(fee))} sats unassigned. Studio assumes an offchain step pays no fee.` : `Miner fee ${sats(String(fee))} sats`}</strong>
+      : offchain ? `${sats(String(fee))} sats unassigned. Studio assumes an offchain step pays no fee.` : `${step.scope === "batch" ? "Batch" : "Miner"} fee ${sats(String(fee))} sats`}</strong>
   </output>;
 }
 
@@ -215,6 +215,11 @@ function OutputEditor({ context, step, index, open }: { context: InspectorContex
     </div>
     {!output.target && <p className="muted">A recipient key is the finished Taproot key of an output, not a public key.
       To pay a public key, send the output to a contract that takes it, such as SingleSig.</p>}
+    {step.scope === "batch" && <Pick label={`${label} is created as`} value={output.onchain ? "onchain" : "virtual"}
+      values={[{ value: "virtual", label: "Virtual output in the new batch" }, { value: "onchain", label: "Onchain output (collaborative exit)" }]}
+      onChange={(value) => edit((target) => { if (value === "onchain") target.onchain = true; else delete target.onchain; })} />}
+    {step.scope === "batch" && output.onchain && <p className="muted">This is offboarding, also called a collaborative exit. The commitment transaction pays this output on Bitcoin,
+      and the operator charges a fee for it. It is in no batch afterwards, so it does not expire.</p>}
     <Field label={`${label} sats`} value={output.sats} numeric onChange={(value) => edit((target) => { target.sats = value; })} />
     <label className="simulation-toggle">
       <input type="checkbox" checked={Boolean(output.change)} onChange={(event) => edit((target) => { if (event.target.checked) target.change = true; else delete target.change; })} />
@@ -243,7 +248,7 @@ export function StepSections({ context, step, focus }: { context: InspectorConte
   const candidates = [
     ...doc.cards.filter((card) => !spent.has(card.id) && !step.outputs.some(({ target }) => target?.id === card.id))
       .map((card) => ({ value: `card:${card.id}`, label: `Contract · ${cardTitle(doc, workspace, card)}` })),
-    ...doc.funding.filter((funding) => !spent.has(funding.id) && (funding.kind === "bitcoin") === onchainStep(doc, step) && !doc.cards.some((card) => card.funding === funding.id))
+    ...doc.funding.filter((funding) => !spent.has(funding.id) && (step.scope === "batch" || (funding.kind === "bitcoin") === onchainStep(doc, step)) && !doc.cards.some((card) => card.funding === funding.id))
       .map((funding) => ({ value: `funding:${funding.id}`, label: `Wallet input · ${funding.label}` })),
   ];
   const timeFields = (pathSources(doc, step)[0]?.state ?? []).filter(({ type }) => type === "int").map(({ name }) => name);
@@ -319,7 +324,7 @@ export function StepSections({ context, step, focus }: { context: InspectorConte
       {step.outputs.map((_, index) => <OutputEditor key={index} context={context} step={step} index={index} open={focus === undefined || focus === index} />)}
       {step.scope === "arkade" && <p className="muted">Compiled indexes continue after these: output {step.outputs.length} is the extension that carries packets{onchainStep(doc, step)
         ? ". An onchain transaction carries no anchor." : `, and output ${step.outputs.length + 1} is the P2A anchor.`}</p>}
-      {renews(doc, step) && <p className="muted">A registration proof pairs output k with this step's input k. The proof's own input 0 carries the message, so a path reads its input as k + 1.</p>}
+      {batchFlows(doc, step).includes("renewal") && <p className="muted">A registration proof pairs output k with this step's input k. The proof's own input 0 carries the message, so a path reads its input as k + 1.</p>}
     </Section>
     {step.scope === "arkade" && <AssetOperations context={context} step={step} report={report} />}
     {step.scope === "arkade" && <Extensions context={context} step={step} report={report} />}

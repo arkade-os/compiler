@@ -76,6 +76,8 @@ export const StudioDocSchema = z.strictObject({
       sats: amount, assets: z.array(allocation),
       arguments: z.array(graphValue).optional(),
       change: z.boolean().optional(),
+      // In a batch step: the commitment transaction pays this output on Bitcoin, which is a collaborative exit.
+      onchain: z.boolean().optional(),
     })),
     ops: z.array(z.strictObject({ asset: id, kind: z.enum(["issue", "reissue", "burn"]), amount })),
     packets: z.array(packet),
@@ -272,7 +274,7 @@ export function expiryOf(doc: StudioDoc, from: StepInput["from"], seen = new Set
   const produced = producerOf(doc, card.id);
   if (!produced) return card.funding ? ofFunding(doc.funding.find(({ id }) => id === card.funding)) : { at: mockGenesis + lifetime, batch: card.id, basis: "assumed" };
   const { step } = produced;
-  if (step.scope === "exit") return undefined;
+  if (step.scope === "exit" || step.outputs[produced.index].onchain) return undefined;
   if (step.scope !== "arkade") {
     const confirmed = doc.scenario.executed[step.id];
     return { at: (confirmed?.time ?? doc.scenario.now) + lifetime, batch: step.id, basis: confirmed ? "set" : "estimated" };
@@ -313,7 +315,7 @@ export function sweptOf(doc: StudioDoc, batch: string): { height?: number } | un
 
 /**
  * Whether the output an input spends is an ordinary Bitcoin output and not a virtual one in a batch: a Bitcoin UTXO, what it
- * funds, and what an exit or an onchain transaction creates. A missing item or a loop reads as virtual, the layout with an anchor.
+ * funds, and what an exit, a collaborative exit or an onchain transaction creates. A missing item or a loop reads as virtual, the layout with an anchor.
  */
 export function isOnchain(doc: StudioDoc, from: StepInput["from"], path: readonly string[] = []): boolean {
   const bitcoin = (id?: string) => doc.funding.find((entry) => entry.id === id)?.kind === "bitcoin";
@@ -322,16 +324,26 @@ export function isOnchain(doc: StudioDoc, from: StepInput["from"], path: readonl
   if (!card || path.includes(card.id)) return false;
   const produced = producerOf(doc, card.id);
   if (!produced) return bitcoin(card.funding);
-  return produced.step.scope === "exit" || onchainStep(doc, produced.step, [...path, card.id]);
+  const { step, index } = produced;
+  return step.scope === "exit" || (step.scope === "batch" && step.outputs[index].onchain === true) || onchainStep(doc, step, [...path, card.id]);
 }
 
 /** An Arkade transaction that spends ordinary Bitcoin outputs, which Bitcoin confirms. With any virtual input it executes offchain. */
 export const onchainStep = (doc: StudioDoc, step: Step, path: readonly string[] = []): boolean =>
   step.scope === "arkade" && step.inputs.every(({ from }) => isOnchain(doc, from, path));
 
-/** A batch step boards when its first input is a Bitcoin UTXO. Otherwise it renews: virtual outputs move into the new batch. */
-export const boards = (doc: StudioDoc, step: Step) => step.scope === "batch" && step.inputs.length > 0 && isOnchain(doc, step.inputs[0].from);
-export const renews = (doc: StudioDoc, step: Step) => step.scope === "batch" && !boards(doc, step);
+/** What a batch step does. A Bitcoin UTXO boards, a virtual output is renewed into the new batch, and an onchain output leaves it in a collaborative exit. */
+export function batchFlows(doc: StudioDoc, step: Step): ("boarding" | "renewal" | "collaborative exit")[] {
+  if (step.scope !== "batch") return [];
+  const kinds = step.inputs.map(({ from }) => isOnchain(doc, from));
+  const stays = step.outputs.some(({ onchain }) => !onchain);
+  return [
+    ...(kinds.includes(true) ? ["boarding" as const] : []), ...(kinds.includes(false) && stays ? ["renewal" as const] : []),
+    ...(step.outputs.some(({ onchain }) => onchain) ? ["collaborative exit" as const] : []),
+  ];
+}
+
+export const noAssetMove = "Arkade does not yet move assets between onchain and virtual outputs.";
 
 /** When the onchain output an input spends confirmed, which a relative lock counts from. A Bitcoin UTXO stores a height, so its time is that many block intervals before the tip. */
 export function confirmationOf(doc: StudioDoc, from: StepInput["from"]): { height: number; time: number } | undefined {
@@ -349,27 +361,28 @@ export function confirmationOf(doc: StudioDoc, from: StepInput["from"]): { heigh
 /** Why a step cannot spend an input where its output is, if it cannot. */
 export function misplaced(doc: StudioDoc, step: Step, { from }: StepInput): string | undefined {
   const onchain = isOnchain(doc, from);
-  if (boards(doc, step)) {
-    if (from.kind !== "funding" || !onchain) return "A boarding spends a wallet's Bitcoin UTXO, and this input is not one.";
-    return inputHolding(doc, { from, witness: {} }).assets.length
-      ? "It holds assets, and a boarding moves sats only: Arkade does not yet move assets between onchain and virtual outputs." : undefined;
+  if (step.scope === "batch") {
+    if (!onchain) return undefined;
+    // ponytail: a batch boards a wallet's UTXO only. Arkade sources do not say whether a contract's onchain output can board; allow it here if it can.
+    if (from.kind !== "funding") return "It is a contract's onchain output, and a batch boards a wallet's Bitcoin UTXO only.";
+    return inputHolding(doc, { from, witness: {} }).assets.length ? `It holds assets, and a boarding moves sats only: ${noAssetMove}` : undefined;
   }
-  if (step.scope === "batch") return onchain ? "It is an onchain output, and a renewal moves a virtual output into a new batch." : undefined;
   if (step.scope === "exit" || onchain === isOnchain(doc, step.inputs[0].from)) return undefined;
   return onchain
-    ? "It is an onchain output, and input 0 of this step is a virtual output. One Arkade transaction spends one kind: board the onchain output first, or spend it in a transaction of its own."
-    : "It is a virtual output, and input 0 of this step is an onchain output. One Arkade transaction spends one kind: exit the virtual output first, or spend it in a transaction of its own.";
+    ? `It is an onchain output, and input 0 of this step is a virtual output. One Arkade transaction spends one kind: ${from.kind === "funding" ? "board it in a batch first, or " : ""}spend it in a transaction of its own.`
+    : "It is a virtual output, and input 0 of this step is an onchain output. One Arkade transaction spends one kind: take it onchain first, in a collaborative exit or a Bitcoin exit, or spend it in a transaction of its own.";
 }
 
-/** Inputs a step cannot spend where their outputs are. */
+/** Inputs a step cannot spend where their outputs are, and assets a collaborative exit would take onchain. */
 export function fundingIssues(doc: StudioDoc): PlanIssue[] {
-  return doc.steps.flatMap((step) => step.inputs.flatMap((input, index): PlanIssue[] => {
+  return doc.steps.flatMap((step) => [...step.inputs.flatMap((input, index): PlanIssue[] => {
     const reason = misplaced(doc, step, input);
     if (!reason) return [];
     const { from } = input;
     const funding = from.kind === "funding" ? doc.funding.find(({ id }) => id === from.id) : undefined;
     return [{ severity: "error", code: "funding-kind", ids: [step.id, from.id], message: `${stepTitle(doc, step)}: input ${index}${funding ? `, ${funding.label}` : ""}: ${reason}` }];
-  }));
+  }), ...step.outputs.flatMap(({ onchain, assets }, index): PlanIssue[] => (step.scope === "batch" && onchain && assets.length
+    ? [{ severity: "error", code: "funding-kind", ids: [step.id], message: `${stepTitle(doc, step)}: output ${index}: It leaves in a collaborative exit and holds assets. ${noAssetMove}` }] : []))]);
 }
 
 /** A registration proof puts its message in input 0, so a renewal's step input k is transaction input k + 1. */

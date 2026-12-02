@@ -52,7 +52,7 @@ type CardData = Flags & {
 type StepData = Flags & {
   kind: "step"; title: string; scope: string; bitcoin: boolean; exit: boolean; balance: string;
   inputs: { label: string; path: string; exit: boolean }[];
-  outputs: { label: string; amount: string; route: RouteInfo["status"]; selected: boolean }[];
+  outputs: { label: string; amount: string; route: RouteInfo["status"]; selected: boolean; onchain: boolean }[];
   protocol: string[];
 };
 type EndData = Flags & { kind: "funding" | "recipient"; title: string; role: string; detail: string };
@@ -144,10 +144,11 @@ function StepNode({ id, data, selected }: NodeProps<Node<StepData, "step">>) {
           {data.outputs.map((output, index) => (
             <li key={index} className={`flow-row flow-row--${output.route} ${output.selected ? "is-selected" : ""}`}>
               <button type="button" className="flow-row__button nodrag" aria-pressed={output.selected}
-                aria-label={`Output ${index} of ${data.title}: ${output.label}, ${output.amount}, ${routeText[output.route]}`}
+                aria-label={`Output ${index} of ${data.title}: ${output.label}, ${output.amount}, ${output.onchain ? "onchain, " : ""}${routeText[output.route]}`}
                 onClick={(event) => { event.stopPropagation(); select({ kind: "output", id, index }); }}>
                 <span className="flow-row__index">out {index}</span>
                 <span className="flow-row__name" title={output.label}>{output.label}</span>
+                {output.onchain && <span className="flow-row__tag">onchain</span>}
                 <span className="flow-row__tag">{routeText[output.route]}</span>
               </button>
               <Handle id={`out:${index}`} type="source" position={Position.Right} className={`flow-port flow-port--${output.route}`} />
@@ -290,7 +291,7 @@ function getFlow({ doc, workspace, selection, issueIds, warningIds, active }: Ca
         })),
         outputs: step.outputs.map((output, index) => ({
           label: targetLabel(doc, workspace, output.target), amount: holdingText(doc, output), route: routes[index].status,
-          selected: selection?.kind === "output" && selection.id === step.id && selection.index === index,
+          selected: selection?.kind === "output" && selection.id === step.id && selection.index === index, onchain: step.scope === "batch" && Boolean(output.onchain),
         })),
         protocol: step.scope !== "arkade" ? [] : onchainStep(doc, step) ? ["extension · packets"] : ["extension · packets", "anchor · P2A"],
       },

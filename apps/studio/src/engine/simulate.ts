@@ -6,8 +6,8 @@ import { outputRules, slotIndex, type LeafInfo, type PathInfo } from "./inspect.
 import { assetRef, badSignature, encodeScalar, leaves, lookup, Resolver, signed, structsOf, txidLeaves, type Assumption, type Bindings, type Environment, type Value } from "./instantiate.ts";
 import { assetPacketType, checkPackets, decodePacket, emulatorPacketType, extensionScript, formatOf, type DecodedField } from "./packets.ts";
 import {
-  cardOf, coinOf, confirmationOf, defaultArguments, definesPath, expiryOf, fundingOf, graphDefinitionOf, inputHolding, inputOffset, isExpired, isOnchain, misplaced, onchainStep, pathSources,
-  producerOf, renews, rootOf,
+  batchFlows, cardOf, coinOf, confirmationOf, defaultArguments, definesPath, expiryOf, fundingOf, graphDefinitionOf, inputHolding, inputOffset, isExpired, isOnchain, misplaced, noAssetMove, onchainStep, pathSources,
+  producerOf, rootOf,
   spendersOf, stamp, stepTitle, sweptOf, type ContractCard, type PlanIssue, type Step, type StepInput, type StudioDoc,
 } from "./plan.ts";
 import { pathName } from "./routes.ts";
@@ -330,8 +330,9 @@ export const defaultPreimage = utf8("arkade-studio");
 export const issuedGroups = (flows: readonly AssetFlow[]) => flows.flatMap((flow, at) => (flow.fresh && flow.outputs.length ? [at] : []));
 
 /** The message a mock registration proof commits to, with the fields and order of ark-lib's `RegisterMessage`. */
-export const proofMessage = ({ scenario }: StudioDoc) => JSON.stringify({
-  type: "register", onchain_output_indexes: [], valid_at: scenario.now, expire_at: scenario.now + 120, cosigners_public_keys: [],
+export const proofMessage = ({ scenario }: StudioDoc, step: Step) => JSON.stringify({
+  type: "register", onchain_output_indexes: step.outputs.flatMap(({ onchain }, index) => (onchain ? [index] : [])),
+  valid_at: scenario.now, expire_at: scenario.now + 120, cosigners_public_keys: [],
 });
 
 /** Witness defaults that make a generated path's own guards consistent with assumed constructor values. */
@@ -542,11 +543,12 @@ export function planChecks(doc: StudioDoc, step: Step, world: World): Check[] {
   if (satsOut > satsIn) add("fail", "Sats: insufficient funding", `Outputs need ${satsOut} sats but the inputs carry ${satsIn}.`);
   else if (offchain && satsIn !== satsOut) add("fail", "Sats: unassigned value", `${satsIn - satsOut} sats are in no output. Studio assumes an offchain step pays no fee.`);
   else add("pass", "Sats balance", offchain ? `${satsIn} in, ${satsOut} out.` : `${satsIn} in, ${satsOut} out, fee ${satsIn - satsOut}.`);
-  if (renews(doc, step) && step.outputs.length !== step.inputs.length) {
+  if (batchFlows(doc, step).join() === "renewal" && step.outputs.length !== step.inputs.length) {
     add("warn", "Outputs: pairing", `A registration proof pairs output k with input k. This step has ${step.inputs.length} input(s) and ${step.outputs.length} output(s).`);
   }
-  step.outputs.forEach(({ sats, target }, index) => {
+  step.outputs.forEach(({ sats, target, onchain, assets }, index) => {
     if (units(sats) < 330n) add("fail", `Output ${index}: below dust`, "An output needs at least 330 sats.", { output: index });
+    if (step.scope === "batch" && onchain && assets.length) add("fail", `Output ${index}: assets in a collaborative exit`, noAssetMove, { output: index });
     if (!target && world.build(step)?.notes.get(index) === "no recipient") add("fail", `Output ${index}: no recipient`, "Nothing fixes this output and the plan chose no recipient.", { output: index });
   });
   const issue = ({ severity, message }: PlanIssue) => add(severity === "error" ? "fail" : "warn", message.slice(message.indexOf(": ") + 2), "");
@@ -616,7 +618,7 @@ export function simulateStep(source: StudioDoc, stepId: string, definitions: Def
         const result = run(items, [...witness].reverse(), {
           tx: built.tx, inputIndex: position + inputOffset(step), now: BigInt(doc.scenario.now),
           ...(expiry ? { expiry: BigInt(expiry.at) } : {}),
-          ...(step.scope === "batch" ? { intentMessage: proofMessage(doc) } : {}),
+          ...(step.scope === "batch" ? { intentMessage: proofMessage(doc, step) } : {}),
           checkSig: (signature) => equal(signature, signed), checkSigFromStack: (signature) => equal(signature, signed),
         }, true);
         checks.push(...statementChecks(path, result, items, position, name, file));

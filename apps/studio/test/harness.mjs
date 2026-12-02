@@ -92,7 +92,7 @@ export async function openStudio({ browser, url }, { viewport = { width: 1440, h
       const accept = (dialog) => dialog.accept();
       page.on("dialog", accept);
       await studio.locator("summary", { hasText: "Examples" }).click();
-      await studio.getByRole("button", { name: new RegExp(`^${title.replace(/[+]/g, "\\+")}`) }).click();
+      await studio.locator("button.example").filter({ hasText: new RegExp(`^${title.replace(/[+]/g, "\\+")}`) }).click();
       await studio.locator(".notice", { hasText: `Loaded “${title}”` }).waitFor();
       page.off("dialog", accept);
       await studio.locator(".compiler-status.ready").waitFor();

@@ -274,7 +274,7 @@ test("J7 trace Bitcoin funding and recovery: the exit moves from blocked to elig
   const arkade = studio.getByLabel("Arkade lane");
   const event = (lane, title) => lane.locator(".timeline-event", { hasText: title });
   await event(bitcoin, "Funding: Onchain deposit").getByText("Mined at height 100. 1 confirmation(s) at height 100.").waitFor();
-  const boarding = event(bitcoin, "boarding: commitment transaction");
+  const boarding = event(bitcoin, "boarding: boarding in a new batch");
   assert.equal(await boarding.getAttribute("data-status"), "ready");
   assert.equal(await event(arkade, "Virtual output created by boarding").getAttribute("data-status"), "blocked");
   await boarding.getByText("Passed: 1 confirmation(s) of the funding transaction (scenario assumption), counted from mined at height 100 (1 of 1).").waitFor();
@@ -357,6 +357,48 @@ test("J12 spend an onchain output: a Bitcoin UTXO with an asset funds a contract
   await studio.getByLabel("Operator available").check();
   await pay.getByRole("button", { name: "Confirm in scenario (mines 1 block)" }).click();
   await pay.getByText(/^Confirmed at height 101,/).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test("J13 leave in a collaborative exit: a batch pays an onchain output, with the operator, and the change stays virtual", options, async () => {
+  const { studio, props, node, drawer, addContract, example, simulate, run, errors } = await openStudio(playground);
+  await addContract("single_sig.ark", { user: key });
+  await studio.locator(".palette").getByRole("button", { name: "Collaborative exit", exact: true }).click();
+  const step = node("Transaction step spend");
+  await step.getByText("Batch: collaborative exit · 1 in / 1 out · 10,000 sats").waitFor();
+  await props.getByRole("heading", { name: "Output 0 of spend" }).waitFor();
+  assert.equal(await props.getByLabel("Output 0 is created as").inputValue(), "onchain");
+  await props.getByText("This is offboarding, also called a collaborative exit.", { exact: false }).waitFor();
+  await props.getByRole("button", { name: "New recipient key" }).click();
+  await studio.getByRole("button", { name: /^Output 0 of spend: Recipient 1, 10,000 sats, onchain, planned/ }).waitFor();
+  await props.getByLabel("Output 0 sats").fill("9500");
+  await props.getByLabel("Satoshi balance").getByText("Batch fee 500 sats").waitFor();
+
+  // The one choice on the output decides the flow: a virtual output would make the same step a renewal.
+  await props.getByLabel("Output 0 is created as").selectOption("virtual");
+  await step.getByText("Batch: renewal · 1 in / 1 out · 10,000 sats").waitFor();
+  await props.getByLabel("Output 0 is created as").selectOption("onchain");
+  await step.getByText("Batch: collaborative exit · 1 in / 1 out · 10,000 sats").waitFor();
+
+  await simulate("spend");
+  assert.match(await run(), /Simulation passed/);
+  await props.getByText("10000 in, 9500 out, fee 500.").waitFor();
+  await props.getByRole("button", { name: "Close simulation" }).click();
+  await drawer("Timeline").click();
+  const event = (lane, title) => studio.getByLabel(`${lane} lane`).locator(".timeline-event", { hasText: title });
+  const exit = event("Arkade", "spend: collaborative exit in a new batch");
+  const paid = event("Bitcoin", "Onchain output paid by a collaborative exit");
+  assert.deepEqual([await exit.getAttribute("data-status"), await paid.getAttribute("data-status")], ["ready", "blocked"]);
+  await studio.getByLabel("Operator available").uncheck();
+  await exit.getByText("the operator's signature").waitFor();
+  await studio.getByLabel("Operator available").check();
+  await exit.getByRole("button", { name: "Confirm in scenario (mines 1 block)" }).click();
+  await paid.getByText("Paid on Bitcoin since the commitment transaction confirmed at height 101.").waitFor();
+
+  await example("Collaborative exit");
+  await node("Transaction step offboard").getByText("Batch: renewal, collaborative exit · 1 in / 2 out · 50,000 sats").waitFor();
+  await studio.getByRole("button", { name: /^Output 0 of offboard: Cold wallet, 30,000 sats, onchain, planned/ }).waitFor();
+  await node("Contract Alice #2").getByText("Holds 19,500 sats · from a transaction").waitFor();
   assert.deepEqual(errors, []);
 });
 
@@ -517,7 +559,7 @@ test("J11 renew before expiry: the renewal path opens on the operator's clock, s
   const { studio, props, drawer, example, pick, simulate, run, failures, errors } = await openStudio(playground);
   await example("Expiry and renewal");
   await props.getByRole("heading", { name: "renew", exact: true }).waitFor();
-  await props.getByText("Renewal in a new batch").waitFor();
+  await props.getByText("Batch: renewal").waitFor();
   await props.getByText("A registration proof pairs output k with this step's input k. The proof's own input 0 carries the message, so a path reads its input as k + 1.").waitFor();
   await studio.getByRole("button", { name: /^Output 0 of renew: RenewableVault #2, 19,700 sats, enforced/ }).waitFor();
 

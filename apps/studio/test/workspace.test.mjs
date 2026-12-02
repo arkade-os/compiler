@@ -467,7 +467,7 @@ test("a graph-authored contract opts into a renewal path, and Renewal builds the
   await renewal.click();
   await settle();
   await props.getByRole("heading", { name: "renew", exact: true }).waitFor();
-  await props.getByText("Renewal in a new batch").waitFor();
+  await props.getByText("Batch: renewal").waitFor();
   await studio.getByRole("button", { name: /^Output 0 of renew: Vault1 #2, 10,000 sats, enforced/ }).waitFor();
 
   // Nothing funds the vault, so its expiry is one assumed batch lifetime away and the window is still closed.
@@ -627,12 +627,21 @@ test("a Bitcoin UTXO wired by hand: a step that spends a virtual output refuses 
 
   await wire(step.locator('[data-handleid="in:new"]'), ({ width, height }) => ({ x: width / 2, y: height / 2 }));
   await studio.getByRole("alert").getByText("Bitcoin UTXO cannot be an input of spend. It is an onchain output, and input 0 of this step is a virtual output. "
-    + "One Arkade transaction spends one kind: board the onchain output first, or spend it in a transaction of its own.").waitFor();
+    + "One Arkade transaction spends one kind: board it in a batch first, or spend it in a transaction of its own.").waitFor();
   assert.deepEqual(await step.locator('[aria-label="Inputs of spend"] .flow-row__name').allInnerTexts(), ["SingleSig · spend"]);
 
   await wire(node("Contract SingleSig"), () => ({ x: 30, y: 30 }));
   await node("Contract SingleSig").getByText("Holds 10,000 sats · funding input · onchain").waitFor();
   await step.getByText("Arkade transaction, onchain · 1 in / 1 out · 10,000 sats").waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test("a draft an earlier build saved with a boarding step opens as a batch", options, async () => {
+  const saved = await readFile(new URL("./fixtures/saved/bitcoin-exit.json", import.meta.url), "utf8");
+  assert.match(saved, /"scope": ?"boarding"/);
+  const { studio, node, errors } = await openStudio(playground, { init: `localStorage.setItem("arkade-studio-v2", JSON.stringify({ doc: ${saved}, selection: null }));` });
+  await node("Transaction step boarding").getByText(/^Batch: boarding · 1 in \/ 1 out/).waitFor();
+  assert.equal(await studio.getByText("The saved draft could not be read.", { exact: false }).count(), 0);
   assert.deepEqual(errors, []);
 });
 
