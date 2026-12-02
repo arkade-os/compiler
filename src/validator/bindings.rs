@@ -1,8 +1,21 @@
+//! Scope-aware checks of function bodies: names resolve, locals are initialized on every path
+//! before use, assignments keep their target's type and mutability, and conditions and loop
+//! iterables have the types the statement needs.
+
+use std::collections::HashMap;
+
+use super::error::ValueContext;
 use super::expressions::{
     validate_array_index, validate_binding_expression, validate_binding_requirement,
     validate_value_expression,
 };
-use super::*;
+use super::{ValidationError, ValidationIssue};
+use crate::errors;
+use crate::models::{
+    self, AssignmentTarget, Contract, ExprKind, LocatedStatement, Parameter, Statement,
+    StructDefinition, TypeName,
+};
+use crate::types::{self, ArkType, Scope};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BindingSource {
@@ -23,11 +36,11 @@ pub(super) type BindingScopes = Vec<HashMap<String, BindingInfo>>;
 
 fn insert_parameters(
     frame: &mut HashMap<String, BindingInfo>,
-    parameters: &[crate::models::Parameter],
+    parameters: &[Parameter],
     source: BindingSource,
-    structs: &[crate::models::StructDefinition],
+    structs: &[StructDefinition],
 ) {
-    let types = build_scope_with_structs(parameters, structs);
+    let types = types::build_scope_with_structs(parameters, structs);
     for (name, binding_type) in types {
         frame.insert(
             name,
@@ -42,16 +55,6 @@ fn insert_parameters(
 
 pub(super) fn find_binding<'a>(scopes: &'a BindingScopes, name: &str) -> Option<&'a BindingInfo> {
     scopes.iter().rev().find_map(|frame| frame.get(name))
-}
-
-pub(crate) fn binding_types_compatible(expected: &ArkType, actual: &ArkType) -> bool {
-    expected == actual
-        || *expected == ArkType::Bytes && crate::types::is_bytes_like(actual)
-        || matches!(
-            (expected, actual),
-            (ArkType::Array(expected, expected_len), ArkType::Array(actual, actual_len))
-                if expected_len == actual_len && binding_types_compatible(expected, actual)
-        )
 }
 
 pub(super) fn check_binding_semantics(contract: &Contract, issues: &mut Vec<ValidationIssue>) {
@@ -84,7 +87,7 @@ fn validate_binding_statements(
     statements: &[LocatedStatement],
     function_name: &str,
     scopes: &mut BindingScopes,
-    structs: &[crate::models::StructDefinition],
+    structs: &[StructDefinition],
     issues: &mut Vec<ValidationIssue>,
 ) {
     for statement in statements {
@@ -105,7 +108,7 @@ fn validate_binding_statements(
                 declared_type,
             } => {
                 let mut local = Scope::new();
-                crate::types::bind_local_type(
+                types::bind_local_type(
                     &mut local,
                     name,
                     Some(declared_type),
@@ -131,8 +134,6 @@ fn validate_binding_statements(
                 declared_type,
                 value,
             } => {
-                // Composite initializers are validated through their scalar
-                // children; the declaration itself owns their result shape.
                 match &value.kind {
                     ExprKind::StructLiteral { name: literal, .. } => {
                         if literal.is_none()
@@ -140,9 +141,8 @@ fn validate_binding_statements(
                                 .as_ref()
                                 .is_some_and(|ty| matches!(ty.ark_type(), ArkType::Struct(_)))
                         {
-                            issues.push(ValidationIssue::error(format!(
-                                "struct literal needs a struct type; name it, as in 'let {name} = Name {{ field: value }};'"
-                            )));
+                            let name = name.clone();
+                            issues.push(ValidationError::UnnamedStructLiteral { name }.into());
                         }
                         validate_value_expression(value, scopes, issues);
                     }
@@ -154,14 +154,14 @@ fn validate_binding_statements(
                     .map_or_else(|| inferred.clone(), TypeName::ark_type);
                 if issues.len() == first
                     && declared_type.is_some()
-                    && !binding_types_compatible(&binding_type, &inferred)
+                    && !binding_type.accepts(&inferred)
                 {
-                    issues.push(ValidationIssue::error(format!(
-                        "binding '{}' declares type '{}' but initializer has type '{}'",
-                        name,
-                        binding_type.as_str(),
-                        inferred.as_str()
-                    )));
+                    let error = ValidationError::InitializerType {
+                        name: name.clone(),
+                        declared: (&binding_type).into(),
+                        actual: (&inferred).into(),
+                    };
+                    issues.push(error.into());
                 }
                 if matches!(&value.kind, ExprKind::ArrayLiteral(_))
                     && declared_type
@@ -169,12 +169,11 @@ fn validate_binding_statements(
                         .and_then(TypeName::array_parts)
                         .is_none()
                 {
-                    issues.push(ValidationIssue::error(format!(
-                        "array literal needs a declared array type, as in 'int[2] {name} = …'"
-                    )));
+                    let name = name.clone();
+                    issues.push(ValidationError::UntypedArrayLiteral { name }.into());
                 }
                 if let ArkType::Struct(struct_type) = &binding_type {
-                    let result_type = crate::models::expression_result_struct(value);
+                    let result_type = models::expression_result_struct(value);
                     if !matches!(&value.kind, ExprKind::StructLiteral { .. })
                         && result_type != Some(struct_type.as_str())
                         && !matches!(
@@ -186,16 +185,15 @@ fn validate_binding_statements(
                                 | ExprKind::Name(_)
                         )
                     {
-                        issues.push(ValidationIssue::error(format!(
-                            "struct binding '{name}' must be initialized with a matching struct value",
-                        )));
+                        let name = name.clone();
+                        issues.push(ValidationError::StructInitializer { name }.into());
                     }
                 }
                 let frame = scopes
                     .last_mut()
                     .expect("binding validation always has a scope");
                 let mut local = Scope::new();
-                crate::types::bind_local_type(
+                types::bind_local_type(
                     &mut local,
                     name,
                     declared_type.as_ref(),
@@ -219,7 +217,7 @@ fn validate_binding_statements(
                     if !name.segments.is_empty()
                         && find_binding(scopes, root).is_some_and(|binding| !binding.initialized)
                     {
-                        validate_named_binding(root, None, "binding", scopes, issues);
+                        validate_named_binding(root, "binding", scopes, issues);
                     }
                 }
                 let target_type = match target {
@@ -250,7 +248,9 @@ fn validate_binding_statements(
                         &TypeName::from(expected),
                         value,
                         structs,
-                        &format!("assignment in '{function_name}'"),
+                        ValueContext::Assignment {
+                            function: function_name.to_string(),
+                        },
                         issues,
                     );
                 }
@@ -260,7 +260,7 @@ fn validate_binding_statements(
                     valid
                         && *target != ArkType::Unknown
                         && !matches!(&value.kind, ExprKind::ArrayLiteral(_))
-                        && !binding_types_compatible(target, &value.ty)
+                        && !target.accepts(&value.ty)
                 };
                 match target {
                     AssignmentTarget::Access(access) => {
@@ -269,42 +269,43 @@ fn validate_binding_statements(
                         // An invalid access already explains the target.
                         if issues.len() == before {
                             if changes(&access.ty) {
-                                issues.push(ValidationIssue::error(format!("assignment to an indexed field changes its type from '{}' to '{}'", access.ty.as_str(), value.ty.as_str())));
+                                let (from, to) = ((&access.ty).into(), (&value.ty).into());
+                                let error = ValidationError::FieldAssignmentType { from, to };
+                                issues.push(error.into());
                             }
                             match access
                                 .binding_path()
                                 .and_then(|path| find_binding(scopes, &path.key()))
                             {
-                                None => issues.push(ValidationIssue::error(
-                                    "assignment target is not a binding",
-                                )),
-                                Some(binding) if binding.source == BindingSource::Loop => issues
-                                    .push(ValidationIssue::error(
-                                        "cannot assign to compile-time loop variable",
-                                    )),
+                                None => {
+                                    issues.push(ValidationError::AssignmentTargetNotBinding.into())
+                                }
+                                Some(binding) if binding.source == BindingSource::Loop => {
+                                    issues.push(ValidationError::LoopVariableAssigned.into())
+                                }
                                 Some(_) => {}
                             }
                         }
                     }
                     AssignmentTarget::Binding(name) => match find_binding(scopes, &name.key()) {
-                        None => issues.push(ValidationIssue::error(format!(
-                            "assignment to undeclared variable '{name}'"
-                        ))),
+                        None => {
+                            let name = name.clone();
+                            issues.push(ValidationError::UndeclaredAssignment { name }.into())
+                        }
                         Some(binding) if binding.source == BindingSource::Constructor => {
                             // The shadowing walk owns the constructor-mutation diagnostic.
                         }
                         Some(binding) if binding.source == BindingSource::Loop => {
-                            issues.push(ValidationIssue::error(format!(
-                                "cannot assign to compile-time loop variable '{name}'"
-                            )));
+                            let name = name.clone();
+                            issues.push(ValidationError::NamedLoopVariableAssigned { name }.into());
                         }
                         Some(binding) if changes(&binding.binding_type) => {
-                            issues.push(ValidationIssue::error(format!(
-                                "assignment to '{}' changes its type from '{}' to '{}'",
-                                name,
-                                binding.binding_type.as_str(),
-                                value.ty.as_str()
-                            )));
+                            let error = ValidationError::AssignmentType {
+                                name: name.clone(),
+                                from: (&binding.binding_type).into(),
+                                to: (&value.ty).into(),
+                            };
+                            issues.push(error.into());
                         }
                         Some(_) => {}
                     },
@@ -324,22 +325,25 @@ fn validate_binding_statements(
                             .flatten()
                         {
                             if source == BindingSource::Loop {
-                                issues.push(ValidationIssue::error(format!(
-                                    "cannot assign to compile-time loop variable '{array}'"
-                                )));
+                                let name = array.clone();
+                                let error = ValidationError::NamedLoopVariableAssigned { name };
+                                issues.push(error.into());
                             } else if changes(&element_type) {
-                                issues.push(ValidationIssue::error(format!(
-                                    "assignment to an element of '{}' changes its type from '{}' to '{}'",
-                                    array,
-                                    element_type.as_str(),
-                                    value.ty.as_str()
-                                )));
+                                let error = ValidationError::ElementAssignmentType {
+                                    array: array.clone(),
+                                    from: (&element_type).into(),
+                                    to: (&value.ty).into(),
+                                };
+                                issues.push(error.into());
                             }
                         }
                     }
                 }
                 // A value whose error is reported elsewhere still initializes the target.
-                if issues[first..].iter().all(|issue| issue.code == "reported") {
+                if issues[first..]
+                    .iter()
+                    .all(|issue| issue.kind == ValidationError::Reported)
+                {
                     if let AssignmentTarget::Binding(name) = target {
                         let name = name.key();
                         if let Some(frame) = scopes
@@ -369,10 +373,8 @@ fn validate_binding_statements(
                 validate_binding_expression(condition, scopes, issues, true);
                 let condition_type = condition.ty.clone();
                 if issues.len() == first && condition_type != ArkType::Bool {
-                    issues.push(ValidationIssue::error(format!(
-                        "if condition has type '{}', expected bool; use an explicit comparison",
-                        condition_type.as_str()
-                    )));
+                    let actual = (&condition_type).into();
+                    issues.push(ValidationError::IfConditionNotBool { actual }.into());
                 }
                 let incoming = scopes.clone();
                 scopes.push(HashMap::new());
@@ -404,7 +406,7 @@ fn validate_binding_statements(
                     ExprKind::Name(path) if path.key() != "tx.assetGroups" => {
                         let name = &path.key();
                         if find_binding(scopes, name).is_some_and(|binding| !binding.initialized) {
-                            validate_named_binding(name, None, "array", scopes, issues);
+                            validate_named_binding(name, "array", scopes, issues);
                         }
                         match find_binding(scopes, name) {
                             Some(BindingInfo {
@@ -412,49 +414,46 @@ fn validate_binding_statements(
                                 ..
                             }) => (**element).clone(),
                             Some(binding) => {
-                                issues.push(ValidationIssue::error(format!(
-                                    "loop iterable '{}' has type '{}', expected array",
-                                    name,
-                                    binding.binding_type.as_str()
-                                )));
+                                let error = ValidationError::IterableType {
+                                    name: name.clone(),
+                                    actual: (&binding.binding_type).into(),
+                                };
+                                issues.push(error.into());
                                 ArkType::Unknown
                             }
                             None => {
-                                issues.push(ValidationIssue::error(format!(
-                                    "loop iterable '{name}' is undefined"
-                                )));
+                                let name = name.clone();
+                                issues.push(ValidationError::UndefinedIterable { name }.into());
                                 ArkType::Unknown
                             }
                         }
                     }
                     ExprKind::Name(_) => {
-                        issues.push(ValidationIssue::error(
-                            "cannot iterate 'tx.assetGroups'; the group count is \
-                             not known at compile time. Iterate a declared array of group \
-                             indices instead",
-                        ));
+                        issues.push(ValidationError::AssetGroupsIteration.into());
                         ArkType::Unknown
                     }
                     _ => {
                         let before = issues.len();
                         validate_value_expression(iterable, scopes, issues);
                         match iterable.ty.clone() {
-                            // ponytail: a literal takes its first element's type, which the
-                            // rest must match, so `[{ x: 1 }, p]` is rejected; join all
-                            // element types if such literals need to iterate.
+                            // LIMITATION: a literal takes its first element's type, which the
+                            // rest must match, so `[{ x: 1 }, p]` is rejected; join all element
+                            // types if such literals need to iterate.
                             ArkType::Array(element, _)
                                 if matches!(&iterable.kind, ExprKind::ArrayLiteral(_)) =>
                             {
-                                if crate::types::resolved(&element) {
+                                if types::resolved(&element) {
                                     super::functions::validate_value(
                                         &TypeName::from(&iterable.ty),
                                         iterable,
                                         structs,
-                                        &format!("loop iterable in '{function_name}'"),
+                                        ValueContext::LoopIterable {
+                                            function: function_name.to_string(),
+                                        },
                                         issues,
                                     );
                                 } else if issues.len() == before {
-                                    issues.push(ValidationIssue::error("cannot infer the element type of the loop's array literal; iterate a typed array, as in 'T[n] items = …'"));
+                                    issues.push(ValidationError::UntypedIterableLiteral.into());
                                 }
                                 *element
                             }
@@ -462,13 +461,9 @@ fn validate_binding_statements(
                             actual => {
                                 // A computed iterable has no name to print, so the issue points at it.
                                 if issues.len() == before {
-                                    issues.push(
-                                        ValidationIssue::error(format!(
-                                            "loop iterable has type '{}', expected array",
-                                            actual.as_str()
-                                        ))
-                                        .at(iterable.span),
-                                    );
+                                    let actual = (&actual).into();
+                                    let error = ValidationError::ComputedIterableType { actual };
+                                    issues.push(error.at(iterable.span));
                                 }
                                 ArkType::Unknown
                             }
@@ -478,7 +473,7 @@ fn validate_binding_statements(
                 let mut frame = HashMap::new();
                 for (name, binding_type) in [(index_var, ArkType::Int), (value_var, element_type)] {
                     let mut local = Scope::new();
-                    crate::types::bind_local_type(&mut local, name, None, binding_type, structs);
+                    types::bind_local_type(&mut local, name, None, binding_type, structs);
                     frame.extend(local.into_iter().map(|(name, binding_type)| {
                         (
                             name,
@@ -495,10 +490,8 @@ fn validate_binding_statements(
                 scopes.pop();
             }
             Statement::ForCount { body, .. } => {
-                if crate::models::loop_indexes(&statement.statement).is_none() {
-                    issues.push(ValidationIssue::error(
-                        "loop count must be a non-negative integer compile-time constant",
-                    ));
+                if models::loop_indexes(&statement.statement).is_none() {
+                    issues.push(ValidationError::LoopCountNotConstant.into());
                 }
                 scopes.push(HashMap::new());
                 validate_binding_statements(body, function_name, scopes, structs, issues);
@@ -510,8 +503,8 @@ fn validate_binding_statements(
                 end,
                 body,
             } => {
-                if let Err(message) = crate::models::loop_range(start, end) {
-                    issues.push(ValidationIssue::error(message));
+                if let Err(error) = models::loop_range(start, end) {
+                    issues.push(ValidationError::from(error).into());
                 }
                 let index = BindingInfo {
                     binding_type: ArkType::Int,
@@ -523,43 +516,36 @@ fn validate_binding_statements(
                 scopes.pop();
             }
         }
-        locate(&mut issues[first..], statement.span);
+        super::locate(&mut issues[first..], statement.span);
     }
 }
 
 pub(super) fn validate_named_binding(
     name: &str,
-    expected: Option<ArkType>,
-    label: &str,
+    label: &'static str,
     scopes: &BindingScopes,
     issues: &mut Vec<ValidationIssue>,
 ) {
     match find_binding(scopes, name) {
         None => {
-            let issue = ValidationIssue::error(format!("{label} '{name}' is undefined"))
-                .coded(crate::errors::ErrorCode::UnknownName);
-            let names = scopes.iter().flat_map(|frame| frame.keys().map(String::as_str));
-            let simple = names.filter(|n| !n.contains(['.', '[']));
-            issues.push(match crate::errors::closest(name, simple).filter(|_| label == "binding") {
-                Some(candidate) => issue.suggest(candidate, None),
-                None => issue,
-            });
-        }
-        Some(binding) if !binding.initialized => issues.push(ValidationIssue::error(format!(
-            "{label} '{name}' may be uninitialized; assign it a value before use (initialize arrays and structs as a whole)"
-        ))),
-        Some(binding)
-            if expected.as_ref().is_some_and(|expected| {
-                binding.binding_type != *expected
-            }) =>
-        {
-            issues.push(ValidationIssue::error(format!(
-                "{} '{}' has type '{}', expected '{}'",
+            let issue = ValidationIssue::from(ValidationError::UndefinedName {
                 label,
-                name,
-                binding.binding_type.as_str(),
-                expected.expect("checked above").as_str()
-            )));
+                name: name.to_string(),
+            });
+            let names = scopes
+                .iter()
+                .flat_map(|frame| frame.keys().map(String::as_str));
+            let simple = names.filter(|n| !n.contains(['.', '[']));
+            issues.push(
+                match errors::closest(name, simple).filter(|_| label == "binding") {
+                    Some(candidate) => issue.suggest(candidate, None),
+                    None => issue,
+                },
+            );
+        }
+        Some(binding) if !binding.initialized => {
+            let name = name.to_string();
+            issues.push(ValidationError::Uninitialized { label, name }.into())
         }
         Some(_) => {}
     }

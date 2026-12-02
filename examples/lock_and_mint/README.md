@@ -5,6 +5,10 @@ that requires every verifier: a 3-of-3 set. Locking the original asset on the
 source mints the representation here. Burning that representation sends it
 back. A receive passes only when all three verifiers sign.
 
+Do not deploy `Endpoint` for real value. `receive` does not yet bind the
+inbound nonce to the previous inbound nonce, so an already-signed header can
+be submitted again. The Nonce monotonicity section is that gap.
+
 The wire format is the one in `layerzero-usdt0-arkade-demo`
 (`internal/scripts/builders.go`, `docs/contract-system.md`, and
 `internal/protocol/types.go`). That demo configured two verifiers. These

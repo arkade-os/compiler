@@ -1,19 +1,10 @@
-//! Signature table for builtins whose arguments are a fixed, positional list
-//! of expected types. One entry per builtin, name and expected types
-//! declared once; [`operands`] extracts the matching argument expressions
-//! from the AST in the same order, so a caller only has to zip the two and
-//! compare — the alternative to declaring "digest expects (bytes, int)"
-//! again at every checking site.
-//!
-//! Parameter types use source syntax and parse with [`crate::types::ArkType::parse`].
-//! `T[]` is an array of `T` whose length is taken from the first `[]`
-//! operand, so every `[]` operand of a call must have the same length.
-//!
-//! Builtins whose check isn't a fixed positional-type comparison (`cast`,
-//! `tunnel`, `checkSig`, ...) aren't here; they keep their own hand-written
-//! check in the validator.
+//! Positional parameter types of builtins and the VM's accepted values for constant operands.
+//! Types use source syntax; `T[]` is an array of `T` whose length every `[]` operand of a call
+//! shares. Builtins with a non-positional check (`cast`, `tunnel`) are validated by hand.
 
-use crate::models::{ExprKind, Expression};
+use crate::builtins;
+use crate::compiler::constants::{self, ConstantError};
+use crate::models::{ExprKind, Expression, OperandDomainError, Path};
 
 pub(crate) const BUILTIN_SIGNATURES: &[(&str, &[&str])] = &[
     ("tx.packet", &["int"]),
@@ -52,18 +43,17 @@ pub(crate) const CONSTANT_DOMAINS: &[Domain] = &[
     ("requireRenewal", 0, "window", &[(1, i128::MAX)]),
 ];
 
-/// Why `operand`, the one at `index` of builtin `name`, is outside its domain, when it has one
-/// and `constant` evaluates it.
+/// `None` also when `operand` has no domain or is not constant.
 pub(crate) fn constant_domain_error(
     name: &str,
     index: usize,
     operand: &Expression,
-    constant: &mut impl FnMut(&crate::models::Path) -> Result<String, String>,
-) -> Option<String> {
-    let &(.., operand_name, ranges) = CONSTANT_DOMAINS
+    constant: &mut impl FnMut(&Path) -> Result<String, ConstantError>,
+) -> Option<OperandDomainError> {
+    let &(builtin, _, operand_name, ranges) = CONSTANT_DOMAINS
         .iter()
         .find(|(builtin, at, ..)| *builtin == name && *at == index)?;
-    let value = crate::compiler::constants::evaluate(operand, constant).ok()?;
+    let value = constants::evaluate(operand, constant).ok()?;
     let accepted = value.parse::<i128>().map_or_else(
         |_| {
             // An i128::MAX upper bound denotes an unbounded domain.
@@ -75,25 +65,16 @@ pub(crate) fn constant_domain_error(
                 .any(|(low, high)| (*low..=*high).contains(&value))
         },
     );
-    if accepted {
-        return None;
-    }
-    let allowed = ranges
-        .iter()
-        .map(|(low, high)| match (*low, *high) {
-            (low, i128::MAX) => format!("at least {low}"),
-            (low, high) if low == high => low.to_string(),
-            (low, high) => format!("{low} to {high}"),
-        })
-        .collect::<Vec<_>>()
-        .join(" or ");
-    Some(format!(
-        "{name} {operand_name} must be {allowed}, got {value}"
-    ))
+    (!accepted).then_some(OperandDomainError {
+        builtin,
+        operand: operand_name,
+        ranges,
+        value,
+    })
 }
 
 pub(crate) fn find(name: &str) -> Option<Vec<&'static str>> {
-    if let Some(builtin) = crate::builtins::find(name) {
+    if let Some(builtin) = builtins::find(name) {
         return Some(builtin.params.iter().map(|(_, ty)| *ty).collect());
     }
     BUILTIN_SIGNATURES
@@ -102,10 +83,7 @@ pub(crate) fn find(name: &str) -> Option<Vec<&'static str>> {
         .map(|(_, params)| params.to_vec())
 }
 
-/// If `expr` is a registered builtin, its name and argument expressions in
-/// the same order as [`find`]'s signature. Purely structural: which field
-/// belongs to which builtin, no type information — the table is the only
-/// place expected types live.
+/// `expr`'s builtin name and argument expressions, in the order of [`find`]'s signature.
 pub(crate) fn operands(expr: &Expression) -> Option<(&'static str, Vec<&Expression>)> {
     Some(match &expr.kind {
         ExprKind::Builtin { builtin, args } => (builtin.name, args.iter().collect()),
@@ -138,6 +116,7 @@ pub(crate) fn operands(expr: &Expression) -> Option<(&'static str, Vec<&Expressi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models;
     use crate::types::ArkType;
 
     #[test]
@@ -154,7 +133,7 @@ mod tests {
             for declared in *params {
                 let element = declared.strip_suffix("[]").unwrap_or(declared);
                 let known = match ArkType::parse(element) {
-                    ArkType::Struct(name) => crate::models::builtin_struct_fields(&name).is_some(),
+                    ArkType::Struct(name) => models::builtin_struct_fields(&name).is_some(),
                     parsed => parsed != ArkType::Unknown,
                 };
                 assert!(known, "{name}: unknown type '{declared}'");

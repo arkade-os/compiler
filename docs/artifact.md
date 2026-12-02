@@ -48,7 +48,7 @@ This sample is a compiled hash-locked contract, with `"..."` marking omitted val
 |---|---|
 | `formatVersion` | Artifact schema version |
 | `contractName` | The entry contract's name |
-| `structs` | User struct layouts, so clients can flatten parameters the way the compiler does; absent when there are none |
+| `structs` | The layouts of the user structs that constructor inputs, Arkade Script inputs and witness elements use, each after the structs its fields use, in order of first use, so clients can flatten parameters the way the compiler does; absent when there are none |
 | `constructorInputs` | One entry per source parameter, declaration order; arrays keep their size in the type, structs keep their type name |
 | `functions[]` | Spend groups: `{ name, arkade?, leaves[] }` |
 | `arkade` | `{ inputs, asm }`; absent for groups made only of standalone leaves |
@@ -95,8 +95,8 @@ Names are not covered, so an artifact that matches `contracts.Name`, recomputed 
 
 What changes the `codeHash`:
 
-- These edits keep the `codeHash`: comments, formatting, and renaming the contract, a function, a constructor or function parameter, a witness, a struct, a struct field or an instantiated contract.
-- Reordering parameters, functions, leaves, struct declarations or the imports that bring in structs changes it, since positions bind arguments and order leaves, and so does any change to the scripts, the parameter, input or witness types, the struct layouts, the witness encodings or `injected`.
+- These edits keep the `codeHash`: comments, formatting, renaming the contract, a function, a constructor or function parameter, a witness, a struct, a struct field or an instantiated contract, reordering struct declarations or imports, and declaring or importing a struct that `structs` leaves out.
+- Reordering parameters, functions or leaves changes it, since positions bind arguments and order leaves, and so does any change to the scripts, the parameter, input or witness types, the struct layouts, the witness encodings or `injected`.
 - An instantiated contract's `codeHash` is part of the instantiating contract's `codeHash`, so the pin covers indirect instantiations too.
 
 ## Spend group order
