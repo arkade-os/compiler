@@ -653,7 +653,7 @@ fn used_structs(
         .parameters
         .iter()
         .map(|parameter| parameter.param_type.base_name())
-        .chain(functions.map(|ty| ty.split('[').next().unwrap_or(ty)))
+        .chain(functions.map(|ty| ty.split_once('[').map_or(ty.as_str(), |(base, _)| base)))
     {
         visit(name, structs, &mut used);
     }

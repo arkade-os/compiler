@@ -802,11 +802,13 @@ fn code_hash_tells_a_parameter_from_a_literal() {
 
 #[test]
 fn code_hash_ignores_import_order_and_unused_structs() {
-    // `Window` reaches `main.ark` directly and through `policy.ark`; `Unused` and `Spare` are unused.
+    // `Window` reaches `main.ark` directly and through `policy.ark`; `Limit` is only a function
+    // input; `Unused` and `Spare` are unused.
     let types = "struct Window { int start; }\nstruct Unused { int u; }\n";
-    let policy = "import \"types.ark\";\nstruct Policy { int maximum; Window w; }\n";
+    let policy =
+        "import \"types.ark\";\nstruct Limit { int cap; }\nstruct Policy { int maximum; Window w; }\n";
     let compile = |head: &str| {
-        let main = format!("{head}contract C(Policy p, pubkey k) {{\n  function spend(signature s) {{\n    require(tx.input.current.value >= p.w.start);\n    require(checkSig(s, k));\n  }}\n}}\n");
+        let main = format!("{head}contract C(Policy p, pubkey k) {{\n  function spend(signature s, Limit l) {{\n    require(tx.input.current.value >= p.w.start);\n    require(tx.numOutputs >= l.cap);\n    require(checkSig(s, k));\n  }}\n}}\n");
         let files = [
             ("types.ark", types),
             ("policy.ark", policy),
@@ -823,5 +825,5 @@ fn code_hash_ignores_import_order_and_unused_structs() {
     assert_eq!(first.code_hash, spare.code_hash);
     // The structs the ABI uses, each after the structs its fields use.
     let names: Vec<_> = spare.structs.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["Window", "Policy"]);
+    assert_eq!(names, ["Window", "Policy", "Limit"]);
 }
