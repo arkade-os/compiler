@@ -1,0 +1,37 @@
+name: Compiled Output
+
+on:
+  pull_request:
+    branches: [ "master" ]
+    types: [ opened, synchronize, reopened, labeled, unlabeled ]
+
+permissions:
+  contents: read
+
+jobs:
+  unchanged:
+
+    # A pull request meant to change compiled contracts carries this label instead.
+    if: ${{ !contains(github.event.pull_request.labels.*.name, 'changes-output') }}
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tests/e2e/go.mod
+          cache-dependency-path: tests/e2e/go.sum
+      - name: Compiled contracts match the base branch
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          status=0
+          ./scripts/compare-output.sh "$BASE" || status=$?
+          if [ "$status" = 1 ]; then
+            echo "::error::Compiled contracts differ from the base branch (listed above). Label the pull request changes-output if it means to change them."
+          fi
+          exit "$status"
