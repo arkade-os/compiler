@@ -331,8 +331,9 @@ export function App({ host, compilerError, draft, request }: {
     let created = "";
     update((next) => {
       created = entry === undefined ? addGraphContract(next, position) : addSourceContract(next, entry, bindings, position);
-      if (!route) return;
-      const output = next.steps.find(({ id }) => id === route.step)!.outputs[route.index];
+      // The step or the output may have been removed while the picker was open: the contract is then placed on its own.
+      const output = route && next.steps.find(({ id }) => id === route.step)?.outputs[route.index];
+      if (!output) return;
       // Arguments spelled out for the last target do not fit this one.
       delete output.arguments;
       output.target = { kind: "card", id: created };

@@ -1,4 +1,5 @@
 import type { CompilerArtifact, DebugInfo } from "@arkade-os/compiler";
+import { P2A_ANCHOR_PROGRAM } from "@arkade-os/compiler-ir";
 import { assetFlows, buildGroups, checkAssets, encodeAssetPacket, validateAssets, type AssetFlow } from "./assets.ts";
 import { concat, decodeNum, empty, encodeNum, equal, hex, reversed, sha256, unhex, utf8, type Bytes } from "./bytes.ts";
 import { outputRules, slotIndex, type LeafInfo, type PathInfo } from "./inspect.ts";
@@ -52,7 +53,7 @@ interface Coin { value: bigint; script: Script; assets: { asset: string; amount:
 interface Built { tx: MockTx; coins: Coin[]; flows: AssetFlow[]; groups?: AssetGroup[]; notes: Map<number, string>; applicationOutputs: number }
 
 const units = (text: string) => (/^\d+$/.test(text) ? BigInt(text) : 0n);
-const anchor: Script = { program: unhex("4e73"), version: 1 };
+const anchor: Script = { program: unhex(P2A_ANCHOR_PROGRAM), version: 1 };
 const short = ({ program, version }: Script) => (version < 0 ? `non-witness ${hex(program).slice(0, 12)}…` : `v${version} ${hex(program).slice(0, 12)}…`);
 
 /** BIP68 sequence for a relative delay in seconds: the type flag (bit 22) and 512-second units. */

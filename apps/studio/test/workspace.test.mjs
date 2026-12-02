@@ -860,8 +860,8 @@ test("a packet binding claims only the rules of its type, and reading another ou
 test("an output's panel sends it to a contract from the Explorer, and the guide does not start over when a chain ends at a key", options, async () => {
   const { page, studio, props, toolbar, picker, addContract, errors } = await openStudio(playground, { guide: true });
   const guide = studio.getByRole("region", { name: "First chain guide" });
-  const pickSingleSig = async () => {
-    await props.getByRole("button", { name: "Contract from the Explorer…" }).click();
+  const openPicker = () => props.getByRole("button", { name: "Contract from the Explorer…" }).click();
+  const placeSingleSig = async () => {
     const files = await picker.getByLabel("Explorer contract").locator("option").evaluateAll((all) => all.map(({ value }) => value));
     await picker.getByLabel("Explorer contract").selectOption(files.find((file) => file.endsWith("single_sig.ark")));
     await picker.getByRole("button", { name: "Place contract" }).click();
@@ -875,9 +875,17 @@ test("an output's panel sends it to a contract from the Explorer, and the guide 
   await guide.getByText("step 4 of 4").waitFor();
   await guide.getByRole("button", { name: "Simulate spend", exact: true }).waitFor();
 
-  await pickSingleSig();
+  await openPicker();
+  await placeSingleSig();
   await page.waitForFunction(() => JSON.parse(localStorage.getItem("arkade-studio-v2")).doc.steps[0].outputs[0].target.kind === "card");
   await guide.getByRole("heading", { name: "Spend the new output" }).waitFor();
+
+  await studio.getByRole("button", { name: /^Output 0 of spend/ }).click();
+  await openPicker();
+  await picker.waitFor();
+  await props.getByRole("button", { name: "Remove step" }).click();
+  await placeSingleSig();
+  await page.waitForFunction(() => { const { doc } = JSON.parse(localStorage.getItem("arkade-studio-v2")); return doc.steps.length === 0 && doc.cards.length === 3; });
   assert.deepEqual(errors, []);
 });
 

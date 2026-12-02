@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import type { Parameter } from "@arkade-os/compiler";
+import { P2A_ANCHOR_PROGRAM } from "@arkade-os/compiler-ir";
 import { assetRef, type Value } from "../engine/instantiate.ts";
 import { comparison, type PathInfo, type SlotRef, type StatementInfo } from "../engine/inspect.ts";
 import { cardOf, consumersOf, expiryOf, holdingOf, producerOf, rootOf, stamp, stepTitle, unused, type ContractCard, type StudioDoc } from "../engine/plan.ts";
@@ -226,8 +227,8 @@ function ruleText(statement: StatementInfo): string[] {
     if (script?.kind === "contract") return `${where} → a new ${script.contract} (${script.token.slice(script.token.indexOf("(") + 1, -2).replaceAll(/[<>]/g, "") || "no arguments"})`;
     if (script?.kind === "parameter") return `${where} → constructor value ${script.name}`;
     if (script?.kind === "input") return `${where} → the same script as ${slot.kind === "active" && script.slot.kind === "active" ? "this input" : script.slot.kind === "index" ? `input ${script.slot.index}` : "an input"}`;
-    // Witness version 1 with the program 4e73 is the P2A anchor; version -1 is a non-witness output, which the packet extension is.
-    if (script?.kind === "literal") return script.program === "4e73" ? `${where} → the P2A anchor` : `${where} → a fixed script ${script.program.slice(0, 12)}…`;
+    // Witness version 1 with the anchor program is the P2A anchor; version -1 is a non-witness output, which the packet extension is.
+    if (script?.kind === "literal") return script.program === P2A_ANCHOR_PROGRAM ? `${where} → the P2A anchor` : `${where} → a fixed script ${script.program.slice(0, 12)}…`;
     return /witnessVersion\s*==\s*-1/.test(statement.text) ? `${where} → a non-witness output, as the packet extension is` : `${where} → set by custom logic`;
   });
 }

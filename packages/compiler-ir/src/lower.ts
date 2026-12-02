@@ -13,7 +13,7 @@ export interface ArkProject {
 type Project = ReturnType<typeof validateGraph>;
 
 // arkd's ANCHOR_PKSCRIPT is 51 02 4e 73 (pkg/ark-lib/txutils/anchor.go).
-const P2A_ANCHOR_PROGRAM = "0x4e73";
+export const P2A_ANCHOR_PROGRAM = "4e73";
 const contractFile = (actor: ContractActorNode) => `${actor.name}.ark`;
 const compare = (left: string, right: string) => left < right ? -1 : Number(left > right);
 const asParams = (fields: StateField[]) => fields.map(({ type, name }) => `${type} ${name}`).join(", ");
@@ -104,7 +104,7 @@ function spendSource(project: Project, actor: ContractActorNode, edge: Transitio
   const anchor = `tx.outputs[${outputs.length + 1}]`;
   check(`${extension}.witnessVersion == -1`);
   check(`${extension}.value == 0`);
-  check(`${anchor}.script == ScriptPubKey { program: ${P2A_ANCHOR_PROGRAM}, version: 1 }`);
+  check(`${anchor}.script == ScriptPubKey { program: 0x${P2A_ANCHOR_PROGRAM}, version: 1 }`);
   check(`${anchor}.value == 0`);
 
   if (transfer) {
