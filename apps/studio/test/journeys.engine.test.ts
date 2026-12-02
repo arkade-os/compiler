@@ -685,9 +685,10 @@ test("one batch boards a wallet's Bitcoin UTXO and renews a virtual output, and 
   assert.deepEqual(timelineOf(held, new World(held, await definitionsFor(held))).find(({ id }) => id === board.id)!.waits.map(({ what }) => what), ["the funding transaction to be mined"]);
 
   const authored = emptyDoc();
-  addStep(authored, addGraphContract(authored), undefined, "batch", [{}]);
+  const defining = addStep(authored, addGraphContract(authored), undefined, "batch", [{}]);
   const derived = deriveGraph(authored);
   assert.deepEqual([derived.issues.map(({ code }) => code), derived.graph?.transitions ?? []], [["path-scope"], []]);
+  assert.equal(failed(simulateStep(authored, defining, await definitionsFor(authored))!.checks).some(({ label }) => label === "Input 0: defines a path"), true);
 
   const earlier = JSON.parse(JSON.stringify(example("expiry-renewal")).replace('"scope":"batch"', '"scope":"renewal"'));
   assert.deepEqual([earlier.steps[0].scope, parseDoc(earlier).steps.map(({ scope }) => scope)], ["renewal", ["batch", "arkade"]]);

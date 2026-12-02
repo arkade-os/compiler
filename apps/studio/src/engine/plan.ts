@@ -822,6 +822,7 @@ export function fromGraph(graph: GraphIR): StudioDoc {
           const free = !constructed.has(target.id) && !spent.some(({ id }) => id === target.id) && [undefined, holding(sats, assets, marked.has(edge.id))].includes(holdings.get(target.id));
           const id = free ? target.id : unused("card-", taken());
           if (!free) doc.cards.push({ id, definition: { kind: "graph", id: target.id }, bindings: {}, assumed: { sats: "10000", assets: [] } });
+          // The new card is recorded, not the actor: a later output at the holding a listed path spends must still become that path's input.
           constructed.add(id);
           return { target: { kind: "card", id }, sats, assets, arguments: target.arguments };
         }

@@ -6,7 +6,7 @@ import { outputRules, slotIndex, type LeafInfo, type PathInfo } from "./inspect.
 import { assetRef, badSignature, encodeScalar, leaves, lookup, Resolver, signed, structsOf, txidLeaves, type Assumption, type Bindings, type Environment, type Value } from "./instantiate.ts";
 import { assetPacketType, checkPackets, decodePacket, emulatorPacketType, extensionScript, formatOf, type DecodedField } from "./packets.ts";
 import {
-  batchFlows, cardOf, coinOf, confirmationOf, defaultArguments, definesPath, expiryOf, fundingOf, graphDefinitionOf, inputHolding, inputOffset, isExpired, isOnchain, misplaced, noAssetMove, onchainStep, pathSources,
+  batchFlows, cardOf, coinOf, confirmationOf, defaultArguments, definesNote, definesPath, expiryOf, fundingOf, graphDefinitionOf, inputHolding, inputOffset, isExpired, isOnchain, misplaced, noAssetMove, onchainStep, pathSources,
   producerOf, rootOf,
   spendersOf, stamp, stepTitle, sweptOf, type ContractCard, type PlanIssue, type Step, type StepInput, type StudioDoc,
 } from "./plan.ts";
@@ -523,6 +523,7 @@ export function planChecks(doc: StudioDoc, step: Step, world: World): Check[] {
     }
     const reason = misplaced(doc, step, input);
     if (reason) return add("fail", `Input ${position}: cannot be spent here`, reason, { input: position });
+    if (step.scope !== "arkade" && definesPath(doc, input)) return add("fail", `Input ${position}: defines a path`, definesNote, { input: position });
     const mined = fundingOf(doc, from)?.kind === "bitcoin" ? fundingOf(doc, from)!.confirmedAt ?? 0 : 0;
     if (mined > doc.scenario.height) add("fail", `Input ${position}: not mined yet`, `Its transaction is mined at height ${mined}, and the scenario is at height ${doc.scenario.height}.`, { input: position });
     const creator = card && producerOf(doc, card.id);

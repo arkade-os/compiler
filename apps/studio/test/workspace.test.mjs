@@ -975,8 +975,9 @@ test("an output's panel sends it to a contract from the Explorer, and the guide 
   await openPicker();
   await picker.waitFor();
   await props.getByRole("button", { name: "Remove step" }).click();
-  await placeSingleSig();
-  await page.waitForFunction(() => { const { doc } = JSON.parse(localStorage.getItem("arkade-studio-v2")); return doc.steps.length === 0 && doc.cards.length === 3; });
+  await picker.waitFor({ state: "hidden" });
+  await studio.locator(".notice", { hasText: "Its step was removed, so the contract picker closed." }).waitFor();
+  await page.waitForFunction(() => { const { doc } = JSON.parse(localStorage.getItem("arkade-studio-v2")); return doc.steps.length === 0 && doc.cards.length === 2; });
   assert.deepEqual(errors, []);
 });
 

@@ -163,9 +163,9 @@ export function App({ host, compilerError, draft, request }: {
   const routeFor = (step: string, index: number) => ({ step, index, outputs: doc.steps.find(({ id }) => id === step)?.outputs.length ?? 0 });
   const routedOutputs = picker?.route && doc.steps.find(({ id }) => id === picker.route!.step)?.outputs.length;
   useEffect(() => {
-    if (!picker?.route || routedOutputs === undefined || routedOutputs === picker.route.outputs) return;
+    if (!picker?.route || routedOutputs === picker.route.outputs) return;
     setPicker(undefined);
-    setNotice({ text: "The step's outputs changed, so the contract picker closed. Choose the output again.", error: false });
+    setNotice({ text: routedOutputs === undefined ? "Its step was removed, so the contract picker closed." : "The step's outputs changed, so the contract picker closed. Choose the output again.", error: false });
   }, [routedOutputs]);
   const [menu, setMenu] = useState<Menu | { x: number; y: number; spend: string }>();
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
