@@ -533,7 +533,7 @@ pub(crate) fn emit(
     let mut json = ContractJson {
         format_version: crate::models::ARTIFACT_FORMAT_VERSION,
         name: contract.name.clone(),
-        structs: contract.structs.clone(),
+        structs: Vec::new(),
         parameters,
         functions: Vec::new(),
         contracts: Default::default(),
@@ -573,6 +573,7 @@ pub(crate) fn emit(
     }
 
     json.functions = tapscript::build_function_groups(contract, leaves, scripts)?;
+    json.structs = used_structs(&json, &contract.structs);
 
     // ── Output invariant check ─────────────────────────────────────────────
     // Self-check the emitted JSON for structural invariants.
@@ -615,6 +616,48 @@ pub(crate) fn emit(
     json.updated_at = Some(Utc::now().to_rfc3339());
 
     Ok(json)
+}
+
+/// The structs `json`'s types name, each after the structs its fields name, in order of first use,
+/// so names, declaration order and imports never decide the position `codeHash` names a struct by.
+/// Validation has rejected recursive layouts.
+// ponytail: lookups scan the lists, quadratic in the struct count; index by name if that grows.
+fn used_structs(
+    json: &ContractJson,
+    structs: &[crate::models::StructDefinition],
+) -> Vec<crate::models::StructDefinition> {
+    fn visit(
+        name: &str,
+        structs: &[crate::models::StructDefinition],
+        used: &mut Vec<crate::models::StructDefinition>,
+    ) {
+        let Some(definition) = structs.iter().find(|s| s.name == name) else {
+            return;
+        };
+        if used.iter().all(|s| s.name != name) {
+            for field in &definition.fields {
+                visit(field.param_type.base_name(), structs, used);
+            }
+            used.push(definition.clone());
+        }
+    }
+    let functions = json.functions.iter().flat_map(|group| {
+        let inputs = group.arkade.iter().flat_map(|arkade| &arkade.inputs);
+        let witness = group.leaves.iter().flat_map(|leaf| &leaf.witness);
+        inputs
+            .map(|input| &input.param_type)
+            .chain(witness.map(|element| &element.elem_type))
+    });
+    let mut used = Vec::new();
+    for name in json
+        .parameters
+        .iter()
+        .map(|parameter| parameter.param_type.base_name())
+        .chain(functions.map(|ty| ty.split_once('[').map_or(ty.as_str(), |(base, _)| base)))
+    {
+        visit(name, structs, &mut used);
+    }
+    used
 }
 
 /// The copy of `json` that `codeHash` hashes: every identifier is renamed to `$` and its position,
