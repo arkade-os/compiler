@@ -539,6 +539,7 @@ pub(crate) const RESERVED_PLACEHOLDERS: [&str; 2] = ["OPERATOR_KEY", "OPERATOR_E
 /// inheriting contract's constructor parameters also use, so neither captures the other. It is
 /// a Unicode noncharacter, for internal use, which no source name contains and every
 /// diagnostic drops.
+// TODO(hir): a binding's id tells it apart, and the mark goes.
 pub(crate) const RENAMED: char = '\u{FDD0}';
 
 impl KeyExpr {
