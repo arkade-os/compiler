@@ -9,8 +9,7 @@ import { examples } from "../src/engine/examples.ts";
 import { inspectArtifact, outputRules } from "../src/engine/inspect.ts";
 import {
   addBoarding, addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, clearHashlock, confirmationOf, defaultBatchLifetime, definitionKey, deriveGraph, emptyDoc, expiryOf,
-  fromGraph,
-  fundingIssues, isOnchain, onchainStep, parseDoc, removeItem,
+  fromGraph, fundingIssues, isOnchain, onchainStep, parseDoc, producerOf, removeItem,
   type StudioDoc,
 } from "../src/engine/plan.ts";
 import { advanceBlocks, timelineOf } from "../src/engine/timeline.ts";
@@ -733,12 +732,16 @@ test("a version 1 graph that constructs one actor twice, or names a transition l
   // A path keeps the second box constructed, and a path listed first spends the box a later one constructs.
   const pay = { id: "early", name: "early", inputs: [signed("box", "330")], outputs: [{ target: { kind: "destination", id: "payee" }, sats: "330", assets: [] }] };
   const keep = { id: "keep", name: "keep", inputs: [signed("box", "660")], outputs: [{ target: { kind: "preserve", actor: "box" }, sats: "660", assets: [] }] };
-  for (const transitions of [[build("first", "830"), build("second", "660"), keep], [pay, build("late", "330")]]) {
+  const between = [pay, build("mid", "660"), build("late", "330")];
+  for (const transitions of [[build("first", "830"), build("second", "660"), keep], [pay, build("late", "330")], between]) {
     const given = GraphIRSchema.parse({ ...graph, transitions });
     const opened = fromGraph(given);
     assert.doesNotThrow(() => parseDoc(structuredClone(opened)));
     assert.deepEqual(lowerGraphToArk(deriveGraph(opened).graph!).files, lowerGraphToArk(given).files);
   }
+  // The later output at the spent holding is still that path's input after another output of the actor took a card of its own.
+  const linked = fromGraph(GraphIRSchema.parse({ ...graph, transitions: between }));
+  assert.equal(producerOf(linked, linked.steps[0].inputs[0].from.id)?.step.id, "late");
 });
 
 test("a removed input leaves the packet state on its input, and a new step never takes an ID an issued asset still names", () => {
