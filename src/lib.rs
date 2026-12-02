@@ -168,3 +168,30 @@ pub fn check(entry: &str, files: &BTreeMap<String, String>) -> Vec<Diagnostic> {
 pub fn builtin_docs() -> String {
     builtins::docs()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    fn assert_module_headers(directory: &Path) {
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                assert_module_headers(&path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let source = fs::read_to_string(&path).unwrap();
+                assert!(
+                    source.starts_with("//!"),
+                    "{} has no //! header",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_module_starts_with_a_header() {
+        assert_module_headers(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
+    }
+}
