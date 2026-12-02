@@ -5,9 +5,11 @@ use std::array;
 
 use pest::iterators::Pair;
 
+use super::error::{ParseError, Result};
 use super::expr::{self, Suffix};
 use super::{tapscript, Rule};
 use crate::builtins;
+use crate::compiler::constants::ConstantError;
 use crate::diagnostics::{CompileError, Span};
 use crate::models::{AssetLookupSource, Constant, ExprKind, Expression, Path};
 use crate::operators::BinaryOperator;
@@ -29,7 +31,7 @@ pub(crate) fn parse_this_chain(
     this: Expression,
     suffixes: &[Suffix],
     text: &str,
-) -> Result<Expression, String> {
+) -> Result<Expression> {
     let start = this.span.start;
     let member = match suffixes {
         [Index(..), ..] => return expr::apply_suffixes(this, false, suffixes),
@@ -52,7 +54,7 @@ pub(crate) fn parse_tx_chain(
     tx: Expression,
     suffixes: &[Suffix],
     text: &str,
-) -> Result<Expression, String> {
+) -> Result<Expression> {
     let start = tx.span.start;
     let (kind, end, rest) = match suffixes {
         [] | [Index(..), ..] => return expr::apply_suffixes(tx, false, suffixes),
@@ -143,15 +145,9 @@ pub(crate) fn parse_tx_chain(
                 _ => None,
             };
             let Some((property, end, rest)) = current else {
-                return Err(format!(
-                    "tx.input.current requires one of: {} (got '{}')",
-                    InputProperty::ALL
-                        .iter()
-                        .map(|property| property.name())
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    super::without_trivia(super::trim_trivia_end(text))
-                ));
+                return Err(ParseError::CurrentInputMemberRequired {
+                    got: super::without_trivia(super::trim_trivia_end(text)),
+                });
             };
             (current_input(property, Span { start, end }).kind, end, rest)
         }
@@ -200,7 +196,7 @@ fn member_value(
     end: usize,
     rest: &[Suffix],
     text: &str,
-) -> Result<Expression, String> {
+) -> Result<Expression> {
     if rest.iter().any(|suffix| matches!(suffix, Call(..))) {
         return Ok(member_path(text, start));
     }
@@ -212,7 +208,7 @@ fn asset_member<'s, 'a>(
     source: AssetLookupSource,
     index: &Pair<Rule>,
     assets: &'s [Suffix<'a>],
-) -> Result<Option<Member<'s, 'a>>, String> {
+) -> Result<Option<Member<'s, 'a>>> {
     let index = operand(index)?;
     Ok(Some(match assets {
         [Index(asset, end), rest @ ..] => {
@@ -264,7 +260,7 @@ fn asset_member<'s, 'a>(
 fn group_member<'s, 'a>(
     group: Expression,
     members: &'s [Suffix<'a>],
-) -> Result<Option<Member<'s, 'a>>, String> {
+) -> Result<Option<Member<'s, 'a>>> {
     Ok(Some(match members {
         [Call("controlIs", args, end), rest @ ..] if args.len() == 1 => {
             let asset_id = operand(&args[0])?;
@@ -282,7 +278,7 @@ fn group_member<'s, 'a>(
             let kind = ExprKind::GroupIOAccess {
                 group: Box::new(group),
                 io_index: operand(index)?,
-                source: types::group_io_source(source).ok_or("Invalid asset group io source")?,
+                source: types::group_io_source(source).ok_or(ParseError::InvalidGroupIoSource)?,
                 property,
             };
             (kind, end, rest)
@@ -311,20 +307,20 @@ fn member_path(text: &str, start: usize) -> Expression {
     )
 }
 
-fn operand(pair: &Pair<Rule>) -> Result<Box<Expression>, String> {
+fn operand(pair: &Pair<Rule>) -> Result<Box<Expression>> {
     expr::parse_general_expression(pair.clone()).map(Box::new)
 }
 
 /// A proof message path operand; a lone string literal is checked at compile time, any other
 /// bytes expression by the VM.
-fn parse_proof_path(operand: &Pair<Rule>) -> Result<Expression, String> {
+fn parse_proof_path(operand: &Pair<Rule>) -> Result<Expression> {
     let literal = expr::lone(operand);
     if literal.as_rule() != Rule::string_literal {
         return expr::parse_general_expression(operand.clone());
     }
     let text = expr::parse_string_literal(literal.as_str())?;
     if !is_proof_path(&text) {
-        return Err(format!("invalid proof message path '{text}'"));
+        return Err(ParseError::InvalidProofPath { path: text });
     }
     let span = literal.as_span().into();
     Ok(Expression::new(
@@ -354,7 +350,7 @@ fn is_proof_path(path: &str) -> bool {
 
 /// `this.tunnel(outputIndex, policy?, exceptions?)`, its policy a struct literal and its
 /// exceptions a list literal.
-fn parse_tunnel(args: &[Pair<Rule>], span: Span) -> Result<ExprKind, String> {
+fn parse_tunnel(args: &[Pair<Rule>], span: Span) -> Result<ExprKind> {
     let literals = tunnel_literals(args.get(1..).unwrap_or_default());
     let (Some(index), Some(literals)) = (args.first(), literals) else {
         // Arguments no tunnel takes read as a call, which reports the signature.
@@ -382,14 +378,10 @@ fn tunnel_literals<'a>(literals: &[Pair<'a, Rule>]) -> Option<TunnelLiterals<'a>
     (literals.len() <= 2).then_some(TunnelLiterals { policy, exceptions })
 }
 
-fn tunnel(
-    output_index: Expression,
-    literals: TunnelLiterals,
-    span: Span,
-) -> Result<ExprKind, String> {
+fn tunnel(output_index: Expression, literals: TunnelLiterals, span: Span) -> Result<ExprKind> {
     let policy = if let Some(policy) = literals.policy {
         let ExprKind::StructLiteral { fields, .. } = expr::parse_primary_expr(policy)?.kind else {
-            return Err("tunnel policy must be a struct literal".to_string());
+            return Err(ParseError::TunnelPolicyNotStruct);
         };
         let mut values = [None, None, None];
         for (name, value) in fields {
@@ -397,17 +389,17 @@ fn tunnel(
                 "script" => 0,
                 "value" => 1,
                 "assets" => 2,
-                _ => return Err(format!("unknown tunnel policy field '{name}'")),
+                _ => return Err(ParseError::UnknownTunnelPolicyField { name }),
             };
             if values[index].replace(value).is_some() {
-                return Err(format!("duplicate tunnel policy field '{name}'"));
+                return Err(ParseError::DuplicateTunnelPolicyField { name });
             }
         }
         let [script, value, assets] = values;
         [
-            script.ok_or("missing tunnel policy field 'script'")?,
-            value.ok_or("missing tunnel policy field 'value'")?,
-            assets.ok_or("missing tunnel policy field 'assets'")?,
+            script.ok_or(ParseError::MissingTunnelPolicyField { name: "script" })?,
+            value.ok_or(ParseError::MissingTunnelPolicyField { name: "value" })?,
+            assets.ok_or(ParseError::MissingTunnelPolicyField { name: "assets" })?,
         ]
     } else {
         array::from_fn(|_| Expression::new(ExprKind::Literal("true".to_string()), span))
@@ -447,19 +439,23 @@ pub(crate) fn parse_renewal(
         _ => (None, args),
     };
     let Some(literals) = tunnel_literals(literals) else {
-        return Err("wrong arguments to `requireRenewal`: expected \
-             requireRenewal(window?, policy?, exceptions?)"
-            .into());
+        return Err(ParseError::WrongReservedArguments {
+            name: "requireRenewal".to_string(),
+            signature: expr::REQUIRE_RENEWAL_SIGNATURE.to_string(),
+        }
+        .into());
     };
     let at = |kind| Expression::new(kind, span);
     let window = match window {
         Some(window) => expr::parse_general_expression(window.clone())?,
         None => at(ExprKind::Literal(DEFAULT_RENEWAL_WINDOW.to_string())),
     };
-    let mut constant = |path: &Path| tapscript::constant_value(path, constants);
+    let mut constant = |path: &Path| {
+        tapscript::constant_value(path, constants).ok_or_else(|| ConstantError::unknown(path))
+    };
     let range = validator::constant_domain_error("requireRenewal", 0, &window, &mut constant);
-    if let Some(message) = range {
-        return Err(CompileError::from(message).at(window.span));
+    if let Some(error) = range {
+        return Err(CompileError::from(ParseError::OperandDomain(error)).at(window.span));
     }
     let binary = |left, op, right: Expression| {
         let (left, right) = (Box::new(at(left)), Box::new(right));
