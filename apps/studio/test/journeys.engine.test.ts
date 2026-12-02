@@ -640,10 +640,14 @@ test("a removed input leaves the packet state on its input, and a new step never
 });
 
 test("clearing a hashlock takes its witness and its field with it, unless something still needs them", () => {
+  let lower = () => {};
   const cleared = (prepare: (doc: StudioDoc, card: string, step: StudioDoc["steps"][number]) => void = () => {}) => {
     const doc = emptyDoc();
     const card = addGraphContract(doc);
     const step = stepOf(doc, addStep(doc, card, undefined, "arkade", [{}]));
+    doc.recipients.push({ id: "payee", label: "payee", outputKey: "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798" });
+    step.outputs[0].target = { kind: "recipient", id: "payee" };
+    lower = () => lowerGraphToArk(deriveGraph(doc).graph!);
     const guard = step.inputs[0].guard!;
     doc.definitions[0].state.push({ name: "digest1", type: "bytes32" });
     guard.witness.push({ name: "preimage1", type: "bytes" });
@@ -653,7 +657,9 @@ test("clearing a hashlock takes its witness and its field with it, unless someth
     return [guard.hashlock, guard.witness.map(({ name }) => name), doc.definitions[0].state.map(({ name }) => name)];
   };
   assert.deepEqual(cleared(), [undefined, ["ownerSig"], ["owner"]]);
+  assert.doesNotThrow(lower);
   assert.deepEqual(cleared((doc, card) => { cardOf(doc, card)!.bindings.digest1 = "11".repeat(32); }), [undefined, ["ownerSig"], ["owner", "digest1"]]);
+  assert.throws(lower, /No spend condition commits constructor field "digest1"/);
   assert.deepEqual(cleared((_doc, _card, step) => { step.inputs[0].guard!.equals = [{ witness: "preimage1", state: "digest1" }]; }), [undefined, ["ownerSig", "preimage1"], ["owner", "digest1"]]);
   const spelled = [{ kind: "state" as const, field: "owner" }, { kind: "literal" as const, value: "00".repeat(32) }];
   assert.deepEqual(cleared((doc, card, step) => { Object.assign(step.outputs[0], { target: { kind: "card", id: addSuccessor(doc, card) }, arguments: spelled }); }), [undefined, ["ownerSig"], ["owner", "digest1"]]);
