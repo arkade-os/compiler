@@ -889,6 +889,23 @@ test("an output's panel sends it to a contract from the Explorer, and the guide 
   assert.deepEqual(errors, []);
 });
 
+test("an output's recipient list offers the spent contract as a new output, which keeps that contract's label", options, async () => {
+  const { studio, props, toolbar, node, addContract, errors } = await openStudio(playground);
+  await addContract("single_sig.ark", { user: key });
+  await props.getByLabel("Instance label (optional)").fill("Alice");
+  await props.getByRole("button", { name: "Save values" }).click();
+  await node("Contract Alice").waitFor();
+  await toolbar.getByRole("button", { name: /^Spend…/ }).click();
+  await studio.getByRole("menuitem", { name: /^spend/ }).click();
+  const recipient = props.getByLabel("Output 0 recipient");
+  assert.deepEqual(await recipient.locator("option").allInnerTexts(), ["No recipient", "Same contract as Alice (a new output)"]);
+  await recipient.selectOption({ label: "Same contract as Alice (a new output)" });
+  await node("Contract Alice #2").waitFor();
+  await node("Contract Alice #1").waitFor();
+  assert.equal(await recipient.evaluate((select) => select.selectedOptions[0].text), "Contract · Alice #2");
+  assert.deepEqual(errors, []);
+});
+
 test("sending an output to a contract from the Explorer drops the arguments spelled out for its last target", options, async () => {
   const { page, studio, props, toolbar, picker, errors } = await openStudio(playground);
   const output = () => page.evaluate(() => JSON.parse(localStorage.getItem("arkade-studio-v2")).doc.steps[0].outputs[0]);

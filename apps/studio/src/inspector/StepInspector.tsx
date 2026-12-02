@@ -164,6 +164,7 @@ function OutputEditor({ context, step, index, open }: { context: InspectorContex
     return left > 0n ? String(left) : undefined;
   };
   const choose = (value: string) => {
+    if (value.startsWith("same:")) return context.routeToSame(step.id, index, value.slice(5));
     edit((target) => {
       delete target.arguments;
       if (!value) { delete target.target; return; }
@@ -199,6 +200,9 @@ function OutputEditor({ context, step, index, open }: { context: InspectorContex
     <Pick label={`${label} recipient`} value={output.target ? `${output.target.kind}:${output.target.id}` : ""}
       values={[
         { value: "", label: "No recipient" },
+        // A spent contract cannot be its own step's output, so the list offers a new output of it instead.
+        ...inputCards.filter((card, at) => inputCards.findIndex((other) => rootOf(doc, other).id === rootOf(doc, card).id) === at)
+          .map((card) => ({ value: `same:${card.id}`, label: `Same contract as ${cardTitle(doc, workspace, card)} (a new output)` })),
         ...free.map((card) => ({ value: `card:${card.id}`, label: `Contract · ${cardTitle(doc, workspace, card)}${pending(card) ? " (values pending)" : ""}` })),
         ...doc.recipients.map(({ id, label: name }) => ({ value: `recipient:${id}`, label: `Recipient · ${name}` })),
       ]} onChange={choose} />

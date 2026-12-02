@@ -30,7 +30,8 @@ export const graphDefinition = graphDefinitionOf;
 
 /** The instance's own label when it has one, else its definition's name; numbered when another card shows the same. */
 export function cardTitle(doc: StudioDoc, workspace: Workspace, card: ContractCard): string {
-  const base = (other: ContractCard) => other.label || definitionName(doc, workspace, other);
+  // A successor is another output of its contract, so it goes by that contract's label.
+  const base = (other: ContractCard) => other.label || rootOf(doc, other).label || definitionName(doc, workspace, other);
   const same = doc.cards.filter((other) => base(other) === base(card));
   return same.length > 1 ? `${base(card)} #${same.findIndex(({ id }) => id === card.id) + 1}` : base(card);
 }

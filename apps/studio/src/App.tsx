@@ -364,11 +364,11 @@ export function App({ host, compilerError, draft, request }: {
     else focusNode(created);
   }
 
-  function routeToNew(stepId: string, index: number, kind: "graph" | "successor" | "recipient", position?: Point) {
+  function routeToNew(stepId: string, index: number, kind: "graph" | "successor" | "recipient", position?: Point, of?: string) {
     update((next) => {
       const step = next.steps.find(({ id }) => id === stepId)!;
       const first = step.inputs.find(({ from }) => from.kind === "card");
-      const id = kind === "graph" ? addGraphContract(next, position) : kind === "recipient" ? addRecipient(next, position) : addSuccessor(next, first!.from.id, position);
+      const id = kind === "graph" ? addGraphContract(next, position) : kind === "recipient" ? addRecipient(next, position) : addSuccessor(next, of ?? first!.from.id, position);
       if (!position && next.positions[stepId]) hints.current[id] = { x: next.positions[stepId].x + 490, y: next.positions[stepId].y + index * 60 };
       delete step.outputs[index].arguments;
       step.outputs[index].target = { kind: kind === "recipient" ? "recipient" : "card", id };
@@ -662,6 +662,7 @@ export function App({ host, compilerError, draft, request }: {
   const context: InspectorContext = {
     doc, workspace, definitions, update, select, usePath, remove, routeToNew, addInput, board, announce: say, events,
     routeToPicked: (step, index) => setPicker({ route: { step, index } }),
+    routeToSame: (step, index, card) => routeToNew(step, index, "successor", undefined, card),
     revealSource: (path, line) => { if (!host.revealSource(path, line)) setNotice({ text: `${path} is not in the Explorer.`, error: true }); },
   };
 
