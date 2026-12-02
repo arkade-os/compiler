@@ -402,9 +402,10 @@ export function App({ host, compilerError, draft, request }: {
   function refused(stepId: string, kind: "card" | "funding", id: string, defines: boolean): boolean {
     const step = doc.steps.find((entry) => entry.id === stepId);
     const input = { from: { kind, id }, witness: {} };
-    const name = kind === "card" ? cardTitle(doc, workspace, cardOf(doc, id)!) : doc.funding.find((entry) => entry.id === id)?.label;
-    const misfit = step && misplaced(doc, { ...step, inputs: [...step.inputs, input] }, input);
-    const reason = !step ? "The step is gone." : step.inputs.some(({ from }) => from.kind === kind && from.id === id) ? "That output is already an input of this transaction. One output is spent once."
+    const card = kind === "card" ? cardOf(doc, id) : undefined;
+    const name = card ? cardTitle(doc, workspace, card) : doc.funding.find((entry) => entry.id === id)?.label;
+    const misfit = step && name !== undefined && misplaced(doc, { ...step, inputs: [...step.inputs, input] }, input);
+    const reason = !step ? "The step is gone." : name === undefined ? "That output is gone." : step.inputs.some(({ from }) => from.kind === kind && from.id === id) ? "That output is already an input of this transaction. One output is spent once."
       : producerOf(doc, id)?.step.id === stepId ? "A transaction cannot spend an output it creates." : defines && step.scope !== "arkade" ? definesNote
         : misfit && `${name} cannot be an input of ${stepTitle(doc, step)}. ${misfit}`;
     if (reason) setNotice({ text: reason, error: true });
@@ -453,7 +454,8 @@ export function App({ host, compilerError, draft, request }: {
     if (!target) return;
     if (sourceHandle.startsWith("path:")) {
       const path = sourceHandle.slice(5);
-      const card = cardOf(doc, source)!;
+      const card = cardOf(doc, source);
+      if (!card) return void refused(target, "card", source, false);
       // A renewal path, like an exit, is used as it is: only a spend defines a new path.
       const defined = graphDefinition(doc, card) && path !== exitName && !pathsOf(doc, workspace, card).find(({ name }) => name === path)?.info?.proof;
       if (refused(target, "card", source, Boolean(defined))) return;

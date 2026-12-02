@@ -749,6 +749,9 @@ test("a batch asks a forfeit of a virtual output that could still be unrolled, a
   assert.deepEqual(steps.map((step) => [step.id, step.name, batchFlows(wallet, step), finalizationOf(wallet, step.inputs[0])]),
     [[`boarding-${utxo}`, "boarding", ["boarding"], "commitment"], [`offboard-${virtual}`, "offboard", ["collaborative exit"], "forfeit"]]);
   assert.deepEqual([fundingIssues(wallet), finalizationNote(wallet, steps[1].inputs[0]).endsWith("It is signed by its wallet.")], [[], true]);
+  wallet.assets.push({ id: "token", label: "TOKEN", origin: { kind: "external", txid: "ab".repeat(32), gidx: 0 } });
+  wallet.funding[1].assets = [{ asset: "token", amount: "5" }];
+  assert.deepEqual(checkAssets(wallet, steps[1]).map(({ severity, code }) => [severity, code]), [["error", "asset-loss"]]);
 });
 
 test("a step lists an extension output exactly when its transaction carries a packet, in every example and for a wallet's own spend", async () => {
