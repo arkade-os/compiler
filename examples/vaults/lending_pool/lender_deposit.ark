@@ -26,6 +26,10 @@ contract LenderDeposit(
     ), "pool");
   }
 
+  // A fresh asset id is this transaction's id. The pool script is built from
+  // those ids, and the transaction id covers that script, so the fresh checks
+  // below cannot be met by a pool output of this transaction. The ids have to
+  // be issued earlier, which this path does not do.
   @allow(unsigned-spend-path, "the deposit funds the pool, and the outputs pay the pool and the lender shares")
   function open() {
     require(tx.numInputs == 1, "one input");

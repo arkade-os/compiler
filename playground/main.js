@@ -182,8 +182,14 @@ function loadFromStorage() {
                     continue;
                 }
                 if (dest[name] === saved) continue;
-                const alt = name.replace(/\.ark$/, '.layerzero.ark');
-                if (!Object.hasOwn(dest, alt)) dest[alt] = saved;
+                const stem = name.replace(/\.ark$/, '');
+                let alt = `${stem}.layerzero.ark`;
+                let n = 1;
+                while (Object.hasOwn(dest, alt) && dest[alt] !== saved) {
+                    alt = `${stem}.layerzero${n}.ark`;
+                    n += 1;
+                }
+                dest[alt] = saved;
             }
             delete data.projects.layerzero;
             if (data.defaults?.projects) delete data.defaults.projects.layerzero;

@@ -98,6 +98,11 @@ contract LendingPool(
     require(shareGroup.delta == minted, "issued");
     let ledgGroup = tx.assetGroups.lookup({ txid: lenderLedgTxid, gidx: lenderLedgGidx });
     require(ledgGroup.delta == minted, "ledger");
+    // The control unit is spent here, so a collateral mint in this transaction
+    // would be authorized. Those tokens withdraw the pool's sats.
+    if (tx.assetGroups.has({ txid: collTxid, gidx: collGidx })) {
+      require(tx.assetGroups.lookup({ txid: collTxid, gidx: collGidx }).delta == 0, "collateral");
+    }
     carry(debtLedgTxid, debtLedgGidx);
   }
 

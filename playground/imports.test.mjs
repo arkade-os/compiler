@@ -541,6 +541,21 @@ assert.equal(legacyBridge.read("projects.lock_and_mint.files['endpoint.layerzero
 assert.equal(legacyBridge.read("projects.lock_and_mint.files['scratch.ark']"), 'mine');
 assert.equal(legacyBridge.read('Object.hasOwn(projects, "layerzero")'), false);
 
+const occupied = loadStored({
+    projects: {
+        layerzero: { name: 'LayerZero', description: '', files: { 'endpoint.ark': 'saved endpoint' } },
+        lock_and_mint: {
+            name: 'Lock and mint',
+            description: '',
+            files: { 'endpoint.ark': 'current endpoint', 'endpoint.layerzero.ark': 'already kept' },
+        },
+    },
+    defaults: { projects: {}, examples: {} },
+});
+assert.equal(occupied.read("projects.lock_and_mint.files['endpoint.ark']"), 'current endpoint');
+assert.equal(occupied.read("projects.lock_and_mint.files['endpoint.layerzero.ark']"), 'already kept');
+assert.equal(occupied.read("projects.lock_and_mint.files['endpoint.layerzero1.ark']"), 'saved endpoint');
+
 legacy.read('saveToStorage()');
 const saved = JSON.parse(legacy.store['arkade-playground']);
 saved.defaults.projects.savings.files['savings.ark'] = saved.projects.savings.files['savings.ark'] = 'previous release';
