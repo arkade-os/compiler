@@ -1,37 +1,34 @@
-use crate::diagnostics::{CompileError, Diagnostic, Span};
-use crate::models::{
-    ArkadeScript, AssignmentTarget, CompilerInfo, Contract, ContractJson, ExprKind, Expression,
-    Function, FunctionInput, LocatedStatement, Parameter, Path, Segment, SourceRange, Statement,
-    TypeName,
-};
-use crate::opcodes::Opcode::{
-    self, Add, Bin2Num, BoolAnd, Cat, CheckSig, CheckSigAdd, Drop, Dup, EcPairing, Else, EndIf,
-    Equal, EqualVerify, FindAssetGroupByAssetId, GreaterThanOrEqual, If, InspectAssetGroup,
-    InspectAssetGroupAssetId, InspectAssetGroupCtrl, InspectAssetGroupMetadataHash,
-    InspectAssetGroupNum, InspectAssetGroupSum, InspectInAssetAt, InspectInAssetCount,
-    InspectInAssetLookup, InspectInputArkadeScriptHash, InspectInputArkadeWitnessHash,
-    InspectInputOutpoint, InspectInputPacket, InspectInputScriptPubKey, InspectInputSequence,
-    InspectInputValue, InspectIntentMessage, InspectLockTime, InspectNumAssetGroups,
-    InspectNumInputs, InspectNumOutputs, InspectOutAssetAt, InspectOutAssetCount,
-    InspectOutAssetLookup, InspectOutputScriptPubKey, InspectOutputValue, InspectPacket,
-    InspectVersion, Int0, Int1, Mul, Nip, Not, NotEqual0, NumEqual, Pick, PushCurrentInputIndex,
-    PushExpiry, Put, Roll, Rot, Size, Sub, Swap, Tunnel, TxWeight, Txid, Verify, Within,
-};
-use crate::types::{self};
-use crate::validator;
+//! Code generation: turns a validated, typed contract into one Arkade Script per public function
+//! and the artifact JSON. Each script ends with a single true item on its stack.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::result;
+
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 
+use crate::builtins::Lowering;
+use crate::diagnostics::{self, CompileError, Diagnostic, Span, Suggestion};
+use crate::lint::{self, Lints};
+use crate::models::{
+    self, ArkadeScript, CompilerInfo, Contract, ContractJson, Cost, ExprKind, Expression, Function,
+    FunctionInput, GroupIOSource, LocatedStatement, Parameter, Path, SourceBundle, SourceRange,
+    Statement, StructDefinition, TypeName, ARTIFACT_FORMAT_VERSION, RESERVED_PLACEHOLDERS,
+};
+use crate::opcodes::Opcode;
+use crate::validator::{self, references};
+use crate::{imports, types};
+use error::{CompileErrorKind, InternalError};
+
 pub mod tapscript;
 
-type Result<T, E = CompileError> = std::result::Result<T, E>;
+type Result<T, E = CompileError> = result::Result<T, E>;
 
-// ASM codegen and rewrite passes split into submodules;
-// siblings reach each other via `use super::*`.
 mod access;
 mod asset;
 mod comparison;
 pub(crate) mod constants;
+pub(crate) mod error;
 pub(crate) use constants::{fold as fold_constants, resolve as resolve_constants};
 mod expr;
 mod functions;
@@ -43,13 +40,7 @@ mod lowering;
 mod optimization;
 mod stack;
 mod statements;
-use lowering::Lowered;
 use statements::{emit_body, emit_function};
-
-pub(crate) use asset::*;
-pub(crate) use expr::*;
-pub(crate) use introspection::*;
-pub(crate) use loops::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum BindingKind {
@@ -57,7 +48,7 @@ enum BindingKind {
     FunctionInput,
     Local,
     /// A wide literal bound once and read wherever the function would push it, static helpers
-    /// included; it is named by the literal, which no source name can be.
+    /// included. It is bound under the literal's own text, which no source name can collide with.
     Constant,
 }
 
@@ -77,16 +68,12 @@ pub(crate) const MAX_LOOP_ITERATIONS: usize = 10_000;
 /// Bytes the VM allows in one stack element (`txscript.MaxScriptElementSize`).
 const MAX_ELEMENT_SIZE: usize = 520;
 
-fn integer_op(value: usize) -> Op {
-    use crate::opcodes::Opcode::*;
-    const SMALL: [Opcode; 17] = [
-        Int0, Int1, Int2, Int3, Int4, Int5, Int6, Int7, Int8, Int9, Int10, Int11, Int12, Int13,
-        Int14, Int15, Int16,
-    ];
-    match SMALL.get(value) {
-        Some(&opcode) => opcode.into(),
-        None => Op::Push(value.to_string()),
-    }
+/// A binding on the top slot that the assignment being emitted rebinds in place.
+#[derive(Clone)]
+struct Replacement {
+    target: Path,
+    kind: BindingKind,
+    start: usize,
 }
 
 struct Generator {
@@ -96,40 +83,39 @@ struct Generator {
     /// The most items the stacks hold at once, data and alt together.
     max_depth: usize,
     scopes: Vec<(usize, types::Scope)>,
-    deferred: std::collections::HashSet<String>,
-    /// Placeholders of constructor parameters that flatten to other leaves.
+    deferred: HashSet<String>,
+    /// Composite constructor parameters and their leaf placeholders, so `new` can pass one whole.
     constructor_expansions: Vec<(String, Vec<String>)>,
-    structs: Vec<crate::models::StructDefinition>,
+    structs: Vec<StructDefinition>,
     scope: types::Scope,
     constructor_scope: types::Scope,
     functions: Vec<Function>,
     // Constructor leaves pushed at their single read instead of in the prologue.
-    inlined: std::collections::HashMap<Path, String>,
+    inlined: HashMap<Path, String>,
     // Emitted reads per constructor slot; runtime-indexed slots count as two.
-    constructor_reads: std::collections::HashMap<Path, usize>,
+    constructor_reads: HashMap<Path, usize>,
     // Read-only scalar parameters can name slots in the pinned caller frame.
-    aliases: std::collections::HashMap<Path, usize>,
+    aliases: HashMap<Path, usize>,
     // None outside a helper; Some(None) inside a void helper.
     return_type: Option<Option<TypeName>>,
     direct_return: bool,
     // Record reads once, then replay final uses at their new stack depths.
     final_reads: Vec<bool>,
-    last_reads: std::collections::HashMap<(Path, usize), usize>,
+    last_reads: HashMap<(Path, usize), usize>,
     read_cursor: Option<usize>,
     preserve_bindings: bool,
     pinned_stack_len: usize,
-    // Rebinding the top slot can consume its old value without changing a branch join.
-    replacement: Option<(Path, BindingKind, usize)>,
+    replacement: Option<Replacement>,
     /// How often each literal that takes 4 or more bytes is pushed.
-    wide_pushes: std::collections::BTreeMap<String, usize>,
+    wide_pushes: BTreeMap<String, usize>,
 }
 
 impl Generator {
     fn new(
         function_parameters: &[Parameter],
         constructor_parameters: &[Parameter],
-        structs: &[crate::models::StructDefinition],
-        inlined_bindings: &std::collections::HashSet<Path>,
+        structs: &[StructDefinition],
+        inlined_bindings: &HashSet<Path>,
     ) -> Result<Self> {
         let mut function_bindings = Vec::new();
         for parameter in function_parameters {
@@ -159,7 +145,7 @@ impl Generator {
             }
         }
         let mut asm = ir::Assembly::default();
-        let mut inlined = std::collections::HashMap::new();
+        let mut inlined = HashMap::new();
         for (placeholder, binding_name) in constructor_bindings.into_iter().rev() {
             if inlined_bindings.contains(&binding_name) {
                 inlined.insert(binding_name, placeholder);
@@ -183,22 +169,31 @@ impl Generator {
                     // Only empty and 0x01 equal their own 0NOTEQUAL, so `require`, `if` and `==` agree.
                     prologue_peak = prologue_peak.max(2);
                     asm.extend(match depth {
-                        0 => vec![Dup.into()],
-                        _ => vec![integer_op(depth), Pick.into()],
+                        0 => vec![Opcode::Dup.into()],
+                        _ => vec![Op::push_int(depth), Opcode::Pick.into()],
                     });
-                    asm.extend([Dup.into(), NotEqual0.into(), EqualVerify.into()]);
+                    asm.extend([
+                        Opcode::Dup.into(),
+                        Opcode::NotEqual0.into(),
+                        Opcode::EqualVerify.into(),
+                    ]);
                     continue;
                 }
                 _ => continue,
             };
-            // The copy, its size and the expected width.
+            // Extra items at the peak: the picked copy (only when depth > 0), its size and the
+            // expected width.
             prologue_peak = prologue_peak.max(2 + usize::from(depth > 0));
             if depth > 0 {
-                asm.extend([integer_op(depth), Pick.into()]);
+                asm.extend([Op::push_int(depth), Opcode::Pick.into()]);
             }
-            asm.extend([Size.into(), Op::Push(width.into()), EqualVerify.into()]);
+            asm.extend([
+                Opcode::Size.into(),
+                Op::Push(width.into()),
+                Opcode::EqualVerify.into(),
+            ]);
             if depth > 0 {
-                asm.push(Drop.into());
+                asm.push(Opcode::Drop.into());
             }
         }
         let constructor_scope = types::build_scope_with_structs(constructor_parameters, structs);
@@ -213,19 +208,19 @@ impl Generator {
             max_depth: stack.len() + prologue_peak,
             stack,
             scopes: Vec::new(),
-            deferred: std::collections::HashSet::new(),
+            deferred: HashSet::new(),
             constructor_expansions,
             structs: structs.to_vec(),
             scope,
             constructor_scope,
             functions: Vec::new(),
             inlined,
-            constructor_reads: std::collections::HashMap::new(),
-            aliases: std::collections::HashMap::new(),
+            constructor_reads: HashMap::new(),
+            aliases: HashMap::new(),
             return_type: None,
             direct_return: false,
             final_reads: Vec::new(),
-            last_reads: std::collections::HashMap::new(),
+            last_reads: HashMap::new(),
             read_cursor: None,
             preserve_bindings: false,
             pinned_stack_len: 0,
@@ -236,10 +231,11 @@ impl Generator {
 
     fn lower_raw_opcode(&mut self, opcode: Opcode) -> Result<()> {
         match opcode {
-            // These move bindings as well as temporaries.
-            Nip => self.nip(),
-            Swap => self.swap(),
-            Tunnel => {
+            // NIP and SWAP can move bindings, not only temporaries, so they keep their own stack
+            // bookkeeping.
+            Opcode::Nip => self.nip(),
+            Opcode::Swap => self.swap(),
+            Opcode::Tunnel => {
                 // Fixed exception counts are emitted immediately before the opcode.
                 let inputs = self
                     .asm
@@ -249,13 +245,13 @@ impl Generator {
                         _ => None,
                     })
                     .and_then(|count| count.checked_mul(2)?.checked_add(3))
-                    .ok_or("invalid tunnel exception count")?;
+                    .ok_or(CompileErrorKind::InvalidTunnelExceptionCount)?;
                 self.apply(opcode, inputs, 1)
             }
             _ => {
-                let (inputs, outputs) = opcode.stack_effect().ok_or_else(|| {
-                    CompileError::internal(format!("unknown expression opcode {opcode}"))
-                })?;
+                let (inputs, outputs) = opcode
+                    .stack_effect()
+                    .ok_or(InternalError::UnknownExpressionOpcode { opcode })?;
                 self.apply(opcode, inputs, outputs)
             }
         }
@@ -301,29 +297,24 @@ impl Generator {
                 self.push_temporary(Op::Contract { name, args });
                 Ok(())
             }
-            Op::Value(_) => Err(CompileError::internal(
-                "extracted value outside an expression",
-            )),
-            Op::Param(_) => Err(CompileError::internal(
-                "constructor parameter inside an expression",
-            )),
+            Op::Value(_) => Err(InternalError::ValueOutsideExpression.into()),
+            Op::Param(_) => Err(InternalError::ParameterInsideExpression.into()),
         }
     }
 
     fn emit_expression(&mut self, expression: &Expression) -> Result<()> {
         if matches!(&expression.kind, ExprKind::ArrayLiteral(_)) {
-            return Err("array literals may only initialize an array declaration; composite values are not supported".into());
+            return Err(CompileErrorKind::CompositeArrayLiteral.into());
         }
         if matches!(&expression.kind, ExprKind::StructLiteral { .. }) {
-            return Err("struct literals may only initialize a typed struct declaration; composite values are not supported".into());
+            return Err(CompileErrorKind::CompositeStructLiteral.into());
         }
         self.emit_expression_items(expression, 1)
     }
 
     fn emit_expression_items(&mut self, expression: &Expression, expected: usize) -> Result<()> {
-        // Counts temporaries instead of a stack watermark: a consuming read can
-        // remove a binding below the watermark, so only the top `expected` items
-        // are checked for being temporaries.
+        // Counts temporaries instead of a stack watermark: a consuming read can remove a
+        // binding below the watermark.
         let before = self
             .stack
             .iter()
@@ -333,49 +324,51 @@ impl Generator {
         let mut expression = expression.clone();
         let mut values = Vec::new();
         functions::extract_values(&mut expression, &mut values);
-        emit_expression_asm(&expression, &mut raw);
-        // ponytail: short-circuit joins need identical layouts, so reads inside an open branch stay
+        expr::emit_expression_asm(&expression, &mut raw);
+        // LIMITATION: short-circuit joins need identical layouts, so reads inside an open branch stay
         // copies and leave their slots to the final cleanup; moving them needs path-sensitive liveness.
         let preserved = self.preserve_bindings;
         let mut branches = Vec::new();
         for op in raw {
             self.preserve_bindings = preserved || !branches.is_empty();
             match op {
-                Op::Opcode(If) => {
-                    self.apply(If, 1, 0)?;
+                Op::Opcode(Opcode::If) => {
+                    self.apply(Opcode::If, 1, 0)?;
                     branches.push(self.stack.clone());
                 }
-                Op::Opcode(token @ (Else | EndIf)) => {
+                Op::Opcode(token @ (Opcode::Else | Opcode::EndIf)) => {
                     self.pop_temporaries(1, token)?;
                     if branches.last() != Some(&self.stack) {
-                        return Err("logical branch must produce exactly one stack item".into());
+                        return Err(CompileErrorKind::LogicalBranchItems.into());
                     }
-                    if token == EndIf {
+                    if token == Opcode::EndIf {
                         branches.pop();
                         self.stack.push(StackItem::Temporary);
                     }
                     self.asm.push(token.into());
                 }
                 Op::Value(index) => {
-                    let value = values.get(index).ok_or("invalid call marker")?;
+                    let value = values
+                        .get(index)
+                        .ok_or(CompileErrorKind::InvalidCallMarker)?;
                     if let ExprKind::BinaryOp { left, op, right } = &value.kind {
                         let ty = self
                             .composite_type(left)
                             .or_else(|| self.composite_type(right))
-                            .ok_or("invalid comparison marker")?;
+                            .ok_or(CompileErrorKind::InvalidComparisonMarker)?;
                         self.emit_composite_comparison(left, *op, right, &ty, false)?;
                     } else if matches!(&value.kind, ExprKind::Call { .. }) {
                         self.emit_call(value)?;
-                    } else if matches!(&value.kind, ExprKind::Builtin { builtin, .. } if matches!(builtin.lowering, crate::builtins::Lowering::Pairing))
+                    } else if matches!(&value.kind, ExprKind::Builtin { builtin, .. } if matches!(builtin.lowering, Lowering::Pairing))
                     {
                         self.emit_pairing(value)?;
-                    } else if matches!(&value.kind, ExprKind::Builtin { builtin, .. } if matches!(builtin.lowering, crate::builtins::Lowering::Multisig))
+                    } else if matches!(&value.kind, ExprKind::Builtin { builtin, .. } if matches!(builtin.lowering, Lowering::Multisig))
                     {
                         self.emit_multisig(value)?;
                     } else if matches!(
                         &value.kind,
                         ExprKind::GroupIOAccess {
-                            source: crate::models::GroupIOSource::Inputs,
+                            source: GroupIOSource::Inputs,
                             ..
                         }
                     ) {
@@ -389,7 +382,7 @@ impl Generator {
         }
         self.preserve_bindings = preserved;
         if !branches.is_empty() {
-            return Err("unclosed logical branch".into());
+            return Err(CompileErrorKind::UnclosedLogicalBranch.into());
         }
         let after = self
             .stack
@@ -404,10 +397,10 @@ impl Generator {
                 .take(expected)
                 .any(|item| !matches!(item, StackItem::Temporary))
         {
-            return Err(format!(
-                "expression produces {} stack items; exactly {expected} required",
-                after.saturating_sub(before),
-            )
+            return Err(CompileErrorKind::ExpressionItems {
+                produced: after.saturating_sub(before),
+                expected,
+            }
             .into());
         }
         Ok(())
@@ -416,79 +409,56 @@ impl Generator {
     /// The Arkade Script's instructions, each with its statement's span, and its stack peak.
     fn finish(mut self) -> Result<(Vec<Spanned>, usize)> {
         if !self.scopes.is_empty() {
-            return Err(CompileError::internal("unbalanced generator scope"));
+            return Err(InternalError::UnbalancedScope.into());
         }
         self.asm.set_span(None);
-        self.push_temporary(Int1);
+        self.push_temporary(Opcode::Int1);
         while self.stack.len() > 1 {
             self.nip()?;
         }
         if self.stack != vec![StackItem::Temporary] {
-            return Err(CompileError::internal(
-                "Arkade Script did not finish cleanly",
-            ));
+            return Err(InternalError::UnfinishedScript.into());
         }
         Ok((self.asm.into_spanned(), self.max_depth))
     }
 }
 
-/// Compiles an Arkade Language contract into a JSON-serializable structure.
-///
-/// Takes source code, parses it into an AST, and transforms it into a ContractJson
-/// structure. The output includes contract name, constructor inputs (with asset ID
-/// decomposition for lookup parameters), spend groups, optional Arkade Scripts,
-/// and L1 tapleaf assemblies.
-///
-/// # Arguments
-///
-/// * `source_code` - The Arkade Language source code
-///
-/// # Returns
-///
-/// A Result containing a ContractJson or an error message
 pub fn compile(source_code: &str) -> Result<ContractJson, String> {
-    crate::imports::compile_sources(
+    imports::compile_sources(
         "main.ark",
-        &std::collections::BTreeMap::from([("main.ark".to_string(), source_code.to_string())]),
+        &BTreeMap::from([("main.ark".to_string(), source_code.to_string())]),
         crate::CompileOptions::default(),
     )
 }
 
 /// A validated contract's warnings and its checked tapscript leaves, in declaration order.
 pub(crate) struct Prepared {
-    pub lints: crate::lint::Lints,
+    pub lints: Lints,
     pub leaves: Vec<tapscript::CheckedLeaf>,
 }
 
-/// Runs semantic validation, including type checking, on `contract`. Returns its
-/// warnings and checked leaves on success, every error (each its own diagnostic, not
-/// joined into one message) on failure. Diagnostic messages carry no location prefix —
-/// `Diagnostic::span` is the byte range; `diagnostics::render_errors` adds a
-/// `"line N, column M: "` prefix only when rendering the joined string.
+/// Every error is its own diagnostic, with no location prefix in its message;
+/// `diagnostics::render_errors` adds `line N, column M: ` when it joins them.
 pub(crate) fn prepare(
     contract: &mut Contract,
     require_entrypoint: bool,
     file: &str,
-) -> std::result::Result<Prepared, Vec<Diagnostic>> {
+) -> Result<Prepared, Vec<Diagnostic>> {
     types::annotate(contract);
-
-    // ── Semantic validation ────────────────────────────────────────────────
-    // Catch errors the PEG grammar cannot express (duplicate names, missing
-    // timelocks, etc.) before we attempt code generation.
     let ast_issues = validator::validate_ast(contract, require_entrypoint);
     if !ast_issues.is_empty() {
         return Err(ast_issues
             .iter()
             .map(|i| {
-                let suggestions = i.suggestion.iter().filter_map(|(replacement, span)| {
-                    Some(crate::diagnostics::Suggestion {
-                        message: format!("replace with '{replacement}'"),
-                        span: span.or(i.span)?,
-                        replacement: replacement.clone(),
+                let suggestions = i.suggestion.iter().filter_map(|suggestion| {
+                    Some(Suggestion {
+                        message: format!("replace with '{}'", suggestion.replacement),
+                        span: suggestion.span.or(i.span)?,
+                        replacement: suggestion.replacement.clone(),
                     })
                 });
-                let diagnostic = Diagnostic::error(file, i.message.clone())
-                    .with_code(i.code)
+                let diagnostic = Diagnostic::error(file, i.to_string())
+                    .with_code(i.kind.code())
                     .with_span(i.span)
                     .with_suggestions(suggestions.collect());
                 relocated(contract, diagnostic)
@@ -504,9 +474,9 @@ pub(crate) fn prepare(
         };
         match checked {
             Ok(leaf) => leaves.push(leaf),
-            Err((message, span)) => leaf_errors.push(relocated(
+            Err((error, span)) => leaf_errors.push(relocated(
                 contract,
-                Diagnostic::error(file, message)
+                Diagnostic::error(file, error.to_string())
                     .with_code("validation")
                     .with_span(span),
             )),
@@ -516,7 +486,7 @@ pub(crate) fn prepare(
         return Err(leaf_errors);
     }
     Ok(Prepared {
-        lints: crate::lint::check(contract),
+        lints: lint::check(contract),
         leaves,
     })
 }
@@ -538,22 +508,22 @@ fn relocated(contract: &Contract, mut diagnostic: Diagnostic) -> Diagnostic {
 pub(crate) fn emit(
     contract: &Contract,
     leaves: &[tapscript::CheckedLeaf],
-    source: crate::models::SourceBundle,
+    source: SourceBundle,
     warnings: Vec<String>,
     options: crate::CompileOptions,
     code_hash: &mut dyn FnMut(&str) -> Result<String>,
 ) -> Result<ContractJson> {
     let parameters = contract.parameters.clone();
     let entry_source = source.files.get(&source.entry).cloned().unwrap_or_default();
-    let mut messages = std::collections::HashMap::new();
+    let mut messages = HashMap::new();
     for function in contract.functions.iter().filter(|f| !f.is_imported()) {
         require_messages(&function.statements, &mut messages);
     }
 
     let mut json = ContractJson {
-        format_version: crate::models::ARTIFACT_FORMAT_VERSION,
+        format_version: ARTIFACT_FORMAT_VERSION,
         name: contract.name.clone(),
-        structs: contract.structs.clone(),
+        structs: Vec::new(),
         parameters,
         functions: Vec::new(),
         contracts: Default::default(),
@@ -569,9 +539,7 @@ pub(crate) fn emit(
         warnings,
     };
 
-    // Build the Arkade Script of each public function.
-    let mut scripts: std::collections::HashMap<String, ArkadeScript> =
-        std::collections::HashMap::new();
+    let mut scripts: HashMap<String, ArkadeScript> = HashMap::new();
     for function in contract.functions.iter().filter(|f| !f.is_private) {
         scripts.insert(
             function.name.clone(),
@@ -593,19 +561,16 @@ pub(crate) fn emit(
     }
 
     json.functions = tapscript::build_function_groups(contract, leaves, scripts)?;
+    json.structs = used_structs(&json, &contract.structs);
 
-    // ── Output invariant check ─────────────────────────────────────────────
-    // Self-check the emitted JSON for structural invariants.
     let output_issues = validator::validate_output(&json);
     if !output_issues.is_empty() {
-        return Err(output_issues
-            .iter()
-            .map(|issue| format!("output validation error: {}", issue.message))
-            .collect::<Vec<_>>()
-            .join("; ")
-            .into());
+        return Err(CompileErrorKind::OutputValidation {
+            errors: output_issues,
+        }
+        .into());
     }
-    let instantiated: std::collections::BTreeSet<String> = json
+    let instantiated: BTreeSet<String> = json
         .functions
         .iter()
         .filter_map(|group| group.arkade.as_ref())
@@ -618,7 +583,9 @@ pub(crate) fn emit(
     }
     // Serialized field order is part of both hashes; reordering artifact fields changes them.
     let sha256 = |json: &ContractJson| -> Result<String> {
-        let bytes = serde_json::to_vec(json).map_err(|error| error.to_string())?;
+        let bytes = serde_json::to_vec(json).map_err(|error| CompileErrorKind::Serialize {
+            message: error.to_string(),
+        })?;
         let digest = Sha256::digest(bytes);
         Ok(format!(
             "sha256:{}",
@@ -637,17 +604,55 @@ pub(crate) fn emit(
     Ok(json)
 }
 
+/// The structs `json`'s types name, each after the structs its fields name, in order of first use,
+/// so names, declaration order and imports never decide the position `codeHash` names a struct by.
+/// Validation has rejected recursive layouts.
+// LIMITATION: lookups scan the lists, quadratic in the struct count; index by name if that grows.
+fn used_structs(json: &ContractJson, structs: &[StructDefinition]) -> Vec<StructDefinition> {
+    fn visit(name: &str, structs: &[StructDefinition], used: &mut Vec<StructDefinition>) {
+        let Some(definition) = structs.iter().find(|s| s.name == name) else {
+            return;
+        };
+        if used.iter().all(|s| s.name != name) {
+            for field in &definition.fields {
+                visit(field.param_type.base_name(), structs, used);
+            }
+            used.push(definition.clone());
+        }
+    }
+    let functions = json.functions.iter().flat_map(|group| {
+        let inputs = group.arkade.iter().flat_map(|arkade| &arkade.inputs);
+        let witness = group.leaves.iter().flat_map(|leaf| &leaf.witness);
+        inputs
+            .map(|input| &input.param_type)
+            .chain(witness.map(|element| &element.elem_type))
+    });
+    let mut used = Vec::new();
+    for name in json
+        .parameters
+        .iter()
+        .map(|parameter| parameter.param_type.base_name())
+        .chain(functions.map(|ty| ty.split_once('[').map_or(ty.as_str(), |(base, _)| base)))
+    {
+        visit(name, structs, &mut used);
+    }
+    used
+}
+
+fn placeholder_name(token: &str) -> Option<&str> {
+    token.strip_prefix('<')?.strip_suffix('>')
+}
+
 /// The copy of `json` that `codeHash` hashes: every identifier is renamed to `$` and its position,
 /// each `<CONTRACT:...>` names its child by `codeHash`, and `contracts` is empty. Placeholders are
 /// renamed, never replaced by values, so a parameter read never hashes like a literal.
 fn canonical(json: &ContractJson) -> Result<ContractJson> {
-    use std::collections::HashMap;
     let position = |index: usize| format!("${index}");
     let structs: HashMap<&str, String> = json
         .structs
         .iter()
         .enumerate()
-        .map(|(k, definition)| (definition.name.as_str(), position(k)))
+        .map(|(index, definition)| (definition.name.as_str(), position(index)))
         .collect();
     // A struct type keeps its array suffixes: `Policy[2]` becomes `$0[2]`.
     let retype = |ty: &str| {
@@ -655,8 +660,8 @@ fn canonical(json: &ContractJson) -> Result<ContractJson> {
         format!("{}{sizes}", structs.get(base).map_or(base, String::as_str))
     };
     let rename = |parameters: &mut [Parameter]| {
-        for (i, parameter) in parameters.iter_mut().enumerate() {
-            parameter.name = position(i);
+        for (index, parameter) in parameters.iter_mut().enumerate() {
+            parameter.name = position(index);
             parameter.param_type = TypeName::parse(&retype(&parameter.param_type.to_string()));
         }
     };
@@ -681,22 +686,24 @@ fn canonical(json: &ContractJson) -> Result<ContractJson> {
         .functions
         .iter()
         .enumerate()
-        .map(|(g, group)| (group.name.as_str(), position(g)))
+        .map(|(index, group)| (group.name.as_str(), position(index)))
         .collect();
-    let unknown = |name: &str| CompileError::internal(format!("codeHash: unknown name '{name}'"));
+    let unknown = |name: &str| InternalError::UnknownCodeHashName {
+        name: name.to_string(),
+    };
     let path = |name: &str| paths.get(name).ok_or_else(|| unknown(name));
     let group = |name: &str| groups.get(name).ok_or_else(|| unknown(name));
     let placeholder = |token: &str| -> Result<String> {
-        let Some(name) = token.strip_prefix('<').and_then(|t| t.strip_suffix('>')) else {
+        let Some(name) = placeholder_name(token) else {
             return Ok(token.to_string());
         };
         Ok(format!("<{}>", path(name)?))
     };
     let token = |token: &String| -> Result<String> {
-        let Some(inner) = token.strip_prefix('<').and_then(|t| t.strip_suffix('>')) else {
+        let Some(inner) = placeholder_name(token) else {
             return Ok(token.clone());
         };
-        if inner == "OPERATOR_KEY" || inner == "OPERATOR_EXIT_DELAY" {
+        if RESERVED_PLACEHOLDERS.contains(&inner) {
             return Ok(token.clone());
         }
         if let Some(func) = inner.strip_prefix("OPERATOR_KEY:") {
@@ -724,19 +731,19 @@ fn canonical(json: &ContractJson) -> Result<ContractJson> {
         }
         placeholder(token)
     };
-    for (g, function) in canonical.functions.iter_mut().enumerate() {
-        function.name = position(g);
+    for (index, function) in canonical.functions.iter_mut().enumerate() {
+        function.name = position(index);
         if let Some(arkade) = &mut function.arkade {
-            for (i, input) in arkade.inputs.iter_mut().enumerate() {
-                input.name = position(i);
+            for (index, input) in arkade.inputs.iter_mut().enumerate() {
+                input.name = position(index);
                 input.param_type = retype(&input.param_type);
             }
             arkade.asm = arkade.asm.iter().map(token).collect::<Result<_>>()?;
         }
-        for (l, leaf) in function.leaves.iter_mut().enumerate() {
-            leaf.name = position(l);
-            for (i, element) in leaf.witness.iter_mut().enumerate() {
-                element.name = position(i);
+        for (index, leaf) in function.leaves.iter_mut().enumerate() {
+            leaf.name = position(index);
+            for (index, element) in leaf.witness.iter_mut().enumerate() {
+                element.name = position(index);
                 element.elem_type = retype(&element.elem_type);
             }
             leaf.asm = leaf.asm.iter().map(token).collect::<Result<_>>()?;
@@ -745,13 +752,11 @@ fn canonical(json: &ContractJson) -> Result<ContractJson> {
     Ok(canonical)
 }
 
-/// The placeholder namespace a parameter list emits: array types (e.g.
-/// `pubkey[3]`) flatten to `name.0`, `name.1`, `name.2`; every other param
-/// passes through unchanged. This is the `<name>` namespace in `asm`, not the
-/// artifact ABI, which keeps one entry per source parameter.
+/// The `<name>` placeholders `asm` uses, where a composite parameter flattens (`pubkey[3]` to
+/// `name.0`, `name.1`, `name.2`); the artifact ABI keeps one entry per source parameter.
 pub(crate) fn expanded_placeholder_params(
     params: &[Parameter],
-    structs: &[crate::models::StructDefinition],
+    structs: &[StructDefinition],
 ) -> Result<Vec<Parameter>> {
     let mut result = Vec::new();
     for param in params {
@@ -766,25 +771,23 @@ pub(crate) fn expanded_placeholder_params(
     Ok(result)
 }
 
-/// Build an `ArkadeScript` for a public function.
-/// Compute budgets are deployment-configurable; compare the reported counts with the target
-/// emulator's limits rather than enforcing defaults here.
+/// Compute budgets are deployment-configurable; compare the reported counts with the
+/// operator's limits rather than enforcing defaults here.
 fn arkade_script_for(
     function: &Function,
     constructor_parameters: &[Parameter],
-    structs: &[crate::models::StructDefinition],
+    structs: &[StructDefinition],
     functions: &[Function],
     optimize: bool,
-) -> Result<(Vec<FunctionInput>, Vec<Spanned>, Vec<crate::models::Cost>)> {
+) -> Result<(Vec<FunctionInput>, Vec<Spanned>, Vec<Cost>)> {
     let inputs = function_inputs(&function.parameters);
-    let references =
-        crate::validator::references::referenced_parameters(&function.statements, functions);
+    let references = references::referenced_parameters(&function.statements, functions);
     let retained_parameters = constructor_parameters
         .iter()
         .filter(|parameter| references.contains(parameter.name.as_str()))
         .cloned()
         .collect::<Vec<_>>();
-    let new = |inlined: &std::collections::HashSet<Path>| -> Result<Generator> {
+    let new = |inlined: &HashSet<Path>| -> Result<Generator> {
         let mut generator =
             Generator::new(&function.parameters, &retained_parameters, structs, inlined)?;
         generator.optimize = optimize;
@@ -793,7 +796,7 @@ fn arkade_script_for(
     };
     let mut counting = new(&Default::default())?;
     if !optimize {
-        let mut checked = std::collections::HashSet::new();
+        let mut checked = HashSet::new();
         lowering::check_folded(
             &function.statements,
             &counting.scope,
@@ -806,7 +809,7 @@ fn arkade_script_for(
     let body = counting.lower(&function.statements)?;
     emit_body(&body, &mut counting)?;
     // A leaf read once costs no more as an inline push than as a prologue slot; an unread leaf is never pushed.
-    let mut inlined = std::collections::HashSet::new();
+    let mut inlined = HashSet::new();
     for parameter in &retained_parameters {
         for_each_expanded_param(parameter, structs, |_, binding_name, _| {
             if counting
@@ -837,9 +840,7 @@ fn arkade_script_for(
         generator.read_cursor = Some(0);
         emit_function(&body, &mut generator, hoisted)?;
         if generator.read_cursor != Some(generator.final_reads.len()) {
-            return Err(CompileError::internal(
-                "final-use analysis diverged from emission",
-            ));
+            return Err(InternalError::FinalUseDiverged.into());
         }
         let (mut ops, mut peak) = generator.finish()?;
         if optimize {
@@ -858,9 +859,11 @@ fn arkade_script_for(
         analysis
     };
     let (mut ops, mut peak) = emit(analysis, &[])?;
-    let mut widths = std::collections::HashMap::new();
+    let mut widths = HashMap::new();
     for parameter in &retained_parameters {
-        for leaf in crate::models::flatten_parameter(parameter, structs)? {
+        for leaf in
+            models::flatten_value(&Path::new(&parameter.name), &parameter.param_type, structs)?
+        {
             let width = match leaf.leaf_type.ark_type() {
                 types::ArkType::Signature => 64,
                 types::ArkType::Bytes32 => 32,
@@ -887,37 +890,37 @@ fn arkade_script_for(
         }
     }
     if peak > MAX_STACK_ITEMS {
-        return Err(format!(
-            "function '{}' can hold {peak} stack items, above the VM limit of {MAX_STACK_ITEMS}",
-            function.name
-        )
+        return Err(CompileErrorKind::StackLimit {
+            function: function.name.clone(),
+            peak,
+        }
         .into());
     }
     let size = size_of(&ops);
     if size > MAX_SCRIPT_SIZE {
-        return Err(format!(
-            "function '{}' assembles to at least {size} bytes, above the VM limit of {MAX_SCRIPT_SIZE}",
-            function.name
-        ).into());
+        return Err(CompileErrorKind::ScriptSizeLimit {
+            function: function.name.clone(),
+            size,
+        }
+        .into());
     }
     if ops
         .iter()
         .any(|(op, _)| op.pushes_more_than(MAX_ELEMENT_SIZE))
     {
-        return Err(format!(
-            "function '{}' pushes a value above the VM element limit of {MAX_ELEMENT_SIZE}",
-            function.name
-        )
+        return Err(CompileErrorKind::ElementSizeLimit {
+            function: function.name.clone(),
+        }
         .into());
     }
     let mut executions = most_executions(&ops, &mut 0);
     // Conditional opcodes execute even inside skipped branches.
     for (op, _) in &ops {
-        if let Op::Opcode(opcode @ (If | Else | EndIf)) = op {
+        if let Op::Opcode(opcode @ (Opcode::If | Opcode::Else | Opcode::EndIf)) = op {
             *executions.entry(*opcode).or_default() += 1;
         }
     }
-    let cost = |name: &str, used| crate::models::Cost {
+    let cost = |name: &str, used| Cost {
         name: name.to_string(),
         used,
     };
@@ -934,11 +937,7 @@ fn arkade_script_for(
 }
 
 /// Runs of `ops` from one statement, located in `source`.
-fn source_map(
-    ops: &[Spanned],
-    source: &str,
-    messages: &std::collections::HashMap<Span, String>,
-) -> Vec<SourceRange> {
+fn source_map(ops: &[Spanned], source: &str, messages: &HashMap<Span, String>) -> Vec<SourceRange> {
     let mut ranges: Vec<(Span, SourceRange)> = Vec::new();
     for (index, (_, span)) in ops.iter().enumerate() {
         let Some(span) = *span else {
@@ -950,8 +949,7 @@ fn source_map(
                 continue;
             }
         }
-        let position =
-            |offset| crate::diagnostics::position(source, offset).map(<[usize; 2]>::from);
+        let position = |offset| diagnostics::position(source, offset).map(<[usize; 2]>::from);
         let (Some(start), Some(end)) = (position(span.start), position(span.end)) else {
             continue;
         };
@@ -967,10 +965,7 @@ fn source_map(
     ranges.into_iter().map(|(_, range)| range).collect()
 }
 
-fn require_messages(
-    statements: &[LocatedStatement],
-    messages: &mut std::collections::HashMap<Span, String>,
-) {
+fn require_messages(statements: &[LocatedStatement], messages: &mut HashMap<Span, String>) {
     for statement in statements {
         if let Some(message) = &statement.message {
             messages.insert(statement.span, message.clone());
@@ -994,18 +989,15 @@ fn require_messages(
 
 /// An upper bound on executions of each non-conditional opcode from `position` to the
 /// enclosing `Else` or `EndIf`. Correlated branch conditions are counted independently.
-fn most_executions(
-    ops: &[Spanned],
-    position: &mut usize,
-) -> std::collections::HashMap<Opcode, usize> {
-    let mut counts = std::collections::HashMap::new();
+fn most_executions(ops: &[Spanned], position: &mut usize) -> HashMap<Opcode, usize> {
+    let mut counts = HashMap::new();
     while let Some((op, _)) = ops.get(*position) {
         match op {
-            Op::Opcode(Else | EndIf) => break,
-            Op::Opcode(If) => {
+            Op::Opcode(Opcode::Else | Opcode::EndIf) => break,
+            Op::Opcode(Opcode::If) => {
                 *position += 1;
                 let mut branch = most_executions(ops, position);
-                if matches!(ops.get(*position), Some((Op::Opcode(Else), _))) {
+                if matches!(ops.get(*position), Some((Op::Opcode(Opcode::Else), _))) {
                     *position += 1;
                     for (opcode, count) in most_executions(ops, position) {
                         let longest = branch.entry(opcode).or_default();
@@ -1036,10 +1028,10 @@ fn function_inputs(params: &[Parameter]) -> Vec<FunctionInput> {
 
 fn for_each_expanded_param(
     param: &Parameter,
-    structs: &[crate::models::StructDefinition],
+    structs: &[StructDefinition],
     mut f: impl FnMut(String, Path, TypeName),
 ) -> Result<()> {
-    for leaf in crate::models::flatten_parameter(param, structs)? {
+    for leaf in models::flatten_value(&Path::new(&param.name), &param.param_type, structs)? {
         f(leaf.emitted_name, leaf.access, leaf.leaf_type);
     }
     Ok(())

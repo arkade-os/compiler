@@ -29,6 +29,11 @@
 .env
 .env.local
 
+# Wrangler local state
+.wrangler/
+.dev.vars
+.dev.vars.*
+
 # Canonical skills are stored in `.agents/skills`.
 # Track compatibility symlinks separately (`.claude/skills`, `.codex/skills`).
 

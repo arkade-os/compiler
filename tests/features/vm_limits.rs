@@ -1,3 +1,4 @@
+use crate::common;
 use arkade_compiler::compile;
 
 fn compile_error(source: &str) -> String {
@@ -81,7 +82,7 @@ fn operands_known_along_a_path_are_checked() {
         private function attest(signature x, bytes m) { require(checkSigFromStack(x, k, m)); }
         private function neg() int { return -5; }
         private function wide() int { return -100000; }";
-    for compile in [compile, crate::common::compile_unoptimized] {
+    for compile in [compile, common::compile_unoptimized] {
         for (body, expected) in [
             // A helper's argument, of any width.
             ("wait(-5);", "checkTime timestamp must be at least 0, got -5"),
@@ -139,10 +140,9 @@ fn operands_known_along_a_path_are_checked() {
         ),
     ] {
         let main = format!("import \"cfg.ark\"; contract C(pubkey k) {{ function f(signature s) {{ require(checkSig(s, k)); {body} }} }}");
-        let error =
-            crate::common::project("main.ark", &[("main.ark", &main), ("cfg.ark", library)])
-                .expect_err(body)
-                .to_string();
+        let error = common::project("main.ark", &[("main.ark", &main), ("cfg.ark", library)])
+            .expect_err(body)
+            .to_string();
         assert!(
             error.contains(expected) && error.contains("main.ark"),
             "{body}: {error}"
@@ -154,7 +154,7 @@ fn operands_known_along_a_path_are_checked() {
 fn a_value_that_may_reach_a_builtin_is_checked() {
     let helpers = "private function g(int p) int { if (p > 0) { return 1; } return -5; }
         private function h(int p) { int x = 1; if (p > 0) { x = -5; return; } require(checkTime(x)); }";
-    for compile in [compile, crate::common::compile_unoptimized] {
+    for compile in [compile, common::compile_unoptimized] {
         for body in [
             // Any path's value is checked.
             "int x = 1; if (v > 0) { x = -5; } require(checkTime(x));",
@@ -197,7 +197,7 @@ fn a_value_that_may_reach_a_builtin_is_checked() {
 #[test]
 fn nonnegative_operand_domains_accept_integers_beyond_i128() {
     let large = "170141183460469231731687303715884105728";
-    for compile in [compile, crate::common::compile_unoptimized] {
+    for compile in [compile, common::compile_unoptimized] {
         for body in [
             format!("require(!checkTime({large}));"),
             format!("require(modExp(n, {large}, 3) == 1);"),
@@ -222,7 +222,7 @@ fn nonnegative_operand_domains_accept_integers_beyond_i128() {
 
 #[test]
 fn constant_expression_operands_are_checked_in_both_modes() {
-    for compile in [compile, crate::common::compile_unoptimized] {
+    for compile in [compile, common::compile_unoptimized] {
         for (body, expected) in [
             (
                 "require(size(digest(d, 4 + 5)) > 0);",
@@ -270,7 +270,7 @@ fn constant_expression_operands_are_checked_in_both_modes() {
 
 #[test]
 fn mod_exp_constant_operands_fit_the_vms_64_byte_limit() {
-    for compile in [compile, crate::common::compile_unoptimized] {
+    for compile in [compile, common::compile_unoptimized] {
         for (hex, accepted) in [
             (format!("7f{}", "ff".repeat(63)), true),
             (format!("80{}", "00".repeat(63)), false),
@@ -305,7 +305,7 @@ fn mod_exp_constant_operands_fit_the_vms_64_byte_limit() {
 
 #[test]
 fn pairing_only_accepts_the_bn254_curve() {
-    for compile in [compile, crate::common::compile_unoptimized] {
+    for compile in [compile, common::compile_unoptimized] {
         for curve in ["0", "1", "2", "1 + 1"] {
             let source = format!("contract C() {{ function f(ECPoint[1] p, G2Point[1] q) {{ require(ecPairing(p, q, {curve})); }} }}");
             if matches!(curve, "0" | "1") {
@@ -395,7 +395,7 @@ fn pushes_above_the_vm_element_size_do_not_compile() {
 
 #[test]
 fn numeric_pushes_respect_the_element_limit_and_sign_byte() {
-    for compile in [compile, crate::common::compile_unoptimized] {
+    for compile in [compile, common::compile_unoptimized] {
         for (hex, accepted) in [
             (format!("7f{}", "ff".repeat(519)), true),
             (format!("80{}", "00".repeat(519)), false),
@@ -465,7 +465,7 @@ fn signature_checks_that_may_be_false_warn() {
 
 #[test]
 fn multisig_thresholds_are_checked_in_both_modes_where_folding_removes_the_call() {
-    for compile in [compile, crate::common::compile_unoptimized] {
+    for compile in [compile, common::compile_unoptimized] {
         for body in [
             "if (false) { require(checkMultisig(k, s, 5)); }",
             "require(false && checkMultisig(k, s, 1 + 4));",

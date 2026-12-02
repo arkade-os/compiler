@@ -3,10 +3,17 @@
 //! reach it on some path, as to a literal operand, whatever its width. Statically dead branches
 //! and operands are skipped, as code generation drops them.
 
-use super::*;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use super::{operands, value_errors, ValidationIssue};
+use crate::compiler::constants;
 use crate::diagnostics::Span;
-use crate::models::{child_exprs_mut, AssignmentTarget, Function, Path};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::models::{
+    child_exprs, child_exprs_mut, AssignmentTarget, Contract, ExprKind, Expression, Function,
+    LocatedStatement, Path, Statement,
+};
+use crate::operators::BinaryOperator;
+use crate::types::ArkType;
 
 /// The literal values an expression may take on the paths walked; `None` when it may take any.
 type Values = Option<BTreeSet<String>>;
@@ -15,7 +22,7 @@ type Values = Option<BTreeSet<String>>;
 /// they are known.
 type Known = BTreeMap<String, BTreeSet<String>>;
 
-// ponytail: a binding keeps up to 8 possible values and may take any beyond them, so a bad one
+// LIMITATION: a binding keeps up to 8 possible values and may take any beyond them, so a bad one
 // among more alternatives goes unchecked; raise it if contracts pass builtins more alternatives.
 const MAX_VALUES: usize = 8;
 
@@ -50,9 +57,9 @@ pub(super) fn check_values(contract: &Contract, issues: &mut Vec<ValidationIssue
         walk.call(function, Known::new());
     }
     let mut seen = HashSet::new();
-    for (message, span) in walk.errors {
-        if seen.insert((message.clone(), span)) {
-            issues.push(ValidationIssue::error(message).at(span));
+    for issue in walk.errors {
+        if seen.insert((issue.kind.to_string(), issue.span)) {
+            issues.push(issue);
         }
     }
 }
@@ -132,7 +139,7 @@ struct Walk<'a> {
     returns: HashMap<(String, Known), Values>,
     /// The outermost call into an imported helper, whose spans index another file.
     at: Option<Span>,
-    errors: Vec<(String, Span)>,
+    errors: Vec<ValidationIssue>,
 }
 
 impl Walk<'_> {
@@ -427,8 +434,9 @@ impl Walk<'_> {
             for value in values.iter().flatten() {
                 let mut checked = expression.clone();
                 child_exprs_mut(&mut checked)[index].kind = ExprKind::Literal(value.clone());
-                for (message, span) in value_errors(&checked) {
-                    self.errors.push((message, self.at.unwrap_or(span)));
+                for issue in value_errors(&checked) {
+                    let span = self.at.or(issue.span);
+                    self.errors.push(ValidationIssue { span, ..issue });
                 }
             }
         }
@@ -438,10 +446,8 @@ impl Walk<'_> {
     fn fold(&self, expression: &Expression, operands: &[Values], env: &Env) -> Values {
         let literal =
             |value: &String| Box::new(expression.with_kind(ExprKind::Literal(value.clone())));
-        let evaluate = |kind| {
-            crate::compiler::constants::evaluate(&expression.with_kind(kind), &mut |p| Err(p.key()))
-                .ok()
-        };
+        let evaluate =
+            |kind| constants::evaluate(&expression.with_kind(kind), &mut constants::no_names).ok();
         let mut values = BTreeSet::new();
         match (&expression.kind, operands) {
             (ExprKind::Unary { op, .. }, [Some(operand)]) => {

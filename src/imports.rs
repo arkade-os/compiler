@@ -1,17 +1,452 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+//! Program loading: reads an entry file and its relative imports, resolves names across files,
+//! and prepares each module once, producing an [`Analysis`] that reports diagnostics and emits
+//! the entry's artifact. Imports are acyclic, and each contract and struct name is declared in
+//! one file.
 
-use crate::diagnostics::{CompileError, Diagnostic, Severity, Span};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{self, Component, Path, PathBuf};
+use std::{error, fmt, fs};
+
+use crate::compiler::error::InternalError;
+use crate::diagnostics::{self, CompileError, Diagnostic, Severity, Span};
+use crate::lint::{Levels, Lints};
 use crate::models::{
     self, Contract, ContractJson, ExprKind, Expression, LocatedStatement, SourceBundle, Statement,
 };
-use crate::{compiler, parser, types};
+use crate::parser::ParseError;
+use crate::symbols::Symbols;
+use crate::{compiler, parser, types, validator};
+
+const MAX_IMPORT_DEPTH: usize = 128;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LoadError {
+    SourceNotFound {
+        path: String,
+    },
+    Unreadable {
+        path: String,
+        message: String,
+    },
+    AbsolutePath {
+        message: String,
+    },
+    DuplicateSourcePath {
+        path: String,
+    },
+    SourcePathNotRelative {
+        path: String,
+    },
+    PathEscapesRoot {
+        path: String,
+    },
+    NotArkFile {
+        path: String,
+    },
+    PathNotUtf8,
+    ImportNotRelative {
+        import: String,
+    },
+    CircularImport {
+        chain: Vec<String>,
+        path: String,
+    },
+    ImportTooDeep,
+    LibraryEntry,
+    AbstractEntry,
+    AbstractInstantiated {
+        name: String,
+    },
+    OverrideWithoutBase {
+        kind: &'static str,
+        name: String,
+    },
+    LibraryExtended {
+        name: String,
+    },
+    NotAbstractBase {
+        name: String,
+    },
+    ExtendedTwice {
+        name: String,
+    },
+    DuplicateMember {
+        kind: &'static str,
+        name: String,
+    },
+    SignatureMismatch(Box<SignatureMismatch>),
+    MissingOverride {
+        kind: &'static str,
+        name: String,
+    },
+    DeclarationReplacesBody {
+        kind: &'static str,
+        name: String,
+    },
+    AmbiguousBody {
+        kind: &'static str,
+        name: String,
+        first: String,
+        second: String,
+        contract: String,
+    },
+    MissingBody {
+        kind: &'static str,
+        name: String,
+        owner: String,
+        path: String,
+        winner: Option<String>,
+    },
+    InheritedNameClash {
+        name: String,
+        first_kind: &'static str,
+        first_owner: String,
+        second_kind: &'static str,
+        second_owner: String,
+    },
+    ConstantCollision {
+        constant: String,
+        kind: &'static str,
+        name: String,
+        owner: String,
+    },
+    BaseArgumentCount {
+        base: String,
+        expected: usize,
+        actual: usize,
+    },
+    BaseArgumentNotBindable {
+        base: String,
+        parameter: String,
+    },
+    BaseArgumentType {
+        base: String,
+        parameter: String,
+        expected: String,
+        actual: String,
+    },
+    BaseBoundTwice {
+        base: String,
+    },
+    BaseNeverBound {
+        base: String,
+    },
+    InheritedInputShadowed {
+        parameter: String,
+        kind: &'static str,
+        name: String,
+        owner: String,
+        path: String,
+    },
+    TweakBaseNotPubkey {
+        base: String,
+        value: String,
+    },
+    DependencyFails {
+        name: String,
+        message: String,
+    },
+    ReservedContractName {
+        name: String,
+    },
+    DuplicateDeclaration {
+        name: String,
+        previous: String,
+        path: String,
+    },
+    ShadowsContract {
+        name: String,
+    },
+    UnknownType {
+        name: String,
+    },
+    UnknownContract {
+        name: String,
+    },
+    UnknownFunction {
+        name: String,
+    },
+    NotStaticFunction {
+        name: String,
+    },
+    PrivateLibraryFunction {
+        name: String,
+    },
+    UnknownConstant {
+        name: String,
+    },
+    NotStructType {
+        name: String,
+    },
+    LibraryInstantiated {
+        name: String,
+    },
+    SelfInstantiation {
+        name: String,
+    },
+    ConstructorArgumentCount {
+        contract: String,
+        expected: usize,
+        got: usize,
+    },
+    ConstructorArgumentType {
+        contract: String,
+        parameter: String,
+        expected: models::TypeName,
+        got: String,
+    },
+}
+
+/// A member whose signature differs between two contracts of a hierarchy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SignatureMismatch {
+    kind: &'static str,
+    name: String,
+    signature: String,
+    owner: String,
+    expected: String,
+    expected_owner: String,
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LoadError::SourceNotFound { path } => write!(
+                f,
+                "source file '{path}' not found; imports require source files supplied with the entry"
+            ),
+            LoadError::Unreadable { path, message } => write!(f, "cannot read '{path}': {message}"),
+            LoadError::AbsolutePath { message } => f.write_str(message),
+            LoadError::DuplicateSourcePath { path } => write!(f, "duplicate source path '{path}'"),
+            LoadError::SourcePathNotRelative { path } => write!(
+                f,
+                "source path '{path}' must be a relative .ark path using '/'"
+            ),
+            LoadError::PathEscapesRoot { path } => write!(f, "path '{path}' escapes the source root"),
+            LoadError::NotArkFile { path } => {
+                write!(f, "source path '{path}' must have .ark extension")
+            }
+            LoadError::PathNotUtf8 => f.write_str("source paths must be UTF-8"),
+            LoadError::ImportNotRelative { import } => write!(
+                f,
+                "import '{import}' must be a relative .ark path using '/'"
+            ),
+            LoadError::CircularImport { chain, path } => {
+                write!(f, "circular import: {} -> {path}", chain.join(" -> "))
+            }
+            LoadError::ImportTooDeep => {
+                write!(f, "import depth exceeds {MAX_IMPORT_DEPTH} files")
+            }
+            LoadError::LibraryEntry => {
+                f.write_str("entry file must declare a contract, not a library")
+            }
+            LoadError::AbstractEntry => f.write_str(
+                "entry file must declare a contract, not an abstract contract, which is only \
+                 extended",
+            ),
+            LoadError::AbstractInstantiated { name } => write!(
+                f,
+                "abstract contract '{name}' cannot be instantiated; instantiate a contract that \
+                 extends it"
+            ),
+            LoadError::OverrideWithoutBase { kind, name } => write!(
+                f,
+                "{kind} '{name}' is marked `override` but inherits no body to replace"
+            ),
+            LoadError::LibraryExtended { name } => write!(
+                f,
+                "library '{name}' cannot be extended; only an abstract contract can"
+            ),
+            LoadError::NotAbstractBase { name } => write!(
+                f,
+                "contract '{name}' is not abstract; only an abstract contract can be extended"
+            ),
+            LoadError::ExtendedTwice { name } => write!(f, "'{name}' is extended twice"),
+            LoadError::DuplicateMember { kind, name } => write!(
+                f,
+                "duplicate {kind} name '{name}'; each {kind} must have a unique name"
+            ),
+            LoadError::SignatureMismatch(mismatch) => {
+                let SignatureMismatch {
+                    kind,
+                    name,
+                    signature,
+                    owner,
+                    expected,
+                    expected_owner,
+                } = mismatch.as_ref();
+                write!(
+                    f,
+                    "{kind} '{name}' takes {signature} in '{owner}' but {expected} in \
+                     '{expected_owner}'"
+                )
+            }
+            LoadError::MissingOverride { kind, name } => write!(
+                f,
+                "{kind} '{name}' replaces an inherited body; mark it `override`"
+            ),
+            LoadError::DeclarationReplacesBody { kind, name } => write!(
+                f,
+                "{kind} '{name}' already has an inherited body, which a declaration cannot \
+                 replace"
+            ),
+            LoadError::AmbiguousBody {
+                kind,
+                name,
+                first,
+                second,
+                contract,
+            } => write!(
+                f,
+                "{kind} '{name}' has bodies in '{first}' and '{second}', and neither extends the \
+                 other; override it in '{contract}'"
+            ),
+            LoadError::MissingBody {
+                kind,
+                name,
+                owner,
+                path,
+                winner,
+            } => {
+                write!(f, "{kind} '{name}' declared in '{owner}' ({path}) has no body")?;
+                match winner {
+                    Some(winner) => write!(
+                        f,
+                        "; the body in '{winner}' does not extend '{owner}'"
+                    ),
+                    None => Ok(()),
+                }
+            }
+            LoadError::InheritedNameClash {
+                name,
+                first_kind,
+                first_owner,
+                second_kind,
+                second_owner,
+            } => write!(
+                f,
+                "'{name}' is both a {first_kind} in '{first_owner}' and a {second_kind} in \
+                 '{second_owner}'"
+            ),
+            LoadError::ConstantCollision {
+                constant,
+                kind,
+                name,
+                owner,
+            } => write!(
+                f,
+                "constant '{constant}' collides with {kind} '{name}' in '{owner}'"
+            ),
+            LoadError::BaseArgumentCount {
+                base,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "base '{base}' expects {expected} arguments, got {actual}"
+            ),
+            LoadError::BaseArgumentNotBindable { base, parameter } => write!(
+                f,
+                "base '{base}' argument '{parameter}' must be a constructor parameter, a \
+                 constant or a literal"
+            ),
+            LoadError::BaseArgumentType {
+                base,
+                parameter,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "base '{base}' argument '{parameter}' expects {expected}, got {actual}"
+            ),
+            LoadError::BaseBoundTwice { base } => {
+                write!(f, "base '{base}' is bound more than once")
+            }
+            LoadError::BaseNeverBound { base } => write!(
+                f,
+                "base '{base}' is never bound; pass its arguments, as in `{base}(...)`"
+            ),
+            LoadError::InheritedInputShadowed {
+                parameter,
+                kind,
+                name,
+                owner,
+                path,
+            } => write!(
+                f,
+                "constructor parameter '{parameter}' shadows input '{parameter}' of {kind} \
+                 '{name}', inherited from '{owner}' ({path})"
+            ),
+            LoadError::TweakBaseNotPubkey { base, value } => write!(
+                f,
+                "tweak base '{base}' is bound to {value}, not to a constructor pubkey"
+            ),
+            LoadError::DependencyFails { name, message } => write!(
+                f,
+                "contract '{name}' does not compile on its own: {message}"
+            ),
+            LoadError::ReservedContractName { name } => {
+                write!(f, "contract name '{name}' is reserved")
+            }
+            LoadError::DuplicateDeclaration {
+                name,
+                previous,
+                path,
+            } => write!(
+                f,
+                "duplicate declaration '{name}' in '{previous}' and '{path}'"
+            ),
+            LoadError::ShadowsContract { name } => {
+                write!(f, "binding '{name}' shadows a contract namespace")
+            }
+            LoadError::UnknownType { name } => {
+                write!(f, "unknown type '{name}'; import its defining file")
+            }
+            LoadError::UnknownContract { name } => {
+                write!(f, "unknown contract '{name}'; import its defining file")
+            }
+            LoadError::UnknownFunction { name } => write!(f, "unknown function '{name}'"),
+            LoadError::NotStaticFunction { name } => write!(f, "'{name}' is not a static function"),
+            LoadError::PrivateLibraryFunction { name } => {
+                write!(f, "library function '{name}' is private")
+            }
+            LoadError::UnknownConstant { name } => write!(f, "unknown constant '{name}'"),
+            LoadError::NotStructType { name } => write!(f, "'{name}' is not a struct type"),
+            LoadError::LibraryInstantiated { name } => {
+                write!(f, "library '{name}' cannot be instantiated")
+            }
+            LoadError::SelfInstantiation { name } => write!(
+                f,
+                "contract '{name}' cannot instantiate itself, since its address would depend on itself; to keep funds in this contract, compare against the input's own script, e.g. `tx.outputs[0].script == tx.input.current.script`"
+            ),
+            LoadError::ConstructorArgumentCount {
+                contract,
+                expected,
+                got,
+            } => write!(
+                f,
+                "constructor '{contract}' expects {expected} arguments, got {got}"
+            ),
+            LoadError::ConstructorArgumentType {
+                contract,
+                parameter,
+                expected,
+                got,
+            } => write!(
+                f,
+                "constructor '{contract}' argument '{parameter}' expects {expected}, got {got}"
+            ),
+        }
+    }
+}
+
+impl error::Error for LoadError {}
 
 // Dependency definitions are copied per module; use a shared symbol table if quadratic copying becomes costly.
 struct Module {
     contract: Contract,
     structs: HashSet<String>,
-    lints: crate::lint::Lints,
+    lints: Lints,
     leaves: Vec<compiler::tapscript::CheckedLeaf>,
     source: String,
     /// An abstract contract's own members, constants and `is` clause, before typing, for the
@@ -23,49 +458,47 @@ struct Module {
 
 /// `load()`'s failure: one error, or the diagnostics `compiler::prepare` collected for one
 /// file and the files its inherited members came from.
-pub(crate) enum LoadError {
-    /// An error `load` has yet to tie to the file it was loading.
-    Message(crate::diagnostics::CompileError),
+pub(crate) enum LoadFailure {
+    Message(CompileError),
     /// A diagnostic, and the string the `compile_*` functions return.
     Located(Box<Diagnostic>, String),
     /// Diagnostics, and the string the `compile_*` functions return.
     Diagnostics(Vec<Diagnostic>, String),
 }
 
-impl From<String> for LoadError {
-    fn from(message: String) -> Self {
-        LoadError::Message(message.into())
+impl From<LoadError> for LoadFailure {
+    fn from(error: LoadError) -> Self {
+        LoadFailure::Message(error.into())
     }
 }
 
-impl From<crate::diagnostics::CompileError> for LoadError {
-    fn from(error: crate::diagnostics::CompileError) -> Self {
-        LoadError::Message(error)
+impl From<CompileError> for LoadFailure {
+    fn from(error: CompileError) -> Self {
+        LoadFailure::Message(error)
     }
 }
 
 /// A program after parsing, import resolution, typing and validation, before code generation.
 pub struct Analysis {
     entry: String,
-    loaded: Result<Loaded, LoadError>,
+    loaded: Result<Loaded, LoadFailure>,
     /// The text of every file read, by the path diagnostics and symbols name it with.
     sources: BTreeMap<String, String>,
-    symbols: crate::symbols::Symbols,
+    symbols: Symbols,
     /// Whether `entry` is a filesystem path, whose bundle is rebased onto the files' common root.
     filesystem: bool,
 }
 
 impl Analysis {
-    /// Load `entry` and its imports through `read`, collecting their symbols when `symbols`.
     fn load(
         entry: String,
-        mut read: impl FnMut(&str) -> Result<String, String>,
+        mut read: impl FnMut(&str) -> Result<String, LoadError>,
         filesystem: bool,
         symbols: bool,
     ) -> Self {
         let mut sources = BTreeMap::new();
-        let mut table = crate::symbols::Symbols::default();
-        let mut record = |path: &str| -> Result<String, String> {
+        let mut table = Symbols::default();
+        let mut record = |path: &str| -> Result<String, LoadError> {
             let source = read(path)?;
             sources.insert(path.to_string(), source.clone());
             Ok(source)
@@ -80,11 +513,10 @@ impl Analysis {
         }
     }
 
-    /// An analysis that failed before reading `entry`.
-    fn failed(entry: &str, message: String, filesystem: bool) -> Self {
+    fn failed(entry: &str, error: LoadError, filesystem: bool) -> Self {
         Analysis {
             entry: entry.to_string(),
-            loaded: Err(LoadError::Message(message.into())),
+            loaded: Err(error.into()),
             sources: BTreeMap::new(),
             symbols: Default::default(),
             filesystem,
@@ -100,7 +532,7 @@ impl Analysis {
 
     /// [`Analysis::diagnostics`] with each lint at its level in `levels`: allowed lints are
     /// left out and denied ones are errors.
-    pub fn diagnostics_with(&self, levels: &crate::lint::Levels) -> Vec<Diagnostic> {
+    pub fn diagnostics_with(&self, levels: &Levels) -> Vec<Diagnostic> {
         match &self.loaded {
             Ok(loaded) => loaded.warnings(&self.entry, levels),
             Err(error) => error.diagnostics(&self.entry),
@@ -123,7 +555,7 @@ impl Analysis {
 
     /// The definitions and references of every file that parsed and typed, including files that
     /// failed validation.
-    pub fn symbols(&self) -> &crate::symbols::Symbols {
+    pub fn symbols(&self) -> &Symbols {
         &self.symbols
     }
 
@@ -134,11 +566,7 @@ impl Analysis {
     }
 
     /// [`Analysis::check`] with each lint at its level in `levels`.
-    pub fn check_with(
-        &self,
-        options: crate::CompileOptions,
-        levels: &crate::lint::Levels,
-    ) -> Vec<Diagnostic> {
+    pub fn check_with(&self, options: crate::CompileOptions, levels: &Levels) -> Vec<Diagnostic> {
         let mut diagnostics = self.diagnostics_with(levels);
         let failed = diagnostics.iter().any(|d| d.severity == Severity::Error);
         let deployable = |contract: &Contract| !contract.is_library && !contract.is_abstract;
@@ -160,7 +588,7 @@ impl Analysis {
     pub fn compile_with(
         &self,
         options: crate::CompileOptions,
-        levels: &crate::lint::Levels,
+        levels: &Levels,
     ) -> Result<ContractJson, Vec<Diagnostic>> {
         let loaded = self
             .loaded
@@ -176,7 +604,7 @@ impl Analysis {
                 &mut BTreeMap::new(),
             )
             .map_err(|error| match error {
-                EmitError::Entry(message) => vec![Diagnostic::error(&self.entry, message)],
+                EmitError::Entry(error) => vec![Diagnostic::error(&self.entry, error.to_string())],
                 EmitError::Lints(errors) => errors,
                 EmitError::Code(error, file) => vec![error.diagnostic(&file)],
             })
@@ -184,7 +612,7 @@ impl Analysis {
 
     /// `compile`, failing with the message the `compile_*` functions return.
     fn compile_message(&self, options: crate::CompileOptions) -> Result<ContractJson, String> {
-        let loaded = self.loaded.as_ref().map_err(LoadError::message)?;
+        let loaded = self.loaded.as_ref().map_err(LoadFailure::message)?;
         loaded
             .emit(
                 &self.entry,
@@ -195,12 +623,11 @@ impl Analysis {
                 &mut BTreeMap::new(),
             )
             .map_err(|error| match error {
-                EmitError::Entry(message) => format!("{}: {message}", self.entry),
+                EmitError::Entry(error) => format!("{}: {error}", self.entry),
                 EmitError::Lints(errors) => render(&errors, |file| &self.sources[file]),
                 EmitError::Code(error, file) => {
                     let source = &self.sources[&file];
-                    let message =
-                        crate::diagnostics::located(&error.to_string(), error.span, source);
+                    let message = diagnostics::located(&error.to_string(), error.span, source);
                     match file == self.entry {
                         true => message,
                         false => format!("{file}: {message}"),
@@ -210,20 +637,22 @@ impl Analysis {
     }
 }
 
-impl LoadError {
+impl LoadFailure {
     fn diagnostics(&self, entry: &str) -> Vec<Diagnostic> {
         match self {
-            LoadError::Diagnostics(diagnostics, _) => diagnostics.clone(),
-            LoadError::Located(diagnostic, _) => vec![(**diagnostic).clone()],
+            LoadFailure::Diagnostics(diagnostics, _) => diagnostics.clone(),
+            LoadFailure::Located(diagnostic, _) => vec![(**diagnostic).clone()],
             // An error `load` has not located is about the entry itself, such as reading it.
-            LoadError::Message(error) => vec![Diagnostic::error(entry, error.to_string())],
+            LoadFailure::Message(error) => vec![Diagnostic::error(entry, error.to_string())],
         }
     }
 
     fn message(&self) -> String {
         match self {
-            LoadError::Message(error) => error.to_string(),
-            LoadError::Located(_, message) | LoadError::Diagnostics(_, message) => message.clone(),
+            LoadFailure::Message(error) => error.to_string(),
+            LoadFailure::Located(_, message) | LoadFailure::Diagnostics(_, message) => {
+                message.clone()
+            }
         }
     }
 }
@@ -240,25 +669,31 @@ pub(crate) fn analyze(entry: &str, files: &BTreeMap<String, String>, symbols: bo
         Err(e) => return Analysis::failed(&entry, e, false),
     };
     let read = |path: &str| {
-        files.get(path).cloned().ok_or_else(|| {
-            format!("source file '{path}' not found; imports require source files supplied with the entry")
-        })
+        files
+            .get(path)
+            .cloned()
+            .ok_or_else(|| LoadError::SourceNotFound {
+                path: path.to_string(),
+            })
     };
     Analysis::load(entry, read, false, symbols)
 }
 
-/// Analyze the entry file at `path` and its imports, read from the filesystem, collecting their
-/// symbols when `symbols`.
 pub(crate) fn analyze_file(path: &Path, symbols: bool) -> Analysis {
-    let entry = std::path::absolute(path)
-        .map_err(|e| e.to_string())
+    let entry = path::absolute(path)
+        .map_err(|e| LoadError::AbsolutePath {
+            message: e.to_string(),
+        })
         .and_then(|absolute| normalize(&absolute));
     let read = |path: &str| {
-        std::fs::read_to_string(path).map_err(|e| format!("cannot read '{path}': {e}"))
+        fs::read_to_string(path).map_err(|e| LoadError::Unreadable {
+            path: path.to_string(),
+            message: e.to_string(),
+        })
     };
     match entry {
         Ok(entry) => Analysis::load(entry, read, true, symbols),
-        Err(message) => Analysis::failed(&path.to_string_lossy(), message, true),
+        Err(error) => Analysis::failed(&path.to_string_lossy(), error, true),
     }
 }
 
@@ -274,12 +709,14 @@ pub(crate) fn compile_sources(
     analyze(entry, files, false).compile_message(options)
 }
 
-fn normalize_files(files: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String> {
+fn normalize_files(
+    files: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, LoadError> {
     let mut normalized = BTreeMap::new();
     for (path, source) in files {
         let path = relative_path(path)?;
         if normalized.insert(path.clone(), source.clone()).is_some() {
-            return Err(format!("duplicate source path '{path}'"));
+            return Err(LoadError::DuplicateSourcePath { path });
         }
     }
     Ok(normalized)
@@ -292,23 +729,25 @@ pub(crate) fn compile_file(
     analyze_file(path, false).compile_message(options)
 }
 
-pub(crate) fn relative_path(path: &str) -> Result<String, String> {
+pub(crate) fn relative_path(path: &str) -> Result<String, LoadError> {
     if path.starts_with('/') || path.contains('\\') || path.contains(':') {
-        return Err(format!(
-            "source path '{path}' must be a relative .ark path using '/'"
-        ));
+        return Err(LoadError::SourcePathNotRelative {
+            path: path.to_string(),
+        });
     }
     normalize(Path::new(path))
 }
 
-fn normalize(path: &Path) -> Result<String, String> {
+fn normalize(path: &Path) -> Result<String, LoadError> {
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
                 if !normalized.pop() {
-                    return Err(format!("path '{}' escapes the source root", path.display()));
+                    return Err(LoadError::PathEscapesRoot {
+                        path: path.display().to_string(),
+                    });
                 }
             }
             _ => normalized.push(component),
@@ -318,22 +757,21 @@ fn normalize(path: &Path) -> Result<String, String> {
         .extension()
         .is_none_or(|extension| extension != "ark")
     {
-        return Err(format!(
-            "source path '{}' must have .ark extension",
-            path.display()
-        ));
+        return Err(LoadError::NotArkFile {
+            path: path.display().to_string(),
+        });
     }
     normalized
         .into_os_string()
         .into_string()
-        .map_err(|_| "source paths must be UTF-8".to_string())
+        .map_err(|_| LoadError::PathNotUtf8)
 }
 
-fn import_path(importer: &str, import: &str) -> Result<String, String> {
+fn import_path(importer: &str, import: &str) -> Result<String, LoadError> {
     if import.starts_with('/') || import.contains('\\') || import.contains(':') {
-        return Err(format!(
-            "import '{import}' must be a relative .ark path using '/'"
-        ));
+        return Err(LoadError::ImportNotRelative {
+            import: import.to_string(),
+        });
     }
     normalize(
         &Path::new(importer)
@@ -343,21 +781,16 @@ fn import_path(importer: &str, import: &str) -> Result<String, String> {
     )
 }
 
-const LIBRARY_ENTRY: &str = "entry file must declare a contract, not a library";
-const ABSTRACT_ENTRY: &str =
-    "entry file must declare a contract, not an abstract contract, which is only extended";
-
-/// Every module of a program, prepared.
 struct Loaded {
     modules: BTreeMap<String, Module>,
 }
 
 enum EmitError {
     /// The entry declares no deployable contract.
-    Entry(&'static str),
+    Entry(LoadError),
     Lints(Vec<Diagnostic>),
     /// A code generation error, and the file it is in.
-    Code(crate::diagnostics::CompileError, String),
+    Code(CompileError, String),
 }
 
 /// The errors of `diagnostics` as the `compile_*` functions report them: each run in one file
@@ -372,7 +805,7 @@ fn render<'a>(diagnostics: &[Diagnostic], source: impl Fn(&str) -> &'a str) -> S
         .map(|run| {
             let file = &run[0].file;
             let run: Vec<_> = run.iter().map(|d| (*d).clone()).collect();
-            let rendered = crate::diagnostics::render_errors(&run, source(file));
+            let rendered = diagnostics::render_errors(&run, source(file));
             format!("{file}: {rendered}")
         })
         .collect::<Vec<_>>()
@@ -381,9 +814,9 @@ fn render<'a>(diagnostics: &[Diagnostic], source: impl Fn(&str) -> &'a str) -> S
 impl Loaded {
     fn load(
         entry: &str,
-        read: &mut impl FnMut(&str) -> Result<String, String>,
-        symbols: Option<&mut crate::symbols::Symbols>,
-    ) -> Result<Self, LoadError> {
+        read: &mut impl FnMut(&str) -> Result<String, LoadError>,
+        symbols: Option<&mut Symbols>,
+    ) -> Result<Self, LoadFailure> {
         let mut loaded = Loaded {
             modules: BTreeMap::new(),
         };
@@ -402,7 +835,7 @@ impl Loaded {
     /// Each module's lint diagnostics at `levels`. A file's lint can fire both in the file and
     /// in each contract inheriting the member it is in, so it is reported once, at the entry's
     /// level when the entry inherits it, and not at all when the entry allows it.
-    fn warnings(&self, entry: &str, levels: &crate::lint::Levels) -> Vec<Diagnostic> {
+    fn warnings(&self, entry: &str, levels: &Levels) -> Vec<Diagnostic> {
         let lints = |path: &str| {
             self.modules[path]
                 .lints
@@ -429,15 +862,15 @@ impl Loaded {
         files: &BTreeMap<String, String>,
         filesystem: bool,
         options: crate::CompileOptions,
-        levels: &crate::lint::Levels,
+        levels: &Levels,
         hashes: &mut BTreeMap<String, String>,
     ) -> Result<ContractJson, EmitError> {
         let root = &self.modules[entry];
         if root.contract.is_library {
-            return Err(EmitError::Entry(LIBRARY_ENTRY));
+            return Err(EmitError::Entry(LoadError::LibraryEntry));
         }
         if root.contract.is_abstract {
-            return Err(EmitError::Entry(ABSTRACT_ENTRY));
+            return Err(EmitError::Entry(LoadError::AbstractEntry));
         }
         let lints = self.warnings(entry, levels);
         let denied: Vec<_> = lints
@@ -493,7 +926,7 @@ impl Loaded {
                     .replace('\\', "/");
                 let source = bundle.files.get(&path).map(String::as_str).unwrap_or("");
                 let tag = warning.code.as_deref().unwrap_or("general");
-                let message = crate::diagnostics::located(&warning.message, warning.span, source);
+                let message = diagnostics::located(&warning.message, warning.span, source);
                 format!("warning[{tag}]: {message} ({path})")
             })
             .collect();
@@ -532,7 +965,7 @@ impl Loaded {
         files: &BTreeMap<String, String>,
         filesystem: bool,
         options: crate::CompileOptions,
-        levels: &crate::lint::Levels,
+        levels: &Levels,
         hashes: &mut BTreeMap<String, String>,
     ) -> Result<String, CompileError> {
         if let Some(hash) = hashes.get(name) {
@@ -542,30 +975,34 @@ impl Loaded {
             .modules
             .iter()
             .find(|(_, module)| module.contract.name == name)
-            .ok_or_else(|| CompileError::internal(format!("contract '{name}' is not loaded")))?;
+            .ok_or_else(|| {
+                let name = name.to_string();
+                CompileError::from(InternalError::ContractNotLoaded { name })
+            })?;
         let source = |file: &str| files.get(file).map_or("", String::as_str);
-        // Imported modules skip the checks only an entry gets.
-        let compiled = match crate::validator::validate_ast(&module.contract, true).first() {
+        // Loading prepared this module as an import, without the checks only an entry gets.
+        let compiled = match validator::validate_ast(&module.contract, true).first() {
             Some(issue) => Err(format!(
                 "{path}: {}",
-                crate::diagnostics::located(&issue.message, issue.span, source(path))
+                diagnostics::located(&issue.to_string(), issue.span, source(path))
             )),
             None => self
                 .emit(path, files, filesystem, options, levels, hashes)
                 .map_err(|error| match error {
-                    EmitError::Entry(message) => format!("{path}: {message}"),
+                    EmitError::Entry(error) => format!("{path}: {error}"),
                     EmitError::Lints(errors) => render(&errors, source),
                     EmitError::Code(error, file) => format!(
                         "{file}: {}",
-                        crate::diagnostics::located(&error.to_string(), error.span, source(&file))
+                        diagnostics::located(&error.to_string(), error.span, source(&file))
                     ),
                 }),
         };
         let hash = compiled
             .map_err(|message| {
-                CompileError::from(format!(
-                    "contract '{name}' does not compile on its own: {message}"
-                ))
+                CompileError::from(LoadError::DependencyFails {
+                    name: name.to_string(),
+                    message,
+                })
             })?
             .code_hash
             .expect("emit sets codeHash");
@@ -575,7 +1012,7 @@ impl Loaded {
 }
 
 /// The span of the first `new name(...)` in `contract`'s own functions.
-fn instantiation(contract: &Contract, name: &str) -> Option<crate::diagnostics::Span> {
+fn instantiation(contract: &Contract, name: &str) -> Option<Span> {
     let mut span = None;
     for function in contract.functions.iter().filter(|f| !f.is_imported()) {
         let mut statements = function.statements.clone();
@@ -593,46 +1030,49 @@ fn instantiation(contract: &Contract, name: &str) -> Option<crate::diagnostics::
 fn load(
     path: &str,
     entry: &str,
-    read: &mut impl FnMut(&str) -> Result<String, String>,
+    read: &mut impl FnMut(&str) -> Result<String, LoadError>,
     loaded: &mut Loaded,
     active: &mut Vec<String>,
     declarations: &mut HashMap<String, String>,
-    mut symbols: Option<&mut crate::symbols::Symbols>,
-) -> Result<(), LoadError> {
+    mut symbols: Option<&mut Symbols>,
+) -> Result<(), LoadFailure> {
     if loaded.modules.contains_key(path) {
         return Ok(());
     }
     if active.iter().any(|p| p == path) {
-        return Err(format!("circular import: {} -> {path}", active.join(" -> ")).into());
+        let chain = active.clone();
+        return Err(LoadError::CircularImport {
+            chain,
+            path: path.to_string(),
+        }
+        .into());
     }
     // Recursive loading is bounded; use an iterative traversal for deeper projects.
-    if active.len() >= 128 {
-        return Err("import depth exceeds 128 files".to_string().into());
+    if active.len() >= MAX_IMPORT_DEPTH {
+        return Err(LoadError::ImportTooDeep.into());
     }
     // An unreadable file is an error of the file importing it.
     let source = read(path)?;
     active.push(path.to_string());
-    let result = (|| -> Result<(), LoadError> {
+    let result = (|| -> Result<(), LoadFailure> {
         let source = &source;
         parser::check_pragma(source, env!("CARGO_PKG_VERSION"))
             .map_err(|error| locate(path, source, error, None))?;
         let pairs = parser::try_parse(source).map_err(|error| {
             let diagnostic = parser::parse_error_diagnostic(&error, path, source);
-            LoadError::Located(
-                Box::new(diagnostic),
-                format!("{path}: Parse error: {error}"),
-            )
+            let error = ParseError::Syntax(Box::new(error));
+            LoadFailure::Located(Box::new(diagnostic), format!("{path}: {error}"))
         })?;
         let imports =
             parser::imports(&pairs).map_err(|error| locate(path, source, error.into(), None))?;
         let mut dependencies = Vec::new();
-        // ponytail: collecting symbols, an import that fails stops loading but the file's own names
-        // are still recorded; later imports go unread, since reading them needs failed files
-        // remembered so that a diamond of imports does not load one twice.
+        // LIMITATION: when collecting symbols, a failed import stops loading the rest, though the
+        // file's own names are still recorded. Remember failed files, so a diamond of imports
+        // does not load one twice, if editors need the later imports' symbols.
         let mut failed = None;
         for (import, span) in imports {
-            let at_import = |error: LoadError| match error {
-                LoadError::Message(error) => locate(path, source, error.at(span), None),
+            let at_import = |error: LoadFailure| match error {
+                LoadFailure::Message(error) => locate(path, source, error.at(span), None),
                 other => other,
             };
             let imported = match import_path(path, &import) {
@@ -680,7 +1120,7 @@ fn load(
         let own_structs: HashSet<_> = contract.structs.iter().map(|s| s.name.clone()).collect();
         let declared = match failed {
             Some(error) => Err(error),
-            None => declare(path, &contract, declarations).map_err(LoadError::from),
+            None => declare(path, &contract, declarations).map_err(LoadFailure::from),
         };
         // Inherited constants fold into this file's code and are then the defining file's.
         let own_constants = |contract: &mut Contract| {
@@ -689,7 +1129,7 @@ fn load(
                 .retain(|c| !inherited_names.contains(&c.name))
         };
         if let Err(error) = declared {
-            // Untyped, so a `let` without a declared type has no type.
+            // The contract is not typed yet, so an inferred `let` gets no type in its symbol.
             if let Some(symbols) = &mut symbols {
                 own_constants(&mut contract);
                 symbols.collect(path, source, &contract, &own_structs, &dependencies, &[]);
@@ -737,7 +1177,7 @@ fn load(
         let constant_uses = match checked {
             Ok(uses) => uses,
             Err(error) => {
-                // Untyped, so a `let` without a declared type has no type.
+                // The contract is not typed yet, so an inferred `let` gets no type in its symbol.
                 if let Some(symbols) = &mut symbols {
                     own_constants(&mut contract);
                     symbols.collect(path, source, &contract, &own_structs, &dependencies, &[]);
@@ -745,8 +1185,6 @@ fn load(
                 return Err(error.into());
             }
         };
-        // Own types in declaration order, then each dependency's in import order: `codeHash`
-        // names a type by its position, so a rename must never move it.
         let mut seen: HashSet<_> = contract.structs.iter().map(|s| s.name.clone()).collect();
         let mut helpers = BTreeMap::new();
         for dependency in &dependencies {
@@ -825,7 +1263,7 @@ fn load(
                 false => loaded.modules[file].source.as_str(),
             };
             let message = render(&diagnostics, text);
-            LoadError::Diagnostics(diagnostics, message)
+            LoadFailure::Diagnostics(diagnostics, message)
         })?;
         loaded.modules.insert(
             path.to_string(),
@@ -843,8 +1281,8 @@ fn load(
     })();
     active.pop();
     result.map_err(|error| match error {
-        LoadError::Message(error) => {
-            let code = if error.internal {
+        LoadFailure::Message(error) => {
+            let code = if error.is_internal() {
                 "internal"
             } else {
                 "validation"
@@ -856,11 +1294,11 @@ fn load(
 }
 
 /// `error` in the file at `path`, with `code`; import errors have none.
-fn locate(path: &str, source: &str, error: CompileError, code: Option<&str>) -> LoadError {
-    let message = crate::diagnostics::located(&error.to_string(), error.span, source);
+fn locate(path: &str, source: &str, error: CompileError, code: Option<&str>) -> LoadFailure {
+    let message = diagnostics::located(&error.to_string(), error.span, source);
     let mut diagnostic = Diagnostic::error(path, error.to_string()).with_span(error.span);
     diagnostic.code = code.map(str::to_string);
-    LoadError::Located(Box::new(diagnostic), format!("{path}: {message}"))
+    LoadFailure::Located(Box::new(diagnostic), format!("{path}: {message}"))
 }
 
 /// Reject a reserved contract name, then record `contract`'s declarations as made in `path`,
@@ -874,8 +1312,9 @@ fn declare(
         || models::is_builtin_struct(&contract.name)
         || matches!(contract.name.as_str(), "tx" | "this")
     {
-        let message = format!("contract name '{}' is reserved", contract.name);
-        return Err(CompileError::from(message).at(contract.span));
+        let name = contract.name.clone();
+        let error = LoadError::ReservedContractName { name };
+        return Err(CompileError::from(error).at(contract.span));
     }
     for (name, span) in contract
         .structs
@@ -884,8 +1323,12 @@ fn declare(
         .chain((!contract.name.is_empty()).then_some((&contract.name, contract.span)))
     {
         if let Some(previous) = declarations.insert(name.clone(), path.to_string()) {
-            let message = format!("duplicate declaration '{name}' in '{previous}' and '{path}'");
-            return Err(CompileError::from(message).at(span));
+            let error = LoadError::DuplicateDeclaration {
+                name: name.clone(),
+                previous,
+                path: path.to_string(),
+            };
+            return Err(CompileError::from(error).at(span));
         }
     }
     Ok(())
@@ -1051,21 +1494,22 @@ fn inherit(
     length: usize,
     dependencies: &[String],
     loaded: &Loaded,
-) -> Result<Vec<String>, LoadError> {
+) -> Result<Vec<String>, LoadFailure> {
     let own = contract.clone();
-    let error = |message: String, span: Span| LoadError::from(CompileError::from(message).at(span));
+    let error =
+        |error: LoadError, span: Span| LoadFailure::from(CompileError::from(error).at(span));
     if own.bases.is_empty() {
         let functions = own.functions.iter().map(Member::Function);
         let mut members = functions.chain(own.tapscripts.iter().map(Member::Tapscript));
         return match members.find(Member::is_override) {
-            Some(m) => Err(error(
-                format!(
-                    "{} '{}' is marked `override` but inherits no body to replace",
-                    m.kind().describe(),
-                    m.name()
-                ),
-                m.span(),
-            )),
+            Some(m) => {
+                let kind = m.kind().describe();
+                let name = m.name().to_string();
+                Err(error(
+                    LoadError::OverrideWithoutBase { kind, name },
+                    m.span(),
+                ))
+            }
             None => Ok(Vec::new()),
         };
     }
@@ -1076,17 +1520,17 @@ fn inherit(
             let module = loaded.modules.get(*d);
             module.is_some_and(|m| m.contract.name == *name)
         });
+        let name = name.clone();
         let Some(found) = found else {
-            let message = format!("unknown contract '{name}'; import its defining file");
-            return Err(error(message, base.span));
+            return Err(error(LoadError::UnknownContract { name }, base.span));
         };
         let target = &loaded.modules[found].contract;
         let problem = if target.is_library {
-            format!("library '{name}' cannot be extended; only an abstract contract can")
+            LoadError::LibraryExtended { name }
         } else if !target.is_abstract {
-            format!("contract '{name}' is not abstract; only an abstract contract can be extended")
+            LoadError::NotAbstractBase { name }
         } else if direct.contains(found) {
-            format!("'{name}' is extended twice")
+            LoadError::ExtendedTwice { name }
         } else {
             direct.push(found.clone());
             continue;
@@ -1162,42 +1606,37 @@ fn inherit(
         for (n, &k) in group.iter().enumerate() {
             let (i, member) = members[k];
             if group[..n].iter().any(|&other| members[other].0 == i) {
-                let message = match member.kind() {
-                    Kind::Tapscript => format!(
-                        "duplicate tapscript name '{name}'; each tapscript must have a unique name"
-                    ),
-                    _ => format!(
-                        "duplicate function name '{name}'; each function must have a unique name"
-                    ),
+                let kind = match member.kind() {
+                    Kind::Tapscript => "tapscript",
+                    _ => "function",
                 };
-                return Err(error(message, at(i, member.span())));
+                let name = name.to_string();
+                let duplicate = LoadError::DuplicateMember { kind, name };
+                return Err(error(duplicate, at(i, member.span())));
             }
             if member.signature() != first.signature() {
-                let message = format!(
-                    "{kind} '{name}' takes {} in '{}' but {} in '{}'",
-                    member.signature(),
-                    name_of(i),
-                    first.signature(),
-                    name_of(first_owner)
-                );
-                return Err(error(message, at(i, member.span())));
+                let mismatch = LoadError::SignatureMismatch(Box::new(SignatureMismatch {
+                    kind,
+                    name: name.to_string(),
+                    signature: member.signature(),
+                    owner: name_of(i).clone(),
+                    expected: first.signature(),
+                    expected_owner: name_of(first_owner).clone(),
+                }));
+                return Err(error(mismatch, at(i, member.span())));
             }
             let replaces = group.iter().any(|&other| {
                 let (j, other) = members[other];
                 other.has_body() && sections[i].ancestors.contains(&j)
             });
+            let name = name.to_string();
             let problem = match (member.is_override(), replaces, member.has_body()) {
-                (true, false, _) => "is marked `override` but inherits no body to replace",
-                (false, true, true) => "replaces an inherited body; mark it `override`",
-                (false, true, false) => {
-                    "already has an inherited body, which a declaration cannot replace"
-                }
+                (true, false, _) => LoadError::OverrideWithoutBase { kind, name },
+                (false, true, true) => LoadError::MissingOverride { kind, name },
+                (false, true, false) => LoadError::DeclarationReplacesBody { kind, name },
                 _ => continue,
             };
-            return Err(error(
-                format!("{kind} '{name}' {problem}"),
-                at(i, member.span()),
-            ));
+            return Err(error(problem, at(i, member.span())));
         }
         let bodies: Vec<_> = group
             .iter()
@@ -1217,13 +1656,14 @@ fn inherit(
                 for &b in &bodies[n + 1..] {
                     let (i, j) = (members[a].0, members[b].0);
                     if !extends(i, j) && !extends(j, i) {
-                        let message = format!(
-                            "{kind} '{name}' has bodies in '{}' and '{}', and neither extends the other; override it in '{}'",
-                            name_of(i),
-                            name_of(j),
-                            own.name
-                        );
-                        return Err(error(message, own.span));
+                        let ambiguous = LoadError::AmbiguousBody {
+                            kind,
+                            name: name.to_string(),
+                            first: name_of(i).clone(),
+                            second: name_of(j).clone(),
+                            contract: own.name.clone(),
+                        };
+                        return Err(error(ambiguous, own.span));
                     }
                 }
             }
@@ -1234,19 +1674,14 @@ fn inherit(
                 if winner.is_some_and(|w| extends(members[w].0, i)) {
                     continue;
                 }
-                let mut message = format!(
-                    "{kind} '{name}' declared in '{}' ({}) has no body",
-                    name_of(i),
-                    sections[i].path
-                );
-                if let Some(w) = winner {
-                    let owner = name_of(members[w].0);
-                    message.push_str(&format!(
-                        "; the body in '{owner}' does not extend '{}'",
-                        name_of(i)
-                    ));
-                }
-                return Err(error(message, own.span));
+                let missing = LoadError::MissingBody {
+                    kind,
+                    name: name.to_string(),
+                    owner: name_of(i).clone(),
+                    path: sections[i].path.to_string(),
+                    winner: winner.map(|w| name_of(members[w].0).clone()),
+                };
+                return Err(error(missing, own.span));
             }
         }
         chosen.insert(winner.unwrap_or(group[0]));
@@ -1266,15 +1701,14 @@ fn inherit(
                 } else {
                     at(j, other.span())
                 };
-                let message = format!(
-                    "'{}' is both a {} in '{}' and a {} in '{}'",
-                    member.name(),
-                    other.kind().describe(),
-                    name_of(j),
-                    member.kind().describe(),
-                    name_of(i)
-                );
-                return Err(error(message, span));
+                let clash = LoadError::InheritedNameClash {
+                    name: member.name().to_string(),
+                    first_kind: other.kind().describe(),
+                    first_owner: name_of(j).clone(),
+                    second_kind: member.kind().describe(),
+                    second_owner: name_of(i).clone(),
+                };
+                return Err(error(clash, span));
             }
         }
         functions.insert(member.name(), k);
@@ -1284,14 +1718,13 @@ fn inherit(
             chosen.contains(k) && *i != me && member.name() == constant.name
         });
         if let Some((_, &(i, member))) = collision {
-            let message = format!(
-                "constant '{}' collides with {} '{}' in '{}'",
-                constant.name,
-                member.kind().describe(),
-                member.name(),
-                name_of(i)
-            );
-            return Err(error(message, constant.span));
+            let collision = LoadError::ConstantCollision {
+                constant: constant.name.clone(),
+                kind: member.kind().describe(),
+                name: member.name().to_string(),
+                owner: name_of(i).clone(),
+            };
+            return Err(error(collision, constant.span));
         }
     }
 
@@ -1313,12 +1746,12 @@ fn inherit(
         let parameters = &sections[j].contract.parameters;
         let name = &base.name;
         if args.len() != parameters.len() {
-            let message = format!(
-                "base '{name}' expects {} arguments, got {}",
-                parameters.len(),
-                args.len()
-            );
-            return Err(error(message, base.span));
+            let count = LoadError::BaseArgumentCount {
+                base: name.clone(),
+                expected: parameters.len(),
+                actual: args.len(),
+            };
+            return Err(error(count, base.span));
         }
         for (arg, parameter) in args.iter().zip(parameters) {
             let bindable = match &arg.kind {
@@ -1330,27 +1763,25 @@ fn inherit(
             };
             let mut typed = arg.clone();
             types::annotate_expression(&mut typed, &scope, &own.structs);
-            let message = if !bindable {
-                format!(
-                    "base '{name}' argument '{}' must be a constructor parameter, a constant or a literal",
-                    parameter.name
-                )
+            let (base, parameter_name) = (name.clone(), parameter.name.clone());
+            let problem = if !bindable {
+                LoadError::BaseArgumentNotBindable {
+                    base,
+                    parameter: parameter_name,
+                }
             } else if typed.ty != types::ArkType::Unknown
-                && !crate::validator::binding_types_compatible(
-                    &parameter.param_type.ark_type(),
-                    &typed.ty,
-                )
+                && !parameter.param_type.ark_type().accepts(&typed.ty)
             {
-                format!(
-                    "base '{name}' argument '{}' expects {}, got {}",
-                    parameter.name,
-                    parameter.param_type,
-                    typed.ty.as_str()
-                )
+                LoadError::BaseArgumentType {
+                    base,
+                    parameter: parameter_name,
+                    expected: parameter.param_type.to_string(),
+                    actual: typed.ty.as_str(),
+                }
             } else {
                 continue;
             };
-            return Err(error(message, arg.span));
+            return Err(error(problem, arg.span));
         }
     }
     for (j, section) in sections.iter().enumerate().take(me) {
@@ -1364,14 +1795,12 @@ fn inherit(
             .count();
         let named = clauses.iter().find(|c| c.0 == me && c.1 == j);
         let span = named.map_or(own.span, |c| c.2.span);
+        let base = name.clone();
         if binders > 1 {
-            let message = format!("base '{name}' is bound more than once");
-            return Err(error(message, span));
+            return Err(error(LoadError::BaseBoundTwice { base }, span));
         }
         if binders == 0 && !own.is_abstract {
-            let message =
-                format!("base '{name}' is never bound; pass its arguments, as in `{name}(...)`");
-            return Err(error(message, span));
+            return Err(error(LoadError::BaseNeverBound { base }, span));
         }
     }
     let mut bound: Vec<HashMap<String, Bound>> = vec![HashMap::new(); sections.len()];
@@ -1391,7 +1820,8 @@ fn inherit(
                     _ => None,
                 };
                 let value = value.ok_or_else(|| {
-                    CompileError::internal(format!("unbound argument of base '{}'", base.name))
+                    let base = base.name.clone();
+                    CompileError::from(InternalError::UnboundBaseArgument { base })
                 })?;
                 bound[j].insert(parameter.name.clone(), value);
             }
@@ -1446,15 +1876,14 @@ fn inherit(
             .iter()
             .find_map(|input| own.parameters.iter().find(|p| p.name == input.name));
         if let Some(parameter) = clash {
-            let message = format!(
-                "constructor parameter '{name}' shadows input '{name}' of {} '{}', inherited from '{}' ({})",
-                member.kind().describe(),
-                member.name(),
-                name_of(i),
-                sections[i].path,
-                name = parameter.name,
-            );
-            return Err(error(message, parameter.span));
+            let shadowed = LoadError::InheritedInputShadowed {
+                parameter: parameter.name.clone(),
+                kind: member.kind().describe(),
+                name: member.name().to_string(),
+                owner: name_of(i).clone(),
+                path: sections[i].path.to_string(),
+            };
+            return Err(error(shadowed, parameter.span));
         }
         match member {
             Member::Function(function) => {
@@ -1470,9 +1899,9 @@ fn inherit(
                 if i != me {
                     let inherited =
                         inherit_tapscript(&mut tapscript, own.is_abstract, &bound[i], offsets[i]);
-                    if let Err(message) = inherited {
+                    if let Err(error) = inherited {
                         let file = sections[i].path;
-                        let error = CompileError::from(message).at(member.span());
+                        let error = CompileError::from(error).at(member.span());
                         let source = &loaded.modules[file].source;
                         return Err(locate(file, source, error, Some("validation")));
                     }
@@ -1571,7 +2000,7 @@ fn inherit_tapscript(
     declare: bool,
     bound: &HashMap<String, Bound>,
     offset: usize,
-) -> Result<(), String> {
+) -> Result<(), LoadError> {
     use models::{KeyExpr, TapItem, TapOperand};
     if declare {
         tapscript.items.clear();
@@ -1604,9 +2033,10 @@ fn inherit_tapscript(
                         KeyExpr::Tweak { base, .. } => match bound.get(base) {
                             Some(Bound::Parameter(name)) => *base = name.clone(),
                             Some(Bound::Literal(value)) => {
-                                return Err(format!(
-                                    "tweak base '{base}' is bound to {value}, not to a constructor pubkey"
-                                ));
+                                return Err(LoadError::TweakBaseNotPubkey {
+                                    base: base.clone(),
+                                    value: value.clone(),
+                                });
                             }
                             None => {}
                         },
@@ -1718,12 +2148,14 @@ fn validate_scope(
     structs: &HashSet<String>,
     contracts: &HashMap<String, &Contract>,
 ) -> Result<(), CompileError> {
-    let at = |result: Result<(), String>, span| {
+    let at = |result: Result<(), LoadError>, span| {
         result.map_err(|error| CompileError::from(error).at(span))
     };
     let check_binding = |name: &str| {
         if contracts.contains_key(name) {
-            Err(format!("binding '{name}' shadows a contract namespace"))
+            Err(LoadError::ShadowsContract {
+                name: name.to_string(),
+            })
         } else {
             Ok(())
         }
@@ -1739,7 +2171,9 @@ fn validate_scope(
         {
             Ok(())
         } else {
-            Err(format!("unknown type '{base}'; import its defining file"))
+            Err(LoadError::UnknownType {
+                name: base.to_string(),
+            })
         }
     };
     for parameter in contract
@@ -1774,78 +2208,75 @@ fn validate_scope(
             match &expression.kind {
                 ExprKind::Call { name, .. } if name.contains('.') => {
                     let (owner, member) = name.split_once('.').expect("qualified name");
-                    let target = contracts.get(owner).ok_or_else(|| {
-                        format!("unknown contract '{owner}'; import its defining file")
-                    })?;
+                    let target =
+                        contracts
+                            .get(owner)
+                            .ok_or_else(|| LoadError::UnknownContract {
+                                name: owner.to_string(),
+                            })?;
                     let function = target
                         .functions
                         .iter()
                         .find(|f| f.name == member)
-                        .ok_or_else(|| format!("unknown function '{name}'"))?;
+                        .ok_or_else(|| LoadError::UnknownFunction { name: name.clone() })?;
                     if !function.is_static {
-                        return Err(format!("'{name}' is not a static function"));
+                        return Err(LoadError::NotStaticFunction { name: name.clone() });
                     }
                     // Static but unexported is reachable only for a library's private helpers.
                     if !function.is_exported && owner != contract.name {
-                        return Err(format!("library function '{name}' is private"));
+                        return Err(LoadError::PrivateLibraryFunction { name: name.clone() });
                     }
                 }
                 ExprKind::Name(path)
                     if !path.segments.is_empty() && contracts.contains_key(&path.root) =>
                 {
-                    return Err(format!("unknown constant '{}'", path.key()));
+                    return Err(LoadError::UnknownConstant { name: path.key() });
                 }
                 ExprKind::StructLiteral {
                     name: Some(name), ..
                 } => {
                     check_type(&models::TypeName::Named(name.clone()))?;
                     if models::is_builtin_type(name) {
-                        return Err(format!("'{name}' is not a struct type"));
+                        return Err(LoadError::NotStructType { name: name.clone() });
                     }
                 }
                 ExprKind::ContractInstance {
                     contract_name,
                     args,
                 } => {
-                    let target = contracts.get(contract_name).ok_or_else(|| {
-                        format!("unknown contract '{contract_name}'; import its defining file")
-                    })?;
+                    let name = contract_name.clone();
+                    let Some(target) = contracts.get(contract_name) else {
+                        return Err(LoadError::UnknownContract { name });
+                    };
                     if target.is_library {
-                        return Err(format!("library '{contract_name}' cannot be instantiated"));
+                        return Err(LoadError::LibraryInstantiated { name });
                     }
                     if target.is_abstract {
-                        return Err(format!(
-                            "abstract contract '{contract_name}' cannot be instantiated; instantiate a contract that extends it"
-                        ));
+                        return Err(LoadError::AbstractInstantiated { name });
                     }
                     if contract_name == &contract.name {
-                        return Err(format!(
-                            "contract '{contract_name}' cannot instantiate itself, since its address would depend on itself; to keep funds in this contract, compare against the input's own script, e.g. `tx.outputs[0].script == tx.input.current.script`"
-                        ));
+                        return Err(LoadError::SelfInstantiation { name });
                     }
                     if args.len() != target.parameters.len() {
-                        return Err(format!(
-                            "constructor '{contract_name}' expects {} arguments, got {}",
-                            target.parameters.len(),
-                            args.len()
-                        ));
+                        return Err(LoadError::ConstructorArgumentCount {
+                            contract: name,
+                            expected: target.parameters.len(),
+                            got: args.len(),
+                        });
                     }
                     for (arg, param) in args.iter().zip(&target.parameters) {
                         let mut arg = arg.clone();
                         types::annotate_expression(&mut arg, &scope, &contract.structs);
                         let actual = arg.ty;
                         if actual != types::ArkType::Unknown
-                            && !crate::validator::binding_types_compatible(
-                                &param.param_type.ark_type(),
-                                &actual,
-                            )
+                            && !param.param_type.ark_type().accepts(&actual)
                         {
-                            return Err(format!(
-                                "constructor '{contract_name}' argument '{}' expects {}, got {}",
-                                param.name,
-                                param.param_type,
-                                actual.as_str()
-                            ));
+                            return Err(LoadError::ConstructorArgumentType {
+                                contract: name,
+                                parameter: param.name.clone(),
+                                expected: param.param_type.clone(),
+                                got: actual.as_str(),
+                            });
                         }
                     }
                 }
@@ -1859,11 +2290,11 @@ fn validate_scope(
 
 fn validate_local_types(
     statements: &[LocatedStatement],
-    check: &impl Fn(&models::TypeName) -> Result<(), String>,
-    binding: &impl Fn(&str) -> Result<(), String>,
+    check: &impl Fn(&models::TypeName) -> Result<(), LoadError>,
+    binding: &impl Fn(&str) -> Result<(), LoadError>,
 ) -> Result<(), CompileError> {
     for statement in statements {
-        let at = |result: Result<(), String>| {
+        let at = |result: Result<(), LoadError>| {
             result.map_err(|error| CompileError::from(error).at(statement.span))
         };
         match &statement.statement {
@@ -1921,7 +2352,7 @@ fn validate_local_types(
 
 fn visit_statements(
     statements: &mut [LocatedStatement],
-    visit: &mut impl FnMut(&mut Expression) -> Result<(), String>,
+    visit: &mut impl FnMut(&mut Expression) -> Result<(), LoadError>,
 ) -> Result<(), CompileError> {
     for statement in statements {
         match &mut statement.statement {
@@ -1971,7 +2402,7 @@ fn visit_statements(
 
 fn visit_expression(
     expr: &mut Expression,
-    visit: &mut impl FnMut(&mut Expression) -> Result<(), String>,
+    visit: &mut impl FnMut(&mut Expression) -> Result<(), LoadError>,
 ) -> Result<(), CompileError> {
     for child in models::child_exprs_mut(expr) {
         visit_expression(child, visit)?;
@@ -1982,10 +2413,11 @@ fn visit_expression(
 
 #[cfg(test)]
 mod tests {
-    use crate::diagnostics::Severity;
     use std::collections::BTreeMap;
 
-    fn check_one(source: &str) -> Vec<crate::diagnostics::Diagnostic> {
+    use crate::diagnostics::{Diagnostic, Severity};
+
+    fn check_one(source: &str) -> Vec<Diagnostic> {
         let files: BTreeMap<_, _> = [("main.ark".to_string(), source.to_string())].into();
         super::check_sources("main.ark", &files)
     }

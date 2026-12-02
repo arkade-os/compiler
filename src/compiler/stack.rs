@@ -1,7 +1,14 @@
 //! The generator's model of the stack: which binding each slot holds, and the
 //! reads, assignments, scopes and joins that move them.
 
-use super::*;
+use std::iter;
+
+use super::error::{CompileErrorKind, InternalError};
+use super::ir::Op;
+use super::{BindingKind, Generator, Replacement, Result, StackItem};
+use crate::models::{AssignmentTarget, Expression, Path, Segment};
+use crate::opcodes::Opcode;
+use crate::types;
 
 impl Generator {
     pub(super) fn push_temporary(&mut self, op: impl Into<Op>) {
@@ -32,14 +39,13 @@ impl Generator {
         if let Some((array, "length")) = name.split_last().filter(|_| !is_binding) {
             let length = self.array_length(&array);
             if length == 0 {
-                return Err(format!("'{array}' is not an array; '.length' is undefined").into());
+                return Err(CompileErrorKind::LengthOfNonArray { array }.into());
             }
             self.push_integer_temporary(length);
             return Ok(());
         }
-        // Only an out-of-range constant index names no element. Validation and folding reject
-        // one on a reachable path; one left here is in code that folding removes, so it is
-        // checked at runtime.
+        // Only an out-of-range constant index names no element. Validation and folding reject a
+        // reachable one; one left here is in dead code, so it gets the runtime check.
         if let Some((Segment::Index(index), segments)) =
             name.segments.split_last().filter(|_| !is_binding)
         {
@@ -57,7 +63,7 @@ impl Generator {
             let placeholder = self
                 .inlined
                 .get(name)
-                .ok_or_else(|| format!("undefined binding '{name}'"))?;
+                .ok_or_else(|| CompileErrorKind::UndefinedBinding { name: name.clone() })?;
             self.push_temporary(Op::Param(placeholder.clone()));
             return Ok(());
         };
@@ -67,9 +73,10 @@ impl Generator {
         }
         let depth = self.stack.len() - 1 - index;
         let consume = if let Some(cursor) = self.read_cursor.as_mut() {
-            let consume = *self.final_reads.get(*cursor).ok_or_else(|| {
-                CompileError::internal("final-use analysis diverged from emission")
-            })?;
+            let consume = *self
+                .final_reads
+                .get(*cursor)
+                .ok_or(InternalError::FinalUseDiverged)?;
             *cursor += 1;
             consume
         } else {
@@ -79,7 +86,8 @@ impl Generator {
             {
                 self.final_reads[previous] = false;
             }
-            // Arrays and outer scope slots stay pinned unless reassignment restores the slot.
+            // Only a read whose slot nothing needs later may consume it: arrays and outer-scope
+            // slots stay, unless the in-place rebinding refills the slot.
             self.final_reads.push(
                 take || (!self.preserve_bindings
                     && index >= self.pinned_stack_len
@@ -93,7 +101,7 @@ impl Generator {
                     }) || self
                         .replacement
                         .as_ref()
-                        .is_some_and(|(target, _, _)| target == name))),
+                        .is_some_and(|replacement| replacement.target == *name))),
             );
             false
         };
@@ -101,7 +109,7 @@ impl Generator {
         if consume {
             self.stack.remove(index);
         }
-        self.apply(if consume { Roll } else { Pick }, 1, 1)
+        self.apply(if consume { Opcode::Roll } else { Opcode::Pick }, 1, 1)
     }
 
     pub(super) fn count_constructor_reads(&mut self, index: usize, reads: usize) {
@@ -115,7 +123,7 @@ impl Generator {
     }
 
     /// Runtime indexes address leaves by their prologue slots.
-    // ponytail: pins every leaf of the indexed parameter, so unread siblings keep slots;
+    // LIMITATION: pins every leaf of the indexed parameter, so unread siblings keep slots;
     // pin only the indexed array's leaves if wide runtime-indexed structs become common.
     pub(super) fn pin_constructor_slots(&mut self, path: &Path) {
         for index in 0..self.stack.len() {
@@ -127,7 +135,7 @@ impl Generator {
     }
 
     pub(super) fn push_integer_temporary(&mut self, value: usize) {
-        self.push_temporary(integer_op(value));
+        self.push_temporary(Op::push_int(value));
     }
 
     pub(super) fn check_array_index(&mut self, length: usize) -> Result<()> {
@@ -136,33 +144,35 @@ impl Generator {
 
     /// Fails the spend unless the top value is in `min..max`, leaving it in place.
     pub(super) fn check_within(&mut self, min: usize, max: usize) -> Result<()> {
-        self.apply(Dup, 1, 2)?;
+        self.apply(Opcode::Dup, 1, 2)?;
         self.push_integer_temporary(min);
         self.push_integer_temporary(max);
-        self.apply(Within, 3, 1)?;
-        self.apply(Verify, 1, 0)
+        self.apply(Opcode::Within, 3, 1)?;
+        self.apply(Opcode::Verify, 1, 0)
     }
 
     pub(super) fn select_indexed_value(&mut self, array: &Path) -> Result<()> {
         let first_element = array.clone().index(0);
-        let first_index = self
-            .binding_index(&first_element)
-            .ok_or_else(|| format!("undefined array binding '{array}'"))?;
+        let first_index = self.binding_index(&first_element).ok_or_else(|| {
+            CompileErrorKind::UndefinedArrayBinding {
+                array: array.clone(),
+            }
+        })?;
         self.pin_constructor_slots(array);
         let first_depth_without_index =
             self.stack
                 .len()
                 .checked_sub(first_index + 2)
-                .ok_or_else(|| {
-                    CompileError::internal(format!("array index for '{array}' is not on the stack"))
+                .ok_or_else(|| InternalError::ArrayIndexNotOnStack {
+                    array: array.clone(),
                 })?;
 
         self.check_array_index(self.array_length(array))?;
         if first_depth_without_index != 0 {
             self.push_integer_temporary(first_depth_without_index);
-            self.apply(Add, 2, 1)?;
+            self.apply(Opcode::Add, 2, 1)?;
         }
-        self.apply(Pick, 1, 1)
+        self.apply(Opcode::Pick, 1, 1)
     }
 
     pub(super) fn pop_temporaries(&mut self, count: usize, opcode: Opcode) -> Result<()> {
@@ -171,9 +181,7 @@ impl Generator {
                 .iter()
                 .any(|item| !matches!(item, StackItem::Temporary))
         {
-            return Err(CompileError::internal(format!(
-                "{opcode} expected {count} temporary stack operands"
-            )));
+            return Err(InternalError::TemporaryOperands { opcode, count }.into());
         }
         self.stack.truncate(self.stack.len() - count);
         Ok(())
@@ -183,28 +191,34 @@ impl Generator {
         self.pop_temporaries(inputs, opcode)?;
         self.asm.push(opcode.into());
         self.stack
-            .extend(std::iter::repeat_n(StackItem::Temporary, outputs));
+            .extend(iter::repeat_n(StackItem::Temporary, outputs));
         self.max_depth = self.max_depth.max(self.stack.len());
         Ok(())
     }
 
     pub(super) fn nip(&mut self) -> Result<()> {
         if self.stack.len() < 2 {
-            return Err(CompileError::internal("OP_NIP stack underflow"));
+            return Err(InternalError::StackUnderflow {
+                opcode: Opcode::Nip,
+            }
+            .into());
         }
         let index = self.stack.len() - 2;
         self.stack.remove(index);
-        self.asm.push(Nip.into());
+        self.asm.push(Opcode::Nip.into());
         Ok(())
     }
 
     pub(super) fn swap(&mut self) -> Result<()> {
         if self.stack.len() < 2 {
-            return Err(CompileError::internal("OP_SWAP stack underflow"));
+            return Err(InternalError::StackUnderflow {
+                opcode: Opcode::Swap,
+            }
+            .into());
         }
         let len = self.stack.len();
         self.stack.swap(len - 2, len - 1);
-        self.asm.push(Swap.into());
+        self.asm.push(Opcode::Swap.into());
         Ok(())
     }
 
@@ -212,11 +226,9 @@ impl Generator {
         let top = self
             .stack
             .last_mut()
-            .ok_or_else(|| CompileError::internal("local initializer produced no value"))?;
+            .ok_or(InternalError::NoInitializerValue)?;
         if !matches!(top, StackItem::Temporary) {
-            return Err(CompileError::internal(
-                "local initializer did not leave a temporary",
-            ));
+            return Err(InternalError::InitializerNotTemporary.into());
         }
         *top = StackItem::Binding {
             name,
@@ -242,14 +254,17 @@ impl Generator {
 
     pub(super) fn assign_static_binding(&mut self, name: Path) -> Result<()> {
         if self.aliases.contains_key(&name) {
-            return Err(CompileError::internal(format!(
-                "aliased parameter '{name}' is assigned"
-            )));
+            return Err(InternalError::AliasedParameterAssigned { name }.into());
         }
-        if let Some((target, kind, start)) = self.replacement.clone() {
+        if let Some(Replacement {
+            target,
+            kind,
+            start,
+        }) = self.replacement.clone()
+        {
             if target == name && !self.preserve_bindings {
                 if !matches!(self.stack.last(), Some(StackItem::Temporary)) {
-                    return Err(CompileError::internal("assignment has no result value"));
+                    return Err(InternalError::NoAssignmentResult.into());
                 }
                 if let Some(index) = self.stack.len().checked_sub(2) {
                     if let Some(previous) = self.last_reads.remove(&(name.clone(), index)) {
@@ -260,23 +275,20 @@ impl Generator {
                 }
                 if let Some(index) = self.binding_index(&name) {
                     if index + 2 != self.stack.len() {
-                        return Err(CompileError::internal(
-                            "assignment target moved below the top slot",
-                        ));
+                        return Err(InternalError::AssignmentTargetMoved.into());
                     }
                     self.nip()?;
                 }
                 *self
                     .stack
                     .last_mut()
-                    .ok_or_else(|| CompileError::internal("assignment has no result value"))? =
-                    StackItem::Binding { name, kind };
+                    .ok_or(InternalError::NoAssignmentResult)? = StackItem::Binding { name, kind };
                 return Ok(());
             }
         }
         let index = self
             .binding_index(&name)
-            .ok_or_else(|| format!("assignment to undeclared binding '{name}'"))?;
+            .ok_or_else(|| CompileErrorKind::UndeclaredAssignment { name: name.clone() })?;
         if matches!(
             self.stack[index],
             StackItem::Binding {
@@ -284,22 +296,21 @@ impl Generator {
                 ..
             }
         ) {
-            return Err(format!(
-                "cannot assign to constructor parameter '{name}'; constructor parameters are immutable"
-            ).into());
+            return Err(CompileErrorKind::ImmutableConstructorParameter { name }.into());
         }
         if !matches!(self.stack.last(), Some(StackItem::Temporary)) {
-            return Err(CompileError::internal("assignment has no result value"));
+            return Err(InternalError::NoAssignmentResult.into());
         }
         if let Some(previous) = self.last_reads.remove(&(name.clone(), index)) {
             self.final_reads[previous] = false;
         }
-        let depth =
-            self.stack.len().checked_sub(index + 2).ok_or_else(|| {
-                CompileError::internal(format!("invalid assignment target '{name}'"))
-            })?;
+        let depth = self
+            .stack
+            .len()
+            .checked_sub(index + 2)
+            .ok_or_else(|| InternalError::InvalidAssignmentTarget { name: name.clone() })?;
         self.push_integer_temporary(depth);
-        self.apply(Put, 2, 0)
+        self.apply(Opcode::Put, 2, 0)
     }
 
     pub(super) fn assign_indexed_binding(
@@ -308,13 +319,15 @@ impl Generator {
         index: &Expression,
     ) -> Result<()> {
         if !matches!(self.stack.last(), Some(StackItem::Temporary)) {
-            return Err(CompileError::internal("assignment has no result value"));
+            return Err(InternalError::NoAssignmentResult.into());
         }
         // The index expression may consume a binding, so resolve the array slot after it.
         self.emit_expression(index)?;
-        let first_index = self
-            .binding_index(&array.clone().index(0))
-            .ok_or_else(|| format!("undefined array binding '{array}'"))?;
+        let first_index = self.binding_index(&array.clone().index(0)).ok_or_else(|| {
+            CompileErrorKind::UndefinedArrayBinding {
+                array: array.clone(),
+            }
+        })?;
         if matches!(
             self.stack[first_index],
             StackItem::Binding {
@@ -322,25 +335,24 @@ impl Generator {
                 ..
             }
         ) {
-            return Err(format!(
-                "cannot assign to constructor parameter '{array}'; constructor parameters are immutable"
-            ).into());
+            return Err(CompileErrorKind::ImmutableConstructorParameter {
+                name: array.clone(),
+            }
+            .into());
         }
         let first_depth_without_operands = self
             .stack
             .len()
             .checked_sub(first_index + 3)
-            .ok_or_else(|| {
-                CompileError::internal(format!(
-                    "array assignment operands for '{array}' are not on the stack"
-                ))
+            .ok_or_else(|| InternalError::ArrayAssignmentOperands {
+                array: array.clone(),
             })?;
         self.check_array_index(self.array_length(array))?;
         if first_depth_without_operands != 0 {
             self.push_integer_temporary(first_depth_without_operands);
-            self.apply(Add, 2, 1)?;
+            self.apply(Opcode::Add, 2, 1)?;
         }
-        self.apply(Put, 2, 0)
+        self.apply(Opcode::Put, 2, 0)
     }
 
     pub(super) fn enter_scope(&mut self) {
@@ -348,10 +360,7 @@ impl Generator {
     }
 
     pub(super) fn exit_scope(&mut self) -> Result<()> {
-        let (baseline, scope) = self
-            .scopes
-            .pop()
-            .ok_or_else(|| CompileError::internal("scope stack underflow"))?;
+        let (baseline, scope) = self.scopes.pop().ok_or(InternalError::ScopeUnderflow)?;
         for index in (baseline..self.stack.len()).rev() {
             match &self.stack[index] {
                 StackItem::Binding {
@@ -359,9 +368,7 @@ impl Generator {
                     kind: BindingKind::Local,
                 } if !scope.contains_key(&name.key()) => self.drop_binding(index)?,
                 StackItem::Binding { .. } => {}
-                StackItem::Temporary => {
-                    return Err(CompileError::internal("scope ended with a temporary"))
-                }
+                StackItem::Temporary => return Err(InternalError::ScopeEndedWithTemporary.into()),
             }
         }
         self.deferred.retain(|name| scope.contains_key(name));
@@ -372,12 +379,12 @@ impl Generator {
     pub(super) fn drop_binding(&mut self, index: usize) -> Result<()> {
         let depth = self.stack.len() - index - 1;
         match depth {
-            0 => self.asm.push(Drop.into()),
-            1 => self.asm.push(Nip.into()),
+            0 => self.asm.push(Opcode::Drop.into()),
+            1 => self.asm.push(Opcode::Nip.into()),
             _ => {
                 self.push_integer_temporary(depth);
-                self.pop_temporaries(1, Roll)?;
-                self.asm.extend([Roll.into(), Drop.into()]);
+                self.pop_temporaries(1, Opcode::Roll)?;
+                self.asm.extend([Opcode::Roll.into(), Opcode::Drop.into()]);
             }
         }
         self.stack.remove(index);
@@ -398,10 +405,10 @@ impl Generator {
         for item in target {
             if !self.stack.contains(item) {
                 let StackItem::Binding { name, .. } = item else {
-                    return Err(CompileError::internal("temporary at branch join"));
+                    return Err(InternalError::TemporaryAtBranchJoin.into());
                 };
                 // Returning paths share the join frame; direct return lowering could remove this padding.
-                self.push_temporary(Int0);
+                self.push_temporary(Opcode::Int0);
                 self.bind_local(name.clone())?;
             }
         }
@@ -417,15 +424,15 @@ impl Generator {
                     .stack
                     .iter()
                     .position(|slot| slot == item)
-                    .ok_or_else(|| CompileError::internal("missing branch binding"))?;
+                    .ok_or(InternalError::MissingBranchBinding)?;
                 let depth = self.stack.len() - index - 1;
                 if depth != 0 {
                     if depth == 1 {
                         self.swap()?;
                     } else {
                         self.push_integer_temporary(depth);
-                        self.pop_temporaries(1, Roll)?;
-                        self.asm.push(Roll.into());
+                        self.pop_temporaries(1, Opcode::Roll)?;
+                        self.asm.push(Opcode::Roll.into());
                         let item = self.stack.remove(index);
                         self.stack.push(item);
                     }
@@ -441,9 +448,7 @@ impl Generator {
             .iter()
             .any(|item| matches!(item, StackItem::Temporary))
         {
-            return Err(CompileError::internal(
-                "statement left a temporary stack value",
-            ));
+            return Err(InternalError::StatementLeftTemporary.into());
         }
         Ok(())
     }
@@ -452,6 +457,8 @@ impl Generator {
 #[cfg(test)]
 mod symbolic_stack_tests {
     use super::*;
+    use crate::models::{ExprKind, Parameter};
+    use crate::operators::BinaryOperator;
 
     #[test]
     fn deep_assignment_uses_put_at_the_remaining_stack_depth() {
@@ -542,7 +549,7 @@ mod symbolic_stack_tests {
         generator
             .assign(&AssignmentTarget::ArrayIndex {
                 array: Path::new("values"),
-                index: Box::new(ExprKind::Name(crate::models::Path::from_key("i")).into()),
+                index: Box::new(ExprKind::Name(Path::from_key("i")).into()),
             })
             .expect("indexed assignment");
         assert_eq!(
@@ -589,8 +596,8 @@ mod symbolic_stack_tests {
                 array: Path::new("values"),
                 index: Box::new(
                     ExprKind::BinaryOp {
-                        left: Box::new(ExprKind::Name(crate::models::Path::from_key("i")).into()),
-                        op: crate::operators::BinaryOperator::Add,
+                        left: Box::new(ExprKind::Name(Path::from_key("i")).into()),
+                        op: BinaryOperator::Add,
                         right: Box::new(ExprKind::Literal("1".to_string()).into()),
                     }
                     .into(),
