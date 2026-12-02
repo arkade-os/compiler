@@ -316,7 +316,8 @@ export function StepSections({ context, step, focus }: { context: InspectorConte
     </Section>
     <Section title={`Outputs (${step.outputs.length})`} action={<Add onClick={() => update((draft) => { stepOf(draft, step.id).outputs.push({ sats: "330", assets: [] }); })}>Add output</Add>}>
       {step.outputs.map((_, index) => <OutputEditor key={index} context={context} step={step} index={index} open={focus === undefined || focus === index} />)}
-      {step.scope === "arkade" && <p className="muted">Compiled indexes continue after these: output {step.outputs.length} is the extension that carries packets, and output {step.outputs.length + 1} is the P2A anchor.</p>}
+      {step.scope === "arkade" && <p className="muted">Compiled indexes continue after these: output {step.outputs.length} is the extension that carries packets{onchainStep(doc, step)
+        ? ". An onchain transaction carries no anchor." : `, and output ${step.outputs.length + 1} is the P2A anchor.`}</p>}
       {step.scope === "renewal" && <p className="muted">A registration proof pairs output k with this step's input k. The proof's own input 0 carries the message, so a path reads its input as k + 1.</p>}
     </Section>
     {step.scope === "arkade" && <AssetOperations context={context} step={step} report={report} />}

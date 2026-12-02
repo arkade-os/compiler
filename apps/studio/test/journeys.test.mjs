@@ -333,6 +333,7 @@ test("J12 spend an onchain output: a Bitcoin UTXO with an asset funds a contract
   assert.equal(await step.getByText("anchor · P2A").count(), 0);
   await pick("pay");
   await props.getByLabel("Satoshi balance").getByText("Miner fee 1,000 sats").waitFor();
+  await props.getByText("output 1 is the extension that carries packets. An onchain transaction carries no anchor.", { exact: false }).waitFor();
 
   await simulate("pay");
   assert.match(await run(), /Simulation passed/);

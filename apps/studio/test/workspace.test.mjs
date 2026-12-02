@@ -607,6 +607,35 @@ test("making a funding input a Bitcoin UTXO moves the contract it funds onchain,
   assert.deepEqual(errors, []);
 });
 
+test("a Bitcoin UTXO wired by hand: a step that spends a virtual output refuses it, and the contract it reaches goes onchain", options, async () => {
+  const { page, studio, props, toolbar, node, addContract, settle, errors } = await openStudio(playground);
+  await addContract("single_sig.ark", { user: key });
+  await toolbar.getByRole("button", { name: /^Spend…/ }).click();
+  await studio.getByRole("menuitem", { name: /^spend/ }).click();
+  await studio.locator(".palette").getByRole("button", { name: "Add funding input" }).click();
+  await choose(props.getByLabel("Kind"), "Mock Bitcoin UTXO");
+  const step = node("Transaction step spend");
+  const wire = async (target, at) => {
+    await settle();
+    const from = await node("Funding input Arkade virtual output").locator('[data-handleid="out"]').boundingBox();
+    const to = await target.boundingBox();
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x + at(to).x, to.y + at(to).y, { steps: 12 });
+    await page.mouse.up();
+  };
+
+  await wire(step.locator('[data-handleid="in:new"]'), ({ width, height }) => ({ x: width / 2, y: height / 2 }));
+  await studio.getByRole("alert").getByText("Arkade virtual output cannot be an input of spend. It is an onchain output, and input 0 of this step is a virtual output. "
+    + "One Arkade transaction spends one kind: board the onchain output first, or spend it in a transaction of its own.").waitFor();
+  assert.deepEqual(await step.locator('[aria-label="Inputs of spend"] .flow-row__name').allInnerTexts(), ["SingleSig · spend"]);
+
+  await wire(node("Contract SingleSig"), () => ({ x: 30, y: 30 }));
+  await node("Contract SingleSig").getByText("Holds 10,000 sats · funding input · onchain").waitFor();
+  await step.getByText("Arkade transaction, onchain · 1 in / 1 out · 10,000 sats").waitFor();
+  assert.deepEqual(errors, []);
+});
+
 test("a path defined by an onchain step runs onchain only, with the miner fee its amounts fix", options, async () => {
   const { studio, props, picker, toolbar, node, pick, simulate, run, errors } = await openStudio(playground);
   await studio.locator(".graph-actions").getByRole("button", { name: "Add contract" }).click();

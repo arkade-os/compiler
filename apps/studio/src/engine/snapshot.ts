@@ -29,7 +29,7 @@ const bitcoinOutput = z.object({
 /** What the operator does with an output in each state a source can report (arkd `service.go`). */
 export const reported: Record<NonNullable<FundingInput["state"]>, string> = {
   spent: "The source reports this output as spent: nothing can spend it again.",
-  unrolled: "The source reports this output as unrolled onto Bitcoin: no Arkade transaction can spend it.",
+  unrolled: "The source reports this output as unrolled onto Bitcoin: no offchain Arkade transaction can spend it.",
   swept: "The source reports this output as swept: only a renewal in a new batch can recover it.",
 };
 

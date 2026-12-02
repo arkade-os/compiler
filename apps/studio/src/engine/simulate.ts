@@ -571,11 +571,11 @@ export function simulateStep(source: StudioDoc, stepId: string, definitions: Def
   const label = (asset: string) => doc.assets.find(({ id }) => id === asset)?.label ?? asset;
 
   if (built.flows.length && step.scope === "arkade") {
-    // The operator rejects an offchain transaction for its asset packet. Onchain nothing does, and indexers apply the rules.
+    // The operator rejects an offchain transaction for its asset packet. Bitcoin cannot reject an onchain one for it.
     const onchain = onchainStep(doc, step);
     for (const { passed, label: name, detail } of validateAssets(built.flows, doc.assets)) {
       checks.push({ layer: "asset", status: passed ? "pass" : onchain ? "warn" : "fail", label: name,
-        detail: passed || !onchain ? detail : `${detail}. Bitcoin confirms the transaction all the same, and indexers treat the assets as burned.` });
+        detail: passed || !onchain ? detail : `${detail}. Onchain, Bitcoin confirms the transaction all the same: it does not read the asset packet.` });
     }
   }
 

@@ -8,7 +8,8 @@ import { checkAssets } from "../src/engine/assets.ts";
 import { examples } from "../src/engine/examples.ts";
 import { inspectArtifact, outputRules } from "../src/engine/inspect.ts";
 import {
-  addBoarding, addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, clearHashlock, defaultBatchLifetime, definitionKey, deriveGraph, emptyDoc, expiryOf, fromGraph,
+  addBoarding, addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, clearHashlock, confirmationOf, defaultBatchLifetime, definitionKey, deriveGraph, emptyDoc, expiryOf,
+  fromGraph,
   fundingIssues, isOnchain, onchainStep, parseDoc, removeItem,
   type StudioDoc,
 } from "../src/engine/plan.ts";
@@ -395,6 +396,12 @@ test("a vault renews inside its window into a new batch, and an expired output c
   edge.scenario.now += 1;
   assert.equal(event(edge, `expiry:${funding.id}`).status, "done");
 
+  // Onchain there is no batch, so a path that reads this.expiry stops at that read.
+  const onchain = example("expiry-renewal");
+  onchain.funding[0].kind = "bitcoin";
+  const reads = addStep(onchain, onchain.cards[0].id, "renew", "arkade", [{}]);
+  assert.match(stopsAt(onchain, reads)!.detail!, /at OP_PUSHEXPIRY · OP_PUSHEXPIRY expiry not set$/);
+
   // An Arkade transaction's outputs keep the earliest expiry among what it spends.
   const mixed = emptyDoc();
   const cards = [100_000, 50_000].map((ahead) => {
@@ -577,12 +584,14 @@ test("a contract in a Bitcoin UTXO is spent onchain: the extension and no anchor
   doc.scenario.operatorAvailable = false;
   assert.equal(timelineOf(doc, new World(doc, definitions)).find(({ id }) => id === step.id)!.status, "blocked");
 
-  // Onchain nothing rejects a transaction for its asset packet, so a protocol violation is reported, not failed.
+  // Bitcoin does not read the asset packet, so onchain a protocol rule warns. Studio's own balance rule still fails the step.
   doc.scenario.operatorAvailable = true;
   step.outputs[0].assets[0].amount = "8";
-  const verdicts = simulateStep(doc, step.id, definitions)!.checks.filter(({ layer }) => layer === "asset");
+  const unbalanced = simulateStep(doc, step.id, definitions)!.checks;
+  const verdicts = unbalanced.filter(({ layer }) => layer === "asset");
   assert.deepEqual([...new Set(verdicts.map(({ status }) => status))].sort(), ["pass", "warn"]);
-  assert.match(verdicts.find(({ status }) => status === "warn")!.detail!, /indexers treat the assets as burned\.$/);
+  assert.match(verdicts.find(({ status }) => status === "warn")!.detail!, /it does not read the asset packet\.$/);
+  assert.deepEqual(failed(unbalanced).map(({ layer, label }) => [layer, label.split(",")[0]]), [["plan", "1 unit(s) of TOKEN leave in outputs"]]);
 });
 
 test("a boarding takes a wallet's Bitcoin UTXO without assets, and a renewal takes a virtual output", () => {
@@ -609,6 +618,14 @@ test("a Bitcoin-enforced path spends an onchain output without an unroll, once i
   assert.match(lock().detail!, /relative lock not reached: 0 of 1024 s of median time past since confirmation at height 100/);
   advanceBlocks(doc.scenario, 2);
   assert.deepEqual([event().status, lock().status], ["ready", "pass"]);
+
+  // What an onchain transaction creates is confirmed when that transaction is.
+  const { doc: chain, step: pay } = onchainSingleSig("spend", "arkade");
+  const made = addSourceContract(chain, "single_sig/single_sig.ark", { user: owner });
+  pay.outputs[0].target = { kind: "card", id: made };
+  assert.equal(confirmationOf(chain, { kind: "card", id: made }), undefined);
+  chain.scenario.executed[pay.id] = { height: 101, time: chain.scenario.tipTime + 600 };
+  assert.deepEqual(confirmationOf(chain, { kind: "card", id: made }), chain.scenario.executed[pay.id]);
 });
 
 test("a path defined by an onchain step is generated for onchain execution, and the mark survives a round trip", async () => {
@@ -631,6 +648,10 @@ test("a path defined by an onchain step is generated for onchain execution, and 
   // One actor spent at one holding, offchain by one path and onchain by another: each path keeps its own execution.
   const both = GraphIRSchema.parse({ ...graph, transitions: [{ ...graph!.transitions[0], id: "virtual", name: "virtual", onchain: undefined, outputs: [{ ...graph!.transitions[0].outputs[0], sats: "10000" }] }, graph!.transitions[0]] });
   assert.deepEqual(deriveGraph(fromGraph(both)).graph!.transitions.map(({ onchain }) => onchain), [undefined, true]);
+  // A wallet input of an onchain path opens as a Bitcoin UTXO, so the path is still onchain.
+  const funded = GraphIRSchema.parse({ ...graph, transitions: [{ ...graph!.transitions[0], inputs: [...graph!.transitions[0].inputs, { external: "wallet", sats: "700", assets: [] }] }] });
+  const opened = fromGraph(funded);
+  assert.deepEqual([opened.funding.map(({ kind }) => kind), deriveGraph(opened).graph!.transitions[0].onchain], [["bitcoin", "bitcoin"], true]);
 
   // An offchain plan carries no mark at all, so its graph is the one earlier builds wrote.
   doc.funding[0].kind = "arkade";

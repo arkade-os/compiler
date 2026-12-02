@@ -97,7 +97,7 @@ export function timelineOf(doc: StudioDoc, world: World, title?: (card: Contract
         basis: funding.origin === "snapshot" ? "observed" : "simulated", target: { kind: "funding", id: funding.id },
         detail: funding.state === "spent" ? "Spent already, as its snapshot reports. Nothing can spend it again."
           : spender ? `Spent by ${stepTitle(doc, spender.step)} at height ${done(spender.step).height}.`
-            : funding.state === "unrolled" ? "Unrolled onto Bitcoin, as its snapshot reports. No Arkade transaction can spend it."
+            : funding.state === "unrolled" ? "Unrolled onto Bitcoin, as its snapshot reports. No offchain Arkade transaction can spend it."
               : swept ? `Swept${swept.height === undefined ? ", as its snapshot reports" : ` at height ${swept.height}`}. Only a renewal can recover it.`
                 : isExpired(expiry, scenario.now) ? `Expired ${stamp(expiry.at)}. Only a renewal can still recover it.`
                   : `Available now. Its batch expires ${stamp(expiry.at)}.`,
