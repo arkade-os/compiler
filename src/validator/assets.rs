@@ -9,7 +9,7 @@ use crate::models::{
 };
 use crate::types::ArkType;
 
-/// Catches at compile time what the emulator's runtime `popAssetID` check would reject.
+/// Catches at compile time what the operator's `popAssetID` check would reject when the script runs.
 pub(super) fn check_asset_id_operands(contract: &Contract, issues: &mut Vec<ValidationIssue>) {
     for func in contract.functions.iter().filter(|f| !f.is_imported()) {
         walk_asset_id_stmts(&func.statements, &contract.structs, issues);

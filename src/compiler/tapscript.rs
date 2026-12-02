@@ -1,4 +1,4 @@
-//! L1 tapscript leaves: checks each tapscript against the closure shapes arkd recognizes, emits
+//! L1 tapscript leaves: checks each tapscript against the closure shapes the operator recognizes, emits
 //! its leaf assembly and witness, and groups leaves with their Arkade Script functions into the
 //! artifact's spend groups.
 
@@ -291,7 +291,7 @@ pub(crate) fn keeps_default_leaf(contract: &Contract, func: &str) -> bool {
     })
 }
 
-/// arkd's structural rules, and resolution of every operand the leaf script pushes.
+/// The operator's structural rules, and resolution of every operand the leaf script pushes.
 pub fn validate_arkd_rules(
     contract: &Contract,
     ts: &NamedTapscript,
@@ -553,7 +553,7 @@ pub fn validate_arkd_rules(
         ));
     }
 
-    // LIMITATION: whether a CLTV may use seconds or blocks is left to arkd; check it here once
+    // LIMITATION: whether a CLTV may use seconds or blocks is left to the operator; check it here once
     // the compiler has a source for that policy.
 
     Ok(LeafScript {
@@ -604,7 +604,7 @@ fn emit_multisig(keys: &[Pushed], asm: &mut Vec<String>) {
     }
 }
 
-/// arkd's closure byte order: condition? · timelock? · multisig.
+/// The operator's closure byte order: condition? · timelock? · multisig.
 pub fn emit_leaf_asm(script: &LeafScript) -> Vec<String> {
     let mut asm = Vec::new();
 

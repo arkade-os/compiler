@@ -447,8 +447,8 @@ impl KeyExpr {
     }
 }
 
-/// One ordered component of a tapscript leaf body. Source order must follow arkd's
-/// closure template, `condition? · timelock? · multisig`, which the compiler enforces.
+/// One ordered component of a tapscript leaf body. Source order must follow the
+/// operator's closure template, `condition? · timelock? · multisig`, which the compiler enforces.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum TapItem {

@@ -234,72 +234,51 @@ const BOOLEAN_RESULTS: [Opcode; 13] = [
 
 /// Rewrites of the output's last tokens, tried in order. A leading token that only guards a
 /// rewrite reappears in its replacement.
-const REWRITES: &[(&[Opcode], &[Opcode])] = &[
-    (&[Opcode::Int0, Opcode::Pick], &[Opcode::Dup]),
-    (&[Opcode::Dup, Opcode::Swap], &[Opcode::Dup]),
-    (&[Opcode::Int0, Opcode::Put], &[Opcode::Nip]),
-    (&[Opcode::Int1, Opcode::Pick], &[Opcode::Over]),
-    (&[Opcode::Int0, Opcode::Roll], &[]),
-    (&[Opcode::Swap, Opcode::Swap], &[]),
-    (&[Opcode::Int1, Opcode::Roll], &[Opcode::Swap]),
-    (&[Opcode::Int2, Opcode::Roll], &[Opcode::Rot]),
-    (&[Opcode::Swap, Opcode::Drop], &[Opcode::Nip]),
-    (&[Opcode::Drop, Opcode::Drop], &[Opcode::Drop2]),
-    (&[Opcode::Over, Opcode::Over], &[Opcode::Dup2]),
-    (
-        &[Opcode::Dup, Opcode::Int2, Opcode::Pick],
-        &[Opcode::Dup2, Opcode::Swap],
-    ),
-    (
-        &[Opcode::Int2, Opcode::Pick, Opcode::Over],
-        &[Opcode::Dup3, Opcode::Nip],
-    ),
-    (
-        &[Opcode::Int2, Opcode::Pick, Opcode::Int4, Opcode::Pick],
-        &[Opcode::Over2, Opcode::Swap],
-    ),
-    (&[Opcode::Rot, Opcode::Swap, Opcode::Rot], &[Opcode::Swap]),
-    (
-        &[Opcode::Rot, Opcode::Int3, Opcode::Roll],
-        &[Opcode::Swap2, Opcode::Swap],
-    ),
-    (
-        &[Opcode::Int3, Opcode::Roll, Opcode::Int3, Opcode::Roll],
-        &[Opcode::Swap2],
-    ),
-    (
-        &[Opcode::Int4, Opcode::Roll, Opcode::Int5, Opcode::Roll],
-        &[Opcode::Rot2, Opcode::Swap],
-    ),
-    (&[Opcode::Int1, Opcode::Add], &[Opcode::Add1]),
-    (&[Opcode::Int1, Opcode::Add1], &[Opcode::Int2]),
-    (&[Opcode::Int1, Opcode::Verify], &[]),
-    (&[Opcode::Equal, Opcode::Verify], &[Opcode::EqualVerify]),
-    (
-        &[Opcode::NumEqual, Opcode::Verify],
-        &[Opcode::NumEqualVerify],
-    ),
-    (&[Opcode::Dup, Opcode::EqualVerify], &[Opcode::Drop]),
-    // Packet lookups push a 0 or 1 presence flag.
-    (
-        &[Opcode::InspectPacket, Opcode::Int1, Opcode::EqualVerify],
-        &[Opcode::InspectPacket, Opcode::Verify],
-    ),
-    (
-        &[
-            Opcode::InspectInputPacket,
-            Opcode::Int1,
-            Opcode::EqualVerify,
-        ],
-        &[Opcode::InspectInputPacket, Opcode::Verify],
-    ),
-    (
-        &[Opcode::CheckSig, Opcode::Verify],
-        &[Opcode::CheckSigVerify],
-    ),
-    (&[Opcode::Not, Opcode::Not], &[Opcode::NotEqual0]),
-    (&[Opcode::NotEqual0, Opcode::Not], &[Opcode::Not]),
-];
+const REWRITES: &[(&[Opcode], &[Opcode])] = {
+    use Opcode::{
+        Add, Add1, CheckSig, CheckSigVerify, Drop, Drop2, Dup, Dup2, Dup3, Equal, EqualVerify,
+        InspectInputPacket, InspectPacket, Int0, Int1, Int2, Int3, Int4, Int5, Nip, Not, NotEqual0,
+        NumEqual, NumEqualVerify, Over, Over2, Pick, Put, Roll, Rot, Rot2, Swap, Swap2, Verify,
+    };
+    &[
+        (&[Int0, Pick], &[Dup]),
+        (&[Dup, Swap], &[Dup]),
+        (&[Int0, Put], &[Nip]),
+        (&[Int1, Pick], &[Over]),
+        (&[Int0, Roll], &[]),
+        (&[Swap, Swap], &[]),
+        (&[Int1, Roll], &[Swap]),
+        (&[Int2, Roll], &[Rot]),
+        (&[Swap, Drop], &[Nip]),
+        (&[Drop, Drop], &[Drop2]),
+        (&[Over, Over], &[Dup2]),
+        (&[Dup, Int2, Pick], &[Dup2, Swap]),
+        (&[Int2, Pick, Over], &[Dup3, Nip]),
+        (&[Int2, Pick, Int4, Pick], &[Over2, Swap]),
+        (&[Rot, Swap, Rot], &[Swap]),
+        (&[Rot, Int3, Roll], &[Swap2, Swap]),
+        (&[Int3, Roll, Int3, Roll], &[Swap2]),
+        (&[Int4, Roll, Int5, Roll], &[Rot2, Swap]),
+        (&[Int1, Add], &[Add1]),
+        (&[Int1, Add1], &[Int2]),
+        (&[Int1, Verify], &[]),
+        (&[Equal, Verify], &[EqualVerify]),
+        (&[NumEqual, Verify], &[NumEqualVerify]),
+        (&[Dup, EqualVerify], &[Drop]),
+        // Packet lookups push a 0 or 1 presence flag.
+        (
+            &[InspectPacket, Int1, EqualVerify],
+            &[InspectPacket, Verify],
+        ),
+        (
+            &[InspectInputPacket, Int1, EqualVerify],
+            &[InspectInputPacket, Verify],
+        ),
+        (&[CheckSig, Verify], &[CheckSigVerify]),
+        (&[Not, Not], &[NotEqual0]),
+        (&[NotEqual0, Not], &[Not]),
+    ]
+};
 
 /// The optimized instructions, and how many items the rewrites can add to the unoptimized
 /// stack peak.

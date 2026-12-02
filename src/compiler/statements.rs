@@ -99,7 +99,7 @@ impl Generator {
 /// Every push of a `hoisted` literal reads its binding instead. A binding serves several
 /// statements, so, like the prologue, it maps to no statement.
 // LIMITATION: only Arkade Scripts hoist; tapscript leaves are assembled elsewhere in the fixed
-// closure shapes arkd matches, and could hoist only if arkd stopped matching those shapes.
+// closure shapes the operator matches, and could hoist only if it accepted other shapes.
 pub(super) fn emit_function(
     body: &[Lowered],
     generator: &mut Generator,

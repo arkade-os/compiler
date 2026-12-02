@@ -19,7 +19,7 @@ pub fn init() {
     console_error_panic_hook::set_once();
 }
 
-/// [`crate::compile`]: one source file to the artifact as pretty JSON, or the first error.
+/// [`crate::compile`]: one source file to the artifact as pretty JSON, or the error it returns.
 #[wasm_bindgen]
 pub fn compile(source: &str) -> Result<String, String> {
     match compiler::compile(source) {
@@ -41,7 +41,8 @@ pub fn builtin_docs() -> String {
     crate::builtin_docs()
 }
 
-/// `true` when `source` compiles, otherwise the first error; the artifact is discarded.
+/// `true` when `source` compiles, otherwise the error [`crate::compile`] returns; the artifact
+/// is discarded.
 #[wasm_bindgen]
 pub fn validate(source: &str) -> Result<bool, String> {
     match crate::compile(source) {

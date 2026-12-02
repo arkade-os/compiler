@@ -66,7 +66,8 @@ impl error::Error for Error {}
 
 /// Compile one in-memory source file, with default options, into a serializable artifact.
 /// The source is compiled as `main.ark`, so it cannot import other files; use
-/// [`compile_sources`] for that. Errors carry the first failure, located in the file.
+/// [`compile_sources`] for that. The error locates every type, validation and lint error, joined
+/// by `; `, or else the parse or code generation error that stopped compilation.
 ///
 /// # Example
 ///

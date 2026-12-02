@@ -751,8 +751,8 @@ pub(crate) fn expanded_placeholder_params(
     Ok(result)
 }
 
-/// Compute budgets are deployment-configurable; compare the reported counts with the target
-/// emulator's limits rather than enforcing defaults here.
+/// Compute budgets are deployment-configurable; compare the reported counts with the
+/// operator's limits rather than enforcing defaults here.
 fn arkade_script_for(
     function: &Function,
     constructor_parameters: &[Parameter],
