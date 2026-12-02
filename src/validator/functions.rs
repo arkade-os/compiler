@@ -50,8 +50,8 @@ pub(super) fn validate_functions(contract: &Contract, issues: &mut Vec<Validatio
 
     let mut guarantees = HashMap::new();
     for function in contract.functions.iter().filter(|f| !f.is_imported()) {
-        if let Err(error) = analyze_function(function, contract, &mut Vec::new(), &mut guarantees) {
-            issues.push(error.at(function.span));
+        if let Err(cycle) = analyze_function(function, contract, &mut Vec::new(), &mut guarantees) {
+            issues.push(ValidationError::RecursiveCall { cycle }.at(function.span));
             return;
         }
     }
@@ -383,14 +383,13 @@ fn analyze_function(
     contract: &Contract,
     visiting: &mut Vec<String>,
     guarantees: &mut HashMap<String, bool>,
-) -> Result<(), ValidationError> {
+) -> Result<(), Vec<String>> {
     if guarantees.contains_key(&function.name) {
         return Ok(());
     }
     if visiting.contains(&function.name) {
         visiting.push(function.name.clone());
-        let cycle = visiting.clone();
-        return Err(ValidationError::RecursiveCall { cycle });
+        return Err(visiting.clone());
     }
     visiting.push(function.name.clone());
     analyze_calls(&function.statements, contract, visiting, guarantees)?;
@@ -405,7 +404,7 @@ fn analyze_calls(
     contract: &Contract,
     visiting: &mut Vec<String>,
     guarantees: &mut HashMap<String, bool>,
-) -> Result<(), ValidationError> {
+) -> Result<(), Vec<String>> {
     for statement in statements {
         let statement = &statement.statement;
         for expression in statement.expressions() {
@@ -438,7 +437,7 @@ fn analyze_expression(
     contract: &Contract,
     visiting: &mut Vec<String>,
     guarantees: &mut HashMap<String, bool>,
-) -> Result<(), ValidationError> {
+) -> Result<(), Vec<String>> {
     if let ExprKind::Call { name, .. } = &expression.kind {
         if let Some(function) = contract.functions.iter().find(|f| f.name == *name) {
             analyze_function(function, contract, visiting, guarantees)?;
