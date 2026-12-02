@@ -71,7 +71,7 @@ export function timelineOf(doc: StudioDoc, world: World, title?: (card: Contract
     const reason = misplaced(doc, step, { from, witness: {} });
     if (reason) waits.push({ what: "nothing: this step cannot spend this input", since: reason, clock: "transaction dependency" });
     const mined = source?.kind === "bitcoin" ? source.confirmedAt ?? 0 : 0;
-    if (mined > scenario.height && step.scope !== "batch") {
+    if (mined > scenario.height && (step.scope !== "batch" || scenario.confirmations === 0)) {
       waits.push({ what: "the funding transaction to be mined", since: `height ${mined}`, clock: blockClock, progress: `height ${scenario.height} of ${mined}` });
     }
     return waits;

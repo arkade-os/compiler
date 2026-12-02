@@ -958,12 +958,23 @@ test("an output's panel sends it to a contract from the Explorer, and the guide 
   await page.waitForFunction(() => JSON.parse(localStorage.getItem("arkade-studio-v2")).doc.steps[0].outputs[0].target.kind === "card");
   await guide.getByRole("heading", { name: "Spend the new output" }).waitFor();
 
+  // A route names its output by position. With an earlier output removed while the picker is open, no other output takes the contract.
+  await studio.getByRole("button", { name: /^Output 0 of spend/ }).click();
+  for (const _ of [1, 2]) await props.getByRole("button", { name: "Add output" }).click();
+  await studio.getByRole("button", { name: /^Output 1 of spend/ }).click();
+  await openPicker();
+  await picker.waitFor();
+  await props.locator("#output-0 > summary").click();
+  await props.getByRole("button", { name: "Remove output 0" }).click();
+  await placeSingleSig();
+  await page.waitForFunction(() => { const { doc } = JSON.parse(localStorage.getItem("arkade-studio-v2")); return doc.cards.length === 3 && doc.steps[0].outputs.length === 2 && doc.steps[0].outputs.every(({ target }) => !target); });
+
   await studio.getByRole("button", { name: /^Output 0 of spend/ }).click();
   await openPicker();
   await picker.waitFor();
   await props.getByRole("button", { name: "Remove step" }).click();
   await placeSingleSig();
-  await page.waitForFunction(() => { const { doc } = JSON.parse(localStorage.getItem("arkade-studio-v2")); return doc.steps.length === 0 && doc.cards.length === 3; });
+  await page.waitForFunction(() => { const { doc } = JSON.parse(localStorage.getItem("arkade-studio-v2")); return doc.steps.length === 0 && doc.cards.length === 4; });
   assert.deepEqual(errors, []);
 });
 

@@ -19,7 +19,7 @@ import type { Value } from "./engine/instantiate.ts";
 import { examples, type Example } from "./engine/examples.ts";
 import { checkPackets } from "./engine/packets.ts";
 import {
-  addBoarding, addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, emptyDoc, fundingIssues, isOnchain, misplaced, producerOf, removeItem,
+  addBoarding, addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, definesNote, emptyDoc, fundingIssues, isOnchain, misplaced, producerOf, removeItem,
   fromGraph, parseDoc, defaultGuard, stepTitle, StudioDocSchema, type ContractCard, type Point, type StudioDoc,
 } from "./engine/plan.ts";
 import { constrainedOutputs, routeOf } from "./engine/routes.ts";
@@ -158,7 +158,9 @@ export function App({ host, compilerError, draft, request }: {
   const [tab, setTab] = useState("source");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [file, setFile] = useState<string>();
-  const [picker, setPicker] = useState<{ position?: Point; entry?: string; route?: { step: string; index: number }; request?: number }>();
+  const [picker, setPicker] = useState<{ position?: Point; entry?: string; route?: { step: string; index: number; outputs: number }; request?: number }>();
+  // An index names another output once the step's outputs change, so a route remembers how many there were.
+  const routeFor = (step: string, index: number) => ({ step, index, outputs: doc.steps.find(({ id }) => id === step)?.outputs.length ?? 0 });
   const [menu, setMenu] = useState<Menu | { x: number; y: number; spend: string }>();
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
   const [fitVersion, setFitVersion] = useState(0);
@@ -332,7 +334,8 @@ export function App({ host, compilerError, draft, request }: {
     update((next) => {
       created = entry === undefined ? addGraphContract(next, position) : addSourceContract(next, entry, bindings, position);
       // The step or the output may have been removed while the picker was open: the contract is then placed on its own.
-      const output = route && next.steps.find(({ id }) => id === route.step)?.outputs[route.index];
+      const routed = route && next.steps.find(({ id }) => id === route.step);
+      const output = routed?.outputs.length === route?.outputs ? routed?.outputs[route!.index] : undefined;
       if (!output) return;
       // Arguments spelled out for the last target do not fit this one.
       delete output.arguments;
@@ -398,6 +401,7 @@ export function App({ host, compilerError, draft, request }: {
     }
     const card = kind === "card" ? cardOf(doc, id) : undefined;
     const definition = card && graphDefinition(doc, card);
+    if (definition && doc.steps.find((step) => step.id === stepId)?.scope !== "arkade") return setNotice({ text: definesNote, error: true });
     const first = card && !definition ? pathsOf(doc, workspace, card).find(({ exit }) => !exit)?.name : undefined;
     update((next) => {
       next.steps.find((step) => step.id === stepId)!.inputs.push({
@@ -433,6 +437,7 @@ export function App({ host, compilerError, draft, request }: {
       // A renewal path, like an exit, is used as it is: only a spend defines a new path.
       const defined = graphDefinition(doc, card) && path !== exitName && !pathsOf(doc, workspace, card).find(({ name }) => name === path)?.info?.proof;
       if (producerOf(doc, source)?.step.id === target) return setNotice({ text: "A transaction cannot spend an output it creates.", error: true });
+      if (defined && doc.steps.find(({ id }) => id === target)?.scope !== "arkade") return setNotice({ text: definesNote, error: true });
       update((next) => {
         const step = next.steps.find(({ id }) => id === target)!;
         if (step.inputs.some(({ from }) => from.id === source)) return;
@@ -490,7 +495,7 @@ export function App({ host, compilerError, draft, request }: {
       if (route.generated) items.push({ label: "New contract", detail: "A graph-authored successor", run: () => routeToNew(source, index, "graph", flow) });
       if (step.inputs.some(({ from }) => from.kind === "card")) items.push({ label: "Same contract", detail: "Keep the spent contract's script", run: () => routeToNew(source, index, "successor", flow) });
       items.push(
-        { label: "Contract from the Explorer…", detail: "Pick an .ark file", run: () => setPicker({ position: flow, route: { step: source, index } }) },
+        { label: "Contract from the Explorer…", detail: "Pick an .ark file", run: () => setPicker({ position: flow, route: routeFor(source, index) }) },
         { label: "New recipient key", detail: "An external Taproot output", run: () => routeToNew(source, index, "recipient", flow) },
       );
     } else {
@@ -681,7 +686,7 @@ export function App({ host, compilerError, draft, request }: {
   const shownMenu = menu && ("spend" in menu ? spendItems(menu, menu.spend) : menu);
   const context: InspectorContext = {
     doc, workspace, definitions, update, select, usePath, remove, routeToNew, addInput, board, announce: say, events,
-    routeToPicked: (step, index) => setPicker({ route: { step, index } }),
+    routeToPicked: (step, index) => setPicker({ route: routeFor(step, index) }),
     routeToSame: (step, index, card) => routeToNew(step, index, "successor", undefined, card),
     revealSource: (path, line) => { if (!host.revealSource(path, line)) setNotice({ text: `${path} is not in the Explorer.`, error: true }); },
   };
@@ -858,7 +863,7 @@ export function App({ host, compilerError, draft, request }: {
             </div>
             {guide && <Guide doc={doc} ready={status !== "compiling"} onClose={closeGuide} onSimulate={simulate}
               onAddContract={() => place(undefined, {})} onSpend={(id) => { const card = cardOf(doc, id); if (card) (graphDefinition(doc, card) ? usePath(id, undefined) : spendMenu(id)); }}
-              onRoute={(id, at, graph) => (graph ? routeToNew(id, at, "graph") : setPicker({ route: { step: id, index: at } }))} />}
+              onRoute={(id, at, graph) => (graph ? routeToNew(id, at, "graph") : setPicker({ route: routeFor(id, at) }))} />}
             <div className="canvas-body">
               <StudioCanvas doc={doc} workspace={workspace} selection={selection} onSelect={select} issueIds={issueIds} warningIds={warningIds}
                 actions={simulation ? [] : actions} active={active} fitVersion={fitVersion} onDrop={dropPrimitive} onConnect={connect} onLooseWire={looseWire}

@@ -157,6 +157,8 @@ export function parseDoc(input: unknown): StudioDoc {
     throw new Error([issue.path.join("."), issue.message].filter(Boolean).join(": "));
   }
   const doc = parsed.data;
+  // A Bitcoin UTXO saved without a height is mined when the file opens, not at whatever the tip is later.
+  for (const funding of doc.funding) if (funding.kind === "bitcoin") funding.confirmedAt ??= doc.scenario.height;
   // Canvas items share one namespace. A definition may carry the ID of its card, as an opened version 1 graph does.
   const ids = [...doc.cards, ...doc.steps, ...doc.funding, ...doc.recipients].map((item) => item.id);
   const duplicate = ids.find((entry, index) => ids.indexOf(entry) !== index);
@@ -274,7 +276,7 @@ export function expiryOf(doc: StudioDoc, from: StepInput["from"], seen = new Set
   const produced = producerOf(doc, card.id);
   if (!produced) return card.funding ? ofFunding(doc.funding.find(({ id }) => id === card.funding)) : { at: mockGenesis + lifetime, batch: card.id, basis: "assumed" };
   const { step } = produced;
-  if (step.scope === "exit" || step.outputs[produced.index].onchain) return undefined;
+  if (step.scope === "exit" || (step.scope === "batch" && step.outputs[produced.index].onchain)) return undefined;
   if (step.scope !== "arkade") {
     const confirmed = doc.scenario.executed[step.id];
     return { at: (confirmed?.time ?? doc.scenario.now) + lifetime, batch: step.id, basis: confirmed ? "set" : "estimated" };
@@ -317,7 +319,7 @@ export function sweptOf(doc: StudioDoc, batch: string): { height?: number } | un
  * Whether the output an input spends is an ordinary Bitcoin output and not a virtual one in a batch: a Bitcoin UTXO, what it
  * funds, and what an exit, a collaborative exit or an onchain transaction creates. A missing item or a loop reads as virtual, the layout with an anchor.
  */
-export function isOnchain(doc: StudioDoc, from: StepInput["from"], path: readonly string[] = []): boolean {
+export function isOnchain(doc: StudioDoc, from: StepInput["from"], path: readonly string[] = [], known = new Map<string, boolean>()): boolean {
   const bitcoin = (id?: string) => doc.funding.find((entry) => entry.id === id)?.kind === "bitcoin";
   if (from.kind === "funding") return bitcoin(from.id);
   const card = cardOf(doc, from.id);
@@ -325,12 +327,15 @@ export function isOnchain(doc: StudioDoc, from: StepInput["from"], path: readonl
   const produced = producerOf(doc, card.id);
   if (!produced) return bitcoin(card.funding);
   const { step, index } = produced;
-  return step.scope === "exit" || (step.scope === "batch" && step.outputs[index].onchain === true) || onchainStep(doc, step, [...path, card.id]);
+  return step.scope === "exit" || (step.scope === "batch" && step.outputs[index].onchain === true) || onchainStep(doc, step, [...path, card.id], known);
 }
 
-/** An Arkade transaction that spends ordinary Bitcoin outputs, which Bitcoin confirms. With any virtual input it executes offchain. */
-export const onchainStep = (doc: StudioDoc, step: Step, path: readonly string[] = []): boolean =>
-  step.scope === "arkade" && step.inputs.every(({ from }) => isOnchain(doc, from, path));
+/** An Arkade transaction that spends ordinary Bitcoin outputs, which Bitcoin confirms. With any virtual input it executes offchain. `known`: steps this call has classified already. */
+export function onchainStep(doc: StudioDoc, step: Step, path: readonly string[] = [], known = new Map<string, boolean>()): boolean {
+  if (step.scope !== "arkade") return false;
+  if (!known.has(step.id)) known.set(step.id, step.inputs.every(({ from }) => isOnchain(doc, from, path, known)));
+  return known.get(step.id)!;
+}
 
 /** What a batch step does. A Bitcoin UTXO boards, a virtual output is renewed into the new batch, and an onchain output leaves it in a collaborative exit. */
 export function batchFlows(doc: StudioDoc, step: Step): ("boarding" | "renewal" | "collaborative exit")[] {
@@ -393,6 +398,8 @@ export function stepTitle(doc: StudioDoc, step: Step): string {
 /** An input whose path this step defines: a graph-authored contract spent through a path it does not name. */
 export const definesPath = (doc: StudioDoc, { from, path }: StepInput) =>
   from.kind === "card" && path === undefined && cardOf(doc, from.id)?.definition.kind === "graph";
+
+export const definesNote = "Only an Arkade transaction step defines a path. A batch uses the contract's renewal path, and an exit its exit path.";
 
 /** A step that defines a path. Its other inputs, wallet inputs or imported contracts, are external to that path. */
 export const isGraphStep = (doc: StudioDoc, step: Step): boolean => step.inputs.some((input) => definesPath(doc, input));
@@ -629,6 +636,7 @@ export function deriveGraph(doc: StudioDoc, imported?: (entry: string) => Import
   for (const step of doc.steps) {
     // A step with an input it cannot spend is reported by `fundingIssues`, and no path is generated from it.
     if (!isGraphStep(doc, step) || step.inputs.some((input) => misplaced(doc, step, input))) continue;
+    if (step.scope !== "arkade") { skip(step, "path-scope", `${stepTitle(doc, step)}: ${definesNote}`); continue; }
     const defining = step.inputs.map((input) => (definesPath(doc, input) ? definitionOf(input.from.id) : undefined));
     const inputCards = step.inputs.flatMap((input, index) => (defining[index] ? [cardOf(doc, input.from.id)!] : []));
     const sources = pathSources(doc, step);
@@ -753,6 +761,7 @@ export function fromGraph(graph: GraphIR): StudioDoc {
   }
   const holdings = new Map<string, string>();
   const constructed = new Set<string>();
+  const preserved = new Set<string>();
   // An output is onchain or virtual as well as an amount, so a path of each kind gets its own card at one amount.
   const marked = new Set(graph.transitions.flatMap(({ id, onchain }) => (onchain ? [id] : [])));
   const holding = (sats: string, assets: readonly Allocation[], onchain: boolean) => JSON.stringify([sats, assets, onchain]);
@@ -776,11 +785,13 @@ export function fromGraph(graph: GraphIR): StudioDoc {
       // Paths of one actor can spend different holdings. Each holding is its own output of that contract, sharing its values.
       const held = holding(sats, assets, marked.has(edge.id));
       // An earlier output that constructs this actor with the same holding is the output this path spends.
-      const chained = [...constructed].map((id) => cardOf(doc, id)!).find((card) => {
+      const made = (ids: Set<string>) => [...ids].map((id) => cardOf(doc, id)!).find((card) => {
         const built = card.definition.kind === "graph" && card.definition.id === slot.actor ? producerOf(doc, card.id) : undefined;
         return built !== undefined && holding(built.step.outputs[built.index].sats, built.step.outputs[built.index].assets, marked.has(built.step.id)) === held;
       });
       const instances = doc.cards.filter((card) => rootOf(doc, card).id === slot.actor && !producerOf(doc, card.id));
+      // An output a path preserved is spent only at a holding no unproduced output has: at the same holding the paths are alternatives.
+      const chained = made(constructed) ?? (instances.some(({ id }) => holdings.get(id) === held) ? undefined : made(preserved));
       const card = chained ?? instances.find(({ id }) => holdings.get(id) === held) ?? instances.find(({ id }) => !holdings.has(id)) ?? settled(addSuccessor(doc, slot.actor));
       holdings.set(card.id, held);
       if (!chained) card.assumed = { sats, assets };
@@ -824,7 +835,9 @@ export function fromGraph(graph: GraphIR): StudioDoc {
         }
         // The preserved output continues the card this transition spends, which need not be the actor's own card.
         const kept = spent[edge.inputs.findIndex((slot) => isActorInput(slot) && slot.actor === target.actor)];
-        return { target: { kind: "card", id: settled(addSuccessor(doc, kept?.id ?? target.actor)).id }, sats, assets };
+        const id = settled(addSuccessor(doc, kept?.id ?? target.actor)).id;
+        preserved.add(id);
+        return { target: { kind: "card", id }, sats, assets };
       }),
     });
   }

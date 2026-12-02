@@ -248,7 +248,7 @@ export function StepSections({ context, step, focus }: { context: InspectorConte
   const candidates = [
     ...doc.cards.filter((card) => !spent.has(card.id) && !step.outputs.some(({ target }) => target?.id === card.id))
       .map((card) => ({ value: `card:${card.id}`, label: `Contract · ${cardTitle(doc, workspace, card)}` })),
-    ...doc.funding.filter((funding) => !spent.has(funding.id) && (step.scope === "batch" || (funding.kind === "bitcoin") === onchainStep(doc, step)) && !doc.cards.some((card) => card.funding === funding.id))
+    ...doc.funding.filter((funding) => !spent.has(funding.id) && (step.scope !== "arkade" || (funding.kind === "bitcoin") === onchainStep(doc, step)) && !doc.cards.some((card) => card.funding === funding.id))
       .map((funding) => ({ value: `funding:${funding.id}`, label: `Wallet input · ${funding.label}` })),
   ];
   const timeFields = (pathSources(doc, step)[0]?.state ?? []).filter(({ type }) => type === "int").map(({ name }) => name);

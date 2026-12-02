@@ -644,6 +644,12 @@ test("a virtual output leaves in a collaborative exit: the proof lists its oncha
   step.outputs[0].assets = [{ asset: "token", amount: "1" }];
   assert.match(fundingIssues(doc)[0].message, /^offboard: output 0: It leaves in a collaborative exit and holds assets\. Arkade does not yet move assets/);
 
+  const lifecycle = example("asset-lifecycle");
+  const issued = { kind: "card" as const, id: lifecycle.steps[0].outputs[0].target!.id };
+  const expiry = expiryOf(lifecycle, issued);
+  lifecycle.steps[0].outputs[0].onchain = true;
+  assert.deepEqual([expiryOf(lifecycle, issued), isOnchain(lifecycle, issued)], [expiry, false]);
+
   const twice = example("collaborative-exit");
   twice.steps[0].outputs[1] = { ...twice.steps[0].outputs[0], sats: "19500" };
   const ids = timelineOf(twice, new World(twice, await definitionsFor(twice))).map(({ id }) => id);
@@ -674,8 +680,62 @@ test("one batch boards a wallet's Bitcoin UTXO and renews a virtual output, and 
   assert.deepEqual([failed(simulateStep(held, board.id, await definitionsFor(held))!.checks), boarded.lane, boarded.status, boarded.cleared.map(({ what }) => what)],
     [[], "bitcoin", "ready", ["1 confirmation(s) of the funding transaction (scenario assumption)"]]);
 
+  held.scenario.confirmations = 0;
+  held.funding[0].confirmedAt = held.scenario.height + 5;
+  assert.deepEqual(timelineOf(held, new World(held, await definitionsFor(held))).find(({ id }) => id === board.id)!.waits.map(({ what }) => what), ["the funding transaction to be mined"]);
+
+  const authored = emptyDoc();
+  addStep(authored, addGraphContract(authored), undefined, "batch", [{}]);
+  const derived = deriveGraph(authored);
+  assert.deepEqual([derived.issues.map(({ code }) => code), derived.graph?.transitions ?? []], [["path-scope"], []]);
+
   const earlier = JSON.parse(JSON.stringify(example("expiry-renewal")).replace('"scope":"batch"', '"scope":"renewal"'));
   assert.deepEqual([earlier.steps[0].scope, parseDoc(earlier).steps.map(({ scope }) => scope)], ["renewal", ["batch", "arkade"]]);
+});
+
+test("an onchain chain whose every step spends both outputs of the one before is read once per step", () => {
+  const doc = emptyDoc();
+  const place = () => addSourceContract(doc, "single_sig/single_sig.ark", {});
+  let pair = [place(), place()];
+  for (const id of pair) cardOf(doc, id)!.funding = addFunding(doc, "bitcoin");
+  for (let level = 0; level < 16; level++) {
+    const step = stepOf(doc, addStep(doc, pair[0], "spend", "arkade", [{}, {}]));
+    step.inputs.push({ from: { kind: "card", id: pair[1] }, path: "spend", witness: {} });
+    pair = step.outputs.map((output) => (output.target = { kind: "card", id: place() }).id);
+  }
+  // Counted, not timed: read once per path the lookups double with every level, and a deeper chain would never return.
+  let lookups = 0;
+  const find = doc.cards.find.bind(doc.cards);
+  doc.cards.find = ((...args: Parameters<typeof find>) => { lookups += 1; return find(...args); }) as typeof find;
+  assert.equal(isOnchain(doc, { kind: "card", id: pair[0] }), true);
+  assert.ok(lookups < 200, `${lookups} card lookups`);
+});
+
+test("a Bitcoin UTXO saved without a height is mined when the file opens", () => {
+  const { doc } = onchainSingleSig("unilateral", "exit");
+  delete doc.funding[0].confirmedAt;
+  const opened = parseDoc(structuredClone(doc));
+  advanceBlocks(opened.scenario, 2);
+  assert.equal(confirmationOf(opened, { kind: "funding", id: opened.funding[0].id })!.height, opened.scenario.height - 2);
+});
+
+test("a path that spends an actor at the holding a preserved output has spends that output", () => {
+  const state = [{ name: "owner", type: "pubkey" }];
+  const signed = (sats: string) => ({ actor: "vault", sats, assets: [], witness: [{ name: "ownerSig", type: "signature" }], authorization: { signature: "ownerSig", key: "owner" } });
+  const keep = (id: string, sats: string, out: string) => ({ id, name: id, onchain: true, inputs: [signed(sats)], outputs: [{ target: { kind: "preserve", actor: "vault" }, sats: out, assets: [] }] });
+  const graph = (transitions: object[]) => GraphIRSchema.parse({
+    version: 1, assets: [], destinations: [], transitions,
+    actors: [{ id: "vault", name: "Vault", state, exit: { id: "vault-exit", key: "owner", delay: { kind: "operator" } }, assetBindings: [] }],
+  });
+  const producers = (transitions: object[]) => {
+    const doc = fromGraph(graph(transitions));
+    return [doc.steps.map(({ inputs: [{ from }] }) => producerOf(doc, from.id)?.step.id), doc.funding.length, lowerGraphToArk(deriveGraph(doc).graph!).files];
+  };
+  const chain = [keep("trim", "10000", "9500"), keep("again", "9500", "9000")];
+  assert.deepEqual(producers(chain), [[undefined, "trim"], 1, lowerGraphToArk(graph(chain)).files]);
+  // At the holding an unproduced output has, the paths stay alternatives of that output.
+  const same = [keep("hold", "10000", "9500"), keep("other", "10000", "9000")];
+  assert.deepEqual(producers(same).slice(0, 2), [[undefined, undefined], 1]);
 });
 
 test("a Bitcoin-enforced path spends an onchain output without an unroll, once its relative lock has passed", async () => {
