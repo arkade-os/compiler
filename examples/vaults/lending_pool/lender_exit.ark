@@ -36,7 +36,12 @@ contract LenderExit(
     require(mine > 0, "burned");
     int supply = tx.inputs[0].assets.lookup({ txid: lenderLedgTxid, gidx: lenderLedgGidx });
     int prev = tx.inputs[0].assets.lookup({ txid: stableTxid, gidx: stableGidx });
-    int payout = (mine * prev) / supply;
+    int debt = 0;
+    let debtRow = tx.inputs[0].assets.tryLookup({ txid: debtLedgTxid, gidx: debtLedgGidx });
+    if (debtRow.found) {
+      debt = debtRow.amount;
+    }
+    int payout = (mine * (prev + debt)) / supply;
     require(payout > 0, "payout");
     require(tx.outputs[idx].script == payScript, "lender");
     require(tx.outputs[idx].value == DUST, "carrier");

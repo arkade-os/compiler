@@ -16,6 +16,6 @@ flowchart TD
   cancel --> refund["0 · buyer script · ≥ input"]
 ```
 
-The contract commits `sha256` of the one message the oracle signs. A surplus of 330 sats or less is unconstrained, so a slight overfund cannot block the release. `complete` and `cancel` require a single input so two escrow outputs cannot share one payout.
+`oracleMsg` is the 32-byte payload the oracle signs. The contract commits `sha256` of that payload, so a longer message does not fit the parameter. A surplus of 330 sats or less is unconstrained, so a slight overfund cannot block the release. `complete` and `cancel` require a single input so two escrow outputs cannot share one payout.
 
 `cancel` reads the operator's clock in Unix seconds through `checkTime`. The operator rebuilds an offchain spend of this path with nLockTime 0, so the check is that clock.

@@ -219,12 +219,14 @@ contract LendingPool(
     carry(lenderLedgTxid, lenderLedgGidx);
   }
 
-  // Sweep lender staging outputs. Burn the shares and pay each its fraction of the stablecoin.
+  // Sweep lender staging outputs. Burn the shares and pay each its fraction of
+  // cash plus outstanding debt. The payment has to fit in the cash on hand.
   @allow(unsigned-spend-path, "each staged share input is burned, and its output pays that lender's stablecoin")
   function withdrawLender() {
     batch();
     int supply = tx.inputs[0].assets.lookup({ txid: lenderLedgTxid, gidx: lenderLedgGidx });
     int prev = tx.inputs[0].assets.lookup({ txid: stableTxid, gidx: stableGidx });
+    int debt = held(debtLedgTxid, debtLedgGidx);
     require(supply > 0, "supply");
     int burned = 0;
     int paid = 0;
@@ -232,7 +234,7 @@ contract LendingPool(
     for (i, slot) in slots {
       if (tx.numInputs > slot) {
         int part = tx.inputs[slot].assets.lookup({ txid: lenderTxid, gidx: lenderGidx });
-        int partPay = (part * prev) / supply;
+        int partPay = (part * (prev + debt)) / supply;
         require(partPay > 0, "payout");
         require(tx.outputs[slot].assets.lookup({ txid: stableTxid, gidx: stableGidx }) == partPay, "stable out");
         burned = burned + part;
