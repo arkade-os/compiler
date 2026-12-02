@@ -112,7 +112,7 @@ The panel on the left adds a **Contract**, **Funding input** or **Recipient** by
 - A step that ran in the scenario stays run when the plan changes afterwards, also when an edit moves it between Arkade and Bitcoin. **Reset scenario** clears the runs.
 - Expiry is Unix time only; a block-height batch expiry is not modeled.
 - The scenario's clock is a mock that starts in 2027 and does not follow real time. An observed output is placed on it by the time it had left, so a contract's own absolute times have to be set in scenario time.
-- The operator can refuse to take an output into a new batch while its expiry is still far off (`arkd`'s `SETTLEMENT_MIN_EXPIRY_GAP`, off by default), and takes an unrolled output into a batch as a boarding input. Studio models neither.
+- The operator can refuse to take an output into a new batch while its expiry is still far off (`arkd`'s `SETTLEMENT_MIN_EXPIRY_GAP`, off by default), and takes an unrolled output into a batch as a boarding input. Studio models neither: an unrolled input of a batch step says that the commitment transaction spends it, and the step is still read as a renewal.
 - The asset protocol checks run on Arkade transaction steps only, not on a batch step.
 - An onchain transaction has no fee market here: Studio checks only that the inputs cover the outputs. A generated onchain path fixes its fee when it is written, and no anchor is there to raise it later.
 - A Bitcoin UTXO stores the height it was mined at, so a relative lock in seconds counts from that many block intervals before the tip.
