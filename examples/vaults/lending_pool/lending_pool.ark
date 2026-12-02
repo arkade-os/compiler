@@ -57,6 +57,15 @@ contract LendingPool(
     require(ctrlGroup.delta == 0, "ctrl supply");
   }
 
+  // Spending the control unit would authorize a collateral mint. Those tokens
+  // withdraw the pool's sats, so a path that does not issue collateral keeps
+  // its supply unchanged. A lender sweep has no collateral group.
+  private function keepColl() {
+    if (tx.assetGroups.has({ txid: collTxid, gidx: collGidx })) {
+      require(tx.assetGroups.lookup({ txid: collTxid, gidx: collGidx }).delta == 0, "collateral");
+    }
+  }
+
   @allow(unsigned-spend-path, "anyone may renew the pool before it expires, and the renewal continues it")
   function renew() {
     requireRenewal();
@@ -98,11 +107,7 @@ contract LendingPool(
     require(shareGroup.delta == minted, "issued");
     let ledgGroup = tx.assetGroups.lookup({ txid: lenderLedgTxid, gidx: lenderLedgGidx });
     require(ledgGroup.delta == minted, "ledger");
-    // The control unit is spent here, so a collateral mint in this transaction
-    // would be authorized. Those tokens withdraw the pool's sats.
-    if (tx.assetGroups.has({ txid: collTxid, gidx: collGidx })) {
-      require(tx.assetGroups.lookup({ txid: collTxid, gidx: collGidx }).delta == 0, "collateral");
-    }
+    keepColl();
     carry(debtLedgTxid, debtLedgGidx);
   }
 
@@ -205,6 +210,7 @@ contract LendingPool(
     samePool();
     require(tx.outputs[0].value == tx.inputs[0].value, "btc");
     keepCtrl();
+    keepColl();
     require(tx.outputs[0].assets.lookup({ txid: stableTxid, gidx: stableGidx }) == prev + due, "stable");
     if (debt == owed) {
       require(!tx.outputs[0].assets.has({ txid: debtLedgTxid, gidx: debtLedgGidx }), "debt cleared");
@@ -250,6 +256,7 @@ contract LendingPool(
     require(prev >= paid, "liquidity");
     require(tx.outputs[0].value == tx.inputs[0].value, "btc");
     keepCtrl();
+    keepColl();
     if (prev == paid) {
       require(!tx.outputs[0].assets.has({ txid: stableTxid, gidx: stableGidx }), "drained");
     } else {
