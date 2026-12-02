@@ -8,7 +8,7 @@ import { checkAssets } from "../src/engine/assets.ts";
 import { examples } from "../src/engine/examples.ts";
 import { inspectArtifact, outputRules } from "../src/engine/inspect.ts";
 import {
-  addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, clearHashlock, defaultBatchLifetime, definitionKey, deriveGraph, emptyDoc, expiryOf, fromGraph,
+  addBoarding, addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, clearHashlock, defaultBatchLifetime, definitionKey, deriveGraph, emptyDoc, expiryOf, fromGraph,
   fundingIssues, parseDoc, removeItem,
   type StudioDoc,
 } from "../src/engine/plan.ts";
@@ -634,6 +634,9 @@ test("a removed input leaves the packet state on its input, and a new step never
   doc.assets.push({ id: "token", label: "TOKEN", origin: { kind: "issued", step: genesis } });
   removeItem(doc, genesis);
   assert.notEqual(addStep(doc, first, "spend", "arkade", [{}]), genesis);
+  const utxo = addFunding(doc, "bitcoin");
+  doc.assets.push({ id: "other", label: "OTHER", origin: { kind: "issued", step: `boarding-${utxo}` } });
+  assert.equal(addBoarding(doc, utxo), `boarding-${utxo}-2`);
 });
 
 test("clearing a hashlock takes its witness and its field with it, unless something still needs them", () => {
@@ -652,9 +655,9 @@ test("clearing a hashlock takes its witness and its field with it, unless someth
   assert.deepEqual(cleared(), [undefined, ["ownerSig"], ["owner"]]);
   assert.deepEqual(cleared((doc, card) => { cardOf(doc, card)!.bindings.digest1 = "11".repeat(32); }), [undefined, ["ownerSig"], ["owner", "digest1"]]);
   assert.deepEqual(cleared((_doc, _card, step) => { step.inputs[0].guard!.equals = [{ witness: "preimage1", state: "digest1" }]; }), [undefined, ["ownerSig", "preimage1"], ["owner", "digest1"]]);
-  assert.deepEqual(cleared((doc, card, step) => {
-    Object.assign(step.outputs[0], { target: { kind: "card", id: addSuccessor(doc, card) }, arguments: [{ kind: "state", field: "owner" }, { kind: "literal", value: "00".repeat(32) }] });
-  }), [undefined, ["ownerSig"], ["owner", "digest1"]]);
+  const spelled = [{ kind: "state" as const, field: "owner" }, { kind: "literal" as const, value: "00".repeat(32) }];
+  assert.deepEqual(cleared((doc, card, step) => { Object.assign(step.outputs[0], { target: { kind: "card", id: addSuccessor(doc, card) }, arguments: spelled }); }), [undefined, ["ownerSig"], ["owner", "digest1"]]);
+  assert.deepEqual(cleared((_doc, _card, step) => { step.inputs[0].guard!.peer = { kind: "contract", arguments: spelled }; }), [undefined, ["ownerSig"], ["owner", "digest1"]]);
 });
 
 test("one output is spent once, however a step names it, and a removed step leaves no record behind", async () => {

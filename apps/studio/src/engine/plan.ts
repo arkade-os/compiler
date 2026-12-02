@@ -189,6 +189,9 @@ export function allIds(doc: StudioDoc): string[] {
   ];
 }
 
+/** IDs no new step may take: every item's, and a removed step's while an issued asset still names it as its genesis. */
+export const takenIds = (doc: StudioDoc) => [...allIds(doc), ...doc.assets.flatMap(({ origin }) => (origin.kind === "issued" ? [origin.step] : []))];
+
 export function unused(prefix: string, taken: readonly string[], start = 1): string {
   let index = start;
   while (taken.includes(`${prefix}${index}`)) index += 1;
@@ -406,8 +409,7 @@ export interface OutputSeed { sats?: string }
 /** A step that spends one card. Without a `path`, a graph-authored card gets a new path named after the step. */
 export function addStep(doc: StudioDoc, cardId: string, path: string | undefined, scope: Step["scope"], outputs: OutputSeed[]): string {
   const card = cardOf(doc, cardId)!;
-  // An issued asset names its genesis step by ID, so a removed step's ID stays taken while such an asset is on the graph.
-  const stepId = unused("step-", [...allIds(doc), ...doc.assets.flatMap(({ origin }) => (origin.kind === "issued" ? [origin.step] : []))]);
+  const stepId = unused("step-", takenIds(doc));
   const definition = graphDefinitionOf(doc, card);
   const { sats, assets } = holdingOf(doc, card);
   doc.steps.push({
@@ -416,6 +418,17 @@ export function addStep(doc: StudioDoc, cardId: string, path: string | undefined
     // A new step carries everything forward in output 0, so nothing is lost until the user says so.
     outputs: outputs.map((seed, index) => ({ sats: seed.sats ?? (index === 0 ? sats : "330"), assets: index === 0 && (scope === "arkade" || scope === "renewal") ? structuredClone(assets) : [] })),
     ops: [], packets: [],
+  });
+  return stepId;
+}
+
+export function addBoarding(doc: StudioDoc, fundingId: string): string {
+  const funding = doc.funding.find(({ id }) => id === fundingId)!;
+  const [named, taken] = [`boarding-${fundingId}`, takenIds(doc)];
+  const stepId = taken.includes(named) ? unused(`${named}-`, taken, 2) : named;
+  doc.steps.push({
+    id: stepId, name: "boarding", scope: "boarding", ops: [], packets: [],
+    inputs: [{ from: { kind: "funding", id: fundingId }, witness: {} }], outputs: [{ sats: funding.sats, assets: [] }],
   });
   return stepId;
 }
@@ -445,8 +458,10 @@ export function clearHashlock(doc: StudioDoc, input: StepInput) {
   const valued = cards.some(({ bindings }) => (bindings[lock.digest] ?? "") !== "");
   const named = doc.steps.some((step) => step.outputs.some((output) => names(output.arguments)) || step.inputs.some(({ guard: other }) =>
     other?.hashlock?.digest === lock.digest || other?.equals?.some(({ state }) => state === lock.digest) || (other?.peer?.kind === "contract" && names(other.peer.arguments))));
-  // Constructor arguments are positional, so it also stays while any are spelled out for this contract.
-  const spelled = doc.steps.some((step) => step.outputs.some(({ target, arguments: given }) => given !== undefined && cards.some(({ id }) => id === target?.id)));
+  // Constructor arguments are positional, so it also stays while any are spelled out for this contract, on an output or as a peer.
+  const own = (id?: string) => cards.some((entry) => entry.id === id);
+  const spelled = doc.steps.some((step) => step.outputs.some(({ target, arguments: given }) => given !== undefined && own(target?.id))
+    || step.inputs.some(({ from, guard: other }) => other?.peer?.kind === "contract" && own(from.id)));
   if (!valued && !named && !spelled) definition.state = definition.state.filter(({ name }) => name !== lock.digest);
 }
 

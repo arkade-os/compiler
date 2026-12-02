@@ -19,7 +19,7 @@ import type { Value } from "./engine/instantiate.ts";
 import { examples, type Example } from "./engine/examples.ts";
 import { checkPackets } from "./engine/packets.ts";
 import {
-  addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, emptyDoc, fundingIssues, producerOf, removeItem,
+  addBoarding, addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, emptyDoc, fundingIssues, producerOf, removeItem,
   fromGraph, parseDoc, defaultGuard, stepTitle, StudioDocSchema, type Point, type StudioDoc,
 } from "./engine/plan.ts";
 import { constrainedOutputs, routeOf } from "./engine/routes.ts";
@@ -387,17 +387,11 @@ export function App({ host, compilerError, draft, request }: {
   }
 
   function board(fundingId: string) {
-    // One funding input boards once. A second step would share the first one's ID.
     const boarded = doc.steps.find((step) => step.scope === "boarding" && step.inputs.some(({ from }) => from.kind === "funding" && from.id === fundingId));
     if (boarded) return select({ kind: "step", id: boarded.id });
     let created = "";
     update((next) => {
-      const funding = next.funding.find(({ id }) => id === fundingId)!;
-      created = `boarding-${fundingId}`;
-      next.steps.push({
-        id: created, name: "boarding", scope: "boarding", ops: [], packets: [],
-        inputs: [{ from: { kind: "funding", id: fundingId }, witness: {} }], outputs: [{ sats: funding.sats, assets: [] }],
-      });
+      created = addBoarding(next, fundingId);
       const at = next.positions[fundingId];
       if (at) hints.current[created] = { x: at.x + 320, y: at.y };
     });
