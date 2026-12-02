@@ -642,6 +642,11 @@ test("a virtual output leaves in a collaborative exit: the proof lists its oncha
   step.outputs[0].assets = [{ asset: "token", amount: "1" }];
   assert.match(fundingIssues(doc)[0].message, /^offboard: output 0: It leaves in a collaborative exit and holds assets\. Arkade does not yet move assets/);
 
+  const twice = example("collaborative-exit");
+  twice.steps[0].outputs[1] = { ...twice.steps[0].outputs[0], sats: "19500" };
+  const ids = timelineOf(twice, new World(twice, await definitionsFor(twice))).map(({ id }) => id);
+  assert.equal(new Set(ids).size, ids.length, ids.join());
+
   const vault = example("expiry-renewal");
   advanceBlocks(vault.scenario, 144);
   vault.steps[0].outputs[0].onchain = true;

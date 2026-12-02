@@ -224,7 +224,7 @@ export function timelineOf(doc: StudioDoc, world: World, title?: (card: Contract
       const across = onchain ? "bitcoin" : "arkade";
       if (step.scope !== "batch" || across === lane || (!onchain && target?.kind !== "card")) return;
       events.push({
-        id: `${step.id}:${target?.id ?? index}`, lane: across, basis: "simulated", target: target?.kind === "card" ? { kind: "card", id: target.id } : { kind: "step", id: step.id },
+        id: `${step.id}:${target?.kind === "card" ? target.id : `out${index}`}`, lane: across, basis: "simulated", target: target?.kind === "card" ? { kind: "card", id: target.id } : { kind: "step", id: step.id },
         title: onchain ? "Onchain output paid by a collaborative exit" : flows.length === 1 ? "Virtual output created by boarding" : "Virtual output created in the new batch",
         status: executed ? "done" : "blocked", cleared: [],
         detail: !executed ? "Exists once the commitment transaction confirms."
