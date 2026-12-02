@@ -19,9 +19,8 @@ use crate::types::{self, ArkType};
 /// Each error, and where, in the values of builtin `expression`'s operands that are constant: a
 /// value outside the VM's domain for the operand, a `modExp` operand above 64 bytes, a multisig
 /// threshold outside 1 to the key count, and a message or proof of the wrong width. Validation
-/// checks them where constants and base arguments fold into the operand, and again with the
-/// values each path makes known (see `values`).
-pub(crate) fn value_errors(expression: &Expression) -> Vec<ValidationIssue> {
+/// checks them where constants and base arguments fold into the operand.
+fn value_errors(expression: &Expression) -> Vec<ValidationIssue> {
     let Some((name, operands)) = operands::operands(expression) else {
         return Vec::new();
     };
