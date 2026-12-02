@@ -1,3 +1,4 @@
+import { assetFlows } from "./assets.ts";
 import { outputRules, type OutputRule, type PathInfo, type StatementInfo } from "./inspect.ts";
 import { definesPath, inputOffset, isGraphStep, type Step, type StepInput, type StudioDoc } from "./plan.ts";
 
@@ -17,6 +18,10 @@ export interface RouteInfo {
 }
 
 export type PathLookup = (input: StepInput) => PathInfo | undefined;
+
+/** Whether a step's transaction carries a packet, and so an extension output: assets, an Arkade Script for the operator to run, or an application packet. */
+export const carriesPackets = (doc: StudioDoc, step: Step, lookup: PathLookup): boolean =>
+  step.packets.length > 0 || assetFlows(doc, step).length > 0 || step.inputs.some((input) => lookup(input)?.enforcement === "operator");
 
 export function routeOf(doc: StudioDoc, step: Step, index: number, pathOf: PathLookup): RouteInfo {
   const routed = step.outputs[index]?.target !== undefined;

@@ -8,12 +8,12 @@ import { checkAssets } from "../src/engine/assets.ts";
 import { examples } from "../src/engine/examples.ts";
 import { inspectArtifact, outputRules } from "../src/engine/inspect.ts";
 import {
-  addBoarding, addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, batchFlows, cardOf, clearHashlock, confirmationOf, defaultBatchLifetime, definitionKey, deriveGraph, emptyDoc,
-  expiryOf, fromGraph, fundingIssues, isOnchain, onchainStep, parseDoc, producerOf, removeItem, setFundingKind,
+  addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, addWalletBatch, batchFlows, cardOf, clearHashlock, confirmationOf, defaultBatchLifetime, definitionKey, deriveGraph, emptyDoc,
+  expiryOf, finalizationNote, finalizationOf, fromGraph, fundingIssues, isOnchain, onchainStep, parseDoc, producerOf, removeItem, setFundingKind,
   type StudioDoc,
 } from "../src/engine/plan.ts";
 import { advanceBlocks, timelineOf } from "../src/engine/timeline.ts";
-import { routeOf } from "../src/engine/routes.ts";
+import { carriesPackets, routeOf } from "../src/engine/routes.ts";
 import { assetBindingIssues, missingPackets, proofMessage, simulateStep, World, type Check, type Definition, type Definitions } from "../src/engine/simulate.ts";
 import { readSnapshot } from "../src/engine/snapshot.ts";
 
@@ -712,6 +712,60 @@ test("an onchain chain whose every step spends both outputs of the one before is
   assert.ok(lookups < 200, `${lookups} card lookups`);
 });
 
+test("a batch asks a forfeit of a virtual output that could still be unrolled, and spends a Bitcoin UTXO or an unrolled output itself", async () => {
+  const doc = example("expiry-renewal");
+  const [renew] = doc.steps;
+  const [vault] = renew.inputs;
+  const need = (target: StudioDoc = doc) => finalizationOf(target, target.steps[0].inputs[0]);
+  assert.equal(need(), "forfeit");
+  assert.equal(finalizationNote(doc, vault), "Needs a forfeit, the transaction that gives this output to the operator once the commitment transaction confirms. "
+    + "It is signed through the same path, and the operator signs only for a registration proof in which that path passed.");
+  assert.match(timelineOf(doc, new World(doc, await definitionsFor(doc))).find(({ id }) => id === renew.id)!.detail, /A forfeit gives each virtual output it spends to the operator once that transaction confirms\.$/);
+
+  // Expired is not swept: the output can still be unrolled, so the forfeit stays. Swept, the operator holds it already.
+  advanceBlocks(doc.scenario, 400);
+  const expiry = expiryOf(doc, vault.from)!;
+  assert.deepEqual([doc.scenario.now > expiry.at, need()], [true, "forfeit"]);
+  doc.scenario.swept = { [expiry.batch]: { height: doc.scenario.height, time: doc.scenario.now } };
+  assert.deepEqual([need(), finalizationNote(doc, vault)], ["none", "Needs no forfeit: its batch was swept, so the operator already holds this output."]);
+
+  // Unrolled either way, as its snapshot reports it or by an exit started in the scenario, the commitment transaction spends it.
+  const reported = example("expiry-renewal");
+  reported.funding[0].state = "unrolled";
+  const started = example("expiry-renewal");
+  started.scenario.published[started.steps[0].inputs[0].from.id] = { height: started.scenario.height, time: started.scenario.now };
+  assert.deepEqual([need(reported), need(started)], ["commitment", "commitment"]);
+
+  const { doc: held, step: board } = onchainSingleSig("spend", "batch");
+  assert.equal(finalizationNote(held, board.inputs[0]), "Needs no forfeit: the commitment transaction spends this output itself. "
+    + "That input is signed through the same path, and the operator signs only for a registration proof in which that path passed.");
+
+  // A wallet's own output takes the batch step of its kind, and no path runs for it.
+  const wallet = emptyDoc();
+  const [utxo, virtual] = [addFunding(wallet, "bitcoin"), addFunding(wallet, "arkade")];
+  const steps = [utxo, virtual].map((id) => stepOf(wallet, addWalletBatch(wallet, id)));
+  assert.deepEqual(steps.map((step) => [step.id, step.name, batchFlows(wallet, step), finalizationOf(wallet, step.inputs[0])]),
+    [[`boarding-${utxo}`, "boarding", ["boarding"], "commitment"], [`offboard-${virtual}`, "offboard", ["collaborative exit"], "forfeit"]]);
+  assert.deepEqual([fundingIssues(wallet), finalizationNote(wallet, steps[1].inputs[0]).endsWith("It is signed by its wallet.")], [[], true]);
+});
+
+test("a step lists an extension output exactly when its transaction carries a packet, in every example and for a wallet's own spend", async () => {
+  const check = async (doc: StudioDoc, name: string) => {
+    const world = new World(doc, await definitionsFor(doc));
+    for (const step of doc.steps.filter(({ scope }) => scope === "arkade")) {
+      const carried = world.build(step)!.tx.outputs.length - step.outputs.length - (onchainStep(doc, step) ? 0 : 1);
+      assert.equal(carriesPackets(doc, step, (input) => world.pathOf(step, input)), carried === 1, `${name}: ${step.id}`);
+    }
+  };
+  for (const { id, build } of examples) await check(build("studio"), id);
+  const wallet = emptyDoc();
+  wallet.recipients.push({ id: "payee", label: "Payee", outputKey: owner });
+  wallet.steps.push({ id: "pay", name: "pay", scope: "arkade", ops: [], packets: [], inputs: [{ from: { kind: "funding", id: addFunding(wallet, "arkade") }, witness: {} }],
+    outputs: [{ target: { kind: "recipient", id: "payee" }, sats: "10000", assets: [] }] });
+  assert.equal(carriesPackets(wallet, wallet.steps[0], () => undefined), false);
+  await check(wallet, "wallet");
+});
+
 test("a Bitcoin UTXO saved without a height is mined when the file opens", () => {
   const { doc } = onchainSingleSig("unilateral", "exit");
   delete doc.funding[0].confirmedAt;
@@ -898,7 +952,7 @@ test("a removed input leaves the packet state on its input, and a new step never
   assert.notEqual(addStep(doc, first, "spend", "arkade", [{}]), genesis);
   const utxo = addFunding(doc, "bitcoin");
   doc.assets.push({ id: "other", label: "OTHER", origin: { kind: "issued", step: `boarding-${utxo}` } });
-  assert.equal(addBoarding(doc, utxo), `boarding-${utxo}-2`);
+  assert.equal(addWalletBatch(doc, utxo), `boarding-${utxo}-2`);
 });
 
 test("clearing a hashlock takes its witness and its field with it, unless something still needs them", () => {

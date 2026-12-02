@@ -649,6 +649,134 @@ test("a contract's onchain output boards through its operator-enforced path", op
   assert.deepEqual(errors, []);
 });
 
+test("drag: a path a step defines is refused by a batch step, and an exit step offers wallet inputs of both kinds", options, async () => {
+  const { page, studio, props, toolbar, picker, node, addContract, pick, settle, errors } = await openStudio(playground);
+  await studio.locator(".graph-actions").getByRole("button", { name: "Add contract" }).click();
+  await picker.getByRole("button", { name: "New graph-authored contract" }).click();
+  await settle();
+  await toolbar.getByRole("button", { name: /^Spend…/ }).click();
+  await studio.getByRole("menuitem", { name: /^Define new path/ }).click();
+  await addContract("single_sig.ark", { user: key });
+  await studio.locator(".palette").getByRole("button", { name: "Renewal", exact: true }).click();
+  const batch = node("Transaction step spend");
+  await batch.getByText("Batch: renewal · 1 in / 1 out · 10,000 sats").waitFor();
+  await studio.getByRole("button", { name: "Fit graph" }).click();
+  await settle();
+  const from = await node("Contract Vault1").locator('[data-handleid="path:spend1"]').boundingBox();
+  const to = await batch.locator('[data-handleid="in:new"]').boundingBox();
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 12 });
+  await page.mouse.up();
+  await studio.locator(".notice", { hasText: "Only an Arkade transaction step defines a path. A batch uses the contract's renewal path, and an exit its exit path." }).waitFor();
+  assert.deepEqual(await batch.locator('[aria-label="Inputs of spend"] .flow-row__name').allInnerTexts(), ["SingleSig #1 · spend"]);
+
+  for (const kind of ["Existing Arkade virtual output", "Mock Bitcoin UTXO"]) {
+    await studio.locator(".palette").getByRole("button", { name: "Add funding input" }).click();
+    await choose(props.getByLabel("Kind"), kind);
+  }
+  await node("Contract SingleSig #1").locator(".flow-card__title").click();
+  await toolbar.getByRole("button", { name: /^Spend…/ }).click();
+  await studio.getByRole("menuitem", { name: /^unilateral/ }).click();
+  await pick("unilateral");
+  const offered = await props.getByLabel("Input to add").locator("option").allInnerTexts();
+  assert.deepEqual(offered.filter((label) => label.startsWith("Wallet input")), ["Wallet input · Arkade virtual output", "Wallet input · Bitcoin UTXO"]);
+  assert.deepEqual(errors, []);
+});
+
+/** Drags a port's wire to the middle of `target`, or with none to a point of the canvas that holds nothing. */
+const wire = async ({ page, studio, settle }, port, target, spot = ({ x, y, width, height }) => ({ x: x + width / 2, y: y + height - 150 })) => {
+  await settle();
+  const from = await port.boundingBox();
+  const box = await (target ?? studio.locator(".react-flow__pane")).boundingBox();
+  const to = target ? { x: box.x + box.width / 2, y: box.y + box.height / 2 } : spot(box);
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 12 });
+  await page.mouse.up();
+};
+
+test("drag: a path wire dropped on the canvas offers the steps it can start, and a step refuses a wire it cannot spend", options, async () => {
+  const session = await openStudio(playground);
+  const { studio, props, node, addContract, errors } = session;
+  await addContract("single_sig.ark", { user: key });
+  const spend = node("Contract SingleSig").locator('[data-handleid="path:spend"]');
+  const step = (kind) => studio.locator('[data-node-kind="step"]', { hasText: kind });
+  const menu = studio.getByRole("menu", { name: "Spend SingleSig through spend in" });
+
+  await wire(session, spend);
+  await menu.waitFor();
+  assert.deepEqual((await menu.getByRole("menuitem").allInnerTexts()).map((text) => text.split("\n")[0]), ["Arkade transaction", "Batch: renewal", "Batch: collaborative exit"]);
+  await menu.getByRole("menuitem", { name: /^Batch: collaborative exit/ }).click();
+  await step("Batch: collaborative exit · 1 in / 1 out · 10,000 sats").waitFor();
+  await props.getByText("Needs a forfeit, the transaction that gives this output to the operator once the commitment transaction confirms.", { exact: false }).waitFor();
+
+  // The first item is what the wire did before it offered a choice.
+  await wire(session, spend, undefined, ({ x, y, width }) => ({ x: x + width - 220, y: y + 130 }));
+  await menu.getByRole("menuitem", { name: /^Arkade transaction/ }).click();
+  await step("Arkade transaction · 1 in / 1 out · 10,000 sats").waitFor();
+
+  // Another contract joins the batch by its wire, and the batch refuses the wire it already has.
+  await addContract("htlc.ark");
+  await wire(session, node("Contract HTLC").locator('[data-handleid="path:claim"]'), step("Batch: collaborative exit").locator('[data-handleid="in:new"]'));
+  await step("Batch: collaborative exit · 2 in / 1 out · 20,000 sats").waitFor();
+  await wire(session, spend, step("Batch: collaborative exit").locator('[data-handleid="in:new"]'));
+  await studio.locator(".notice", { hasText: "That output is already an input of this transaction. One output is spent once." }).waitFor();
+
+  // An onchain output is refused by an offchain step before it is added, with the reason.
+  await addContract("escrow.ark");
+  await props.getByRole("button", { name: "Fund from a new Bitcoin UTXO" }).click();
+  await node("Contract Escrow").getByText("funding input · onchain", { exact: false }).waitFor();
+  await wire(session, node("Contract Escrow").locator('[data-handleid^="path:"]').first(), step("Arkade transaction · 1 in / 1 out").locator('[data-handleid="in:new"]'));
+  await studio.locator(".notice", { hasText: /^Escrow cannot be an input of spend #\d\. It is an onchain output, and input 0 of this step is a virtual output\./ }).waitFor();
+  await step("Arkade transaction · 1 in / 1 out · 10,000 sats").waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test("drag: a wallet's output boards or exits from its own wire, and a step that carries no packet lists no extension", options, async () => {
+  const session = await openStudio(playground);
+  const { studio, props, toolbar, node, addContract, pick, errors } = session;
+  const add = () => studio.locator(".palette").getByRole("button", { name: "Add funding input" }).click();
+  const step = (kind) => studio.locator('[data-node-kind="step"]', { hasText: kind });
+  const fund = studio.getByRole("menu", { name: "Fund" });
+
+  await add();
+  await toolbar.getByRole("button", { name: /^Collaborative exit/ }).waitFor();
+  await wire(session, node("Funding input Arkade virtual output").locator('[data-handleid="out"]'));
+  await fund.waitFor();
+  assert.deepEqual((await fund.getByRole("menuitem").allInnerTexts()).map((text) => text.split("\n")[0]), ["Contract from the Explorer…", "Batch: collaborative exit"]);
+  await fund.getByRole("menuitem", { name: /^Batch: collaborative exit/ }).click();
+  await node("Transaction step offboard").getByText("Batch: collaborative exit · 1 in / 1 out · 10,000 sats").waitFor();
+  await props.getByText("It is signed by its wallet.", { exact: false }).waitFor();
+
+  await add();
+  await choose(props.getByLabel("Kind"), "Mock Bitcoin UTXO");
+  await wire(session, node("Funding input Bitcoin UTXO").locator('[data-handleid="out"]'), undefined, ({ x, y, width }) => ({ x: x + width - 220, y: y + 130 }));
+  await fund.getByRole("menuitem", { name: /^Batch: boarding/ }).click();
+  await node("Transaction step boarding").getByText("Batch: boarding · 1 in / 1 out · 10,000 sats").waitFor();
+
+  // The same exit from the toolbar, for a wallet output that nothing uses yet.
+  await add();
+  await toolbar.getByRole("button", { name: /^Collaborative exit/ }).click();
+  await step("Batch: collaborative exit").nth(1).waitFor();
+
+  // An Arkade transaction left with a wallet input alone carries no packet: no extension row, and the anchor moves up.
+  await addContract("single_sig.ark", { user: key });
+  await toolbar.getByRole("button", { name: /^Spend…/ }).click();
+  await studio.getByRole("menuitem", { name: /^spend/ }).click();
+  await add();
+  await pick("spend");
+  const paid = node("Transaction step spend");
+  await paid.getByText("extension · packets").waitFor();
+  await choose(props.getByLabel("Input to add"), "Wallet input · Arkade virtual output");
+  await props.locator(".pick-commit", { hasText: "Add input" }).click();
+  await props.getByRole("button", { name: "Remove input 0" }).click();
+  await paid.getByText("anchor · P2A").waitFor();
+  assert.equal(await paid.getByText("extension · packets").count(), 0);
+  await props.getByText("This transaction carries no packet, so it has no extension output: output 1 is the P2A anchor.").waitFor();
+  assert.deepEqual(errors, []);
+});
+
 test("a draft an earlier build saved with a boarding step opens as a batch", options, async () => {
   const saved = await readFile(new URL("./fixtures/saved/bitcoin-exit.json", import.meta.url), "utf8");
   assert.match(saved, /"scope": ?"boarding"/);

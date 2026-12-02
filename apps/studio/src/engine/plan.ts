@@ -350,6 +350,27 @@ export function batchFlows(doc: StudioDoc, step: Step): ("boarding" | "renewal" 
 
 export const noAssetMove = "Arkade does not yet move assets between onchain and virtual outputs.";
 
+/**
+ * What a batch's finalization asks of an input once the registration proof showed it can be spent. A virtual output that could still be
+ * unrolled is forfeited, as arkd's `RequiresForfeit` reads it. The commitment transaction spends a Bitcoin UTXO or an unrolled output itself.
+ */
+export function finalizationOf(doc: StudioDoc, { from }: StepInput): "forfeit" | "commitment" | "none" {
+  const unrolled = fundingOf(doc, from)?.state === "unrolled" || (from.kind === "card" && doc.scenario.published[from.id] !== undefined);
+  if (unrolled || isOnchain(doc, from)) return "commitment";
+  const expiry = expiryOf(doc, from);
+  return expiry && sweptOf(doc, expiry.batch) ? "none" : "forfeit";
+}
+
+/** The same in words. Studio builds neither the forfeit nor the commitment transaction, so this states a requirement and checks nothing. */
+export function finalizationNote(doc: StudioDoc, input: StepInput): string {
+  const need = finalizationOf(doc, input);
+  if (need === "none") return "Needs no forfeit: its batch was swept, so the operator already holds this output.";
+  const [what, signed] = need === "forfeit" ? ["a forfeit, the transaction that gives this output to the operator once the commitment transaction confirms", "It"]
+    : ["no forfeit: the commitment transaction spends this output itself", "That input"];
+  return input.from.kind === "funding" ? `Needs ${what}. ${signed} is signed by its wallet.`
+    : `Needs ${what}. ${signed} is signed through the same path, and the operator signs only for a registration proof in which that path passed.`;
+}
+
 /** When the onchain output an input spends confirmed, which a relative lock counts from. A Bitcoin UTXO stores a height, so its time is that many block intervals before the tip. */
 export function confirmationOf(doc: StudioDoc, from: StepInput["from"]): { height: number; time: number } | undefined {
   const { scenario } = doc;
@@ -491,13 +512,16 @@ export function addStep(doc: StudioDoc, cardId: string, path: string | undefined
   return stepId;
 }
 
-export function addBoarding(doc: StudioDoc, fundingId: string): string {
+/** A batch step for a wallet's own output: a Bitcoin UTXO boards, and a virtual output leaves in a collaborative exit. */
+export function addWalletBatch(doc: StudioDoc, fundingId: string): string {
   const funding = doc.funding.find(({ id }) => id === fundingId)!;
-  const [named, taken] = [`boarding-${fundingId}`, takenIds(doc)];
+  const name = funding.kind === "bitcoin" ? "boarding" : "offboard";
+  const [named, taken] = [`${name}-${fundingId}`, takenIds(doc)];
   const stepId = taken.includes(named) ? unused(`${named}-`, taken, 2) : named;
   doc.steps.push({
-    id: stepId, name: "boarding", scope: "batch", ops: [], packets: [],
-    inputs: [{ from: { kind: "funding", id: fundingId }, witness: {} }], outputs: [{ sats: funding.sats, assets: [] }],
+    id: stepId, name, scope: "batch", ops: [], packets: [],
+    inputs: [{ from: { kind: "funding", id: fundingId }, witness: {} }],
+    outputs: [{ sats: funding.sats, assets: [], ...(funding.kind === "bitcoin" ? {} : { onchain: true }) }],
   });
   return stepId;
 }

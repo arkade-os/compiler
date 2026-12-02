@@ -2,12 +2,12 @@ import { useId, useMemo, useRef, useState } from "react";
 import type { StateField, Value as GraphValue } from "@arkade-os/compiler-ir";
 import { ChevronRight } from "lucide-react";
 import {
-  batchFlows, cardOf, clearHashlock, defaultArguments, defaultGuard, definesPath, expiryOf, inputHolding, isGraphStep, onchainStep, pathSources, producerOf, removeInput, rootOf, setFundingKind,
+  batchFlows, cardOf, clearHashlock, defaultArguments, defaultGuard, definesPath, expiryOf, finalizationNote, inputHolding, isGraphStep, onchainStep, pathSources, producerOf, removeInput, rootOf, setFundingKind,
   stamp, stepTitle, unused,
   type FundingInput, type GraphDefinition, type Guard, type Recipient, type Step, type StepOutput, type StudioDoc,
 } from "../engine/plan.ts";
 import { assetFlows } from "../engine/assets.ts";
-import { pathName, routeOf } from "../engine/routes.ts";
+import { carriesPackets, pathName, routeOf } from "../engine/routes.ts";
 import { simulateStep } from "../engine/simulate.ts";
 import { readSnapshot, reported } from "../engine/snapshot.ts";
 import { sats } from "../values";
@@ -308,6 +308,7 @@ export function StepSections({ context, step, focus }: { context: InspectorConte
           {card && <p><Chip tone={info?.enforcement === "bitcoin" ? "bitcoin" : "operator"}>
             {info?.exit ? "Bitcoin exit" : info?.enforcement === "bitcoin" ? "Bitcoin tapscript" : "Operator-enforced"}</Chip> via <button type="button" className="link"
               onClick={() => select({ kind: "path", id: card.id, path: pathName(doc, step, input) ?? "" })}>{pathName(doc, step, input)}</button></p>}
+          {step.scope === "batch" && <p className="muted" role="note">{finalizationNote(doc, input)}</p>}
           {definition && <GuardEditor context={context} step={step} index={index} definition={definition} peers={peers} />}
         </div>;
       })}
@@ -322,8 +323,10 @@ export function StepSections({ context, step, focus }: { context: InspectorConte
     </Section>
     <Section title={`Outputs (${step.outputs.length})`} action={<Add onClick={() => update((draft) => { stepOf(draft, step.id).outputs.push({ sats: "330", assets: [] }); })}>Add output</Add>}>
       {step.outputs.map((_, index) => <OutputEditor key={index} context={context} step={step} index={index} open={focus === undefined || focus === index} />)}
-      {step.scope === "arkade" && <p className="muted">Compiled indexes continue after these: output {step.outputs.length} is the extension that carries packets{onchainStep(doc, step)
+      {step.scope === "arkade" && carriesPackets(doc, step, lookup) && <p className="muted">Compiled indexes continue after these: output {step.outputs.length} is the extension that carries packets{onchainStep(doc, step)
         ? ". An onchain transaction carries no anchor." : `, and output ${step.outputs.length + 1} is the P2A anchor.`}</p>}
+      {step.scope === "arkade" && !carriesPackets(doc, step, lookup) && <p className="muted">This transaction carries no packet, so it has no extension output{onchainStep(doc, step)
+        ? ", and an onchain transaction carries no anchor." : `: output ${step.outputs.length} is the P2A anchor.`}</p>}
       {batchFlows(doc, step).join() === "renewal" && <p className="muted">A registration proof pairs output k with this step's input k. The proof's own input 0 carries the message, so a path reads its input as k + 1.</p>}
     </Section>
     {step.scope === "arkade" && <AssetOperations context={context} step={step} report={report} />}

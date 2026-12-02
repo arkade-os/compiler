@@ -19,7 +19,7 @@ import type { Value } from "./engine/instantiate.ts";
 import { examples, type Example } from "./engine/examples.ts";
 import { checkPackets } from "./engine/packets.ts";
 import {
-  addBoarding, addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, cardOf, definesNote, emptyDoc, fundingIssues, isOnchain, misplaced, producerOf, removeItem,
+  addFunding, addGraphContract, addRecipient, addSourceContract, addStep, addSuccessor, addWalletBatch, cardOf, definesNote, emptyDoc, fundingIssues, isOnchain, misplaced, producerOf, removeItem,
   fromGraph, parseDoc, defaultGuard, stepTitle, StudioDocSchema, type ContractCard, type Point, type StudioDoc,
 } from "./engine/plan.ts";
 import { constrainedOutputs, routeOf } from "./engine/routes.ts";
@@ -339,7 +339,6 @@ export function App({ host, compilerError, draft, request }: {
     let created = "";
     update((next) => {
       created = entry === undefined ? addGraphContract(next, position) : addSourceContract(next, entry, bindings, position);
-      // The step or the output may have been removed while the picker was open: the contract is then placed on its own.
       const output = route && next.steps.find(({ id }) => id === route.step)?.outputs[route.index];
       if (!output) return;
       // Arguments spelled out for the last target do not fit this one.
@@ -399,34 +398,50 @@ export function App({ host, compilerError, draft, request }: {
     if (!position) setFitVersion((version) => version + 1);
   }
 
-  function addInput(stepId: string, ref: string) {
+  /** Why a step cannot take an output as a further input, said to the user; nothing when it can. */
+  function refused(stepId: string, kind: "card" | "funding", id: string, defines: boolean): boolean {
+    const step = doc.steps.find((entry) => entry.id === stepId);
+    const input = { from: { kind, id }, witness: {} };
+    const name = kind === "card" ? cardTitle(doc, workspace, cardOf(doc, id)!) : doc.funding.find((entry) => entry.id === id)?.label;
+    const misfit = step && misplaced(doc, { ...step, inputs: [...step.inputs, input] }, input);
+    const reason = !step ? "The step is gone." : step.inputs.some(({ from }) => from.kind === kind && from.id === id) ? "That output is already an input of this transaction. One output is spent once."
+      : producerOf(doc, id)?.step.id === stepId ? "A transaction cannot spend an output it creates." : defines && step.scope !== "arkade" ? definesNote
+        : misfit && `${name} cannot be an input of ${stepTitle(doc, step)}. ${misfit}`;
+    if (reason) setNotice({ text: reason, error: true });
+    return Boolean(reason);
+  }
+
+  function addInput(stepId: string, ref: string): boolean {
     const [kind, id] = ref.split(":") as ["card" | "funding", string];
-    if (doc.steps.find((step) => step.id === stepId)?.inputs.some(({ from }) => from.kind === kind && from.id === id)) {
-      return setNotice({ text: "That output is already an input of this transaction. One output is spent once.", error: true });
-    }
     const card = kind === "card" ? cardOf(doc, id) : undefined;
     const definition = card && graphDefinition(doc, card);
-    if (definition && doc.steps.find((step) => step.id === stepId)?.scope !== "arkade") return setNotice({ text: definesNote, error: true });
+    if (refused(stepId, kind, id, Boolean(definition))) return false;
     const first = card && !definition ? pathsOf(doc, workspace, card).find(({ exit }) => !exit)?.name : undefined;
     update((next) => {
       next.steps.find((step) => step.id === stepId)!.inputs.push({
         from: { kind, id }, witness: {}, ...(definition ? { guard: defaultGuard(definition) } : first ? { path: first } : {}),
       });
     });
+    return true;
   }
 
-  function board(fundingId: string) {
+  /** The batch step of a wallet's own output: opened when it has one, else added. A Bitcoin UTXO boards, a virtual output exits. */
+  function board(fundingId: string, position?: Point) {
     const boarded = doc.steps.find((step) => step.scope === "batch" && step.inputs.some(({ from }) => from.kind === "funding" && from.id === fundingId));
     if (boarded) return select({ kind: "step", id: boarded.id });
     let created = "";
     update((next) => {
-      created = addBoarding(next, fundingId);
+      created = addWalletBatch(next, fundingId);
       const at = next.positions[fundingId];
-      if (at) hints.current[created] = { x: at.x + 320, y: at.y };
+      if (position) next.positions[created] = position;
+      else if (at) hints.current[created] = { x: at.x + 320, y: at.y };
     });
     select({ kind: "output", id: created, index: 0 });
-    setFitVersion((version) => version + 1);
+    if (!position) setFitVersion((version) => version + 1);
   }
+
+  // A funding input that funds no contract and that no step spends is still the wallet's to board or to exit.
+  const freeFunding = (fundingId: string) => !doc.cards.some((card) => card.funding === fundingId) && !doc.steps.some((step) => step.inputs.some(({ from }) => from.id === fundingId));
 
   function remove(id: string) {
     select(null);
@@ -441,11 +456,9 @@ export function App({ host, compilerError, draft, request }: {
       const card = cardOf(doc, source)!;
       // A renewal path, like an exit, is used as it is: only a spend defines a new path.
       const defined = graphDefinition(doc, card) && path !== exitName && !pathsOf(doc, workspace, card).find(({ name }) => name === path)?.info?.proof;
-      if (producerOf(doc, source)?.step.id === target) return setNotice({ text: "A transaction cannot spend an output it creates.", error: true });
-      if (defined && doc.steps.find(({ id }) => id === target)?.scope !== "arkade") return setNotice({ text: definesNote, error: true });
+      if (refused(target, "card", source, Boolean(defined))) return;
       update((next) => {
         const step = next.steps.find(({ id }) => id === target)!;
-        if (step.inputs.some(({ from }) => from.id === source)) return;
         step.inputs.push({ from: { kind: "card", id: source }, witness: {}, ...(defined ? { guard: defaultGuard(graphDefinition(next, cardOf(next, source)!)!) } : { path }) });
       });
       return select({ kind: "step", id: target });
@@ -472,12 +485,7 @@ export function App({ host, compilerError, draft, request }: {
       update((next) => { cardOf(next, target)!.funding = source; });
       return select({ kind: "card", id: target });
     }
-    const input = { from: { kind: "funding" as const, id: source }, witness: {} };
-    const step = doc.steps.find(({ id }) => id === target);
-    const reason = step && misplaced(doc, { ...step, inputs: [...step.inputs, input] }, input);
-    if (reason) return setNotice({ text: `${funding.label} cannot be an input of ${stepTitle(doc, step)}. ${reason}`, error: true });
-    addInput(target, `funding:${source}`);
-    select({ kind: "step", id: target });
+    if (addInput(target, `funding:${source}`)) select({ kind: "step", id: target });
   }
 
   function looseWire(request: ConnectionRequest, reason?: string) {
@@ -490,7 +498,16 @@ export function App({ host, compilerError, draft, request }: {
       const card = cardOf(doc, source)!;
       const row = pathsOf(doc, workspace, card).find(({ name }) => name === path);
       const define = graphDefinition(doc, card) && !row?.exit && !row?.info?.proof;
-      return usePath(source, define ? undefined : path, flow);
+      // An exit, a renewal path and a path still to define each start one kind of step. A path its owner signs can also join a batch.
+      if (define || graphDefinition(doc, card) || !row?.info || row.exit || row.info.proof || row.enforcement !== "operator") return usePath(source, define ? undefined : path, flow);
+      const onchain = isOnchain(doc, { kind: "card", id: source });
+      return setMenu({ x: client.x, y: client.y, title: `Spend ${cardTitle(doc, workspace, card)} through ${path} in`, items: [
+        { label: "Arkade transaction", detail: onchain ? "Onchain: Bitcoin confirms it" : "Offchain: it runs once the operator cosigns", run: () => usePath(source, path, flow) },
+        ...(onchain ? [{ label: "Batch: boarding", detail: "The commitment transaction spends it for a virtual output", run: () => usePath(source, path, flow, "batch") }] : [
+          { label: "Batch: renewal", detail: "A virtual output in a new batch", run: () => usePath(source, path, flow, "batch") },
+          { label: "Batch: collaborative exit", detail: "An onchain output that the commitment transaction pays", run: () => usePath(source, path, flow, "offboard") },
+        ]),
+      ] });
     }
     if (sourceHandle.startsWith("out:")) {
       const index = Number(sourceHandle.slice(4));
@@ -506,6 +523,11 @@ export function App({ host, compilerError, draft, request }: {
     } else {
       title = "Fund";
       items.push({ label: "Contract from the Explorer…", detail: "Then assign this funding input to it", run: () => setPicker({ position: flow }) });
+      const funding = doc.funding.find(({ id }) => id === source);
+      if (funding && freeFunding(funding.id)) {
+        items.push(funding.kind === "bitcoin" ? { label: "Batch: boarding", detail: "The commitment transaction spends it for a virtual output", run: () => board(source, flow) }
+          : { label: "Batch: collaborative exit", detail: "An onchain output that the commitment transaction pays", run: () => board(source, flow) });
+      }
     }
     setMenu({ x: client.x, y: client.y, title, items });
   }
@@ -684,8 +706,9 @@ export function App({ host, compilerError, draft, request }: {
     const funding = doc.funding.find(({ id }) => id === selection.id);
     const boarded = funding && doc.steps.some((step) => step.scope === "batch" && step.inputs.some(({ from }) => from.id === funding.id));
     actions.push({ label: "Assign to…", shortcut: "A", primary: true, run: () => focusProperties('select[aria-label="Assign to contract"]') });
-    const free = funding && !doc.cards.some((card) => card.funding === funding.id) && !doc.steps.some((step) => step.inputs.some(({ from }) => from.id === funding.id));
+    const free = funding && freeFunding(funding.id);
     if (funding?.kind === "bitcoin" && (boarded || free)) actions.push({ label: boarded ? "Open boarding step" : "Add boarding step", shortcut: "B", run: () => board(funding.id) });
+    if (funding?.kind === "arkade" && free) actions.push({ label: "Collaborative exit", shortcut: "X", run: () => board(funding.id) });
   }
 
   const shownMenu = menu && ("spend" in menu ? spendItems(menu, menu.spend) : menu);
@@ -873,7 +896,7 @@ export function App({ host, compilerError, draft, request }: {
               <StudioCanvas doc={doc} workspace={workspace} selection={selection} onSelect={select} issueIds={issueIds} warningIds={warningIds}
                 actions={simulation ? [] : actions} active={active} fitVersion={fitVersion} onDrop={dropPrimitive} onConnect={connect} onLooseWire={looseWire}
                 onMove={(id, position) => update((next) => { next.positions[id] = position; })} />
-              {!doc.cards.length && !picker && !guide && <div className="canvas-empty">
+              {!outline.length && !picker && !guide && <div className="canvas-empty">
                 <h2>Start with a contract</h2>
                 <p>Place a contract from the Explorer, or author one on the graph. Then choose how it is spent and where each output goes.</p>
                 <button className="button primary" type="button" onClick={() => setPicker({})}><Plus size={15} /> Add contract</button>

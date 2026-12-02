@@ -8,7 +8,7 @@ import { ArrowRightLeft, Box, CircleAlert, Coins, Crosshair, Maximize, Minus, Pl
 import { unhex } from "./engine/bytes.ts";
 import { decodePacket, formatOf } from "./engine/packets.ts";
 import { cardOf, fundingLabel, holdingOf, isOnchain, onchainStep, producerOf, stepTitle, type StudioDoc } from "./engine/plan.ts";
-import { pathName, routeOf, type RouteInfo } from "./engine/routes.ts";
+import { carriesPackets, pathName, routeOf, type RouteInfo } from "./engine/routes.ts";
 import type { Selection } from "./model";
 import type { Workspace } from "./useWorkspace";
 import { sats } from "./values";
@@ -293,7 +293,7 @@ function getFlow({ doc, workspace, selection, issueIds, warningIds, active }: Ca
           label: targetLabel(doc, workspace, output.target), amount: holdingText(doc, output), route: routes[index].status,
           selected: selection?.kind === "output" && selection.id === step.id && selection.index === index, onchain: step.scope === "batch" && Boolean(output.onchain),
         })),
-        protocol: step.scope !== "arkade" ? [] : onchainStep(doc, step) ? ["extension · packets"] : ["extension · packets", "anchor · P2A"],
+        protocol: step.scope !== "arkade" ? [] : [...(carriesPackets(doc, step, lookup) ? ["extension · packets"] : []), ...(onchainStep(doc, step) ? [] : ["anchor · P2A"])],
       },
     });
     step.inputs.forEach((input, index) => {

@@ -1,6 +1,6 @@
 import { decodeNum } from "./bytes.ts";
 import {
-  batchFlows, cardOf, confirmationOf, expiryOf, fundingOf, graphDefinitionOf, isExpired, isOnchain, misplaced, onchainStep, producerOf, spendersOf, stamp, stepTitle, sweptOf,
+  batchFlows, cardOf, confirmationOf, expiryOf, finalizationOf, fundingOf, graphDefinitionOf, isExpired, isOnchain, misplaced, onchainStep, producerOf, spendersOf, stamp, stepTitle, sweptOf,
   type ContractCard, type Expiry, type Scenario, type Step, type StepInput, type StudioDoc,
 } from "./plan.ts";
 import { relativeLock, type World } from "./simulate.ts";
@@ -125,7 +125,8 @@ export function timelineOf(doc: StudioDoc, world: World, title?: (card: Contract
       const made = [flows.includes("boarding") ? "spends the Bitcoin UTXO" : "", flows.includes("collaborative exit") ? "pays the onchain output" : "",
         step.outputs.some(({ onchain }) => !onchain) ? "creates the virtual outputs in its batch" : ""].filter(Boolean);
       title = `${name}: ${flows.join(" and ") || "batch"} in a new batch`;
-      detail = `A registration proof names what the step gives up and what it expects. The operator evaluates each spent path, then the commitment transaction ${new Intl.ListFormat("en").format(made)}.`;
+      detail = `A registration proof names what the step gives up and what it expects. The operator evaluates each spent path, then the commitment transaction ${new Intl.ListFormat("en").format(made)}.${
+        step.inputs.some((input) => finalizationOf(doc, input) === "forfeit") ? " A forfeit gives each virtual output it spends to the operator once that transaction confirms." : ""}`;
       for (const { from } of step.inputs) {
         const funding = fundingOf(doc, from);
         const mined = !isOnchain(doc, from) ? undefined : funding ? funding.confirmedAt ?? scenario.height : confirmationOf(doc, from)?.height;
