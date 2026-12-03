@@ -1,4 +1,4 @@
-//! Program loading: reads an entry file and its relative imports, resolves names across files,
+//! Program loading: reads an entry file and its imports, resolves names across files,
 //! and prepares each module once, producing an [`Analysis`] that reports diagnostics and emits
 //! the entry's artifact. Imports are acyclic. Each module's AST names every struct, contract and
 //! library by the name its file uses, which is unique in that file; code a module takes from an
@@ -48,6 +48,21 @@ pub(crate) enum LoadError {
     PathNotUtf8,
     ImportNotRelative {
         import: String,
+    },
+    ImportNotFound {
+        import: String,
+        searched: Vec<String>,
+    },
+    ImportNotReproducible {
+        import: String,
+        path: String,
+        bundled: String,
+    },
+    SourcePathShared {
+        import: String,
+        path: String,
+        other: String,
+        bundled: String,
     },
     CircularImport {
         chain: Vec<String>,
@@ -153,6 +168,28 @@ impl fmt::Display for LoadError {
             LoadError::ImportNotRelative { import } => write!(
                 f,
                 "import '{import}' must be a relative .ark path using '/'"
+            ),
+            LoadError::ImportNotFound { import, searched } => write!(
+                f,
+                "import '{import}' not found; looked for '{}'",
+                searched.join("', '")
+            ),
+            LoadError::ImportNotReproducible {
+                import,
+                path,
+                bundled,
+            } => write!(
+                f,
+                "import '{import}' reaches '{path}', which is '{bundled}' in the artifact's source, where the import would not reach it; import each file through one path"
+            ),
+            LoadError::SourcePathShared {
+                import,
+                path,
+                other,
+                bundled,
+            } => write!(
+                f,
+                "import '{import}' reaches '{path}', but '{other}' is also '{bundled}' in the artifact's source, which holds one file per path; rename or move one of them"
             ),
             LoadError::CircularImport { chain, path } => {
                 write!(f, "circular import: {} -> {path}", chain.join(" -> "))
@@ -343,15 +380,16 @@ pub struct Analysis {
     /// The text of every file read, by the path diagnostics and symbols name it with.
     sources: BTreeMap<String, String>,
     symbols: Symbols,
-    /// Whether `entry` is a filesystem path, whose bundle is rebased onto the files' common root.
-    filesystem: bool,
+    /// Each file's path in the artifact's `source` bundle, where it is not the path it is read by.
+    paths: BTreeMap<String, String>,
 }
 
 impl Analysis {
+    /// Load `entry` and the files it imports, each found by `resolve(importer, import)`.
     fn load(
         entry: String,
         mut read: impl FnMut(&str) -> Result<String, LoadError>,
-        filesystem: bool,
+        mut resolve: impl FnMut(&str, &str) -> Result<String, LoadError>,
         symbols: bool,
     ) -> Self {
         let mut sources = BTreeMap::new();
@@ -361,14 +399,12 @@ impl Analysis {
             sources.insert(path.to_string(), source.clone());
             Ok(source)
         };
-        let mut files = Vec::new();
-        let loaded = Loaded::load(
-            &entry,
-            &mut record,
-            symbols.then_some(&mut table),
-            &mut files,
-        );
-        let program = hir::Program::new(&files);
+        let mut collected = Collected {
+            symbols: symbols.then_some(&mut table),
+            files: Vec::new(),
+        };
+        let loaded = Loaded::load(&entry, &mut record, &mut resolve, &mut collected);
+        let program = hir::Program::new(&collected.files);
         if symbols {
             table.resolve(&program);
         }
@@ -382,17 +418,17 @@ impl Analysis {
             loaded,
             sources,
             symbols: table,
-            filesystem,
+            paths: BTreeMap::new(),
         }
     }
 
-    fn failed(entry: &str, error: LoadError, filesystem: bool) -> Self {
+    fn failed(entry: &str, error: LoadError) -> Self {
         Analysis {
             entry: entry.to_string(),
             loaded: Err(error.into()),
             sources: BTreeMap::new(),
             symbols: Default::default(),
-            filesystem,
+            paths: BTreeMap::new(),
         }
     }
 
@@ -462,18 +498,32 @@ impl Analysis {
         options: crate::CompileOptions,
         levels: &Levels,
     ) -> Result<ContractJson, Vec<Diagnostic>> {
+        self.compile_with_contracts(options, levels)
+            .map(|(artifact, _)| artifact)
+    }
+
+    /// [`Analysis::compile_with`], with the artifact of every contract the entry instantiates,
+    /// directly or through another one, once per `codeHash`, in name order. Each is the artifact
+    /// that contract's file compiles to as the entry, with the same include paths, so it has the
+    /// `codeHash` its parent pins and its `source` holds only the files it reaches.
+    pub fn compile_with_contracts(
+        &self,
+        options: crate::CompileOptions,
+        levels: &Levels,
+    ) -> Result<(ContractJson, Vec<ContractJson>), Vec<Diagnostic>> {
         let loaded = self
             .loaded
             .as_ref()
             .map_err(|error| error.diagnostics(&self.entry))?;
-        loaded
+        let mut contracts = BTreeMap::new();
+        let artifact = loaded
             .emit(
                 &self.entry,
                 &self.sources,
-                self.filesystem,
+                &self.paths,
                 options,
                 levels,
-                &mut BTreeMap::new(),
+                &mut contracts,
             )
             .map_err(|error| match error {
                 EmitError::Library => {
@@ -484,7 +534,12 @@ impl Analysis {
                 }
                 EmitError::Lints(errors) => errors,
                 EmitError::Code(error, _) => vec![error.diagnostic(&self.entry)],
-            })
+            })?;
+        let mut contracts: Vec<_> = contracts.into_values().collect();
+        contracts.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut hashes = HashSet::new();
+        contracts.retain(|contract| hashes.insert(contract.code_hash.clone()));
+        Ok((artifact, contracts))
     }
 
     /// `compile`, failing with the message the `compile_*` functions return.
@@ -497,7 +552,7 @@ impl Analysis {
             .emit(
                 &self.entry,
                 &self.sources,
-                self.filesystem,
+                &self.paths,
                 options,
                 &Default::default(),
                 &mut BTreeMap::new(),
@@ -544,11 +599,11 @@ impl LoadFailure {
 pub(crate) fn analyze(entry: &str, files: &BTreeMap<String, String>, symbols: bool) -> Analysis {
     let entry = match relative_path(entry) {
         Ok(entry) => entry,
-        Err(e) => return Analysis::failed(entry, e, false),
+        Err(e) => return Analysis::failed(entry, e),
     };
     let files = match normalize_files(files) {
         Ok(files) => files,
-        Err(e) => return Analysis::failed(&entry, e, false),
+        Err(e) => return Analysis::failed(&entry, e),
     };
     let read = |path: &str| {
         files
@@ -558,10 +613,13 @@ pub(crate) fn analyze(entry: &str, files: &BTreeMap<String, String>, symbols: bo
                 path: path.to_string(),
             })
     };
-    Analysis::load(entry, read, false, symbols)
+    let resolve = |importer: &str, import: &str| resolve_in(&files, importer, import);
+    Analysis::load(entry, read, resolve, symbols)
 }
 
-pub(crate) fn analyze_file(path: &Path, symbols: bool) -> Analysis {
+/// Analyze the entry file at `path` and its imports from the filesystem. An import that is not
+/// relative and names no file next to its importer is looked up under each of `include_paths`.
+pub(crate) fn analyze_file(path: &Path, include_paths: &[PathBuf], symbols: bool) -> Analysis {
     let entry = path::absolute(path)
         .map_err(|e| LoadError::AbsolutePath {
             message: e.to_string(),
@@ -573,10 +631,130 @@ pub(crate) fn analyze_file(path: &Path, symbols: bool) -> Analysis {
             message: e.to_string(),
         })
     };
-    match entry {
-        Ok(entry) => Analysis::load(entry, read, true, symbols),
-        Err(error) => Analysis::failed(&path.to_string_lossy(), error, true),
+    // The bundle path of each file found under an include path, or imported from one.
+    let mut included: HashMap<String, String> = HashMap::new();
+    let resolve = |importer: &str, import: &str| {
+        let mut path = import_path(importer, import)?;
+        // Below an include path, a file imports as from the root of `files`, so it cannot leave it.
+        let mut bundled = included
+            .get(importer)
+            .map(|name| import_path(name, import))
+            .transpose()?;
+        if !is_relative(import) && !Path::new(&path).is_file() {
+            if let Ok(name) = normalize(Path::new(import)) {
+                let found = include_paths.iter().find_map(|dir| {
+                    let file = normalize(&path::absolute(dir.join(&name)).ok()?).ok()?;
+                    Path::new(&file).is_file().then_some(file)
+                });
+                match found {
+                    Some(file) => (path, bundled) = (file, Some(name)),
+                    None if !include_paths.is_empty() => {
+                        let mut searched = vec![path];
+                        searched.extend(
+                            include_paths
+                                .iter()
+                                .map(|dir| dir.join(&name).to_string_lossy().into_owned()),
+                        );
+                        return Err(LoadError::ImportNotFound {
+                            import: import.to_string(),
+                            searched,
+                        });
+                    }
+                    None => {}
+                }
+            }
+        }
+        if let Some(bundled) = bundled {
+            included.entry(path.clone()).or_insert(bundled);
+        }
+        Ok(path)
+    };
+    let entry = match entry {
+        Ok(entry) => entry,
+        Err(error) => return Analysis::failed(&path.to_string_lossy(), error),
+    };
+    let mut analysis = Analysis::load(entry, read, resolve, symbols);
+    if let Ok(loaded) = &analysis.loaded {
+        match bundle_paths(&analysis.entry, &analysis.sources, &included, loaded) {
+            Ok(paths) => analysis.paths = paths,
+            Err(error) => analysis.loaded = Err(error),
+        }
     }
+    analysis
+}
+
+/// Each file's path in the artifact's `source` bundle: its path in `included`, or else below the
+/// folder holding every other file. Fails on an import that the bundle would resolve to another
+/// file, as when two files would share a path.
+fn bundle_paths(
+    entry: &str,
+    sources: &BTreeMap<String, String>,
+    included: &HashMap<String, String>,
+    loaded: &Loaded,
+) -> Result<BTreeMap<String, String>, LoadFailure> {
+    let paths = bundle_keys(entry, sources, included);
+    if !included.is_empty() {
+        // The file each bundle path holds, the entry's first.
+        let mut files = BTreeMap::from([(paths[entry].clone(), entry.to_string())]);
+        for (path, bundled) in &paths {
+            files.entry(bundled.clone()).or_insert_with(|| path.clone());
+        }
+        for (importer, import, span, path) in &loaded.imports {
+            let resolved = resolve_in(&files, &paths[importer], import);
+            if resolved.ok().and_then(|bundled| files.get(&bundled)) != Some(path) {
+                let (import, path) = (import.clone(), path.clone());
+                let bundled = paths[&path].replace('\\', "/");
+                let other = files[&paths[&path]].clone();
+                let error = if other != path {
+                    LoadError::SourcePathShared {
+                        import,
+                        path,
+                        other,
+                        bundled,
+                    }
+                } else {
+                    LoadError::ImportNotReproducible {
+                        import,
+                        path,
+                        bundled,
+                    }
+                };
+                let error = CompileError::from(error).at(*span);
+                return Err(locate(importer, &sources[importer], error, None));
+            }
+        }
+    }
+    Ok(paths
+        .into_iter()
+        .map(|(path, bundled)| (path, bundled.replace('\\', "/")))
+        .collect())
+}
+
+/// [`bundle_paths`] without the check, with the platform's separators.
+fn bundle_keys(
+    entry: &str,
+    sources: &BTreeMap<String, String>,
+    included: &HashMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut base = Path::new(entry)
+        .parent()
+        .expect("absolute entry")
+        .to_path_buf();
+    for path in sources.keys().filter(|path| !included.contains_key(*path)) {
+        while !Path::new(path).starts_with(&base) {
+            base.pop();
+        }
+    }
+    sources
+        .keys()
+        .map(|path| {
+            let bundled = included.get(path).cloned().unwrap_or_else(|| {
+                let relative = Path::new(path).strip_prefix(&base).expect("common root");
+                relative.to_string_lossy().into_owned()
+            });
+            (path.clone(), bundled)
+        })
+        .collect()
 }
 
 pub(crate) fn check_sources(entry: &str, files: &BTreeMap<String, String>) -> Vec<Diagnostic> {
@@ -608,7 +786,7 @@ pub(crate) fn compile_file(
     path: &Path,
     options: crate::CompileOptions,
 ) -> Result<ContractJson, String> {
-    analyze_file(path, false).compile_message(options)
+    analyze_file(path, &[], false).compile_message(options)
 }
 
 pub(crate) fn relative_path(path: &str) -> Result<String, LoadError> {
@@ -663,8 +841,38 @@ fn import_path(importer: &str, import: &str) -> Result<String, LoadError> {
     )
 }
 
+/// Whether `import` is relative, and so resolves only next to its importer.
+fn is_relative(import: &str) -> bool {
+    import.starts_with("./") || import.starts_with("../")
+}
+
+/// The key of `files` that `import` in `importer` names: the path next to the importer, or, for
+/// an import that is not relative and names no file there, its path from the root of `files`
+/// when that is a file.
+fn resolve_in(
+    files: &BTreeMap<String, String>,
+    importer: &str,
+    import: &str,
+) -> Result<String, LoadError> {
+    let path = import_path(importer, import)?;
+    if is_relative(import) || files.contains_key(&path) {
+        return Ok(path);
+    }
+    let root = normalize(Path::new(import)).ok();
+    Ok(root.filter(|root| files.contains_key(root)).unwrap_or(path))
+}
+
+/// What loading records of each file that parses, whether or not it checks.
+struct Collected<'a> {
+    /// The definitions in each file, when an editor asked for them.
+    symbols: Option<&'a mut Symbols>,
+    files: Vec<hir::SourceFile>,
+}
+
 struct Loaded {
     modules: BTreeMap<String, Module>,
+    /// Each import as its importer, its text and span, and the path it resolved to.
+    imports: Vec<(String, String, Span, String)>,
 }
 
 enum EmitError {
@@ -823,25 +1031,19 @@ impl Loaded {
         }
     }
 
-    /// Load `entry` and its imports, adding each file that parses to `files`, failing or not.
+    /// Load `entry` and its imports, recording each file that parses in `collected`.
     fn load(
         entry: &str,
         read: &mut impl FnMut(&str) -> Result<String, LoadError>,
-        symbols: Option<&mut Symbols>,
-        files: &mut Vec<hir::SourceFile>,
+        resolve: &mut impl FnMut(&str, &str) -> Result<String, LoadError>,
+        collected: &mut Collected,
     ) -> Result<Self, LoadFailure> {
         let mut loaded = Loaded {
             modules: BTreeMap::new(),
+            imports: Vec::new(),
         };
-        load(
-            entry,
-            entry,
-            read,
-            &mut loaded,
-            &mut Vec::new(),
-            symbols,
-            files,
-        )?;
+        let active = &mut Vec::new();
+        load(entry, entry, read, resolve, &mut loaded, active, collected)?;
         Ok(loaded)
     }
 
@@ -855,22 +1057,26 @@ impl Loaded {
         })
     }
 
-    /// `files` are the sources of every module, and `hashes` the `codeHash` of each contract
-    /// compiled so far for this artifact.
+    /// `files` are the sources of the modules `entry` reaches, `paths` their bundle paths where
+    /// those differ, and `contracts` the artifact of each contract compiled so far for this
+    /// artifact, by path.
     fn emit(
         &self,
         entry: &str,
         files: &BTreeMap<String, String>,
-        filesystem: bool,
+        paths: &BTreeMap<String, String>,
         options: crate::CompileOptions,
         levels: &Levels,
-        hashes: &mut BTreeMap<String, String>,
+        contracts: &mut BTreeMap<String, ContractJson>,
     ) -> Result<ContractJson, EmitError> {
         let root = &self.modules[entry];
         if root.contract.is_library {
             return Err(EmitError::Library);
         }
-        let lints: Vec<_> = self.warnings(entry, levels).collect();
+        let lints: Vec<_> = self
+            .warnings(entry, levels)
+            .filter(|(path, _)| files.contains_key(*path))
+            .collect();
         let denied: Vec<_> = lints
             .iter()
             .flat_map(|(_, warnings)| warnings)
@@ -880,49 +1086,18 @@ impl Loaded {
         if !denied.is_empty() {
             return Err(EmitError::Lints(denied));
         }
-        let mut bundle = SourceBundle {
-            entry: entry.to_string(),
-            files: files.clone(),
+        let bundled = |path: &str| paths.get(path).cloned().unwrap_or_else(|| path.to_string());
+        let bundle = SourceBundle {
+            entry: bundled(entry),
+            files: files
+                .iter()
+                .map(|(path, source)| (bundled(path), source.clone()))
+                .collect(),
         };
-        let mut base = PathBuf::new();
-        if filesystem {
-            base = Path::new(entry)
-                .parent()
-                .expect("absolute entry")
-                .to_path_buf();
-            for path in bundle.files.keys() {
-                while !Path::new(path).starts_with(&base) {
-                    base.pop();
-                }
-            }
-            bundle.entry = Path::new(entry)
-                .strip_prefix(&base)
-                .expect("common root")
-                .to_string_lossy()
-                .replace('\\', "/");
-            bundle.files = bundle
-                .files
-                .into_iter()
-                .map(|(path, source)| {
-                    (
-                        Path::new(&path)
-                            .strip_prefix(&base)
-                            .expect("common root")
-                            .to_string_lossy()
-                            .replace('\\', "/"),
-                        source,
-                    )
-                })
-                .collect();
-        }
         let warnings = lints
             .into_iter()
             .flat_map(|(path, warnings)| {
-                let path = Path::new(path)
-                    .strip_prefix(&base)
-                    .expect("common root")
-                    .to_string_lossy()
-                    .replace('\\', "/");
+                let path = bundled(path);
                 let source = bundle.files.get(&path).map(String::as_str).unwrap_or("");
                 warnings.into_iter().map(move |warning| {
                     let tag = warning.code.as_deref().unwrap_or("general");
@@ -941,7 +1116,7 @@ impl Loaded {
             &mut |name| {
                 let hash = match root.names.get(name) {
                     Some((path, _)) => {
-                        self.code_hash(path, files, filesystem, options, levels, hashes)
+                        self.code_hash(path, files, paths, options, levels, contracts)
                     }
                     None => Err(InternalError::ContractNotLoaded {
                         name: name.to_string(),
@@ -958,31 +1133,72 @@ impl Loaded {
         .map_err(|error| EmitError::Code(error, source))
     }
 
-    /// The `codeHash` of the contract declared in `path`, compiled as the entry, failing where
-    /// that compilation fails, and cached in `hashes` by path. Imports are acyclic and a contract
-    /// cannot instantiate itself, so the recursion ends.
+    /// The `codeHash` of the contract declared in `path`, compiled as the entry from the files it
+    /// reaches, failing where that compilation fails, with its artifact kept in `contracts` by
+    /// path. Imports are acyclic and a contract cannot instantiate itself, so the recursion ends.
     fn code_hash(
         &self,
         path: &str,
         files: &BTreeMap<String, String>,
-        filesystem: bool,
+        paths: &BTreeMap<String, String>,
         options: crate::CompileOptions,
         levels: &Levels,
-        hashes: &mut BTreeMap<String, String>,
+        contracts: &mut BTreeMap<String, ContractJson>,
     ) -> Result<String, CompileError> {
-        if let Some(hash) = hashes.get(path) {
-            return Ok(hash.clone());
+        if let Some(contract) = contracts.get(path) {
+            return Ok(contract.code_hash.clone().expect("emit sets codeHash"));
         }
         let (path, module) = self.modules.get_key_value(path).ok_or_else(|| {
             let name = path.to_string();
             CompileError::from(InternalError::ContractNotLoaded { name })
         })?;
         let source = files.get(path).map_or("", String::as_str);
+        // The files the contract reaches. On disk, as its own compile keys them, those it reaches
+        // through an import found under an include path keep their bundle path, and the others
+        // are below their common folder. Where that gives two files one path, its own compile
+        // fails, and they keep their paths in this bundle, which holds one file per path.
+        // ponytail: scans every import for each file reached, O(files × imports) per contract;
+        // index the imports by importer if projects grow to thousands of files. A package file
+        // that imports one sibling both relatively and by package path gets a bundle that does not
+        // recompile, as its own compile rejects it (#362).
+        let mut reached = BTreeMap::new();
+        let mut included = HashMap::new();
+        let mut pending = vec![(path, false)];
+        let mut seen = HashSet::new();
+        while let Some((file, through)) = pending.pop() {
+            if !seen.insert((file, through)) {
+                continue;
+            }
+            reached.insert(file.clone(), files[file].clone());
+            if let Some(bundled) = paths.get(file).filter(|_| through) {
+                included.insert(file.clone(), bundled.clone());
+            }
+            for (_, import, _, dependency) in self.imports.iter().filter(|edge| edge.0 == *file) {
+                let found = import_path(file, import).ok().as_ref() != Some(dependency);
+                pending.push((dependency, through || found));
+            }
+        }
+        let paths = match paths.is_empty() {
+            true => BTreeMap::new(),
+            false => {
+                let keys: BTreeMap<_, _> = bundle_keys(path, &reached, &included)
+                    .into_iter()
+                    .map(|(path, bundled)| (path, bundled.replace('\\', "/")))
+                    .collect();
+                match keys.values().collect::<HashSet<_>>().len() == keys.len() {
+                    true => keys,
+                    false => reached
+                        .keys()
+                        .map(|file| (file.clone(), paths[file].clone()))
+                        .collect(),
+                }
+            }
+        };
         // Loading prepared this module as an import, without the checks only an entry gets.
         let compiled = match validator::validate_ast(&module.contract, true).first() {
             Some(issue) => Err(diagnostics::located(&issue.to_string(), issue.span, source)),
             None => self
-                .emit(path, files, filesystem, options, levels, hashes)
+                .emit(path, &reached, &paths, options, levels, contracts)
                 .map_err(|error| match error {
                     EmitError::Library => LoadError::LibraryEntry.to_string(),
                     EmitError::Lints(errors) => diagnostics::render_errors(&errors, source),
@@ -991,17 +1207,15 @@ impl Loaded {
                     }
                 }),
         };
-        let hash = compiled
-            .map_err(|message| {
-                CompileError::from(LoadError::DependencyFails {
-                    name: module.contract.name.clone(),
-                    path: path.clone(),
-                    message,
-                })
-            })?
-            .code_hash
-            .expect("emit sets codeHash");
-        hashes.insert(path.clone(), hash.clone());
+        let artifact = compiled.map_err(|message| {
+            CompileError::from(LoadError::DependencyFails {
+                name: module.contract.name.clone(),
+                path: path.clone(),
+                message,
+            })
+        })?;
+        let hash = artifact.code_hash.clone().expect("emit sets codeHash");
+        contracts.insert(path.clone(), artifact);
         Ok(hash)
     }
 }
@@ -1093,10 +1307,10 @@ fn load(
     path: &str,
     entry: &str,
     read: &mut impl FnMut(&str) -> Result<String, LoadError>,
+    resolve: &mut impl FnMut(&str, &str) -> Result<String, LoadError>,
     loaded: &mut Loaded,
     active: &mut Vec<String>,
-    mut symbols: Option<&mut Symbols>,
-    files: &mut Vec<hir::SourceFile>,
+    collected: &mut Collected,
 ) -> Result<(), LoadFailure> {
     if loaded.modules.contains_key(path) {
         return Ok(());
@@ -1142,41 +1356,37 @@ fn load(
                 LoadFailure::Message(error) => locate(path, source, error.at(span), None),
                 other => other,
             };
-            let imported = match import_path(path, &import) {
+            let imported = match resolve(path, &import) {
                 Ok(dependency) => {
-                    let imported = load(
-                        &dependency,
-                        entry,
-                        read,
-                        loaded,
-                        active,
-                        symbols.as_deref_mut(),
-                        files,
-                    )
-                    .and_then(|()| {
-                        let module = &loaded.modules[&dependency];
-                        let declared: Vec<_> = module.declared().map(String::as_str).collect();
-                        for name in selection.iter().flatten() {
-                            if !declared.contains(&name.name.as_str()) {
-                                let error = LoadError::UnknownImport {
-                                    name: name.name.clone(),
-                                    import: import.clone(),
-                                    suggestion: errors::closest(&name.name, declared)
-                                        .map(str::to_string),
-                                };
-                                return Err(CompileError::from(error).at(name.span).into());
-                            }
-                            if let Some((alias, at)) =
-                                name.alias.as_ref().filter(|(a, _)| reserved(a))
-                            {
-                                let error = LoadError::ReservedAlias {
-                                    name: alias.clone(),
-                                };
-                                return Err(CompileError::from(error).at(*at).into());
-                            }
-                        }
-                        Ok(())
-                    });
+                    let edge = (path.to_string(), import.clone(), span, dependency.clone());
+                    loaded.imports.push(edge);
+                    let imported =
+                        load(&dependency, entry, read, resolve, loaded, active, collected)
+                            .and_then(|()| {
+                                let module = &loaded.modules[&dependency];
+                                let declared: Vec<_> =
+                                    module.declared().map(String::as_str).collect();
+                                for name in selection.iter().flatten() {
+                                    if !declared.contains(&name.name.as_str()) {
+                                        let error = LoadError::UnknownImport {
+                                            name: name.name.clone(),
+                                            import: import.clone(),
+                                            suggestion: errors::closest(&name.name, declared)
+                                                .map(str::to_string),
+                                        };
+                                        return Err(CompileError::from(error).at(name.span).into());
+                                    }
+                                    if let Some((alias, at)) =
+                                        name.alias.as_ref().filter(|(a, _)| reserved(a))
+                                    {
+                                        let error = LoadError::ReservedAlias {
+                                            name: alias.clone(),
+                                        };
+                                        return Err(CompileError::from(error).at(*at).into());
+                                    }
+                                }
+                                Ok(())
+                            });
                     if !dependencies.contains(&dependency) {
                         dependencies.push(dependency.clone());
                         spelled.insert(dependency.clone(), (import.clone(), span));
@@ -1187,7 +1397,7 @@ fn load(
                 Err(error) => Err(error.into()),
             };
             match imported.map_err(at_import) {
-                Err(error) if symbols.is_some() => {
+                Err(error) if collected.symbols.is_some() => {
                     failed = Some(error);
                     break;
                 }
@@ -1226,7 +1436,7 @@ fn load(
         let parsed = parser::build_ast(pairs, &constants);
         // The HIR evaluates constants itself, so it takes the AST before they are folded.
         if let Ok(contract) = &parsed {
-            files.push(hir::SourceFile {
+            collected.files.push(hir::SourceFile {
                 path: path.to_string(),
                 ast: contract.clone(),
                 imports: (selections.iter())
@@ -1250,7 +1460,7 @@ fn load(
         };
         if let Err(error) = declared {
             // The contract is not typed yet, so an inferred `let` gets no type in its symbol.
-            if let Some(symbols) = &mut symbols {
+            if let Some(symbols) = &mut collected.symbols {
                 symbols.collect(path, &contract, &own_structs, &selections);
             }
             return Err(error);
@@ -1329,7 +1539,7 @@ fn load(
         });
         if let Err(error) = checked {
             // The contract is not typed yet, so an inferred `let` gets no type in its symbol.
-            if let Some(symbols) = &mut symbols {
+            if let Some(symbols) = &mut collected.symbols {
                 symbols.collect(path, &contract, &own_structs, &selections);
             }
             return Err(error.into());
@@ -1385,7 +1595,7 @@ fn load(
         // ponytail: a local typed by a stand-in, such as `let made = S.mk(a);`, keeps the stand-in
         // as its symbol's type, so hover shows `Policy#2` and completion offers no fields; give
         // symbols the readable name and its struct's fields if editors need them.
-        if let Some(symbols) = &mut symbols {
+        if let Some(symbols) = &mut collected.symbols {
             symbols.collect(path, &contract, &own_structs, &selections);
         }
         let prepared = prepared

@@ -1,11 +1,17 @@
 use crate::common;
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 use std::time::Instant;
 
 use crate::common::{arkade_asm_tokens, leaf_asm_tokens, project};
-use arkade_compiler::{compile, compile_file, compile_sources, ContractJson};
+use arkade_compiler::diagnostics::position;
+use arkade_compiler::{
+    analyze_file_with_include_paths, compile, compile_file, compile_sources,
+    compile_sources_with_options, CompileOptions, ContractJson,
+};
 
 #[test]
 fn pragmas_preserve_scripts_and_sources_across_compilation_entry_points() {
@@ -1461,4 +1467,381 @@ fn computed_constants_and_array_sizes_keep_their_defining_import_scope() {
         serde_json::to_value(rebuilt).unwrap(),
         serde_json::to_value(output).unwrap()
     );
+}
+
+const PACKAGE_ENTRY: &str = r#"import "../shared/types.ark";
+import "@scope/pkg/lib/x.ark";
+contract Main(Policy policy, pubkey owner) {
+    function spend(signature sig) {
+        require(checkSig(sig, owner));
+        require(X.value() == policy.maximum);
+    }
+}"#;
+const PACKAGE_X: &str = r#"import "./y.ark"; import "@scope/other/z.ark";
+library X { function value() int { return Y.VALUE + Z.ONE; } }"#;
+const PACKAGE_Y: &str = "library Y { const int VALUE = 1; }";
+const PACKAGE_Z: &str = "library Z { const int ONE = 1; }";
+const TYPES: &str = "struct Policy { int maximum; }";
+
+/// `Fees.VALUE == 1` checked by a contract importing `import`.
+fn fees_user(import: &str) -> String {
+    format!(
+        r#"import "{import}"; contract Main() {{ function spend() {{ require(Fees.VALUE == 1); }} }}"#
+    )
+}
+
+#[test]
+fn non_relative_imports_fall_back_to_the_root_of_files() {
+    let files: BTreeMap<_, _> = [
+        ("contracts/main.ark", PACKAGE_ENTRY),
+        ("shared/types.ark", TYPES),
+        ("@scope/pkg/lib/x.ark", PACKAGE_X),
+        ("@scope/pkg/lib/y.ark", PACKAGE_Y),
+        ("@scope/other/z.ark", PACKAGE_Z),
+    ]
+    .map(|(path, source)| (path.to_string(), source.to_string()))
+    .into();
+    let output = compile_sources("contracts/main.ark", &files).unwrap();
+    assert_eq!(output.source.unwrap().files, files);
+    assert_eq!(arkade_compiler::check("contracts/main.ark", &files), vec![]);
+    let analysis = arkade_compiler::analyze("contracts/main.ark", &files);
+    let value = PACKAGE_ENTRY.find("value()").unwrap();
+    let definition = analysis
+        .symbols()
+        .definition_at("contracts/main.ark", value)
+        .unwrap();
+    assert_eq!(definition.file, "@scope/pkg/lib/x.ark");
+
+    // A file next to the importer shadows the root file of the same path.
+    let output = project(
+        "contracts/main.ark",
+        &[
+            ("contracts/main.ark", &fees_user("fees.ark")),
+            (
+                "contracts/fees.ark",
+                "library Fees { const int VALUE = 1; }",
+            ),
+            ("fees.ark", "library Fees { const int VALUE = 2; }"),
+        ],
+    )
+    .unwrap();
+    let bundle = output.source.unwrap().files;
+    assert!(bundle.contains_key("contracts/fees.ark") && !bundle.contains_key("fees.ark"));
+
+    // `./` and `../` imports never fall back to the root.
+    for (entry, import) in [
+        ("contracts/main.ark", "./fees.ark"),
+        ("contracts/sub/main.ark", "../fees.ark"),
+    ] {
+        let fees = "library Fees { const int VALUE = 1; }";
+        let error = project(entry, &[(entry, &fees_user(import)), ("fees.ark", fees)])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("source file 'contracts/fees.ark' not found"),
+            "{error}"
+        );
+    }
+
+    // A file found at the root imports relatively within the root.
+    let error = project(
+        "main.ark",
+        &[
+            ("main.ark", &fees_user("pkg/fees.ark")),
+            (
+                "pkg/fees.ark",
+                r#"import "../../fees.ark"; library Fees {}"#,
+            ),
+        ],
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("escapes the source root"), "{error}");
+}
+
+#[test]
+fn include_paths_resolve_imports_on_disk_and_bundle_files_by_their_path_under_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |path: &str, source: &str| {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    };
+    write("contracts/main.ark", PACKAGE_ENTRY);
+    write("shared/types.ark", TYPES);
+    write("node_modules/@scope/pkg/lib/x.ark", PACKAGE_X);
+    write("node_modules/@scope/pkg/lib/y.ark", PACKAGE_Y);
+    // The first include path that has a file wins.
+    write("inc/@scope/other/z.ark", PACKAGE_Z);
+    write("node_modules/@scope/other/z.ark", "library Decoy {}");
+    let entry = dir.path().join("contracts/main.ark");
+    let error = compile_file(&entry).unwrap_err().to_string();
+    assert!(error.contains("cannot read"), "{error}");
+
+    let include_paths = [dir.path().join("inc"), dir.path().join("node_modules")];
+    let compile = |path: &Path| {
+        analyze_file_with_include_paths(path, &include_paths)
+            .compile(CompileOptions::default())
+            .map_err(|errors| format!("{errors:?}"))
+    };
+    let output = compile(&entry).unwrap();
+    let bundle = output.source.clone().unwrap();
+    assert_eq!(bundle.entry, "contracts/main.ark");
+    assert_eq!(
+        bundle.files.keys().collect::<Vec<_>>(),
+        [
+            "@scope/other/z.ark",
+            "@scope/pkg/lib/x.ark",
+            "@scope/pkg/lib/y.ark",
+            "contracts/main.ark",
+            "shared/types.ark"
+        ]
+    );
+    let recorded = output.compiler.as_ref().unwrap().options.unwrap();
+    let mut rebuilt = compile_sources_with_options(&bundle.entry, &bundle.files, recorded).unwrap();
+    rebuilt.updated_at = output.updated_at.clone();
+    assert_eq!(
+        serde_json::to_value(rebuilt).unwrap(),
+        serde_json::to_value(&output).unwrap()
+    );
+
+    // A file next to the importer shadows the file under an include path.
+    write("contracts/shadow.ark", &fees_user("fees.ark"));
+    write(
+        "contracts/fees.ark",
+        "library Fees { const int VALUE = 1; }",
+    );
+    write(
+        "node_modules/fees.ark",
+        "library Fees { const int VALUE = 2; }",
+    );
+    let shadow = dir.path().join("contracts/shadow.ark");
+    let files = compile(&shadow).unwrap().source.unwrap().files;
+    assert_eq!(files.keys().collect::<Vec<_>>(), ["fees.ark", "shadow.ark"]);
+    assert_eq!(files["fees.ark"], "library Fees { const int VALUE = 1; }");
+
+    let error_of = |path: &str, source: &str| {
+        write(path, source);
+        compile(&dir.path().join(path)).unwrap_err()
+    };
+    // An import found nowhere names every place it looked.
+    let error = error_of("contracts/missing.ark", &fees_user("@scope/none/fees.ark"));
+    for looked in [
+        "contracts/@scope/none/fees.ark'",
+        "inc/@scope/none/fees.ark'",
+        "node_modules/@scope/none/fees.ark'",
+    ] {
+        assert!(error.contains(looked), "{error}");
+    }
+    // `./` and `../` imports never look under an include path.
+    write(
+        "node_modules/lib/fees.ark",
+        "library Fees { const int VALUE = 1; }",
+    );
+    for (path, import) in [
+        ("contracts/relative.ark", "./lib/fees.ark"),
+        ("contracts/sub/relative.ark", "../lib/fees.ark"),
+    ] {
+        let error = error_of(path, &fees_user(import));
+        assert!(error.contains("contracts/lib/fees.ark"), "{error}");
+    }
+
+    // A root lookup, and a relative import in an included file, stay under the include path.
+    write("secret.ark", "library Secret {}");
+    let error = error_of(
+        "contracts/sub/escape.ark",
+        r#"import "lib/../../secret.ark"; contract E() { function spend() { require(true); } }"#,
+    );
+    assert!(error.contains("contracts/secret.ark"), "{error}");
+    write(
+        "node_modules/@scope/pkg/lib/escape.ark",
+        r#"import "../../../../secret.ark"; library Escape {}"#,
+    );
+    let error = error_of(
+        "contracts/escape.ark",
+        r#"import "@scope/pkg/lib/escape.ark"; contract E() { function spend() { require(true); } }"#,
+    );
+    assert!(error.contains("escapes the source root"), "{error}");
+
+    // A file reached both through an include path and relatively would load twice from the
+    // bundle, as it does in memory.
+    let twice = r#"import "../node_modules/@scope/pkg/lib/x.ark"; import "@scope/pkg/lib/x.ark"; contract T() { function spend() { require(X.value() == 2); } }"#;
+    let error = error_of("contracts/twice.ark", twice);
+    assert!(
+        error.contains("import '../node_modules/@scope/pkg/lib/x.ark' reaches")
+            && error.contains("which is '@scope/pkg/lib/x.ark' in the artifact's source"),
+        "{error}"
+    );
+    let error = project(
+        "contracts/twice.ark",
+        &[
+            ("contracts/twice.ark", twice),
+            ("node_modules/@scope/pkg/lib/x.ark", PACKAGE_X),
+            ("node_modules/@scope/pkg/lib/y.ark", PACKAGE_Y),
+            ("@scope/pkg/lib/x.ark", PACKAGE_X),
+            ("@scope/pkg/lib/y.ark", PACKAGE_Y),
+            ("@scope/other/z.ark", PACKAGE_Z),
+        ],
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("duplicate declaration"), "{error}");
+
+    // A project file and an included file that would share a bundle path are rejected.
+    write("lib/v.ark", "library V1 {}");
+    write("inc/lib/v.ark", "library V2 {}");
+    let error = error_of(
+        "contracts/clash.ark",
+        r#"import "../lib/v.ark"; import "lib/v.ark"; contract C() { function spend() { require(true); } }"#,
+    );
+    assert!(
+        error.contains("is also 'lib/v.ark' in the artifact's source"),
+        "{error}"
+    );
+}
+
+const SPELL: &str = "struct Policy { int cap; }
+library Spell { function check(Policy p, int amount) { require(amount <= p.cap); } }";
+const VAULT_A: &str =
+    "contract Vault(pubkey k) { function spend(signature s) { require(checkSig(s, k)); } }";
+const VAULT_B: &str = "contract Vault(pubkey k) { function spend(signature s) { require(tx.outputs[0].value >= 1); require(checkSig(s, k)); } }";
+
+/// A contract with its own `Policy` that imports the names `spell` lists from one package, and
+/// each of two packages' `Vault` under an alias.
+fn package_aliases(spell: &str) -> String {
+    format!(
+        r#"import {{ {spell} }} from "@scope/pkg/lib/x.ark";
+import {{ Vault as AVault }} from "@a/vault.ark";
+import {{ Vault as BVault }} from "@b/vault.ark";
+struct Policy {{ int maximum; }}
+contract Main(Policy policy, SpellPolicy spell, pubkey owner) {{
+    function spend(signature sig, int amount) {{
+        Spell.check(spell, amount);
+        require(amount <= policy.maximum);
+        require(tx.outputs[0].script == new AVault(owner));
+        require(tx.outputs[1].script == new BVault(owner));
+        require(checkSig(sig, owner));
+    }}
+}}"#
+    )
+}
+
+#[test]
+fn package_imports_select_and_alias_names_from_the_root_and_include_paths() {
+    let entry = package_aliases("Policy as SpellPolicy, Spell");
+    // Each package's path, and the include path that holds it on disk.
+    let packages = [
+        ("@scope/pkg/lib/x.ark", "node_modules", SPELL),
+        ("@a/vault.ark", "inc", VAULT_A),
+        ("@b/vault.ark", "node_modules", VAULT_B),
+    ];
+    let mut files: BTreeMap<_, _> = packages
+        .map(|(path, _, source)| (path.to_string(), source.to_string()))
+        .into();
+    files.insert("contracts/main.ark".to_string(), entry.clone());
+    let output = compile_sources("contracts/main.ark", &files).unwrap();
+    assert_eq!(
+        artifact_names(&output),
+        [
+            "Policy SpellPolicy",
+            "Policy SpellPolicy pubkey",
+            "AVault BVault"
+        ]
+        .map(String::from)
+    );
+    // Each pin is the `codeHash` its contract has compiled alone.
+    let alone = |vault| project("vault.ark", &[("vault.ark", vault)]).unwrap();
+    let pins = [VAULT_A, VAULT_B].map(|vault| alone(vault).code_hash.unwrap());
+    assert_ne!(pins[0], pins[1]);
+    assert_eq!(
+        [&output.contracts["AVault"], &output.contracts["BVault"]],
+        pins.each_ref()
+    );
+    let tokens = arkade_asm_tokens(&output, "spend");
+    for placeholder in ["<CONTRACT:AVault(<owner>)>", "<CONTRACT:BVault(<owner>)>"] {
+        assert!(tokens.iter().any(|t| t == placeholder), "{tokens:?}");
+    }
+    assert_fingerprint(&output);
+    assert_eq!(output.source.as_ref().unwrap().files, files);
+
+    let dir = tempfile::tempdir().unwrap();
+    let write = |path: &Path, source: &str| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    };
+    for (path, folder, source) in packages {
+        write(&dir.path().join(folder).join(path), source);
+    }
+    let main = dir.path().join("contracts/main.ark");
+    let include_paths = [dir.path().join("inc"), dir.path().join("node_modules")];
+    let arkadec = |args: &[&str]| {
+        let flags = ["--include-path", "inc", "--include-path", "node_modules"];
+        Command::new(env!("CARGO_BIN_EXE_arkadec"))
+            .current_dir(dir.path())
+            .args(flags.iter().chain(args).chain(&["contracts/main.ark"]))
+            .output()
+            .unwrap()
+    };
+    write(&main, &entry);
+    let on_disk = analyze_file_with_include_paths(&main, &include_paths)
+        .compile(CompileOptions::default())
+        .unwrap();
+    assert_eq!(artifact_names(&on_disk), artifact_names(&output));
+    assert_eq!(on_disk.contracts, output.contracts);
+    assert_eq!(on_disk.code_hash, output.code_hash);
+    let bundle = on_disk.source.clone().unwrap();
+    assert_eq!(
+        bundle.files.keys().collect::<Vec<_>>(),
+        [
+            "@a/vault.ark",
+            "@b/vault.ark",
+            "@scope/pkg/lib/x.ark",
+            "main.ark"
+        ]
+    );
+    // The bundle recompiles to the same artifact, `codeHash` and `fingerprint` included, and
+    // `arkadec` writes it too.
+    let recorded = on_disk.compiler.as_ref().unwrap().options.unwrap();
+    let rebuilt = compile_sources_with_options(&bundle.entry, &bundle.files, recorded).unwrap();
+    assert!(arkadec(&["-o", "main.json"]).status.success());
+    let written = fs::read_to_string(dir.path().join("main.json")).unwrap();
+    for mut artifact in [rebuilt, serde_json::from_str(&written).unwrap()] {
+        artifact.updated_at = on_disk.updated_at.clone();
+        assert_eq!(
+            serde_json::to_value(artifact).unwrap(),
+            serde_json::to_value(&on_disk).unwrap()
+        );
+    }
+
+    // An unknown or unlisted name is an error in the entry, where it is listed or used.
+    for (spell, at, message) in [
+        (
+            "Policy as SpellPolicy, Spel",
+            "Spel }",
+            "'@scope/pkg/lib/x.ark' declares no struct, contract or library 'Spel'; did you mean 'Spell'?",
+        ),
+        (
+            "Policy as SpellPolicy",
+            "Spell.check",
+            "'Spell' is not in the list of names imported from '@scope/pkg/lib/x.ark'",
+        ),
+    ] {
+        let entry = package_aliases(spell);
+        let start = entry.find(at).unwrap();
+        files.insert("contracts/main.ark".to_string(), entry.clone());
+        write(&main, &entry);
+        let in_memory = arkade_compiler::check("contracts/main.ark", &files);
+        let on_disk = analyze_file_with_include_paths(&main, &include_paths).diagnostics();
+        for diagnostics in [in_memory, on_disk] {
+            let [diagnostic]: [_; 1] = diagnostics.try_into().unwrap();
+            assert!(diagnostic.file.ends_with("contracts/main.ark"), "{diagnostic:?}");
+            assert_eq!(diagnostic.message, message);
+            assert_eq!(diagnostic.span.unwrap().start, start, "{spell}");
+        }
+        let (line, column) = position(&entry, start).unwrap();
+        let checked = String::from_utf8(arkadec(&["--check"]).stdout).unwrap();
+        let location = format!("contracts/main.ark:{line}:{column}: error");
+        assert!(checked.starts_with(&location), "{checked}");
+        assert!(checked.ends_with(&format!(": {message}\n")), "{checked}");
+    }
 }

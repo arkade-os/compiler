@@ -1,14 +1,17 @@
 //! `arkadec`, the command-line compiler: writes an `.ark` file's JSON artifact, or checks it,
 //! explains lints and error codes, or lists the builtins.
+use std::collections::HashMap;
 use std::error::Error;
 use std::io::{self, Write};
-use std::path::Path;
-use std::{env, fs, process};
+use std::path::{Path, PathBuf};
+use std::{env, fs, iter, process};
 
 use arkade_compiler::errors::ErrorCode;
 use arkade_compiler::lint::{Level, Levels, Lint};
 use arkade_compiler::models::ContractJson;
-use arkade_compiler::{analyze_file, diagnostics, CompileOptions, Severity};
+use arkade_compiler::{
+    analyze_file_with_include_paths, diagnostics, Analysis, CompileOptions, Severity,
+};
 use clap::{CommandFactory, FromArgMatches, Parser as ClapParser};
 
 #[derive(ClapParser, Debug)]
@@ -24,9 +27,19 @@ struct Args {
     #[arg(short, long)]
     output: Option<String>,
 
+    /// Write `<ContractName>.json` for the contract and each contract it instantiates, directly or
+    /// through another one, into this existing directory
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["output", "check"])]
+    out_dir: Option<String>,
+
     /// Disable constant folding, static branch removal, and assembly optimizations
     #[arg(long)]
     no_optimize: bool,
+
+    /// Look up an import that does not start with `./` or `../`, when no file next to the
+    /// importing file has its path, under this folder; repeat to search several in order
+    #[arg(long, value_name = "DIR")]
+    include_path: Vec<PathBuf>,
 
     /// Report every error and warning, with its location, instead of writing an artifact;
     /// exits with status 1 when there is an error
@@ -117,6 +130,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     if file_path.extension().unwrap_or_default() != "ark" {
         return Err("Input file must have .ark extension".into());
     }
+    if let Some(dir) = args
+        .out_dir
+        .as_deref()
+        .filter(|dir| !Path::new(dir).is_dir())
+    {
+        return Err(format!("output directory '{dir}' is not an existing directory").into());
+    }
 
     // Level flags apply in the order given, so a later one wins, except that a lint
     // named by its id overrides a category or `all` wherever it appears. `warnings`
@@ -141,20 +161,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
 
+    if let Some(dir) = args.include_path.iter().find(|dir| !dir.is_dir()) {
+        return Err(format!("include path '{}' is not a directory", dir.display()).into());
+    }
     let mut options = CompileOptions::default();
     options.optimize = !args.no_optimize;
+    let analysis = analyze_file_with_include_paths(file_path, &args.include_path);
     if args.check {
-        check(file_path, args.json, options, &levels)?;
+        check(analysis, args.json, options, &levels)?;
         return Ok(());
     }
 
-    let analysis = analyze_file(file_path);
     let diagnostics = analysis.diagnostics_with(&levels);
     print_diagnostics(&analysis, &diagnostics, &mut io::stderr())?;
     if diagnostics.iter().any(|d| d.severity == Severity::Error) {
         process::exit(1);
     }
-    let output = match analysis.compile_with(options, &levels) {
+    let (output, contracts) = match analysis.compile_with_contracts(options, &levels) {
         Ok(output) => output,
         Err(errors) => {
             print_diagnostics(&analysis, &errors, &mut io::stderr())?;
@@ -166,39 +189,76 @@ fn main() -> Result<(), Box<dyn Error>> {
         print_report(&output);
     }
 
-    let output_path = match args.output {
-        Some(path) => path,
+    let outputs: Vec<(&ContractJson, PathBuf)> = match &args.out_dir {
+        Some(dir) => {
+            let artifacts: Vec<_> = iter::once(&output).chain(&contracts).collect();
+            // Two contracts may declare one name, a filesystem that ignores case writes names
+            // that differ only in case into one file, and Windows opens a device, not a file, for
+            // these names whatever the extension. Each artifact has its own `codeHash`.
+            let mut names = HashMap::new();
+            for artifact in &artifacts {
+                let name = &artifact.name;
+                if matches!(
+                    name.to_ascii_uppercase().as_bytes(),
+                    b"CON"
+                        | b"PRN"
+                        | b"AUX"
+                        | b"NUL"
+                        | [b'C', b'O', b'M', b'0'..=b'9']
+                        | [b'L', b'P', b'T', b'0'..=b'9']
+                ) {
+                    return Err(format!("contract '{name}' has a name Windows reserves for a device, so its file in '{dir}' would not be written").into());
+                }
+                if let Some(other) = names.insert(name.to_lowercase(), name) {
+                    let clash = match other == name {
+                        true => format!("two different contracts are named '{name}'"),
+                        false => format!("contracts '{other}' and '{name}' differ only in case"),
+                    };
+                    return Err(format!("{clash}, so their files in '{dir}' would collide").into());
+                }
+            }
+            artifacts
+                .into_iter()
+                .map(|artifact| {
+                    (
+                        artifact,
+                        Path::new(dir).join(format!("{}.json", artifact.name)),
+                    )
+                })
+                .collect()
+        }
         None => {
             let stem = file_path.file_stem().unwrap_or_default().to_string_lossy();
-            format!("{stem}.json")
+            let path = args.output.unwrap_or_else(|| format!("{stem}.json"));
+            vec![(&output, PathBuf::from(path))]
         }
     };
 
-    let json = serde_json::to_string_pretty(&output)?;
-    fs::write(&output_path, json)?;
-
-    println!("Compilation successful. Output written to {output_path}");
-
-    if args.debug {
-        let debug_path = Path::new(&output_path).with_extension("debug.json");
-        fs::write(
-            &debug_path,
-            serde_json::to_string_pretty(&output.debug_info())?,
-        )?;
-        println!("Debug information written to {}", debug_path.display());
+    let mut status = "Compilation successful. ";
+    for (artifact, path) in outputs {
+        fs::write(&path, serde_json::to_string_pretty(artifact)?)?;
+        println!("{status}Output written to {}", path.display());
+        status = "";
+        if args.debug {
+            let debug_path = path.with_extension("debug.json");
+            fs::write(
+                &debug_path,
+                serde_json::to_string_pretty(&artifact.debug_info())?,
+            )?;
+            println!("Debug information written to {}", debug_path.display());
+        }
     }
 
     Ok(())
 }
 
-/// Print every diagnostic of the file at `path`, and exit with status 1 if one is an error.
+/// Print every diagnostic of `analysis`, and exit with status 1 if one is an error.
 fn check(
-    path: &Path,
+    analysis: Analysis,
     json: bool,
     options: CompileOptions,
     levels: &Levels,
 ) -> Result<(), Box<dyn Error>> {
-    let analysis = analyze_file(path);
     let diagnostics = analysis.check_with(options, levels);
     if json {
         let diagnostics: Vec<_> = diagnostics

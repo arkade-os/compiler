@@ -122,7 +122,7 @@ A leaf's `witness` is not its stack order. The leaf script consumes the preimage
 
 The `source` bundle contains the entry file and every loaded dependency, preserving their text verbatim, including comments.
 
-- Paths are normalized and relative; native compilation strips the common directory prefix.
+- Paths are normalized and relative; native compilation strips the common directory prefix, except that a file found under an include path, and each file it imports relatively, keeps its path from that folder (see [Lookup](language/modules.md#lookup)).
 - Standalone compilation produces a one-file bundle with entry `main.ark`.
 - Recompile a bundle with the same compiler version using `compile_sources_with_options(&source.entry, &source.files, options)`, with `options` from `compiler.options`. `compile_sources` always optimizes, so it reproduces only an optimized artifact.
 
