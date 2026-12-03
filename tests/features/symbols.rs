@@ -393,3 +393,46 @@ fn a_file_keeps_its_names_when_an_import_fails() {
         );
     }
 }
+
+#[test]
+fn base_arguments_and_inherited_constants_resolve_to_their_definitions() {
+    let files = BTreeMap::from([
+        (
+            "main.ark".to_string(),
+            "import \"mid.ark\";
+contract Main(int amount, pubkey k) is Mid(k) {
+  function spend(signature s) { require(amount < LIMIT); require(checkSig(s, k)); }
+}"
+            .to_string(),
+        ),
+        (
+            "mid.ark".to_string(),
+            "import \"root.ark\"; abstract contract Mid(pubkey owner) is Root {\n  function low(signature s) { require(checkSig(s, owner)); }\n}".to_string(),
+        ),
+        (
+            "root.ark".to_string(),
+            "abstract contract Root() { const int LIMIT = 5; }".to_string(),
+        ),
+    ]);
+    let analysis = analyze("main.ark", &files);
+    assert!(
+        analysis.diagnostics().is_empty(),
+        "{:?}",
+        analysis.diagnostics()
+    );
+    let found: Vec<_> = references(&files, analysis.symbols())
+        .into_iter()
+        .filter(|r| r.starts_with("main.ark"))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "main.ark:2:40 Mid -> Contract Mid mid.ark:1:38",
+            "main.ark:2:44 k -> Parameter k pubkey main.ark:2:34",
+            "main.ark:3:50 LIMIT -> Constant LIMIT int root.ark:1:38",
+            "main.ark:3:41 amount -> Parameter amount int main.ark:2:19",
+            "main.ark:3:75 s -> Parameter s signature main.ark:3:28",
+            "main.ark:3:78 k -> Parameter k pubkey main.ark:2:34",
+        ]
+    );
+}

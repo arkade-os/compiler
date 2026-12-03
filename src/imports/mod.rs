@@ -889,8 +889,14 @@ fn load(
             }
         }
         let inherited = inherited_constants(&parser::bases(&pairs), &dependencies, loaded);
-        let inherited_names: HashSet<_> = inherited.iter().map(|c| c.name.clone()).collect();
-        constants.extend(inherited);
+        let inherited_names: HashSet<_> = inherited.iter().map(|(_, c)| c.name.clone()).collect();
+        for (from, constant) in inherited {
+            if let Some(symbols) = &mut symbols {
+                let owner = &loaded.modules[&from].contract.name;
+                symbols.inherit(path, &from, owner, &constant.name);
+            }
+            constants.push(constant);
+        }
         let mut contract = match parser::build_ast(pairs, &constants) {
             Ok(contract) => contract,
             Err(error) => return Err(failed.unwrap_or_else(|| error.into())),
@@ -973,15 +979,9 @@ fn load(
                 .iter()
                 .filter(|s| seen.insert(s.name.clone()));
             contract.structs.extend(unseen.cloned());
-            // An abstract contract's inherited helpers are called through their own contract.
-            let own = |f: &&models::Function| f.is_imported() || imported.origin(f.span).is_none();
-            for function in imported
-                .functions
-                .iter()
-                .filter(|f| f.is_static)
-                .filter(own)
-            {
+            for function in imported.functions.iter().filter(|f| f.is_static) {
                 let mut function = function.clone();
+                function.is_override = false;
                 if !function.is_imported() {
                     function.name = format!("{}.{}", imported.name, function.name);
                     visit_statements(&mut function.statements, &mut |expression| {
