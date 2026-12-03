@@ -12,18 +12,20 @@ use crate::models::TypeName;
 
 type Result<T> = result::Result<T, ConstantError>;
 
-/// The value of each constant in `program`, or the error evaluating it.
-pub(crate) fn evaluate(program: &Program) -> HashMap<DefId, Result<String>> {
+/// The value of each of `constants` in `program`, or the error evaluating it, reading the values
+/// `program` already holds for the constants they name.
+pub(crate) fn evaluate(
+    program: &Program,
+    constants: impl IntoIterator<Item = DefId>,
+) -> HashMap<DefId, Result<String>> {
     let mut evaluator = Evaluator {
         program,
         values: HashMap::new(),
         active: Vec::new(),
     };
-    for (def, _) in program.defs.iter() {
-        if program.defs[def].kind == DefKind::Constant {
-            // The error is kept in `values`.
-            let _ = evaluator.value(def);
-        }
+    for constant in constants {
+        // The error is kept in `values`.
+        let _ = evaluator.value(constant);
     }
     evaluator.values
 }
@@ -37,7 +39,8 @@ struct Evaluator<'a> {
 
 impl Evaluator<'_> {
     fn value(&mut self, constant: DefId) -> Result<String> {
-        if let Some(value) = self.values.get(&constant) {
+        let known = self.program.constants.get(&constant);
+        if let Some(value) = known.or_else(|| self.values.get(&constant)) {
             return value.clone();
         }
         let name = self.program.defs[constant].name.clone();

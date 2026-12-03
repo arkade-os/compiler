@@ -151,6 +151,7 @@ pub(crate) struct SourceFile {
 #[derive(Default)]
 pub(crate) struct Program {
     pub(crate) files: Arena<File>,
+    paths: HashMap<String, FileId>,
     pub(crate) defs: Arena<Def>,
     /// Each contract's and struct's members by kind and name; a function and a tapscript may
     /// share a name.
@@ -167,38 +168,36 @@ pub(crate) struct Program {
 }
 
 impl Program {
-    /// The program of `modules`, the files that parsed, whether or not they check.
-    pub(crate) fn new(modules: &[SourceFile]) -> Self {
-        let mut program = Program::default();
-        let files: HashMap<&str, FileId> = modules
-            .iter()
-            .map(|module| (module.path.as_str(), program.declare(module)))
-            .collect();
-        for module in modules {
-            let file = files[module.path.as_str()];
-            program.files[file].scope = program.scope(file, module, &files);
-        }
-        let types: Vec<_> = modules
-            .iter()
-            .flat_map(|module| program.declared_types(files[module.path.as_str()], module))
-            .collect();
-        program.types.extend(types);
-        let mut bodies = Vec::new();
-        let mut tapscripts = Vec::new();
-        for module in modules {
-            let file = files[module.path.as_str()];
-            bodies.extend(program.lower(file, module));
-            tapscripts.extend(program.lower_tapscripts(file, module));
-        }
-        program.bodies.extend(bodies);
-        program.tapscripts.extend(tapscripts);
-        program.constants = consts::evaluate(&program);
-        let functions = (program.bodies.iter())
-            .filter(|(&def, _)| program.defs[def].kind == DefKind::Function)
-            .map(|(&def, (body, _))| (def, typeck::function(&program, def, body)));
-        let typeck: HashMap<_, _> = functions.collect();
-        program.typeck = typeck;
-        program
+    /// Add `module`, a file that parsed, whether or not it checks; the files it imports were
+    /// added before it.
+    pub(crate) fn add(&mut self, module: &SourceFile) -> FileId {
+        let file = self.declare(module);
+        self.paths.insert(module.path.clone(), file);
+        self.files[file].scope = self.scope(file, module);
+        let types = self.declared_types(file, module);
+        self.types.extend(types);
+        let bodies = self.lower(file, module);
+        self.bodies.extend(bodies);
+        let tapscripts = self.lower_tapscripts(file, module);
+        self.tapscripts.extend(tapscripts);
+        let constants = (self.defs.iter())
+            .filter(|(_, def)| def.file == file && def.kind == DefKind::Constant)
+            .map(|(def, _)| def);
+        let values = consts::evaluate(self, constants.collect::<Vec<_>>());
+        self.constants.extend(values);
+        let functions = (self.bodies.iter())
+            .filter(|(&def, _)| {
+                self.defs[def].file == file && self.defs[def].kind == DefKind::Function
+            })
+            .map(|(&def, (body, _))| (def, typeck::function(self, def, body)));
+        let typeck: Vec<_> = functions.collect();
+        self.typeck.extend(typeck);
+        file
+    }
+
+    /// The file at `path`, once added.
+    pub(crate) fn file(&self, path: &str) -> Option<FileId> {
+        self.paths.get(path).copied()
     }
 
     /// The types `module`'s declarations in `file` state.
@@ -257,17 +256,12 @@ impl Program {
     }
 
     /// The names `file` uses: its own declarations, then those `module`'s imports list.
-    fn scope(
-        &self,
-        file: FileId,
-        module: &SourceFile,
-        files: &HashMap<&str, FileId>,
-    ) -> BTreeMap<String, DefId> {
+    fn scope(&self, file: FileId, module: &SourceFile) -> BTreeMap<String, DefId> {
         let named = |def: DefId| (self.defs[def].name.clone(), def);
         let mut scope: BTreeMap<_, _> = self.files[file].declared().map(named).collect();
         // An import whose file failed to parse, or a name it does not declare, adds nothing.
         for (import, selection) in &module.imports {
-            let Some(&imported) = files.get(import.as_str()) else {
+            let Some(imported) = self.file(import) else {
                 continue;
             };
             let imported = &self.files[imported];

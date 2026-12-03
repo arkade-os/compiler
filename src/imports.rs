@@ -401,10 +401,10 @@ impl Analysis {
         };
         let mut collected = Collected {
             symbols: symbols.then_some(&mut table),
-            files: Vec::new(),
+            program: hir::Program::default(),
         };
         let loaded = Loaded::load(&entry, &mut record, &mut resolve, &mut collected);
-        let program = hir::Program::new(&collected.files);
+        let program = collected.program;
         if symbols {
             table.resolve(&program);
         }
@@ -866,7 +866,7 @@ fn resolve_in(
 struct Collected<'a> {
     /// The definitions in each file, when an editor asked for them.
     symbols: Option<&'a mut Symbols>,
-    files: Vec<hir::SourceFile>,
+    program: hir::Program,
 }
 
 struct Loaded {
@@ -1436,7 +1436,7 @@ fn load(
         let parsed = parser::build_ast(pairs, &constants);
         // The HIR evaluates constants itself, so it takes the AST before they are folded.
         if let Ok(contract) = &parsed {
-            collected.files.push(hir::SourceFile {
+            collected.program.add(&hir::SourceFile {
                 path: path.to_string(),
                 ast: contract.clone(),
                 imports: (selections.iter())
