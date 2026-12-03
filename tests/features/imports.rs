@@ -418,6 +418,7 @@ fn selecting(imports: &str, body: &str) -> BTreeMap<String, String> {
         ("main.ark", format!("{imports}\n{body}")),
         ("lib.ark", SELECTABLE.to_string()),
         ("inner.ark", "struct Inner { int number; }".to_string()),
+        ("wrap.ark", r#"import "lib.ark"; struct Wrap { Policy p; }"#.to_string()),
         (
             "child.ark",
             "struct Terms { int x; } contract Child(pubkey k) { function spend(signature s, Terms t) { require(t.x > 0); require(checkSig(s, k)); } }".to_string(),
@@ -485,6 +486,11 @@ fn selective_imports_hide_the_names_they_do_not_list() {
             r#"import { Fees } from "lib.ark";"#,
             "struct Policy { int a; } contract Main() { function spend() { require(true); } }",
             "duplicate declaration 'Policy'",
+        ),
+        (
+            r#"import "wrap.ark"; import { Policy } from "lib.ark";"#,
+            "contract Main(Wrap w, Other o) { function spend() { require(w.p.maximum > o.x); } }",
+            "unknown type 'Other'",
         ),
     ] {
         let files = selecting(imports, body);
