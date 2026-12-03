@@ -460,9 +460,11 @@ impl<'a> Lowerer<'a> {
         let (Res::Def(owner), Some(Segment::Field(member))) = (root, path.segments.first()) else {
             return None;
         };
+        if !self.is_contract(owner) {
+            return None;
+        }
         let constant = self.program.member(owner, DefKind::Constant, member);
-        self.is_contract(owner)
-            .then(|| (member.as_str(), constant.into()))
+        Some((member.as_str(), constant.into()))
     }
 
     fn value(&self, name: &str) -> Res {
