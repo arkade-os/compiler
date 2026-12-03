@@ -136,11 +136,15 @@ fn out_dir_writes_each_instantiated_contract() {
     let main = "import \"../lib/child.ark\";\ncontract Main(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new Child(k)); require(checkSig(s, k)); } }";
     // `GRAND` and `Grand` name one file where case is ignored.
     let upper = "import \"lib/grand.ark\";\ncontract GRAND(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new Grand(k)); require(checkSig(s, k)); } }";
+    // Windows opens the `COM1` device for `Com1.json`.
+    let device =
+        "contract Com1(pubkey k) { function go(signature s) { require(checkSig(s, k)); } }";
     for (path, source) in [
         ("lib/grand.ark", grand),
         ("lib/child.ark", child),
         ("contracts/main.ark", main),
         ("upper.ark", upper),
+        ("device.ark", device),
     ] {
         let path = dir.path().join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -225,6 +229,12 @@ fn out_dir_writes_each_instantiated_contract() {
     assert_eq!(status, 1);
     assert!(
         stderr.contains("contracts 'GRAND' and 'Grand' differ only in case"),
+        "{stderr}"
+    );
+    let (status, stderr) = run(&["device.ark", "--out-dir", "out"]);
+    assert_eq!(status, 1);
+    assert!(
+        stderr.contains("contract 'Com1' has a name Windows reserves for a device"),
         "{stderr}"
     );
     assert!(!dir.path().join("missing").exists() && !dir.path().join("main.json").exists());
