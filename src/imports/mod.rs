@@ -973,15 +973,9 @@ fn load(
                 .iter()
                 .filter(|s| seen.insert(s.name.clone()));
             contract.structs.extend(unseen.cloned());
-            // An abstract contract's inherited helpers are called through their own contract.
-            let own = |f: &&models::Function| f.is_imported() || imported.origin(f.span).is_none();
-            for function in imported
-                .functions
-                .iter()
-                .filter(|f| f.is_static)
-                .filter(own)
-            {
+            for function in imported.functions.iter().filter(|f| f.is_static) {
                 let mut function = function.clone();
+                function.is_override = false;
                 if !function.is_imported() {
                     function.name = format!("{}.{}", imported.name, function.name);
                     visit_statements(&mut function.statements, &mut |expression| {
