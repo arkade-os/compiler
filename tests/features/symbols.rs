@@ -431,3 +431,68 @@ contract C(Policy p) { function spend(int n) { require(n >= Fees.DELAY + p.maxim
     let reference = "main.ark:1:10 Policy -> Struct Policy types.ark:1:8".to_string();
     assert!(references(&files, symbols).contains(&reference));
 }
+
+#[test]
+fn an_alias_is_the_name_seen_and_resolves_to_the_declaration() {
+    let types = "struct Policy { int maximum; }
+contract Child(pubkey k) { function spend(signature s) { require(checkSig(s, k)); } }";
+    let main = "import { Policy as Limits, Child as Kid } from \"types.ark\";
+import { Fees as Costs } from \"fees.ark\";
+struct Policy { int x; }
+contract C(Limits l, Policy own, pubkey k) {
+    function spend(signature s, int n) {
+        require(n >= Costs.DELAY + Costs.calculate(l.maximum) + own.x);
+        require(tx.outputs[0].script == new Kid(k));
+        require(checkSig(s, k));
+    }
+}";
+    let files = BTreeMap::from([
+        ("main.ark".to_string(), main.to_string()),
+        ("types.ark".to_string(), types.to_string()),
+        ("fees.ark".to_string(), FEES.to_string()),
+    ]);
+    let analysis = analyze("main.ark", &files);
+    assert!(
+        analysis.contract().is_some(),
+        "{:?}",
+        analysis.diagnostics()
+    );
+    let symbols = analysis.symbols();
+    let visible: BTreeMap<_, _> = symbols
+        .visible_at("main.ark", main.find("require").unwrap())
+        .into_iter()
+        .map(|(name, definition)| (name, describe(&files, definition)))
+        .collect();
+    for (name, definition) in [
+        ("Limits", "Struct Policy types.ark:1:8"),
+        ("Policy", "Struct Policy main.ark:3:8"),
+        ("Kid", "Contract Child types.ark:2:10"),
+        ("Costs", "Library Fees fees.ark:1:9"),
+        ("Costs.DELAY", "Constant DELAY int fees.ark:2:15"),
+        ("Costs.calculate", "Function calculate int fees.ark:3:14"),
+    ] {
+        assert_eq!(
+            visible.get(name).map(String::as_str),
+            Some(definition),
+            "{name}"
+        );
+    }
+    for name in ["Child", "Fees", "Fees.DELAY", "Fees.calculate"] {
+        assert!(!visible.contains_key(name), "{name}: {visible:?}");
+    }
+    // The listed name, its alias, and each use of the alias lead to the declaration.
+    for (at, definition) in [
+        ("Policy as", "Struct Policy types.ark:1:8"),
+        ("Limits,", "Struct Policy types.ark:1:8"),
+        ("Child as", "Contract Child types.ark:2:10"),
+        ("Kid }", "Contract Child types.ark:2:10"),
+        ("Kid(k)", "Contract Child types.ark:2:10"),
+        ("Costs }", "Library Fees fees.ark:1:9"),
+        ("Costs.calculate", "Library Fees fees.ark:1:9"),
+        ("calculate(l", "Function calculate int fees.ark:3:14"),
+    ] {
+        let found = symbols.definition_at("main.ark", main.find(at).unwrap());
+        let found = found.map(|definition| describe(&files, definition));
+        assert_eq!(found.as_deref(), Some(definition), "{at}");
+    }
+}

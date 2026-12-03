@@ -146,9 +146,6 @@ pub(crate) enum ParseError {
         key: Path,
         width: usize,
     },
-    ImportAlias {
-        name: String,
-    },
     DuplicateImport {
         name: String,
     },
@@ -327,10 +324,6 @@ impl fmt::Display for ParseError {
                 f,
                 "tapscript key '{key}' is {width} bytes; tapscript keys are 32-byte x-only public \
                  keys"
-            ),
-            ParseError::ImportAlias { name } => write!(
-                f,
-                "import aliases are not supported yet; import '{name}' by its declared name"
             ),
             ParseError::DuplicateImport { name } => write!(f, "duplicate import '{name}'"),
         }
