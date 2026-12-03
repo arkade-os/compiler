@@ -5,6 +5,7 @@
 ```solidity
 pragma arkade ^0.2.0;        // optional, before imports and declarations
 import "./other.ark";        // zero or more; imports a file's declarations
+import { A } from "./a.ark"; // or only the names listed
 struct Name { ... }          // zero or more, before the contract or library
 contract Name(<params>) {    // entry files require a contract
   function ...

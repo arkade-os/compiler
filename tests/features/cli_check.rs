@@ -274,6 +274,63 @@ fn check_suggests_a_close_name_and_explains_its_code() {
 }
 
 #[test]
+fn include_paths_resolve_package_imports_and_the_artifact_recompiles() {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, source) in [
+        (
+            "contracts/a.ark",
+            r#"import "@scope/pkg/lib/x.ark"; contract A(pubkey k) { function spend(signature s) { require(checkSig(s, k)); require(X.value() == 2); } }"#,
+        ),
+        (
+            "node_modules/@scope/pkg/lib/x.ark",
+            r#"import "./y.ark"; library X { function value() int { return Y.VALUE + 1; } }"#,
+        ),
+        (
+            "node_modules/@scope/pkg/lib/y.ark",
+            "library Y { const int VALUE = 1; }",
+        ),
+    ] {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_arkadec"))
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let output = run(&["--include-path", "node_modules", "contracts/a.ark"]);
+    assert!(output.status.success(), "{output:?}");
+    let artifact: arkade_compiler::ContractJson =
+        serde_json::from_str(&fs::read_to_string(dir.path().join("a.json")).unwrap()).unwrap();
+    let source = artifact.source.as_ref().unwrap();
+    assert_eq!(
+        source.files.keys().collect::<Vec<_>>(),
+        ["@scope/pkg/lib/x.ark", "@scope/pkg/lib/y.ark", "a.ark"]
+    );
+    let rebuilt = arkade_compiler::compile_sources(&source.entry, &source.files).unwrap();
+    assert_eq!(rebuilt.code_hash, artifact.code_hash);
+
+    let checked = run(&[
+        "contracts/a.ark",
+        "--check",
+        "--include-path",
+        "node_modules",
+    ]);
+    assert!(checked.status.success(), "{checked:?}");
+    let unresolved = run(&["contracts/a.ark", "--check"]);
+    assert_eq!(unresolved.status.code(), Some(1));
+    let missing = run(&["--include-path", "missing", "contracts/a.ark"]);
+    let stderr = String::from_utf8(missing.stderr).unwrap();
+    assert!(
+        stderr.contains("include path 'missing' is not a directory"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn builtins_prints_the_builtin_docs_without_a_file() {
     let (status, stdout) = check(&["--builtins"], &[]);
     assert_eq!(status, 0);

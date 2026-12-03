@@ -146,6 +146,9 @@ pub(crate) enum ParseError {
         key: Path,
         width: usize,
     },
+    DuplicateImport {
+        name: String,
+    },
 }
 
 impl fmt::Display for ParseError {
@@ -322,6 +325,7 @@ impl fmt::Display for ParseError {
                 "tapscript key '{key}' is {width} bytes; tapscript keys are 32-byte x-only public \
                  keys"
             ),
+            ParseError::DuplicateImport { name } => write!(f, "duplicate import '{name}'"),
         }
     }
 }

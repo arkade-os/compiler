@@ -25,6 +25,7 @@ arkadec contract.ark --check             # diagnostics only, no artifact
 | `-o`, `--output <path>` | Writes the artifact to `<path>` instead of `<name>.json` in the current directory |
 | `--out-dir <dir>` | Writes `<ContractName>.json` into `<dir>` for the contract and for every contract it instantiates with `new`, directly or through another one; see [Instantiated contracts](#instantiated-contracts) |
 | `--no-optimize` | Skips constant folding, static branch removal, and assembly optimization |
+| `--include-path <dir>` | Looks up an import that does not start with `./` or `../`, and names no file next to its importing file, under `<dir>`; repeat it to search several folders in order. See [Packages](#packages) |
 | `--check` | Prints every error and warning as `file:line:column` and writes no artifact |
 | `--check --json` | Prints the same diagnostics as a JSON array |
 | `--debug` | Also writes `<name>.debug.json` with Arkade Script source maps; see [Debug file](artifact.md#debug-file) |
@@ -50,6 +51,26 @@ A contract that uses `new Child(...)` pins the child's `codeHash` in its `contra
 - Each child's artifact is the one compiling its own file writes: it has the `codeHash` its parent pins, and its `source` holds only the files it reaches.
 - `<dir>` must exist. Files of those names are overwritten, and other files in `<dir>` are left alone. When two contract names differ only in case, `arkadec` fails before writing anything, since a case-insensitive filesystem would put both in one file. It also fails when a contract has a name Windows reserves for a device, such as `CON`, `NUL` or `COM1`, on every platform, since Windows would open the device instead of writing the file.
 - `--out-dir` cannot be combined with `-o` or `--check`. Without `--out-dir`, `arkadec` writes only the entry.
+
+## Packages
+
+A package installed into `node_modules`, such as `@arkade-os/spellbook`, is imported by its path from any file, at any depth:
+
+```solidity
+import "@arkade-os/spellbook/lib/outputs.ark";
+```
+
+```bash
+arkadec --include-path node_modules contracts/vault.ark
+```
+
+An import resolves in this order, as [Lookup](language/modules.md#lookup) details:
+
+1. An import that starts with `./` or `../` resolves next to the importing file only.
+2. Any other import resolves next to the importing file when that file exists, so a file there hides a package file at the same path.
+3. Otherwise it resolves under each `--include-path` folder in the order given, which must exist. No lookup climbs out of the folder with `..`, and a file found there imports relatively within it.
+
+The artifact's `source` bundle keeps each file found under an include path, and the files it imports relatively, under its path from that folder, such as `@arkade-os/spellbook/lib/outputs.ark`, so recompiling the bundle with `compile_sources` gives the same `codeHash`. Import a package's files by the package path, not as `../node_modules/...`: a file reached both ways is rejected, since the bundle cannot hold it under both paths.
 
 ## Script report
 
