@@ -38,8 +38,13 @@ pub fn parse(source: &str) -> Result<Contract, CompileError> {
     build_ast(parse_main(source)?, &[])
 }
 
-/// Each import's path and the span of its statement.
-pub(crate) fn imports(pairs: &Pairs<'_, Rule>) -> Result<Vec<(String, Span)>> {
+/// The names `import { ... } from` lists, each with its span; `None` imports every name.
+pub(crate) type Selection = Option<Vec<(String, Span)>>;
+
+/// Each import's path, the span of its statement, and the names it selects.
+pub(crate) fn imports(
+    pairs: &Pairs<'_, Rule>,
+) -> Result<Vec<(String, Span, Selection)>, CompileError> {
     pairs
         .clone()
         .next()
@@ -48,8 +53,31 @@ pub(crate) fn imports(pairs: &Pairs<'_, Rule>) -> Result<Vec<(String, Span)>> {
         .filter(|p| p.as_rule() == Rule::import_stmt)
         .map(|p| {
             let span = p.as_span().into();
-            let path = p.into_inner().next().expect("import path");
-            Ok((expr::parse_string_literal(path.as_str())?, span))
+            let mut inner = p.into_inner();
+            let path = inner.next_back().expect("import path");
+            let path = expr::parse_string_literal(path.as_str())
+                .map_err(|error| CompileError::from(error).at(span))?;
+            let Some(list) = inner.next() else {
+                return Ok((path, span, None));
+            };
+            let mut names: Vec<(String, Span)> = Vec::new();
+            for name in list.into_inner() {
+                let mut parts = name.into_inner();
+                let declared = parts.next().expect("import name");
+                let at: Span = declared.as_span().into();
+                let name = declared.as_str().to_string();
+                if let Some(alias) = parts.next_back() {
+                    let end = alias.as_span().end();
+                    let error = ParseError::ImportAlias { name };
+                    return Err(CompileError::from(error).at(Span { end, ..at }));
+                }
+                if names.iter().any(|(listed, _)| *listed == name) {
+                    let error = ParseError::DuplicateImport { name };
+                    return Err(CompileError::from(error).at(at));
+                }
+                names.push((name, at));
+            }
+            Ok((path, span, Some(names)))
         })
         .collect()
 }
@@ -275,8 +303,14 @@ fn lone_word(source: &str, at: usize) -> Option<Range<usize>> {
         .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_')
         .len();
     let word = &source[start..end];
-    let starts_statement = source[..code_end(source, start)].ends_with([';', '{', '}']);
-    let keyword = ["return", "else", "require", "let", "if", "for"].contains(&word);
+    let before = &source[..code_end(source, start)];
+    // The `{` of `import {` opens a list of names, not a block.
+    let starts_statement = before.ends_with([';', '{', '}'])
+        && !trim_trivia_end(&before[..before.len() - 1]).ends_with("import");
+    let keyword = [
+        "return", "else", "require", "let", "if", "for", "import", "from",
+    ]
+    .contains(&word);
     // A word the error splits, as at the `é` of `héllo`, is not one on its own.
     let split = source[end..].starts_with(char::is_alphanumeric);
     let lone = word.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -309,6 +343,7 @@ fn rule_term(rule: &Rule) -> Option<String> {
         | Rule::postfix
         | Rule::call_args => "an operator",
         Rule::identifier => "a name",
+        Rule::import_names => "'{'",
         Rule::const_keyword => "a constant",
         Rule::function_visibility | Rule::function => "a function",
         Rule::data_type => "a type",
@@ -406,7 +441,7 @@ pub(crate) fn build_ast(
                     match inner_pair.as_rule() {
                         Rule::attribute => attributes.push(parse_attribute(inner_pair)?),
                         Rule::import_stmt => {
-                            if let Some(path_pair) = inner_pair.into_inner().next() {
+                            if let Some(path_pair) = inner_pair.into_inner().next_back() {
                                 let path = expr::parse_string_literal(path_pair.as_str())?;
                                 contract.imports.push(path);
                             }
@@ -2078,7 +2113,8 @@ contract Demo(pubkey first, pubkey second) {{
     #[test]
     fn every_list_takes_one_trailing_comma() {
         let contract = parse(
-            r#"@allow(unused-parameter, "kept",)
+            r#"import { A, B, } from "a.ark";
+            @allow(unused-parameter, "kept",)
             contract C(pubkey k, int[2] xs,) {
             function spend(signature s, int n, bytes32 id,) {
                 let a = [n, 2,];
@@ -2099,6 +2135,7 @@ contract Demo(pubkey first, pubkey second) {{
         }"#,
         )
         .unwrap();
+        assert_eq!(contract.imports, ["a.ark"]);
         assert_eq!(contract.parameters.len(), 2);
         assert_eq!(contract.functions[0].parameters.len(), 3);
         assert_eq!(contract.functions[0].statements.len(), 10);
@@ -2132,8 +2169,65 @@ contract Demo(pubkey first, pubkey second) {{
             "contract C() { function spend(int n) { require(n > 0,,); } }",
             "contract C() { function spend(int n) { require(,); } }",
             "contract C(pubkey k) { function exit(signature s) tapscript { require(checkSig(s, k,,)); } }",
+            r#"import { , } from "a.ark"; contract C() {}"#,
+            r#"import { A,, } from "a.ark"; contract C() {}"#,
         ] {
             assert!(parse(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn imports_select_names_and_reject_aliases_and_repeats() {
+        let source = r#"import "a.ark"; import { Policy, Fees } from "./b.ark"; contract C() {}"#;
+        let imports = super::imports(&super::parse_main(source).unwrap()).unwrap();
+        let [(a, _, None), (b, span, Some(names))] = &imports[..] else {
+            panic!("{imports:?}");
+        };
+        assert_eq!((a.as_str(), b.as_str()), ("a.ark", "./b.ark"));
+        assert_eq!(
+            &source[span.start..span.end],
+            r#"import { Policy, Fees } from "./b.ark";"#
+        );
+        let names: Vec<_> = names
+            .iter()
+            .map(|(name, span)| (name.as_str(), &source[span.start..span.end]))
+            .collect();
+        assert_eq!(names, [("Policy", "Policy"), ("Fees", "Fees")]);
+        assert_eq!(parse(source).unwrap().imports, ["a.ark", "./b.ark"]);
+
+        for (list, at, expected) in [
+            (
+                "Policy as P",
+                "Policy as P",
+                ParseError::ImportAlias {
+                    name: "Policy".into(),
+                },
+            ),
+            (
+                "Policy, Fees, Policy",
+                "Policy",
+                ParseError::DuplicateImport {
+                    name: "Policy".into(),
+                },
+            ),
+        ] {
+            let source = format!(r#"import {{ {list} }} from "b.ark"; contract C() {{}}"#);
+            let error = super::imports(&super::parse_main(&source).unwrap()).unwrap_err();
+            assert_eq!(error.kind, CompileErrorKind::Parse(expected), "{list}");
+            let span = error.span.unwrap();
+            assert_eq!(span.start, source.rfind(at).unwrap(), "{list}");
+            assert_eq!(&source[span.start..span.end], at, "{list}");
+        }
+        for import in [
+            r#"import {} from "b.ark";"#,
+            r#"import { Policy } "b.ark";"#,
+            r#"import { Policy as } from "b.ark";"#,
+            r#"import { Policy asP } from "b.ark";"#,
+            r#"import Policy from "b.ark";"#,
+            r#"import { Policy } from b;"#,
+        ] {
+            let source = format!("{import} contract C() {{}}");
+            assert!(super::parse_main(&source).is_err(), "{import}");
         }
     }
 

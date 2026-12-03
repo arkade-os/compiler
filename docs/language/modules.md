@@ -34,10 +34,27 @@ contract Vault(Policy policy) {
 }
 ```
 
+### Selecting names
+
+`import { A, B } from "path";` imports only the names it lists, so the line shows what the file uses. `import "path";` imports every name.
+
+```solidity
+// vault.ark
+import { Policy } from "./types.ark";
+import { Fees } from "./fees.ark";
+```
+
+- A listed name is one of the file's top-level structs, or its contract or library. Listing a library brings its constants and exported helpers, still used as `Fees.member`.
+- A name the file does not declare is an error at the import, which suggests a declared name when one is close. Names the file imports from others are not among them: import those from the file that declares them.
+- Using a name the file declares but the list leaves out is an error at the use, which says the name is not in the list of names imported from that file.
+- The file still loads whole: a listed struct may have a field whose struct is not listed, and a listed contract compiles as it would on its own. A selection changes only which names the importing file can use, so the artifact is the one `import "path";` produces, apart from its `source` and the `fingerprint` that covers it.
+- Importing the same file again adds the names that import lists, and `import "path";` alongside adds them all.
+- A name appears once in a list, which may end with a comma. Aliases, as in `{ Policy as VaultPolicy }`, are not supported yet, so names stay unique across loaded files, listed or not (see [Loading](#loading)).
+
 ### Scope
 
 - Structs use their declared names; constants and exported helpers use `Name.member`.
-- Each file sees its own declarations and its direct imports.
+- Each file sees its own declarations and the names its direct imports bring in.
 - Dependencies load recursively, and imported code keeps its defining scope.
 - Helpers inline into Arkade Script functions. Constants fold into literals, including in tapscript timelocks.
 

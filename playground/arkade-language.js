@@ -104,6 +104,8 @@ const arkadeMonarch = {
             { include: '@whitespace' },
             [/@(allow|warn|deny|expect)(?=\s*\()/, { token: 'annotation', next: '@lints' }],
             [/(pragma)(\s+)(arkade)\b/, ['keyword', 'white', 'keyword']],
+            // `from` is a keyword only before an import path, so a field named `from` stays a name.
+            [/from(?=\s*")/, 'keyword'],
             [/\d+\.\d+\.\d+/, 'number'],
             [/0x[0-9a-fA-F]*/, 'number.hex'],
             [/\d+(?:_\d+)*/, 'number'],

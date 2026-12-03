@@ -4,6 +4,7 @@ All notable changes to the Arkade Compiler are documented here. The format follo
 
 ## [Unreleased]
 
+- `import { A, B } from "path";` imports only the structs, contract or library it lists, and a listed library brings its constants and helpers. The file still loads whole and the scripts and `codeHash` are the ones `import "path";` gives, but the importing file cannot name what it leaves out: using such a name says it is not in the list of names imported from that file. A name the file does not declare is an error at the import, with a suggestion when one is close, and `check`, `symbolAt` and `completionsAt` follow the selection. `import "path";` still imports every name, and aliases are not supported yet.
 - The playground starts on the compiler built with the page, on production and on each preview, so the examples match that commit. Published releases stay in the picker.
 - The playground is served at [arkade.run](https://arkade.run). A preview is `<preview>.arkade.run`.
 - Playground builds on Workers keep the Rust toolchain and compiled dependencies in the npm build cache, so a later build does not download Rust again.

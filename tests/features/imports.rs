@@ -405,6 +405,205 @@ fn imported_struct_dependencies_are_available_for_layout_but_not_declaration() {
     }
 }
 
+const SELECTABLE: &str = r#"import "inner.ark";
+struct Policy { Inner inner; int maximum; }
+struct Other { int x; }
+library Fees {
+    const int MIN = 10;
+    function calculate(int amount) int { return amount / 100; }
+}"#;
+
+fn selecting(imports: &str, body: &str) -> BTreeMap<String, String> {
+    [
+        ("main.ark", format!("{imports}\n{body}")),
+        ("lib.ark", SELECTABLE.to_string()),
+        ("inner.ark", "struct Inner { int number; }".to_string()),
+        ("wrap.ark", r#"import "lib.ark"; struct Wrap { Policy p; }"#.to_string()),
+        (
+            "child.ark",
+            "struct Terms { int x; } contract Child(pubkey k) { function spend(signature s, Terms t) { require(t.x > 0); require(checkSig(s, k)); } }".to_string(),
+        ),
+    ]
+    .map(|(path, source)| (path.to_string(), source))
+    .into()
+}
+
+#[test]
+fn selective_imports_compile_like_importing_everything() {
+    let body = "contract Main(Policy policy, pubkey k) { function spend(int amount) { require(amount >= Fees.MIN); require(Fees.calculate(amount) <= policy.maximum + policy.inner.number); require(tx.outputs[0].script == new Child(k)); } }";
+    let compile = |imports: &str| {
+        let mut output = compile_sources("main.ark", &selecting(imports, body)).unwrap();
+        output.source = None;
+        output.updated_at = None;
+        output.fingerprint = None;
+        serde_json::to_value(output).unwrap()
+    };
+    let everything = compile(r#"import "lib.ark"; import "child.ark";"#);
+    for imports in [
+        r#"import { Policy, Fees } from "lib.ark"; import { Child } from "child.ark";"#,
+        r#"import { Fees, Policy, } from "./lib.ark"; import { Child } from "child.ark";"#,
+        r#"import { Policy } from "lib.ark"; import { Fees } from "lib.ark"; import { Child } from "child.ark";"#,
+        r#"import "lib.ark"; import { Policy } from "lib.ark"; import { Child } from "child.ark";"#,
+    ] {
+        assert_eq!(compile(imports), everything, "{imports}");
+    }
+}
+
+#[test]
+fn selective_imports_hide_the_names_they_do_not_list() {
+    // Each error starts where `at` does in the importing file.
+    for (imports, body, at, expected) in [
+        (
+            r#"import { Fees } from "lib.ark";"#,
+            "contract Main(Policy p) { function spend() { require(p.maximum > 0); } }",
+            "p)",
+            "'Policy' is not in the list of names imported from 'lib.ark'",
+        ),
+        (
+            r#"import { Policy } from "lib.ark";"#,
+            "contract Main(Policy p) { function spend(int a) { require(Fees.calculate(a) > p.maximum); } }",
+            "Fees.calculate",
+            "'Fees' is not in the list of names imported from 'lib.ark'",
+        ),
+        (
+            r#"import { Policy } from "./lib.ark";"#,
+            "contract Main(Policy p) { function spend(int a) { require(a > Fees.MIN + p.maximum); } }",
+            "Fees.MIN",
+            "'Fees' is not in the list of names imported from './lib.ark'",
+        ),
+        (
+            r#"import { Policy } from "lib.ark";"#,
+            "contract Main(Policy p, bytes32 id) { function spend(int a) { require(Fees.controlIs(id)); require(a > p.maximum); } }",
+            "Fees.controlIs",
+            "'Fees' is not in the list of names imported from 'lib.ark'",
+        ),
+        (
+            r#"import { Policy } from "lib.ark";"#,
+            "contract Main(Other o) { function spend() { require(o.x > 0); } }",
+            "o)",
+            "'Other' is not in the list of names imported from 'lib.ark'",
+        ),
+        (
+            r#"import { Policy } from "lib.ark";"#,
+            "contract Main() { function spend(int a) { let o = Other { x: a }; require(o.x > 0); } }",
+            "Other {",
+            "'Other' is not in the list of names imported from 'lib.ark'",
+        ),
+        (
+            r#"import { Policy } from "lib.ark";"#,
+            "contract Main(Inner i) { function spend() { require(i.number > 0); } }",
+            "i)",
+            "unknown type 'Inner'; import its defining file",
+        ),
+        (
+            r#"import { Terms } from "child.ark";"#,
+            "contract Main(pubkey k) { function spend() { require(tx.outputs[0].script == new Child(k)); } }",
+            "new Child",
+            "'Child' is not in the list of names imported from 'child.ark'",
+        ),
+        (
+            r#"import { Fees } from "lib.ark";"#,
+            "struct Policy { int a; } contract Main() { function spend() { require(true); } }",
+            "Policy {",
+            "duplicate declaration 'Policy' in 'lib.ark' and 'main.ark'",
+        ),
+        (
+            r#"import "wrap.ark"; import { Policy } from "lib.ark";"#,
+            "contract Main(Wrap w, Other o) { function spend() { require(w.p.maximum > o.x); } }",
+            "o)",
+            "'Other' is not in the list of names imported from 'lib.ark'",
+        ),
+    ] {
+        let files = selecting(imports, body);
+        let diagnostics = arkade_compiler::check("main.ark", &files);
+        let error = diagnostics
+            .iter()
+            .find(|d| d.severity == arkade_compiler::Severity::Error)
+            .unwrap_or_else(|| panic!("{body}: {diagnostics:?}"));
+        assert_eq!(error.message, expected, "{body}");
+        let start = files["main.ark"].find(at).unwrap();
+        assert_eq!(error.span.unwrap().start, start, "{body}");
+    }
+    // A binding may take a name its import leaves out.
+    let body = "contract Main(Policy p) { function spend(int a) { let Fees = a + 1; require(Fees > p.maximum); } }";
+    let files = selecting(r#"import { Policy } from "lib.ark";"#, body);
+    compile_sources("main.ark", &files).unwrap();
+}
+
+#[test]
+fn selective_imports_reject_names_the_file_does_not_declare_where_they_are_listed() {
+    let body = "contract Main() { function spend() { require(true); } }";
+    // Each error spans `text`, which starts where `at` does in the import.
+    for (imports, at, text, message) in [
+        (
+            r#"import { Policy, Polcy } from "lib.ark";"#,
+            "Polcy",
+            "Polcy",
+            "'lib.ark' declares no struct, contract or library 'Polcy'; did you mean 'Policy'?",
+        ),
+        (
+            r#"import { Inner } from "./lib.ark";"#,
+            "Inner",
+            "Inner",
+            "'./lib.ark' declares no struct, contract or library 'Inner'",
+        ),
+        (
+            r#"import { MIN } from "lib.ark";"#,
+            "MIN",
+            "MIN",
+            "'lib.ark' declares no struct, contract or library 'MIN'",
+        ),
+        (
+            r#"import { Policy as P } from "lib.ark";"#,
+            "Policy as P",
+            "Policy as P",
+            "import aliases are not supported yet; import 'Policy' by its declared name",
+        ),
+        (
+            r#"import { Fees, Fees } from "lib.ark";"#,
+            "Fees }",
+            "Fees",
+            "duplicate import 'Fees'",
+        ),
+        (
+            r#"import { } from "lib.ark";"#,
+            "} from",
+            "}",
+            "expected a name",
+        ),
+        (
+            r#"import { Fees } "lib.ark";"#,
+            "\"lib",
+            "\"",
+            "expected 'from'",
+        ),
+        ("import ;", ";", ";", "expected '{' or a string"),
+        (
+            r#"import { Policy Fees } from "lib.ark";"#,
+            "Fees",
+            "F",
+            "expected ',', '}' or 'as'",
+        ),
+        (r#"import { Policy } from ;"#, ";", ";", "expected a string"),
+        (
+            r#"import "inner.ark"; import Policy from "lib.ark";"#,
+            "Policy",
+            "P",
+            "expected '{' or a string",
+        ),
+    ] {
+        let files = selecting(imports, body);
+        let [diagnostic]: [_; 1] = arkade_compiler::check("main.ark", &files)
+            .try_into()
+            .unwrap();
+        assert_eq!(diagnostic.file, "main.ark");
+        assert_eq!(diagnostic.message, message);
+        let span = diagnostic.span.unwrap();
+        assert_eq!(span.start, imports.find(at).unwrap(), "{imports}");
+        assert_eq!(&files["main.ark"][span.start..span.end], text, "{imports}");
+    }
+}
+
 #[test]
 fn imported_helpers_cannot_capture_callers_state_or_call_private_functions() {
     for (body, expected) in [
