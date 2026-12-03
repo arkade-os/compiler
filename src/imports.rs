@@ -689,12 +689,7 @@ impl Loaded {
                     .cloned()
                     .collect();
                 let ast = parser::build_ast(pairs, &imported).expect("a loaded file's AST");
-                hir::Module {
-                    path,
-                    source,
-                    ast,
-                    imports,
-                }
+                hir::Module { path, ast, imports }
             })
             .collect();
         hir::Program::new(&modules)

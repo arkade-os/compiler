@@ -834,6 +834,7 @@ fn parse_statement(
         Rule::function_call_stmt => {
             let mut inner = pair.into_inner();
             let mut name = Vec::new();
+            let mut names = Vec::new();
             let args = loop {
                 let part = inner.next().ok_or(ParseError::Missing {
                     part: "call arguments",
@@ -842,6 +843,7 @@ fn parse_statement(
                     break part;
                 }
                 name.push(part.as_str());
+                names.push(part.as_span().into());
             };
             let name = name.join(".");
             if name == "this.tunnel" || builtins::find(&name).is_some() {
@@ -865,7 +867,7 @@ fn parse_statement(
                     .map(require)
                     .into());
             }
-            Statement::Call(expr::parse_call(name, args, call)?)
+            Statement::Call(expr::parse_call(name, args, call)?.named(names))
         }
         Rule::return_stmt => {
             let value = pair

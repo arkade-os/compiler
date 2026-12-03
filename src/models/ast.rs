@@ -609,6 +609,10 @@ impl GroupIOSource {
 pub struct Expression {
     pub kind: ExprKind,
     pub span: Span,
+    /// Byte ranges of the identifiers the node spells itself, in order: a name's root and
+    /// fields, a callee and its owner, an instantiated contract or a struct literal's type.
+    /// Empty for nodes the compiler builds.
+    pub(crate) names: Vec<Span>,
     /// Set by `types::annotate`; `Unknown` until then.
     pub(crate) ty: ArkType,
 }
@@ -618,8 +622,14 @@ impl Expression {
         Self {
             kind,
             span,
+            names: Vec::new(),
             ty: ArkType::Unknown,
         }
+    }
+
+    pub(crate) fn named(mut self, names: Vec<Span>) -> Self {
+        self.names = names;
+        self
     }
 
     pub(crate) fn with_kind(&self, kind: ExprKind) -> Self {

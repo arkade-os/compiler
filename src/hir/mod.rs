@@ -136,11 +136,10 @@ pub(crate) struct Def {
     pub(crate) span: Span,
 }
 
-/// One file: its text, its AST as parsed, and the imports it lists, each resolved to the
-/// imported file's path.
+/// One file: its AST as parsed and the imports it lists, each resolved to the imported file's
+/// path.
 pub(crate) struct Module<'a> {
     pub(crate) path: &'a str,
-    pub(crate) source: &'a str,
     pub(crate) ast: Contract,
     pub(crate) imports: Vec<(String, Selection)>,
 }
@@ -192,10 +191,7 @@ impl Program {
         };
         let functions = module.ast.functions.iter().map(|function| {
             let def = member(DefKind::Function, &function.name);
-            (
-                def,
-                lower::function(self, file, module.source, owner, function),
-            )
+            (def, lower::function(self, file, owner, function))
         });
         let constants = module
             .ast
@@ -204,10 +200,7 @@ impl Program {
             .filter(|c| !c.name.contains('.'));
         let constants = constants.map(|constant| {
             let def = member(DefKind::Constant, &constant.name);
-            (
-                def,
-                lower::constant(self, file, module.source, owner, &constant.value),
-            )
+            (def, lower::constant(self, file, owner, &constant.value))
         });
         functions.chain(constants).collect()
     }
@@ -245,10 +238,7 @@ impl Program {
         let lower = |tapscript: &models::NamedTapscript| {
             let def = self.member(owner, DefKind::Tapscript, &tapscript.name);
             let def = def.expect("every tapscript is declared");
-            (
-                def,
-                lower::tapscript(self, file, module.source, owner, tapscript),
-            )
+            (def, lower::tapscript(self, file, owner, tapscript))
         };
         module.ast.tapscripts.iter().map(lower).collect()
     }

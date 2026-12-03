@@ -14,17 +14,15 @@ use crate::models::{
     NamedTapscript, Parameter, Path, Segment, Statement, TapItem, TypeName, OPERATOR,
     OPERATOR_EXIT_DELAY,
 };
-use crate::symbols;
 
-/// The body of `function`, a member of `owner` in `file`, whose text is `source`.
+/// The body of `function`, a member of `owner` in `file`.
 pub(super) fn function(
     program: &Program,
     file: FileId,
-    source: &str,
     owner: DefId,
     function: &Function,
 ) -> (Body, BodySourceMap) {
-    let mut lowerer = Lowerer::new(program, file, source, owner, !function.is_static);
+    let mut lowerer = Lowerer::new(program, file, owner, !function.is_static);
     let params = lowerer.parameters(&function.parameters);
     let statements = lowerer.statements(&function.statements);
     lowerer.finish(params, Root::Statements(statements))
@@ -34,24 +32,22 @@ pub(super) fn function(
 pub(super) fn constant(
     program: &Program,
     file: FileId,
-    source: &str,
     owner: DefId,
     value: &Expression,
 ) -> (Body, BodySourceMap) {
-    let mut lowerer = Lowerer::new(program, file, source, owner, false);
+    let mut lowerer = Lowerer::new(program, file, owner, false);
     let value = lowerer.expr(value);
     lowerer.finish(Vec::new(), Root::Value(value))
 }
 
-/// The body of `tapscript`, a member of `owner` in `file`, whose text is `source`.
+/// The body of `tapscript`, a member of `owner` in `file`.
 pub(super) fn tapscript(
     program: &Program,
     file: FileId,
-    source: &str,
     owner: DefId,
     tapscript: &NamedTapscript,
 ) -> TapBody {
-    let mut lowerer = Lowerer::new(program, file, source, owner, true);
+    let mut lowerer = Lowerer::new(program, file, owner, true);
     let inputs = lowerer.parameters(&tapscript.inputs);
     let conditions = tapscript.items.iter().map(|item| lowerer.condition(item));
     let conditions = conditions.collect();
@@ -65,7 +61,6 @@ pub(super) fn tapscript(
 struct Lowerer<'a> {
     program: &'a Program,
     file: FileId,
-    source: &'a str,
     /// The contract or library the body belongs to.
     owner: DefId,
     /// Whether the body reads constructor parameters, which a static helper cannot.
@@ -79,17 +74,10 @@ struct Lowerer<'a> {
 }
 
 impl<'a> Lowerer<'a> {
-    fn new(
-        program: &'a Program,
-        file: FileId,
-        source: &'a str,
-        owner: DefId,
-        stateful: bool,
-    ) -> Self {
+    fn new(program: &'a Program, file: FileId, owner: DefId, stateful: bool) -> Self {
         Lowerer {
             program,
             file,
-            source,
             owner,
             stateful,
             scopes: vec![HashMap::new()],
@@ -169,11 +157,18 @@ impl<'a> Lowerer<'a> {
                 Stmt::Let { local, ty, value }
             }
             Statement::VarAssign { target, value } => {
-                let start = symbols::name_start(self.source, located.span.start);
+                // A target's root is the statement's first token.
+                let root = |path: &Path| {
+                    let start = located.span.start;
+                    vec![Span {
+                        start,
+                        end: start + path.root.len(),
+                    }]
+                };
                 let target = match target {
-                    AssignmentTarget::Binding(path) => Target::Place(self.place(path, start)),
+                    AssignmentTarget::Binding(path) => Target::Place(self.place(path, &root(path))),
                     AssignmentTarget::ArrayIndex { array, index } => Target::ArrayIndex {
-                        array: self.place(array, start),
+                        array: self.place(array, &root(array)),
                         index: self.expr(index),
                     },
                     AssignmentTarget::Access(access) => Target::Access(self.expr(access)),
@@ -242,13 +237,13 @@ impl<'a> Lowerer<'a> {
     }
 
     fn expr(&mut self, expression: &Expression) -> ExprId {
-        let start = symbols::name_start(self.source, expression.span.start);
+        let names = &expression.names;
         let expr = match &expression.kind {
-            ExprKind::Name(path) => Expr::Path(self.place(path, start)),
+            ExprKind::Name(path) => Expr::Path(self.place(path, names)),
             ExprKind::Literal(value) => Expr::Literal(value.clone()),
             ExprKind::Extracted(_) => unreachable!("only code generation extracts operands"),
             ExprKind::Call { name, args, .. } => Expr::Call {
-                function: self.callee(name, start),
+                function: self.callee(name, names),
                 args: self.exprs(args),
             },
             ExprKind::Builtin { builtin, args } => Expr::Builtin {
@@ -276,7 +271,7 @@ impl<'a> Lowerer<'a> {
                 ty: name.as_ref().map(|name| {
                     let ty = self.ty(&TypeName::Named(name.clone()));
                     if let Type::Struct(res) = ty {
-                        self.record(start, name, res);
+                        self.record(names.first(), res);
                     }
                     ty
                 }),
@@ -294,7 +289,7 @@ impl<'a> Lowerer<'a> {
                 index: self.expr(index),
             },
             ExprKind::ArrayIndex { array, index } => Expr::ArrayIndex {
-                array: self.place(array, start),
+                array: self.place(array, names),
                 index: self.expr(index),
             },
             ExprKind::This(property) => Expr::This(*property),
@@ -370,7 +365,10 @@ impl<'a> Lowerer<'a> {
             // `Lib.controlIs(id)` calls a library's `controlIs`, not an asset group's.
             ExprKind::GroupControlIs { group, asset_id } => match self.declaration(group) {
                 Some(_) => Expr::Call {
-                    function: self.callee(symbols::spelled(self.source, start), start),
+                    function: self.callee(
+                        &format!("{}.controlIs", group.source_text()),
+                        &[group.names.clone(), names.clone()].concat(),
+                    ),
                     args: vec![self.expr(asset_id)],
                 },
                 None => Expr::GroupControlIs {
@@ -399,8 +397,7 @@ impl<'a> Lowerer<'a> {
                 args,
             } => {
                 let contract = self.global(contract_name);
-                let name_start = symbols::name_start(self.source, start + "new".len());
-                self.record(name_start, contract_name, contract);
+                self.record(names.first(), contract);
                 Expr::ContractInstance {
                     contract,
                     args: self.exprs(args),
@@ -446,8 +443,7 @@ impl<'a> Lowerer<'a> {
                     ArraySize::Const(name) => {
                         let path = Path::from_key(name);
                         let root = self.value(&path.root);
-                        let constant = self.constant_of(root, &path);
-                        ArrayLen::Const(constant.map_or(root, |(_, constant)| constant))
+                        ArrayLen::Const(self.constant_of(root, &path).unwrap_or(root))
                     }
                 };
                 Type::Array(Box::new(self.ty(element)), len)
@@ -455,13 +451,13 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// The place `path`, spelled at `start`, reads, recording the names it spells.
-    fn place(&mut self, path: &Path, start: usize) -> Place {
+    /// The place `path`, whose identifiers are at `names`, reads, recording what they name.
+    fn place(&mut self, path: &Path, names: &[Span]) -> Place {
         let root = self.value(&path.root);
-        self.record(start, &path.root, root);
+        self.record(names.first(), root);
         match self.constant_of(root, path) {
-            Some((member, constant)) => {
-                self.record(start + path.root.len() + 1, member, constant);
+            Some(constant) => {
+                self.record(names.get(1), constant);
                 let segments = path.segments[1..].to_vec();
                 Place {
                     res: constant,
@@ -475,9 +471,8 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// For `Lib.C`, whose `root` is a contract or library, the member `C` and the constant it
-    /// names.
-    fn constant_of<'p>(&self, root: Res, path: &'p Path) -> Option<(&'p str, Res)> {
+    /// For `Lib.C`, whose `root` is a contract or library, the constant `C` names.
+    fn constant_of(&self, root: Res, path: &Path) -> Option<Res> {
         let (Res::Def(owner), Some(Segment::Field(member))) = (root, path.segments.first()) else {
             return None;
         };
@@ -485,7 +480,7 @@ impl<'a> Lowerer<'a> {
             return None;
         }
         let constant = self.program.member(owner, DefKind::Constant, member);
-        Some((member.as_str(), constant.into()))
+        Some(constant.into())
     }
 
     fn value(&self, name: &str) -> Res {
@@ -580,26 +575,27 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// The function `name`, as `f` or `Owner.f`, spelled at `start`, recording each name.
-    fn callee(&mut self, name: &str, start: usize) -> Res {
-        let (owner, member, member_start) = match name.split_once('.') {
+    /// The function `name`, as `f` or `Owner.f` with identifiers at `names`, recording what
+    /// each names.
+    fn callee(&mut self, name: &str, names: &[Span]) -> Res {
+        let (owner, member) = match name.split_once('.') {
             Some((owner, member)) => {
                 let res = self.global(owner);
-                self.record(start, owner, res);
-                (res, member, start + owner.len() + 1)
+                self.record(names.first(), res);
+                (res, member)
             }
-            None => (Res::Def(self.owner), name, start),
+            None => (Res::Def(self.owner), name),
         };
         let function = match owner {
             Res::Def(owner) => self.program.member(owner, DefKind::Function, member).into(),
             _ => Res::Err,
         };
-        self.record(member_start, member, function);
+        self.record(names.last(), function);
         function
     }
 
-    fn record(&mut self, start: usize, name: &str, res: Res) {
-        let end = start + name.len();
-        self.map.names.push((Span { start, end }, res));
+    /// Record that the identifier at `span`, if the parser kept it, names `res`.
+    fn record(&mut self, span: Option<&Span>, res: Res) {
+        self.map.names.extend(span.map(|&span| (span, res)));
     }
 }

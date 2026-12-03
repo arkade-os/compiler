@@ -35,7 +35,7 @@ pub(crate) fn parse_this_chain(
     let start = this.span.start;
     let member = match suffixes {
         [Index(..), ..] => return expr::apply_suffixes(this, false, suffixes),
-        [Call("tunnel", args, end), rest @ ..] => {
+        [Call("tunnel", args, end, _), rest @ ..] => {
             let span = Span { start, end: *end };
             Some((parse_tunnel(args, span)?, *end, rest))
         }
@@ -59,7 +59,7 @@ pub(crate) fn parse_tx_chain(
     let (kind, end, rest) = match suffixes {
         [] | [Index(..), ..] => return expr::apply_suffixes(tx, false, suffixes),
         // LIMITATION: accepts `tx.intent`, the deprecated spelling of `tx.proof`; remove it in 0.2.
-        [Field("proof" | "intent", _), Call(member @ ("field" | "has"), args, end), rest @ ..]
+        [Field("proof" | "intent", _), Call(member @ ("field" | "has"), args, end, _), rest @ ..]
             if args.len() == 1 =>
         {
             let path = Box::new(parse_proof_path(&args[0])?);
@@ -74,8 +74,8 @@ pub(crate) fn parse_tx_chain(
             )
         }
         // `.packet.has(type)` reads the presence flag instead of the bytes.
-        [Field("packet", _), Call(method @ "has", args, end), rest @ ..]
-        | [Call(method @ "packet", args, end), rest @ ..]
+        [Field("packet", _), Call(method @ "has", args, end, _), rest @ ..]
+        | [Call(method @ "packet", args, end, _), rest @ ..]
             if args.len() == 1 =>
         {
             let packet_type = operand(&args[0])?;
@@ -89,8 +89,8 @@ pub(crate) fn parse_tx_chain(
                 rest,
             )
         }
-        [Field("inputs", _), Index(index, _), Field("packet", _), Call(method @ "has", args, end), rest @ ..]
-        | [Field("inputs", _), Index(index, _), Call(method @ "packet", args, end), rest @ ..]
+        [Field("inputs", _), Index(index, _), Field("packet", _), Call(method @ "has", args, end, _), rest @ ..]
+        | [Field("inputs", _), Index(index, _), Call(method @ "packet", args, end, _), rest @ ..]
             if args.len() == 1 =>
         {
             let (index, packet_type) = (operand(index)?, operand(&args[0])?);
@@ -152,12 +152,12 @@ pub(crate) fn parse_tx_chain(
             (current_input(property, Span { start, end }).kind, end, rest)
         }
         [Field("assetGroups", end), rest @ ..] => match rest {
-            [Call("has", args, end), rest @ ..] if args.len() == 1 => {
+            [Call("has", args, end, _), rest @ ..] if args.len() == 1 => {
                 let asset_id = operand(&args[0])?;
                 (ExprKind::GroupHas { asset_id }, *end, rest)
             }
             [Field("length", end), rest @ ..] => (ExprKind::AssetGroupsLength, *end, rest),
-            [Call("lookup", args, end), members @ ..] if args.len() == 1 => {
+            [Call("lookup", args, end, _), members @ ..] if args.len() == 1 => {
                 let kind = ExprKind::GroupLookup {
                     asset_id: operand(&args[0])?,
                 };
@@ -228,7 +228,7 @@ fn asset_member<'s, 'a>(
             (kind, end, rest)
         }
         [Field("length", end), rest @ ..] => (ExprKind::AssetCount { source, index }, *end, rest),
-        [Call(method @ ("has" | "lookup" | "tryLookup"), args, end), rest @ ..]
+        [Call(method @ ("has" | "lookup" | "tryLookup"), args, end, _), rest @ ..]
             if args.len() == 1 =>
         {
             let asset_id = operand(&args[0])?;
@@ -262,7 +262,7 @@ fn group_member<'s, 'a>(
     members: &'s [Suffix<'a>],
 ) -> Result<Option<Member<'s, 'a>>> {
     Ok(Some(match members {
-        [Call("controlIs", args, end), rest @ ..] if args.len() == 1 => {
+        [Call("controlIs", args, end, _), rest @ ..] if args.len() == 1 => {
             let asset_id = operand(&args[0])?;
             let group = Box::new(group);
             (ExprKind::GroupControlIs { group, asset_id }, *end, rest)
