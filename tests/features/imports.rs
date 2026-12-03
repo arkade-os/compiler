@@ -451,54 +451,77 @@ fn selective_imports_compile_like_importing_everything() {
 
 #[test]
 fn selective_imports_hide_the_names_they_do_not_list() {
-    for (imports, body, expected) in [
+    // Each error starts where `at` does in the importing file.
+    for (imports, body, at, expected) in [
         (
             r#"import { Fees } from "lib.ark";"#,
             "contract Main(Policy p) { function spend() { require(p.maximum > 0); } }",
-            "unknown type 'Policy'",
+            "p)",
+            "'Policy' is not in the list of names imported from 'lib.ark'",
         ),
         (
             r#"import { Policy } from "lib.ark";"#,
             "contract Main(Policy p) { function spend(int a) { require(Fees.calculate(a) > p.maximum); } }",
-            "unknown contract 'Fees'",
+            "Fees.calculate",
+            "'Fees' is not in the list of names imported from 'lib.ark'",
+        ),
+        (
+            r#"import { Policy } from "./lib.ark";"#,
+            "contract Main(Policy p) { function spend(int a) { require(a > Fees.MIN + p.maximum); } }",
+            "Fees.MIN",
+            "'Fees' is not in the list of names imported from './lib.ark'",
         ),
         (
             r#"import { Policy } from "lib.ark";"#,
-            "contract Main(Policy p) { function spend(int a) { require(a > Fees.MIN + p.maximum); } }",
-            "binding 'Fees' is undefined",
+            "contract Main(Policy p, bytes32 id) { function spend(int a) { require(Fees.controlIs(id)); require(a > p.maximum); } }",
+            "Fees.controlIs",
+            "'Fees' is not in the list of names imported from 'lib.ark'",
         ),
         (
             r#"import { Policy } from "lib.ark";"#,
             "contract Main(Other o) { function spend() { require(o.x > 0); } }",
-            "unknown type 'Other'",
+            "o)",
+            "'Other' is not in the list of names imported from 'lib.ark'",
         ),
         (
             r#"import { Policy } from "lib.ark";"#,
             "contract Main(Inner i) { function spend() { require(i.number > 0); } }",
-            "unknown type 'Inner'",
+            "i)",
+            "unknown type 'Inner'; import its defining file",
         ),
         (
             r#"import { Terms } from "child.ark";"#,
             "contract Main(pubkey k) { function spend() { require(tx.outputs[0].script == new Child(k)); } }",
-            "unknown contract 'Child'",
+            "new Child",
+            "'Child' is not in the list of names imported from 'child.ark'",
         ),
         (
             r#"import { Fees } from "lib.ark";"#,
             "struct Policy { int a; } contract Main() { function spend() { require(true); } }",
-            "duplicate declaration 'Policy'",
+            "Policy {",
+            "duplicate declaration 'Policy' in 'lib.ark' and 'main.ark'",
         ),
         (
             r#"import "wrap.ark"; import { Policy } from "lib.ark";"#,
             "contract Main(Wrap w, Other o) { function spend() { require(w.p.maximum > o.x); } }",
-            "unknown type 'Other'",
+            "o)",
+            "'Other' is not in the list of names imported from 'lib.ark'",
         ),
     ] {
         let files = selecting(imports, body);
-        let error = compile_sources("main.ark", &files)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains(expected), "{imports} {body}: {error}");
+        let diagnostics = arkade_compiler::check("main.ark", &files);
+        let error = diagnostics
+            .iter()
+            .find(|d| d.severity == arkade_compiler::Severity::Error)
+            .unwrap_or_else(|| panic!("{body}: {diagnostics:?}"));
+        assert_eq!(error.message, expected, "{body}");
+        let start = files["main.ark"].find(at).unwrap();
+        assert_eq!(error.span.unwrap().start, start, "{body}");
     }
+    // A binding may take a name its import leaves out.
+    let body = "contract Main(Policy p) { function spend(int a) { let Fees = a + 1; require(Fees > p.maximum); } }";
+    let files = selecting(r#"import { Policy } from "lib.ark";"#, body);
+    compile_sources("main.ark", &files).unwrap();
 }
 
 #[test]
