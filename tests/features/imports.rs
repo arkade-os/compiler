@@ -2,10 +2,12 @@ use crate::common;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 use std::time::Instant;
 
 use crate::common::{arkade_asm_tokens, leaf_asm_tokens, project};
+use arkade_compiler::diagnostics::position;
 use arkade_compiler::{
     analyze_file_with_include_paths, compile, compile_file, compile_sources,
     compile_sources_with_options, CompileOptions, ContractJson,
@@ -1696,4 +1698,150 @@ fn include_paths_resolve_imports_on_disk_and_bundle_files_by_their_path_under_it
         error.contains("is also 'lib/v.ark' in the artifact's source"),
         "{error}"
     );
+}
+
+const SPELL: &str = "struct Policy { int cap; }
+library Spell { function check(Policy p, int amount) { require(amount <= p.cap); } }";
+const VAULT_A: &str =
+    "contract Vault(pubkey k) { function spend(signature s) { require(checkSig(s, k)); } }";
+const VAULT_B: &str = "contract Vault(pubkey k) { function spend(signature s) { require(tx.outputs[0].value >= 1); require(checkSig(s, k)); } }";
+
+/// A contract with its own `Policy` that imports the names `spell` lists from one package, and
+/// each of two packages' `Vault` under an alias.
+fn package_aliases(spell: &str) -> String {
+    format!(
+        r#"import {{ {spell} }} from "@scope/pkg/lib/x.ark";
+import {{ Vault as AVault }} from "@a/vault.ark";
+import {{ Vault as BVault }} from "@b/vault.ark";
+struct Policy {{ int maximum; }}
+contract Main(Policy policy, SpellPolicy spell, pubkey owner) {{
+    function spend(signature sig, int amount) {{
+        Spell.check(spell, amount);
+        require(amount <= policy.maximum);
+        require(tx.outputs[0].script == new AVault(owner));
+        require(tx.outputs[1].script == new BVault(owner));
+        require(checkSig(sig, owner));
+    }}
+}}"#
+    )
+}
+
+#[test]
+fn package_imports_select_and_alias_names_from_the_root_and_include_paths() {
+    let entry = package_aliases("Policy as SpellPolicy, Spell");
+    // Each package's path, and the include path that holds it on disk.
+    let packages = [
+        ("@scope/pkg/lib/x.ark", "node_modules", SPELL),
+        ("@a/vault.ark", "inc", VAULT_A),
+        ("@b/vault.ark", "node_modules", VAULT_B),
+    ];
+    let mut files: BTreeMap<_, _> = packages
+        .map(|(path, _, source)| (path.to_string(), source.to_string()))
+        .into();
+    files.insert("contracts/main.ark".to_string(), entry.clone());
+    let output = compile_sources("contracts/main.ark", &files).unwrap();
+    assert_eq!(
+        artifact_names(&output),
+        [
+            "Policy SpellPolicy",
+            "Policy SpellPolicy pubkey",
+            "AVault BVault"
+        ]
+        .map(String::from)
+    );
+    // Each pin is the `codeHash` its contract has compiled alone.
+    let alone = |vault| project("vault.ark", &[("vault.ark", vault)]).unwrap();
+    let pins = [VAULT_A, VAULT_B].map(|vault| alone(vault).code_hash.unwrap());
+    assert_ne!(pins[0], pins[1]);
+    assert_eq!(
+        [&output.contracts["AVault"], &output.contracts["BVault"]],
+        pins.each_ref()
+    );
+    let tokens = arkade_asm_tokens(&output, "spend");
+    for placeholder in ["<CONTRACT:AVault(<owner>)>", "<CONTRACT:BVault(<owner>)>"] {
+        assert!(tokens.iter().any(|t| t == placeholder), "{tokens:?}");
+    }
+    assert_fingerprint(&output);
+    assert_eq!(output.source.as_ref().unwrap().files, files);
+
+    let dir = tempfile::tempdir().unwrap();
+    let write = |path: &Path, source: &str| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    };
+    for (path, folder, source) in packages {
+        write(&dir.path().join(folder).join(path), source);
+    }
+    let main = dir.path().join("contracts/main.ark");
+    let include_paths = [dir.path().join("inc"), dir.path().join("node_modules")];
+    let arkadec = |args: &[&str]| {
+        let flags = ["--include-path", "inc", "--include-path", "node_modules"];
+        Command::new(env!("CARGO_BIN_EXE_arkadec"))
+            .current_dir(dir.path())
+            .args(flags.iter().chain(args).chain(&["contracts/main.ark"]))
+            .output()
+            .unwrap()
+    };
+    write(&main, &entry);
+    let on_disk = analyze_file_with_include_paths(&main, &include_paths)
+        .compile(CompileOptions::default())
+        .unwrap();
+    assert_eq!(artifact_names(&on_disk), artifact_names(&output));
+    assert_eq!(on_disk.contracts, output.contracts);
+    assert_eq!(on_disk.code_hash, output.code_hash);
+    let bundle = on_disk.source.clone().unwrap();
+    assert_eq!(
+        bundle.files.keys().collect::<Vec<_>>(),
+        [
+            "@a/vault.ark",
+            "@b/vault.ark",
+            "@scope/pkg/lib/x.ark",
+            "main.ark"
+        ]
+    );
+    // The bundle recompiles to the same artifact, `codeHash` and `fingerprint` included, and
+    // `arkadec` writes it too.
+    let recorded = on_disk.compiler.as_ref().unwrap().options.unwrap();
+    let rebuilt = compile_sources_with_options(&bundle.entry, &bundle.files, recorded).unwrap();
+    assert!(arkadec(&["-o", "main.json"]).status.success());
+    let written = fs::read_to_string(dir.path().join("main.json")).unwrap();
+    for mut artifact in [rebuilt, serde_json::from_str(&written).unwrap()] {
+        artifact.updated_at = on_disk.updated_at.clone();
+        assert_eq!(
+            serde_json::to_value(artifact).unwrap(),
+            serde_json::to_value(&on_disk).unwrap()
+        );
+    }
+
+    // An unknown or unlisted name is an error in the entry, where it is listed or used.
+    for (spell, at, message) in [
+        (
+            "Policy as SpellPolicy, Spel",
+            "Spel }",
+            "'@scope/pkg/lib/x.ark' declares no struct, contract or library 'Spel'; did you mean 'Spell'?",
+        ),
+        (
+            "Policy as SpellPolicy",
+            "Spell.check",
+            "'Spell' is not in the list of names imported from '@scope/pkg/lib/x.ark'",
+        ),
+    ] {
+        let entry = package_aliases(spell);
+        let start = entry.find(at).unwrap();
+        files.insert("contracts/main.ark".to_string(), entry.clone());
+        write(&main, &entry);
+        let in_memory = arkade_compiler::check("contracts/main.ark", &files);
+        let on_disk = analyze_file_with_include_paths(&main, &include_paths).diagnostics();
+        for diagnostics in [in_memory, on_disk] {
+            let [diagnostic]: [_; 1] = diagnostics.try_into().unwrap();
+            assert!(diagnostic.file.ends_with("contracts/main.ark"), "{diagnostic:?}");
+            assert_eq!(diagnostic.message, message);
+            assert_eq!(diagnostic.span.unwrap().start, start, "{spell}");
+        }
+        let (line, column) = position(&entry, start).unwrap();
+        let checked = String::from_utf8(arkadec(&["--check"]).stdout).unwrap();
+        let location = format!("contracts/main.ark:{line}:{column}: error");
+        assert!(checked.starts_with(&location), "{checked}");
+        assert!(checked.ends_with(&format!(": {message}\n")), "{checked}");
+    }
 }
