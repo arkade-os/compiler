@@ -426,6 +426,18 @@ const nestedStructs = (await completionsAt({ entry: 'main.ark', files: {
     'b.ark': 'struct Point { int x; }',
 } }, { line: 4, column: 1 })).structs.map(struct => struct.name);
 assert.deepEqual(nestedStructs.sort(), ['Point', 'Segment']);
+// An alias is the name completion offers, with its struct's fields, and it leads to the declaration.
+const aliasFiles = {
+    'main.ark': 'import { Point as Spot } from "b.ark";\ncontract V(Spot s) {\n  function spend() {\n    require(s.x > 0);\n  }\n}',
+    'b.ark': 'struct Point { int x; }',
+};
+const aliased = await completionsAt({ entry: 'main.ark', files: aliasFiles }, { line: 4, column: 1 });
+assert.ok(names(aliased).includes('Spot') && !names(aliased).includes('Point'));
+assert.deepEqual(aliased.structs[0], { name: 'Spot', fields: [{ name: 'x', type: 'int' }] });
+for (const column of [11, 20]) {
+    const listed = await symbolAt({ entry: 'main.ark', files: aliasFiles }, { line: 1, column });
+    assert.deepEqual([listed.name, listed.kind, listed.definition.file], ['Point', 'struct', 'b.ark']);
+}
 // A tapscript's inputs are names in its body.
 const tapscriptNames = names(await completionsAt({ entry: 'main.ark', files: {
     'main.ark': 'contract V(pubkey owner) {\n  function spend(signature sig) {\n    require(checkSig(sig, owner));\n  }\n  function exit(signature ownerSig) tapscript {\n    require(checkSig(ownerSig, owner));\n  }\n}',
