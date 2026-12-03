@@ -1,0 +1,264 @@
+//! The high-level IR: every declaration of a program, each with a [`DefId`], and the names each
+//! file can use for them. Names resolve once, here, instead of by comparing strings in each pass.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::marker::PhantomData;
+use std::ops::{Index, IndexMut};
+
+use crate::diagnostics::Span;
+use crate::models::Contract;
+use crate::parser::Selection;
+
+/// An index into an [`Arena`] of `T`.
+pub(crate) struct Idx<T> {
+    raw: usize,
+    item: PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for Idx<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Idx<T> {}
+
+impl<T> PartialEq for Idx<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.raw == other.raw
+    }
+}
+
+impl<T> Eq for Idx<T> {}
+
+impl<T> Hash for Idx<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.raw.hash(state);
+    }
+}
+
+impl<T> Idx<T> {
+    fn new(raw: usize) -> Self {
+        Idx {
+            raw,
+            item: PhantomData,
+        }
+    }
+}
+
+impl<T> fmt::Debug for Idx<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "#{}", self.raw)
+    }
+}
+
+pub(crate) struct Arena<T> {
+    items: Vec<T>,
+}
+
+impl<T> Default for Arena<T> {
+    fn default() -> Self {
+        Arena { items: Vec::new() }
+    }
+}
+
+impl<T> Arena<T> {
+    pub(crate) fn alloc(&mut self, item: T) -> Idx<T> {
+        self.items.push(item);
+        Idx::new(self.items.len() - 1)
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (Idx<T>, &T)> {
+        self.items
+            .iter()
+            .enumerate()
+            .map(|(raw, item)| (Idx::new(raw), item))
+    }
+}
+
+impl<T> Index<Idx<T>> for Arena<T> {
+    type Output = T;
+
+    fn index(&self, index: Idx<T>) -> &T {
+        &self.items[index.raw]
+    }
+}
+
+impl<T> IndexMut<Idx<T>> for Arena<T> {
+    fn index_mut(&mut self, index: Idx<T>) -> &mut T {
+        &mut self.items[index.raw]
+    }
+}
+
+pub(crate) type FileId = Idx<File>;
+pub(crate) type DefId = Idx<Def>;
+
+pub(crate) struct File {
+    pub(crate) path: String,
+    /// The structs, contracts and libraries the file can name, by the name it uses: its own,
+    /// then those its imports list.
+    pub(crate) scope: BTreeMap<String, DefId>,
+    pub(crate) structs: Vec<DefId>,
+    pub(crate) contract: Option<DefId>,
+}
+
+impl File {
+    /// The structs, then the contract or library, the file declares, which an import can list.
+    fn declared(&self) -> impl Iterator<Item = DefId> + '_ {
+        self.structs.iter().copied().chain(self.contract)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum DefKind {
+    Contract,
+    Library,
+    Struct,
+    Field,
+    /// A constructor parameter.
+    Parameter,
+    Function,
+    Tapscript,
+    Constant,
+}
+
+pub(crate) struct Def {
+    pub(crate) kind: DefKind,
+    pub(crate) name: String,
+    pub(crate) file: FileId,
+    pub(crate) span: Span,
+}
+
+/// One file's declarations as the loader holds them: `contract` with its own structs `structs`
+/// and the imports its source lists, each resolved to the imported file's path.
+pub(crate) struct Module<'a> {
+    pub(crate) path: &'a str,
+    pub(crate) contract: &'a Contract,
+    pub(crate) structs: &'a HashSet<String>,
+    pub(crate) imports: Vec<(String, Selection)>,
+}
+
+#[derive(Default)]
+pub(crate) struct Program {
+    pub(crate) files: Arena<File>,
+    pub(crate) defs: Arena<Def>,
+    /// Each contract's and struct's members by kind and name; a function and a tapscript may
+    /// share a name.
+    members: HashMap<(DefId, DefKind, String), DefId>,
+}
+
+impl Program {
+    /// The program of `modules`, which the loader has checked, so every import resolves.
+    pub(crate) fn new(modules: &[Module]) -> Self {
+        let mut program = Program::default();
+        let files: HashMap<&str, FileId> = modules
+            .iter()
+            .map(|module| (module.path, program.declare(module)))
+            .collect();
+        for module in modules {
+            let file = files[module.path];
+            program.files[file].scope = program.scope(file, module, &files);
+        }
+        program
+    }
+
+    /// The names `file` uses: its own declarations, then those `module`'s imports list.
+    fn scope(
+        &self,
+        file: FileId,
+        module: &Module,
+        files: &HashMap<&str, FileId>,
+    ) -> BTreeMap<String, DefId> {
+        let named = |def: DefId| (self.defs[def].name.clone(), def);
+        let mut scope: BTreeMap<_, _> = self.files[file].declared().map(named).collect();
+        for (import, selection) in &module.imports {
+            let imported = &self.files[files[import.as_str()]];
+            match selection {
+                None => scope.extend(imported.declared().map(named)),
+                Some(names) => scope.extend(names.iter().map(|name| {
+                    let def = imported
+                        .declared()
+                        .find(|&def| self.defs[def].name == name.name)
+                        .expect("the loader checked every listed name");
+                    (name.local().0.to_string(), def)
+                })),
+            }
+        }
+        scope
+    }
+
+    /// `kind` named `name` in `owner`.
+    pub(crate) fn member(&self, owner: DefId, kind: DefKind, name: &str) -> Option<DefId> {
+        self.members.get(&(owner, kind, name.to_string())).copied()
+    }
+
+    fn declare(&mut self, module: &Module) -> FileId {
+        let file = self.files.alloc(File {
+            path: module.path.to_string(),
+            scope: BTreeMap::new(),
+            structs: Vec::new(),
+            contract: None,
+        });
+        let contract = module.contract;
+        for definition in contract
+            .structs
+            .iter()
+            .filter(|s| module.structs.contains(&s.name))
+        {
+            let span = definition.span;
+            let owner = self.def(DefKind::Struct, &definition.name, file, span, None);
+            for field in &definition.fields {
+                self.def(DefKind::Field, &field.name, file, field.span, Some(owner));
+            }
+            self.files[file].structs.push(owner);
+        }
+        if !contract.name.is_empty() {
+            let kind = if contract.is_library {
+                DefKind::Library
+            } else {
+                DefKind::Contract
+            };
+            let owner = self.def(kind, &contract.name, file, contract.span, None);
+            for (kind, name, span) in members(contract) {
+                self.def(kind, name, file, span, Some(owner));
+            }
+            self.files[file].contract = Some(owner);
+        }
+        file
+    }
+
+    fn def(
+        &mut self,
+        kind: DefKind,
+        name: &str,
+        file: FileId,
+        span: Span,
+        parent: Option<DefId>,
+    ) -> DefId {
+        let def = self.defs.alloc(Def {
+            kind,
+            name: name.to_string(),
+            file,
+            span,
+        });
+        if let Some(owner) = parent {
+            self.members.insert((owner, kind, name.to_string()), def);
+        }
+        def
+    }
+}
+
+/// The members `contract` declares itself, with their kinds and name spans.
+pub(crate) fn members(contract: &Contract) -> impl Iterator<Item = (DefKind, &String, Span)> {
+    let parameters = contract.parameters.iter();
+    let functions = contract.functions.iter().filter(|f| !f.is_imported());
+    let tapscripts = contract.tapscripts.iter();
+    let constants = contract.constants.iter().filter(|c| !c.name.contains('.'));
+    parameters
+        .map(|p| (DefKind::Parameter, &p.name, p.span))
+        .chain(functions.map(|f| (DefKind::Function, &f.name, f.span)))
+        .chain(tapscripts.map(|t| (DefKind::Tapscript, &t.name, t.span)))
+        .chain(constants.map(|c| (DefKind::Constant, &c.name, c.span)))
+}

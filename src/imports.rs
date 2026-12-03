@@ -17,7 +17,7 @@ use crate::models::{
 };
 use crate::parser::ParseError;
 use crate::symbols::Symbols;
-use crate::{compiler, errors, parser, types, validator};
+use crate::{compiler, errors, hir, parser, types, validator};
 
 const MAX_IMPORT_DEPTH: usize = 128;
 
@@ -362,6 +362,11 @@ impl Analysis {
             Ok(source)
         };
         let loaded = Loaded::load(&entry, &mut record, symbols.then_some(&mut table));
+        // TODO(hir): passes move onto the HIR one by one; until then debug builds check that it
+        // names what the loader does.
+        if let (true, Ok(loaded)) = (cfg!(debug_assertions), &loaded) {
+            loaded.check_hir(&loaded.hir(&sources));
+        }
         Analysis {
             entry,
             loaded,
@@ -659,6 +664,67 @@ enum EmitError {
 }
 
 impl Loaded {
+    fn hir(&self, sources: &BTreeMap<String, String>) -> hir::Program {
+        let modules: Vec<_> = self
+            .modules
+            .iter()
+            .map(|(path, module)| {
+                let pairs = parser::try_parse(&sources[path]).expect("a loaded file parses");
+                let imports = parser::imports(&pairs).expect("a loaded file's imports parse");
+                let imports = imports
+                    .into_iter()
+                    .map(|(import, _, selection)| {
+                        let import = import_path(path, &import).expect("a loaded import");
+                        (import, selection)
+                    })
+                    .collect();
+                hir::Module {
+                    path,
+                    contract: &module.contract,
+                    structs: &module.structs,
+                    imports,
+                }
+            })
+            .collect();
+        hir::Program::new(&modules)
+    }
+
+    /// Panics unless each name a file of `program` uses is the declaration its module names,
+    /// and each member of a file's contract is the one its AST declares.
+    fn check_hir(&self, program: &hir::Program) {
+        use hir::DefKind;
+        for (_, file) in program.files.iter() {
+            let module = &self.modules[&file.path];
+            for (name, &def) in &file.scope {
+                let def = &program.defs[def];
+                let owner = &self.modules[&program.files[def.file].path];
+                let declared = (program.files[def.file].path.clone(), def.name.clone());
+                assert_eq!(
+                    module.names.get(name),
+                    Some(&declared),
+                    "'{name}' in {}",
+                    file.path
+                );
+                let is_struct = def.kind == DefKind::Struct;
+                assert_eq!(is_struct, owner.structs.contains(&def.name), "'{name}'");
+            }
+            let Some(owner) = file.contract else {
+                continue;
+            };
+            for (kind, name, span) in hir::members(&module.contract) {
+                let def = program
+                    .member(owner, kind, name)
+                    .map(|def| &program.defs[def]);
+                assert_eq!(
+                    def.map(|def| def.span),
+                    Some(span),
+                    "{kind:?} '{name}' in {}",
+                    file.path
+                );
+            }
+        }
+    }
+
     fn load(
         entry: &str,
         read: &mut impl FnMut(&str) -> Result<String, LoadError>,
