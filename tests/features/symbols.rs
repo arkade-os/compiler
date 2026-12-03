@@ -496,3 +496,18 @@ contract C(Limits l, Policy own, pubkey k) {
         assert_eq!(found.as_deref(), Some(definition), "{at}");
     }
 }
+
+#[test]
+fn members_spaced_around_the_dot_resolve_to_their_definitions() {
+    let main = MAIN.replace(
+        "Fees.calculate(x) + Fees.DELAY",
+        "Fees . calculate(x) + Fees /* fee */ . DELAY",
+    );
+    let files = project(&main);
+    let analysis = analyze("main.ark", &files);
+    for (spelled, name) in [("calculate(x)", "calculate"), ("DELAY);", "DELAY")] {
+        let offset = main.find(spelled).expect("spelled in main");
+        let definition = analysis.symbols().definition_at("main.ark", offset);
+        assert_eq!(definition.map(|d| d.name.as_str()), Some(name), "{spelled}");
+    }
+}
