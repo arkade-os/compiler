@@ -338,8 +338,6 @@ struct Module {
     renamed: HashMap<String, (String, Span)>,
     lints: Lints,
     leaves: Vec<compiler::tapscript::CheckedLeaf>,
-    /// The paths the file imports.
-    dependencies: Vec<String>,
 }
 
 impl Module {
@@ -498,8 +496,8 @@ impl Analysis {
 
     /// [`Analysis::compile_with`], with the artifact of every contract the entry instantiates,
     /// directly or through another one, once per `codeHash`, in name order. Each is the artifact
-    /// that contract compiles to as the entry, so it has the `codeHash` its parent pins and its
-    /// `source` holds only the files it reaches.
+    /// that contract's file compiles to as the entry, with the same include paths, so it has the
+    /// `codeHash` its parent pins and its `source` holds only the files it reaches.
     pub fn compile_with_contracts(
         &self,
         options: crate::CompileOptions,
@@ -997,18 +995,31 @@ impl Loaded {
             CompileError::from(InternalError::ContractNotLoaded { name })
         })?;
         let source = files.get(path).map_or("", String::as_str);
+        // The files the contract reaches. On disk, as its own compile keys them, those it reaches
+        // through an import found under an include path keep their bundle path, and the others
+        // are below their common folder.
+        // ponytail: scans every import for each file reached, O(files × imports) per contract;
+        // index the imports by importer if projects grow to thousands of files.
         let mut reached = BTreeMap::new();
-        let mut pending = vec![path];
-        while let Some(file) = pending.pop() {
-            if !reached.contains_key(file) {
-                reached.insert(file.clone(), files[file].clone());
-                pending.extend(&self.modules[file].dependencies);
+        let mut included = HashMap::new();
+        let mut pending = vec![(path, false)];
+        let mut seen = HashSet::new();
+        while let Some((file, through)) = pending.pop() {
+            if !seen.insert((file, through)) {
+                continue;
+            }
+            reached.insert(file.clone(), files[file].clone());
+            if let Some(bundled) = paths.get(file).filter(|_| through) {
+                included.insert(file.clone(), bundled.clone());
+            }
+            for (_, import, _, dependency) in self.imports.iter().filter(|edge| edge.0 == *file) {
+                let found = import_path(file, import).ok().as_ref() != Some(dependency);
+                pending.push((dependency, through || found));
             }
         }
-        // On disk, its files are below their own common folder, as its own compile gives them.
         let paths = match paths.is_empty() {
             true => BTreeMap::new(),
-            false => bundle_keys(path, &reached, &HashMap::new())
+            false => bundle_keys(path, &reached, &included)
                 .into_iter()
                 .map(|(path, bundled)| (path, bundled.replace('\\', "/")))
                 .collect(),
@@ -1423,7 +1434,6 @@ fn load(
                 renamed,
                 lints: prepared.lints,
                 leaves: prepared.leaves,
-                dependencies,
             },
         );
         Ok(())

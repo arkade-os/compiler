@@ -243,6 +243,126 @@ fn out_dir_writes_each_instantiated_contract() {
 }
 
 #[test]
+fn out_dir_with_include_paths_writes_each_child_as_its_own_compile_does() {
+    let dir = tempfile::tempdir().unwrap();
+    // `Child` sits in a subfolder and imports a package through an include path, and the
+    // `Vault` of package `@a` imports a file next to it.
+    for (path, source) in [
+        (
+            "contracts/main.ark",
+            r#"import "./sub/child.ark";
+import { Vault as AVault } from "@a/vault.ark";
+contract Main(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new Child(k)); require(tx.outputs[1].script == new AVault(k)); require(checkSig(s, k)); } }"#,
+        ),
+        (
+            "contracts/sub/child.ark",
+            r#"import "@scope/pkg/x.ark";
+contract Child(pubkey k) { function go(signature s) { require(X.value() == 2); require(checkSig(s, k)); } }"#,
+        ),
+        (
+            "node_modules/@scope/pkg/x.ark",
+            r#"import "./y.ark"; library X { function value() int { return Y.VALUE + 1; } }"#,
+        ),
+        (
+            "node_modules/@scope/pkg/y.ark",
+            "library Y { const int VALUE = 1; }",
+        ),
+        (
+            "inc/@a/vault.ark",
+            r#"import "./terms.ark";
+contract Vault(pubkey k) { function go(signature s) { require(tx.outputs[0].value >= Terms.MIN); require(checkSig(s, k)); } }"#,
+        ),
+        ("inc/@a/terms.ark", "library Terms { const int MIN = 2; }"),
+    ] {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+    fs::create_dir(dir.path().join("out")).unwrap();
+    let run = |args: &[&str]| {
+        let flags = ["--include-path", "inc", "--include-path", "node_modules"];
+        let output = Command::new(env!("CARGO_BIN_EXE_arkadec"))
+            .current_dir(dir.path())
+            .args(flags.iter().chain(args))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        (output.status.code().unwrap(), stderr)
+    };
+    let read = |path: &str| -> arkade_compiler::ContractJson {
+        let mut json: arkade_compiler::ContractJson =
+            serde_json::from_str(&fs::read_to_string(dir.path().join(path)).unwrap()).unwrap();
+        json.updated_at = None;
+        json
+    };
+    let value = |json| serde_json::to_value(json).unwrap();
+    let written = |out: &str| {
+        let mut files: Vec<_> = fs::read_dir(dir.path().join(out))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        files
+    };
+
+    let (status, stderr) = run(&["contracts/main.ark", "--out-dir", "out", "--debug"]);
+    assert_eq!(status, 0, "{stderr}");
+    assert_eq!(
+        written("out"),
+        [
+            "Child.debug.json",
+            "Child.json",
+            "Main.debug.json",
+            "Main.json",
+            "Vault.debug.json",
+            "Vault.json"
+        ]
+    );
+    // Each is what compiling its file with the same include paths writes.
+    for (name, file) in [
+        ("Main", "contracts/main.ark"),
+        ("Child", "contracts/sub/child.ark"),
+        ("Vault", "inc/@a/vault.ark"),
+    ] {
+        assert_eq!(run(&[file, "-o", "alone.json"]).0, 0);
+        assert_eq!(
+            value(read(&format!("out/{name}.json"))),
+            value(read("alone.json"))
+        );
+        let debug: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(dir.path().join(format!("out/{name}.debug.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            debug["artifactFingerprint"].as_str(),
+            read("alone.json").fingerprint.as_deref()
+        );
+    }
+    // A child's bundle keys a package file by its path under the include path and the others
+    // below their common folder, and recompiles to the `codeHash` its parent pins.
+    let main = read("out/Main.json");
+    for (pin, name, keys) in [
+        (
+            "Child",
+            "Child",
+            &["@scope/pkg/x.ark", "@scope/pkg/y.ark", "child.ark"][..],
+        ),
+        ("AVault", "Vault", &["terms.ark", "vault.ark"]),
+    ] {
+        let child = read(&format!("out/{name}.json"));
+        let bundle = child.source.as_ref().unwrap();
+        assert_eq!(bundle.files.keys().collect::<Vec<_>>(), keys);
+        let options = child.compiler.as_ref().unwrap().options.unwrap();
+        let mut rebuilt =
+            arkade_compiler::compile_sources_with_options(&bundle.entry, &bundle.files, options)
+                .unwrap();
+        assert_eq!(rebuilt.code_hash.as_ref(), Some(&main.contracts[pin]));
+        rebuilt.updated_at = None;
+        assert_eq!(value(rebuilt), value(child));
+    }
+}
+
+#[test]
 fn check_suggests_a_close_name_and_explains_its_code() {
     let typo = "contract C(pubkey owner) {\n  function f(signature sig) {\n    require(chekSig(sig, ownr));\n  }\n}\n";
     let (_, stdout) = check(&["main.ark", "--check"], &[("main.ark", typo)]);

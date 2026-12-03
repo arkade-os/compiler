@@ -40,7 +40,7 @@ The returned `Analysis` gives:
 | `diagnostics()` | Every error and warning |
 | `contract()` | The typed AST, with each expression's `ty()` |
 | `compile(options)` | The artifact; its errors are `Diagnostic`s with spans |
-| `compile_with_contracts(options, &levels)` | The artifact, and the artifact of every contract it instantiates, directly or through another one, once per `codeHash`; each is what its own file compiles to as the entry, with only the files it reaches in `source` |
+| `compile_with_contracts(options, &levels)` | The artifact, and the artifact of every contract it instantiates, directly or through another one, once per `codeHash`; each is what its own file compiles to as the entry, with the same include paths, so its `source` holds only the files it reaches |
 | `check(options)` | The diagnostics plus, for a contract, code generation's first error |
 | `symbols()` | Every definition, with its type and, for locals, where it is visible, and every reference to one, by file and byte span |
 | `source(file)` | The text of each file the analysis read, to place those spans |
