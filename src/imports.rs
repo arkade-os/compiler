@@ -999,7 +999,9 @@ impl Loaded {
         // through an import found under an include path keep their bundle path, and the others
         // are below their common folder.
         // ponytail: scans every import for each file reached, O(files × imports) per contract;
-        // index the imports by importer if projects grow to thousands of files.
+        // index the imports by importer if projects grow to thousands of files. A package file
+        // that imports one sibling both relatively and by package path gets a bundle that does not
+        // recompile, as its own compile rejects it (#362).
         let mut reached = BTreeMap::new();
         let mut included = HashMap::new();
         let mut pending = vec![(path, false)];
