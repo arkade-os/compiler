@@ -66,4 +66,4 @@ The CLI sets levels with `--allow <lint>`, `--warn <lint>` and `--deny <lint>`. 
 
 Flags apply in the order given, so a later one wins. A lint named by its id overrides a category or `all` wherever it appears.
 
-A denied lint is an error that stops compilation, in the CLI and in `compile_sources`. In the Rust API, `Analysis::diagnostics_with`, `compile_with` and `check_with` take levels; see [Analyze](api.md#analyze).
+A denied lint is an error that stops compilation, in the CLI and in `compile_sources`. In the Rust API, `Analysis::diagnostics_with`, `compile_with`, `compile_with_contracts` and `check_with` take levels; see [Analyze](api.md#analyze).
