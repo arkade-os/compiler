@@ -80,9 +80,9 @@ export interface CompletionSymbol {
 
 export interface Completions {
     symbols: CompletionSymbol[];
-    /** Fields of every analyzed struct, since a field's type can name a struct the entry does not see. */
+    /** Fields of each struct the entry sees, under the name it uses for it, then of every analyzed struct under its declared name, since a field's type can name a struct the entry does not see or sees under an alias. */
     structs: { name: string; fields: { name: string; type: string | null }[] }[];
-    /** A library's or contract's names under its own. */
+    /** A library's or contract's names under the name the entry uses for it. */
     members: Record<string, CompletionSymbol[]>;
 }
 
