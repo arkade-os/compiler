@@ -11,12 +11,14 @@ use pest::iterators::{Pair, Pairs};
 use pest::Parser;
 use pest_derive::Parser;
 
+use crate::builtins;
+#[cfg(test)]
+use crate::compiler;
 use crate::diagnostics::{CompileError, Diagnostic, Span};
 use crate::models::{
     ArraySize, AssignmentTarget, Attribute, AttributeArg, Constant, Contract, ExprKind, Expression,
     Function, LocatedStatement, NamedTapscript, Parameter, Statement, StructDefinition, TypeName,
 };
-use crate::{builtins, compiler};
 
 #[derive(Parser)]
 #[grammar = "parser/grammar.pest"]
@@ -36,6 +38,7 @@ use error::Result;
 #[cfg(test)]
 pub fn parse(source: &str) -> Result<Contract, CompileError> {
     let mut contract = build_ast(parse_main(source)?, &[])?;
+    compiler::resolve_constants(&mut contract)?;
     compiler::leaf::fill(&mut contract)?;
     Ok(contract)
 }
@@ -565,7 +568,6 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
         })
         .collect::<Result<Vec<_>, _>>()?;
     contract.constants.extend(constants);
-    compiler::resolve_constants(contract)?;
     let mut parsing_constants = contract.constants.clone();
     parsing_constants.extend(
         contract

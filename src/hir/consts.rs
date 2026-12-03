@@ -1,0 +1,139 @@
+//! Constant evaluation: the value of each `const`, reading the constants it names through their
+//! definitions, so a library's constant needs no renaming to be read in another file. The
+//! arithmetic is `compiler::constants`', which code generation folds with.
+
+use std::collections::HashMap;
+use std::result;
+
+use super::body::{Body, Expr, ExprId, Res, Root, Type};
+use super::{DefId, DefKind, Program};
+use crate::compiler::constants::{self, ConstantError};
+use crate::models::TypeName;
+
+type Result<T> = result::Result<T, ConstantError>;
+
+/// The value of each constant in `program`, or the error evaluating it.
+pub(crate) fn evaluate(program: &Program) -> HashMap<DefId, Result<String>> {
+    let mut evaluator = Evaluator {
+        program,
+        values: HashMap::new(),
+        active: Vec::new(),
+    };
+    for (def, _) in program.defs.iter() {
+        if program.defs[def].kind == DefKind::Constant {
+            // The error is kept in `values`.
+            let _ = evaluator.value(def);
+        }
+    }
+    evaluator.values
+}
+
+struct Evaluator<'a> {
+    program: &'a Program,
+    values: HashMap<DefId, Result<String>>,
+    /// The constants being evaluated, outermost first.
+    active: Vec<DefId>,
+}
+
+impl Evaluator<'_> {
+    fn value(&mut self, constant: DefId) -> Result<String> {
+        if let Some(value) = self.values.get(&constant) {
+            return value.clone();
+        }
+        let name = self.program.defs[constant].name.clone();
+        if self.active.contains(&constant) {
+            return Err(ConstantError::Cyclic { name });
+        }
+        // Recursive evaluation is bounded; use an iterative traversal for deeper expressions.
+        if self.active.len() >= 128 {
+            return Err(ConstantError::TooDeep);
+        }
+        let Some((body, _)) = self.program.bodies.get(&constant) else {
+            return Err(ConstantError::UnknownConstant { name });
+        };
+        let Root::Value(value) = body.root else {
+            return Err(ConstantError::NotConstantExpression);
+        };
+        self.active.push(constant);
+        // A nested failure already names the constant it came from; keep that one name.
+        let result = self
+            .kind(body, value)
+            .and_then(|_| self.evaluate(body, value))
+            .map_err(|error| match error {
+                ConstantError::InConstant { .. } | ConstantError::InvalidLiteral { .. } => error,
+                _ => ConstantError::InConstant {
+                    name: name.clone(),
+                    error: Box::new(error),
+                },
+            });
+        self.active.pop();
+        let declared = match self.program.types.get(&constant) {
+            Some(Type::Builtin(declared)) => Some(declared.as_str()),
+            _ => None,
+        };
+        let result = result.and_then(|value| match constants::fits(declared, &value) {
+            true => Ok(value),
+            false => Err(ConstantError::InvalidLiteral {
+                name,
+                ty: TypeName::Named(declared.unwrap_or_default().to_string()),
+            }),
+        });
+        self.values.insert(constant, result.clone());
+        result
+    }
+
+    /// The constant `place` reads, or the error naming what it reads instead.
+    fn constant(&self, body: &Body, expr: ExprId) -> Result<DefId> {
+        let Expr::Path(place) = &body.exprs[expr] else {
+            return Err(ConstantError::NotConstantExpression);
+        };
+        let name = match place.res {
+            Res::Def(def) if self.program.defs[def].kind == DefKind::Constant => {
+                if place.segments.is_empty() {
+                    return Ok(def);
+                }
+                self.program.defs[def].name.clone()
+            }
+            Res::Def(def) => self.program.defs[def].name.clone(),
+            Res::Local(local) => body.locals[local].name.clone(),
+            Res::Operator(_) | Res::Err => String::new(),
+        };
+        Err(ConstantError::UnknownConstant { name })
+    }
+
+    /// Type-check the operands `evaluate` short-circuits past, without evaluating arithmetic.
+    fn kind(&mut self, body: &Body, expr: ExprId) -> Result<&'static str> {
+        match &body.exprs[expr] {
+            Expr::Literal(text) => Ok(constants::kind(text)),
+            Expr::Path(_) => {
+                let constant = self.constant(body, expr)?;
+                Ok(constants::kind(&self.value(constant)?))
+            }
+            Expr::Unary { op, value } => constants::unary_kind(*op, self.kind(body, *value)?),
+            Expr::BinaryOp { left, op, right } => {
+                let left = self.kind(body, *left)?;
+                constants::binary_kind(left, *op, self.kind(body, *right)?)
+            }
+            _ => Err(ConstantError::NotConstantExpression),
+        }
+    }
+
+    fn evaluate(&mut self, body: &Body, expr: ExprId) -> Result<String> {
+        match &body.exprs[expr] {
+            Expr::Literal(text) => Ok(text.clone()),
+            Expr::Path(_) => {
+                let constant = self.constant(body, expr)?;
+                self.value(constant)
+            }
+            Expr::Unary { op, value } => constants::unary(*op, self.evaluate(body, *value)?),
+            Expr::BinaryOp { left, op, right } => {
+                let left = self.evaluate(body, *left)?;
+                match constants::short_circuit(&left, *op) {
+                    Some(value) => value,
+                    None => constants::binary(left, *op, self.evaluate(body, *right)?),
+                }
+            }
+            _ => Err(ConstantError::NotConstantExpression),
+        }
+    }
+}

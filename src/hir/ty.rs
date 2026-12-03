@@ -1,7 +1,7 @@
 //! The types of HIR values. A struct is its definition, so two structs of one name in two files
 //! are two types; `pubkey` is a type of its own that converts to and from `bytes`.
 
-use super::body::{ArrayLen, Expr, Res, Type};
+use super::body::{ArrayLen, Res, Type};
 use super::{DefId, Program};
 use crate::models::{self, ArraySize, TypeName};
 
@@ -141,20 +141,13 @@ impl Program {
         }
     }
 
-    /// The value of the integer constant `constant`, once the parser has folded it.
+    /// The value of the integer constant `constant`.
     fn constant_len(&self, constant: DefId) -> Option<usize> {
         self.constant_literal(constant)?.parse().ok()
     }
 
-    /// The literal value of `constant`, once the parser has folded it.
+    /// The value of `constant`, when it evaluates.
     fn constant_literal(&self, constant: DefId) -> Option<&str> {
-        let (body, _) = self.bodies.get(&constant)?;
-        let super::body::Root::Value(value) = body.root else {
-            return None;
-        };
-        match &body.exprs[value] {
-            Expr::Literal(value) => Some(value),
-            _ => None,
-        }
+        self.constants.get(&constant)?.as_deref().ok()
     }
 }

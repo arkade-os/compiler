@@ -680,6 +680,23 @@ impl Loaded {
             self.check_hir_scope(program, file);
         }
         self.check_hir_types(program);
+        for (&def, value) in &program.constants {
+            let file = &program.files[program.defs[def].file].path;
+            let name = &program.defs[def].name;
+            let constants = &self.modules[file].contract.constants;
+            let expected = constants
+                .iter()
+                .find(|c| c.name == *name)
+                .map(|c| &c.value.kind);
+            let Some(ExprKind::Literal(expected)) = expected else {
+                continue;
+            };
+            assert_eq!(
+                value.as_ref().ok(),
+                Some(expected),
+                "constant {name} in {file}"
+            );
+        }
         for (def, map) in program.source_maps() {
             let file = &program.files[program.defs[def].file].path;
             for &(span, res) in &map.names {
@@ -1206,19 +1223,26 @@ fn load(
                 constants.push(constant);
             }
         }
-        let parsed = parser::build_ast(pairs, &constants)
-            .and_then(|mut contract| compiler::leaf::fill(&mut contract).map(|()| contract));
+        let parsed = parser::build_ast(pairs, &constants);
+        // The HIR evaluates constants itself, so it takes the AST before they are folded.
+        if let Ok(contract) = &parsed {
+            files.push(hir::SourceFile {
+                path: path.to_string(),
+                ast: contract.clone(),
+                imports: (selections.iter())
+                    .map(|(dependency, _, selection)| (dependency.clone(), selection.clone()))
+                    .collect(),
+            });
+        }
+        let parsed = parsed.and_then(|mut contract| {
+            compiler::resolve_constants(&mut contract)?;
+            compiler::leaf::fill(&mut contract)?;
+            Ok(contract)
+        });
         let mut contract = match parsed {
             Ok(contract) => contract,
             Err(error) => return Err(failed.unwrap_or_else(|| error.into())),
         };
-        files.push(hir::SourceFile {
-            path: path.to_string(),
-            ast: contract.clone(),
-            imports: (selections.iter())
-                .map(|(dependency, _, selection)| (dependency.clone(), selection.clone()))
-                .collect(),
-        });
         let own_structs: HashSet<_> = contract.structs.iter().map(|s| s.name.clone()).collect();
         let declared = match failed {
             Some(error) => Err(error),

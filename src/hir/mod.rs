@@ -3,6 +3,7 @@
 
 #[expect(dead_code, reason = "passes read bodies as they move onto the HIR")]
 pub(crate) mod body;
+mod consts;
 mod lower;
 pub(crate) mod ty;
 pub(crate) mod typeck;
@@ -13,6 +14,7 @@ use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::ops::{Index, IndexMut};
 
+use crate::compiler::constants::ConstantError;
 use crate::diagnostics::Span;
 use crate::models::{self, Contract};
 use crate::parser::Selection;
@@ -158,6 +160,8 @@ pub(crate) struct Program {
     /// Each function's body and each constant's value.
     pub(crate) bodies: HashMap<DefId, (Body, BodySourceMap)>,
     pub(crate) tapscripts: HashMap<DefId, (TapBody, BodySourceMap)>,
+    /// The value of each constant, or the error evaluating it.
+    pub(crate) constants: HashMap<DefId, Result<String, ConstantError>>,
     /// The types in each function's body.
     pub(crate) typeck: HashMap<DefId, typeck::Types>,
 }
@@ -188,6 +192,7 @@ impl Program {
         }
         program.bodies.extend(bodies);
         program.tapscripts.extend(tapscripts);
+        program.constants = consts::evaluate(&program);
         let functions = (program.bodies.iter())
             .filter(|(&def, _)| program.defs[def].kind == DefKind::Function)
             .map(|(&def, (body, _))| (def, typeck::function(&program, def, body)));

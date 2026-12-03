@@ -451,7 +451,7 @@ pub(crate) fn parse_renewal(
         None => at(ExprKind::Literal(DEFAULT_RENEWAL_WINDOW.to_string())),
     };
     let mut constant = |path: &Path| {
-        constants::constant_value(path, constants).ok_or_else(|| ConstantError::unknown(path))
+        constants::value_of(path, constants).ok_or_else(|| ConstantError::unknown(path))
     };
     let range = validator::constant_domain_error("requireRenewal", 0, &window, &mut constant);
     if let Some(error) = range {
