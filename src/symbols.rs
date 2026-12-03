@@ -64,6 +64,8 @@ pub struct Symbols {
     exports: HashMap<String, HashMap<String, usize>>,
     /// Each file's file-level names, its own and those it imports.
     globals: HashMap<String, HashMap<String, usize>>,
+    /// Each file's inherited constants, by bare name, until the file is collected.
+    inherited: HashMap<String, HashMap<String, usize>>,
 }
 
 impl Symbols {
@@ -120,6 +122,18 @@ impl Symbols {
         visible
     }
 
+    /// Let `file` name constant `owner.name` of `from` bare, as a contract extending `owner` does.
+    pub(crate) fn inherit(&mut self, file: &str, from: &str, owner: &str, name: &str) {
+        let found = self
+            .exports
+            .get(from)
+            .and_then(|e| e.get(&format!("{owner}.{name}")));
+        if let Some(&id) = found {
+            let names = self.inherited.entry(file.to_string()).or_default();
+            names.insert(name.to_string(), id);
+        }
+    }
+
     /// Record `contract`, typed, as `file`; `constants` are the constant references folded away.
     pub(crate) fn collect(
         &mut self,
@@ -135,6 +149,9 @@ impl Symbols {
         for exports in dependencies.iter().filter_map(|d| self.exports.get(d)) {
             names.globals.extend(exports.clone());
         }
+        names
+            .globals
+            .extend(self.inherited.remove(file).unwrap_or_default());
         let mut collector = Collector {
             symbols: self,
             file,
@@ -220,6 +237,13 @@ impl Symbols {
             .globals
             .insert(file.to_string(), names.globals.clone());
         collector.scopes.push(names.globals);
+        for base in &contract.bases {
+            collector.refer(&base.name, base.span.start);
+            base.args
+                .iter()
+                .flatten()
+                .for_each(|arg| collector.expression(arg));
+        }
         for (path, span) in constants {
             let start = collector.token(span.start);
             collector.qualified(start, &path.key());

@@ -269,7 +269,7 @@ pub(super) fn inherited_constants(
     bases: &[(String, Span)],
     dependencies: &[String],
     loaded: &Loaded,
-) -> Vec<models::Constant> {
+) -> Vec<(String, models::Constant)> {
     let mut order = Vec::new();
     let mut constants = Vec::new();
     for (name, span) in bases {
@@ -289,7 +289,7 @@ pub(super) fn inherited_constants(
             for constant in section.constants.iter().filter(|c| !c.name.contains('.')) {
                 let mut constant = constant.clone();
                 constant.span = *span;
-                constants.push(constant);
+                constants.push((path.clone(), constant));
             }
         }
     }

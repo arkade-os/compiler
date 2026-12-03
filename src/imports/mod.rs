@@ -889,8 +889,14 @@ fn load(
             }
         }
         let inherited = inherited_constants(&parser::bases(&pairs), &dependencies, loaded);
-        let inherited_names: HashSet<_> = inherited.iter().map(|c| c.name.clone()).collect();
-        constants.extend(inherited);
+        let inherited_names: HashSet<_> = inherited.iter().map(|(_, c)| c.name.clone()).collect();
+        for (from, constant) in inherited {
+            if let Some(symbols) = &mut symbols {
+                let owner = &loaded.modules[&from].contract.name;
+                symbols.inherit(path, &from, owner, &constant.name);
+            }
+            constants.push(constant);
+        }
         let mut contract = match parser::build_ast(pairs, &constants) {
             Ok(contract) => contract,
             Err(error) => return Err(failed.unwrap_or_else(|| error.into())),
