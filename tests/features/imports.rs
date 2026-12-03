@@ -1,12 +1,13 @@
 use crate::common;
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 use std::time::Duration;
 use std::time::Instant;
 
 use crate::common::{arkade_asm_tokens, leaf_asm_tokens, project};
 use arkade_compiler::{
-    compile, compile_file, compile_file_with_options, compile_sources,
+    analyze_file_with_include_paths, compile, compile_file, compile_sources,
     compile_sources_with_options, CompileOptions, ContractJson,
 };
 
@@ -970,9 +971,13 @@ fn include_paths_resolve_imports_on_disk_and_bundle_files_by_their_path_under_it
     let error = compile_file(&entry).unwrap_err().to_string();
     assert!(error.contains("cannot read"), "{error}");
 
-    let mut options = CompileOptions::default();
-    options.include_paths = vec![dir.path().join("inc"), dir.path().join("node_modules")];
-    let output = compile_file_with_options(&entry, options.clone()).unwrap();
+    let include_paths = [dir.path().join("inc"), dir.path().join("node_modules")];
+    let compile = |path: &Path| {
+        analyze_file_with_include_paths(path, &include_paths)
+            .compile(CompileOptions::default())
+            .map_err(|errors| format!("{errors:?}"))
+    };
+    let output = compile(&entry).unwrap();
     let bundle = output.source.clone().unwrap();
     assert_eq!(bundle.entry, "contracts/main.ark");
     assert_eq!(
@@ -984,7 +989,7 @@ fn include_paths_resolve_imports_on_disk_and_bundle_files_by_their_path_under_it
             "shared/types.ark"
         ]
     );
-    let recorded = output.compiler.as_ref().unwrap().options.clone().unwrap();
+    let recorded = output.compiler.as_ref().unwrap().options.unwrap();
     let mut rebuilt = compile_sources_with_options(&bundle.entry, &bundle.files, recorded).unwrap();
     rebuilt.updated_at = output.updated_at.clone();
     assert_eq!(
@@ -1003,19 +1008,13 @@ fn include_paths_resolve_imports_on_disk_and_bundle_files_by_their_path_under_it
         "library Fees { const int VALUE = 2; }",
     );
     let shadow = dir.path().join("contracts/shadow.ark");
-    let files = compile_file_with_options(&shadow, options.clone())
-        .unwrap()
-        .source
-        .unwrap()
-        .files;
+    let files = compile(&shadow).unwrap().source.unwrap().files;
     assert_eq!(files.keys().collect::<Vec<_>>(), ["fees.ark", "shadow.ark"]);
     assert_eq!(files["fees.ark"], "library Fees { const int VALUE = 1; }");
 
     let error_of = |path: &str, source: &str| {
         write(path, source);
-        compile_file_with_options(dir.path().join(path), options.clone())
-            .unwrap_err()
-            .to_string()
+        compile(&dir.path().join(path)).unwrap_err()
     };
     // `./` and `../` imports never look under an include path.
     write(

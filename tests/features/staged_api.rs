@@ -26,7 +26,7 @@ fn one_analysis_gives_diagnostics_the_typed_ast_and_the_artifact() {
     assert_eq!(left.ty(), &arkade_compiler::ArkType::Int);
     for optimize in [true, false] {
         let options = common::options(optimize);
-        let mut staged = analysis.compile(options.clone()).unwrap();
+        let mut staged = analysis.compile(options).unwrap();
         let mut direct = compile_sources_with_options("main.ark", &files(source), options).unwrap();
         staged.updated_at = None;
         direct.updated_at = None;

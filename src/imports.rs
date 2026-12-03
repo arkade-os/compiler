@@ -374,7 +374,7 @@ impl Analysis {
                 &self.entry,
                 &self.sources,
                 &self.paths,
-                &options,
+                options,
                 levels,
                 &mut BTreeMap::new(),
             )
@@ -401,7 +401,7 @@ impl Analysis {
                 &self.entry,
                 &self.sources,
                 &self.paths,
-                &options,
+                options,
                 &Default::default(),
                 &mut BTreeMap::new(),
             )
@@ -600,7 +600,7 @@ pub(crate) fn compile_file(
     path: &Path,
     options: crate::CompileOptions,
 ) -> Result<ContractJson, String> {
-    analyze_file(path, &options.include_paths, false).compile_message(options)
+    analyze_file(path, &[], false).compile_message(options)
 }
 
 pub(crate) fn relative_path(path: &str) -> Result<String, LoadError> {
@@ -729,7 +729,7 @@ impl Loaded {
         entry: &str,
         files: &BTreeMap<String, String>,
         paths: &BTreeMap<String, String>,
-        options: &crate::CompileOptions,
+        options: crate::CompileOptions,
         levels: &Levels,
         hashes: &mut BTreeMap<String, String>,
     ) -> Result<ContractJson, EmitError> {
@@ -793,7 +793,7 @@ impl Loaded {
         name: &str,
         files: &BTreeMap<String, String>,
         paths: &BTreeMap<String, String>,
-        options: &crate::CompileOptions,
+        options: crate::CompileOptions,
         levels: &Levels,
         hashes: &mut BTreeMap<String, String>,
     ) -> Result<String, CompileError> {

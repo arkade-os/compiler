@@ -8,7 +8,9 @@ use std::{env, fs, process};
 use arkade_compiler::errors::ErrorCode;
 use arkade_compiler::lint::{Level, Levels, Lint};
 use arkade_compiler::models::ContractJson;
-use arkade_compiler::{analyze_file_with_options, diagnostics, CompileOptions, Severity};
+use arkade_compiler::{
+    analyze_file_with_include_paths, diagnostics, Analysis, CompileOptions, Severity,
+};
 use clap::{CommandFactory, FromArgMatches, Parser as ClapParser};
 
 #[derive(ClapParser, Debug)]
@@ -151,13 +153,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let mut options = CompileOptions::default();
     options.optimize = !args.no_optimize;
-    options.include_paths = args.include_path;
+    let analysis = analyze_file_with_include_paths(file_path, &args.include_path);
     if args.check {
-        check(file_path, args.json, options, &levels)?;
+        check(analysis, args.json, options, &levels)?;
         return Ok(());
     }
 
-    let analysis = analyze_file_with_options(file_path, &options);
     let diagnostics = analysis.diagnostics_with(&levels);
     print_diagnostics(&analysis, &diagnostics, &mut io::stderr())?;
     if diagnostics.iter().any(|d| d.severity == Severity::Error) {
@@ -200,14 +201,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Print every diagnostic of the file at `path`, and exit with status 1 if one is an error.
+/// Print every diagnostic of `analysis`, and exit with status 1 if one is an error.
 fn check(
-    path: &Path,
+    analysis: Analysis,
     json: bool,
     options: CompileOptions,
     levels: &Levels,
 ) -> Result<(), Box<dyn Error>> {
-    let analysis = analyze_file_with_options(path, &options);
     let diagnostics = analysis.check_with(options, levels);
     if json {
         let diagnostics: Vec<_> = diagnostics

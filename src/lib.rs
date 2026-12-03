@@ -31,26 +31,17 @@ pub use types::ArkType;
 /// Per-call compiler settings. Optimizations are enabled by default. Outside this crate, start
 /// from `CompileOptions::default()` and set the fields to change. A field missing from
 /// deserialized options takes its default.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct CompileOptions {
     /// Fold constant expressions, remove static branches, and optimize Arkade assembly.
     pub optimize: bool,
-    /// Folders to look up, in order, an import that does not start with `./` or `../` and names
-    /// no file next to its importing file. Only [`compile_file_with_options`] and
-    /// [`analyze_file_with_options`] read them; in-memory sources look such an import up at the
-    /// root of `files`. The artifact does not record them.
-    #[serde(skip)]
-    pub include_paths: Vec<PathBuf>,
 }
 
 impl Default for CompileOptions {
     fn default() -> Self {
-        Self {
-            optimize: true,
-            include_paths: Vec::new(),
-        }
+        Self { optimize: true }
     }
 }
 
@@ -111,8 +102,7 @@ pub fn compile_file(path: impl AsRef<Path>) -> Result<ContractJson, Error> {
     compile_file_with_options(path, CompileOptions::default())
 }
 
-/// Compile an entry file and its imports with per-call options, looking imports up under
-/// `options.include_paths`.
+/// Compile an entry file and its imports with per-call options.
 pub fn compile_file_with_options(
     path: impl AsRef<Path>,
     options: CompileOptions,
@@ -163,10 +153,14 @@ pub fn analyze_file(path: impl AsRef<Path>) -> Analysis {
     imports::analyze_file(path.as_ref(), &[], true)
 }
 
-/// [`analyze_file`], looking imports up under `options.include_paths`. The analysis reads no
-/// other option: [`Analysis::compile`] takes its own.
-pub fn analyze_file_with_options(path: impl AsRef<Path>, options: &CompileOptions) -> Analysis {
-    imports::analyze_file(path.as_ref(), &options.include_paths, true)
+/// [`analyze_file`], looking an import that does not start with `./` or `../`, and names no
+/// file next to its importing file, up under each of `include_paths` in order, as
+/// `arkadec --include-path` does. Compile the artifact with [`Analysis::compile`].
+pub fn analyze_file_with_include_paths(
+    path: impl AsRef<Path>,
+    include_paths: &[PathBuf],
+) -> Analysis {
+    imports::analyze_file(path.as_ref(), include_paths, true)
 }
 
 /// Every parse, validation and type diagnostic for `entry`, without writing

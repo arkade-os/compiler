@@ -490,7 +490,7 @@ pub(crate) fn emit(
     leaves: &[tapscript::CheckedLeaf],
     source: SourceBundle,
     warnings: Vec<String>,
-    options: &crate::CompileOptions,
+    options: crate::CompileOptions,
     code_hash: &mut dyn FnMut(&str) -> Result<String>,
 ) -> Result<ContractJson> {
     let parameters = contract.parameters.clone();
@@ -512,7 +512,7 @@ pub(crate) fn emit(
         compiler: Some(CompilerInfo {
             name: "arkadec".to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
-            options: Some(options.clone()),
+            options: Some(options),
         }),
         updated_at: None,
         fingerprint: None,

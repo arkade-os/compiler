@@ -46,7 +46,7 @@ import "@arkade-os/spellbook/lib/outputs.ark"; // the same: a package's file, fr
 2. Any other import names the file at that path from the importing file's folder when that file exists.
 3. Otherwise it names the file at that path from the source root:
    - with in-memory sources, as in `compile_sources`, the WASM bindings and the npm package, the key of `files` with that path, so a package's files are keys such as `@arkade-os/spellbook/lib/outputs.ark`;
-   - on disk, the file at that path under each folder given with [`--include-path`](../cli.md#packages), or Rust's `CompileOptions::include_paths`, in order. Without one, an import not found next to its importer is missing.
+   - on disk, the file at that path under each folder given with [`--include-path`](../cli.md#packages), or to Rust's `analyze_file_with_include_paths`, in order. Without one, an import not found next to its importer is missing.
 
 A lookup from the source root stays in it: an absolute import is rejected, and a `..` never climbs above the root of `files` or an include path. With in-memory sources, relative imports cannot leave the root of `files` either, and a file found under an include path imports relatively only within that folder.
 
