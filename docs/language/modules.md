@@ -46,7 +46,7 @@ import { Fees } from "./fees.ark";
 
 - A listed name is one of the file's top-level structs, or its contract or library. Listing a library brings its constants and exported helpers, still used as `Fees.member`.
 - A name the file does not declare is an error at the import, which suggests a declared name when one is close. Names the file imports from others are not among them: import those from the file that declares them.
-- The file still loads whole: a listed struct may have a field whose struct is not listed, and a listed contract compiles as it would on its own. A selection changes only which names the importing file can use, so the artifact is the one `import "path";` produces, apart from its `source`.
+- The file still loads whole: a listed struct may have a field whose struct is not listed, and a listed contract compiles as it would on its own. A selection changes only which names the importing file can use, so the artifact is the one `import "path";` produces, apart from its `source` and the `fingerprint` that covers it.
 - Importing the same file again adds the names that import lists, and `import "path";` alongside adds them all.
 - A name appears once in a list, which may end with a comma. Aliases, as in `{ Policy as VaultPolicy }`, are not supported yet, so names stay unique across loaded files, listed or not (see [Loading](#loading)).
 
