@@ -899,9 +899,9 @@ fn the_artifact_names_what_the_entry_does_not_see_by_its_declared_name() {
         assert_fingerprint(&output);
     }
     // A child that only a library helper instantiates is named as declared, beside one the entry
-    // imports under an alias.
+    // imports under an alias, even when the entry contract takes that name itself.
     let main = format!(
-        r#"import {{ Pays }} from "pays.ark"; import {{ Vault as Timed }} from "timed.ark"; contract C(pubkey k) {{ {} }}"#,
+        r#"import {{ Pays }} from "pays.ark"; import {{ Vault as Timed }} from "timed.ark"; contract Vault(pubkey k) {{ {} }}"#,
         spend("Pays.single(0); require(tx.outputs[1].script == new Timed(k, 10));")
     );
     let output = compile(&main).0.unwrap();
