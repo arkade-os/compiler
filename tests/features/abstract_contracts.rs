@@ -875,3 +875,27 @@ fn only_an_abstract_contract_can_be_extended() {
         assert!(error.contains(message), "{message}: {error}");
     }
 }
+
+#[test]
+fn an_imported_helper_calls_a_helper_its_contract_inherited() {
+    let base = "abstract contract Base() { static function f(int a) int { return a + 7; } }";
+    let child = "import \"base.ark\";
+contract Child(pubkey k) is Base {
+  static function g(int a) int { return f(a); }
+  function spend(signature s) { require(checkSig(s, k)); }
+}";
+    let main = "import \"child.ark\";
+contract Main(pubkey k, int n) {
+  function spend(signature s) { require(Child.g(n) == 9); require(checkSig(s, k)); }
+}";
+    let sources =
+        |child: &str| compile(&[("main.ark", main), ("child.ark", child), ("base.ark", base)]);
+    assert!(arkade_asm(&sources(child).unwrap(), "spend").contains(" 7 "));
+    // The extender's override is the body the import calls.
+    let overriding = child.replace(
+        "  static function g",
+        "  override static function f(int a) int { return a + 5; }\n  static function g",
+    );
+    let spend = arkade_asm(&sources(&overriding).unwrap(), "spend");
+    assert!(spend.contains(" 5 ") && !spend.contains(" 7 "), "{spend}");
+}
