@@ -722,12 +722,26 @@ impl Loaded {
             let at = program.defs[def].file;
             let file = program.files[at].path.as_str();
             for &(span, res) in &map.names {
+                assert_ne!(
+                    res,
+                    hir::body::Res::Err,
+                    "unresolved name at {file}:{span:?}"
+                );
                 let target = program.target(at, res, map);
-                assert!(target.is_some(), "unresolved name at {file}:{span:?}");
                 if let Some(&expected) = expected.get(&(file, span)) {
                     assert_eq!(target, Some(expected), "name at {file}:{span:?}");
                 }
                 names.insert((file, span));
+            }
+        }
+        for (&def, tapscript) in &program.tapscripts {
+            let name = &program.defs[def].name;
+            for res in tapscript.resolutions() {
+                assert_ne!(
+                    res,
+                    hir::body::Res::Err,
+                    "unresolved name in tapscript '{name}'"
+                );
             }
         }
         // Each name symbols finds in a function, the HIR finds too.

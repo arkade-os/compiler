@@ -4,14 +4,15 @@
 use std::collections::HashMap;
 
 use super::body::{
-    ArrayLen, Body, BodySourceMap, Expr, ExprId, Local, LocalId, Place, Res, Root, Stmt, StmtId,
-    Target, Type,
+    ArrayLen, Body, BodySourceMap, Expr, ExprId, Key, Local, LocalId, Operator, Place, Res, Root,
+    Stmt, StmtId, TapBody, TapCondition, TapOperand, Target, Type,
 };
 use super::{Arena, DefId, DefKind, FileId, Program};
 use crate::diagnostics::Span;
 use crate::models::{
-    self, ArraySize, AssignmentTarget, ExprKind, Expression, Function, LocatedStatement, Path,
-    Segment, Statement, TypeName,
+    self, ArraySize, AssignmentTarget, ExprKind, Expression, Function, KeyExpr, LocatedStatement,
+    NamedTapscript, Parameter, Path, Segment, Statement, TapItem, TypeName, OPERATOR,
+    OPERATOR_EXIT_DELAY,
 };
 use crate::symbols;
 
@@ -24,14 +25,7 @@ pub(super) fn function(
     function: &Function,
 ) -> (Body, BodySourceMap) {
     let mut lowerer = Lowerer::new(program, file, source, owner, !function.is_static);
-    let params = function
-        .parameters
-        .iter()
-        .map(|p| {
-            let ty = lowerer.ty(&p.param_type);
-            lowerer.bind(&p.name, Some(ty), p.span)
-        })
-        .collect();
+    let params = lowerer.parameters(&function.parameters);
     let statements = lowerer.statements(&function.statements);
     lowerer.finish(params, Root::Statements(statements))
 }
@@ -47,6 +41,25 @@ pub(super) fn constant(
     let mut lowerer = Lowerer::new(program, file, source, owner, false);
     let value = lowerer.expr(value);
     lowerer.finish(Vec::new(), Root::Value(value))
+}
+
+/// The body of `tapscript`, a member of `owner` in `file`, whose text is `source`.
+pub(super) fn tapscript(
+    program: &Program,
+    file: FileId,
+    source: &str,
+    owner: DefId,
+    tapscript: &NamedTapscript,
+) -> TapBody {
+    let mut lowerer = Lowerer::new(program, file, source, owner, true);
+    let inputs = lowerer.parameters(&tapscript.inputs);
+    let conditions = tapscript.items.iter().map(|item| lowerer.condition(item));
+    let conditions = conditions.collect();
+    TapBody {
+        locals: lowerer.locals,
+        inputs,
+        conditions,
+    }
 }
 
 struct Lowerer<'a> {
@@ -107,6 +120,14 @@ impl<'a> Lowerer<'a> {
         let frame = self.scopes.last_mut().expect("a block frame");
         frame.insert(name.to_string(), local);
         local
+    }
+
+    fn parameters(&mut self, parameters: &[Parameter]) -> Vec<LocalId> {
+        let bind = |p: &Parameter| {
+            let ty = self.ty(&p.param_type);
+            self.bind(&p.name, Some(ty), p.span)
+        };
+        parameters.iter().map(bind).collect()
     }
 
     fn statements(&mut self, statements: &[LocatedStatement]) -> Vec<StmtId> {
@@ -473,9 +494,66 @@ impl<'a> Lowerer<'a> {
         }
         let member = |kind| self.program.member(self.owner, kind, name);
         let parameter = self.stateful.then(|| member(DefKind::Parameter)).flatten();
-        match parameter.or_else(|| member(DefKind::Constant)) {
-            Some(def) => Res::Def(def),
-            None => self.global(name),
+        match (parameter.or_else(|| member(DefKind::Constant)), name) {
+            (Some(def), _) => Res::Def(def),
+            (None, OPERATOR) => Res::Operator(Operator::Key),
+            (None, OPERATOR_EXIT_DELAY) => Res::Operator(Operator::ExitDelay),
+            (None, _) => self.global(name),
+        }
+    }
+
+    fn condition(&self, item: &TapItem) -> TapCondition {
+        match item {
+            TapItem::Hash {
+                hash_fn,
+                preimage,
+                hash,
+            } => TapCondition::Hash {
+                hash_fn: hash_fn.clone(),
+                preimage: self.tap_place(preimage),
+                hash: self.operand(hash),
+            },
+            TapItem::Older { value, unit } => TapCondition::Older {
+                value: self.operand(value),
+                unit: *unit,
+            },
+            TapItem::After { value, unit } => TapCondition::After {
+                value: self.operand(value),
+                unit: *unit,
+            },
+            TapItem::Sig { keys, sigs } => TapCondition::Sig {
+                keys: keys.iter().map(|key| self.key(key)).collect(),
+                sigs: sigs.iter().map(|sig| self.tap_place(sig)).collect(),
+            },
+        }
+    }
+
+    fn operand(&self, operand: &models::TapOperand) -> TapOperand {
+        match operand {
+            models::TapOperand::Literal(value) => TapOperand::Literal(value.clone()),
+            models::TapOperand::Name(path) => TapOperand::Place(self.tap_place(path)),
+        }
+    }
+
+    fn key(&self, key: &KeyExpr) -> Key {
+        match key {
+            KeyExpr::Ident(path) => Key::Place(self.tap_place(path)),
+            KeyExpr::Literal(key) => Key::Literal(key.clone()),
+            KeyExpr::Tweak { base, func } => Key::Tweak {
+                base: self.value(base),
+                function: self
+                    .program
+                    .member(self.owner, DefKind::Function, func)
+                    .into(),
+            },
+        }
+    }
+
+    /// The place a tapscript operand reads; operands have no spans, so no names are recorded.
+    fn tap_place(&self, path: &Path) -> Place {
+        Place {
+            res: self.value(&path.root),
+            segments: path.segments.clone(),
         }
     }
 

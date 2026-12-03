@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use super::{Arena, DefId, Idx};
 use crate::builtins::Builtin;
 use crate::diagnostics::Span;
-use crate::models::{AssetLookupSource, GroupIOSource, Segment};
+use crate::models::{AssetLookupSource, GroupIOSource, HashFn, Segment, TimeUnit};
 use crate::operators::{BinaryOperator, UnaryOperator};
 use crate::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
@@ -53,8 +53,18 @@ pub(crate) struct Local {
 pub(crate) enum Res {
     Local(LocalId),
     Def(DefId),
+    /// A value the operator supplies.
+    Operator(Operator),
     /// A name that names nothing in scope.
     Err,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Operator {
+    /// `operator`, the operator's key.
+    Key,
+    /// `operatorExitDelay`.
+    ExitDelay,
 }
 
 impl From<Option<DefId>> for Res {
@@ -256,5 +266,84 @@ pub(crate) enum Expr {
         index: ExprId,
         packet_type: ExprId,
         presence_only: bool,
+    },
+}
+
+/// A tapscript's witness inputs and the conditions its leaf checks, in source order.
+// LIMITATION: built from the parser's `TapItem`s, which fold constants into literals and keep no
+// spans, so a constant operand reads as its value and names have no positions; resolve both here
+// once the parser keeps each `require`'s expression.
+pub(crate) struct TapBody {
+    pub(crate) locals: Arena<Local>,
+    pub(crate) inputs: Vec<LocalId>,
+    pub(crate) conditions: Vec<TapCondition>,
+}
+
+impl TapBody {
+    /// What each name in the conditions resolves to.
+    pub(crate) fn resolutions(&self) -> Vec<Res> {
+        let place = |place: &Place| place.res;
+        let operand = |operand: &TapOperand| match operand {
+            TapOperand::Place(read) => Some(place(read)),
+            TapOperand::Literal(_) => None,
+        };
+        let mut resolutions = Vec::new();
+        for condition in &self.conditions {
+            match condition {
+                TapCondition::Hash { preimage, hash, .. } => {
+                    resolutions.push(place(preimage));
+                    resolutions.extend(operand(hash));
+                }
+                TapCondition::Older { value, .. } | TapCondition::After { value, .. } => {
+                    resolutions.extend(operand(value));
+                }
+                TapCondition::Sig { keys, sigs } => {
+                    for key in keys {
+                        match key {
+                            Key::Place(read) => resolutions.push(place(read)),
+                            Key::Literal(_) => {}
+                            Key::Tweak { base, function } => resolutions.extend([*base, *function]),
+                        }
+                    }
+                    resolutions.extend(sigs.iter().map(place));
+                }
+            }
+        }
+        resolutions
+    }
+}
+
+pub(crate) enum TapCondition {
+    /// `hashFn(preimage) == hash`.
+    Hash {
+        hash_fn: HashFn,
+        preimage: Place,
+        hash: TapOperand,
+    },
+    Older {
+        value: TapOperand,
+        unit: Option<TimeUnit>,
+    },
+    After {
+        value: TapOperand,
+        unit: Option<TimeUnit>,
+    },
+    /// `checkSig` or `checkMultisig`.
+    Sig { keys: Vec<Key>, sigs: Vec<Place> },
+}
+
+pub(crate) enum TapOperand {
+    Literal(String),
+    Place(Place),
+}
+
+pub(crate) enum Key {
+    Place(Place),
+    /// A 32-byte x-only key, as `0x`-prefixed hex.
+    Literal(String),
+    /// `tweak(base, function)`: `base` tweaked by `function`'s Arkade Script hash.
+    Tweak {
+        base: Res,
+        function: Res,
     },
 }

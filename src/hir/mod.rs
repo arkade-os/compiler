@@ -12,9 +12,9 @@ use std::marker::PhantomData;
 use std::ops::{Index, IndexMut};
 
 use crate::diagnostics::Span;
-use crate::models::Contract;
+use crate::models::{self, Contract};
 use crate::parser::Selection;
-use body::{Body, BodySourceMap, Res};
+use body::{Body, BodySourceMap, Res, TapBody};
 
 /// An index into an [`Arena`] of `T`.
 pub(crate) struct Idx<T> {
@@ -154,6 +154,7 @@ pub(crate) struct Program {
     members: HashMap<(DefId, DefKind, String), DefId>,
     /// Each function's body and each constant's value.
     pub(crate) bodies: HashMap<DefId, (Body, BodySourceMap)>,
+    pub(crate) tapscripts: HashMap<DefId, TapBody>,
 }
 
 impl Program {
@@ -168,11 +169,15 @@ impl Program {
             let file = files[module.path];
             program.files[file].scope = program.scope(file, module, &files);
         }
-        let bodies: Vec<_> = modules
-            .iter()
-            .flat_map(|module| program.lower(files[module.path], module))
-            .collect();
+        let mut bodies = Vec::new();
+        let mut tapscripts = Vec::new();
+        for module in modules {
+            let file = files[module.path];
+            bodies.extend(program.lower(file, module));
+            tapscripts.extend(program.lower_tapscripts(file, module));
+        }
         program.bodies.extend(bodies);
+        program.tapscripts.extend(tapscripts);
         program
     }
 
@@ -232,7 +237,24 @@ impl Program {
         scope
     }
 
-    /// The file and name span of what `res` names, in a body of `file` with `map`.
+    /// The leaf bodies of `module`'s tapscripts, which `file` declares.
+    fn lower_tapscripts(&self, file: FileId, module: &Module) -> Vec<(DefId, TapBody)> {
+        let Some(owner) = self.files[file].contract else {
+            return Vec::new();
+        };
+        let lower = |tapscript: &models::NamedTapscript| {
+            let def = self.member(owner, DefKind::Tapscript, &tapscript.name);
+            let def = def.expect("every tapscript is declared");
+            (
+                def,
+                lower::tapscript(self, file, module.source, owner, tapscript),
+            )
+        };
+        module.ast.tapscripts.iter().map(lower).collect()
+    }
+
+    /// The file and name span of what `res` declares, in a body of `file` with `map`; `None`
+    /// for what the operator supplies.
     pub(crate) fn target(
         &self,
         file: FileId,
@@ -245,7 +267,7 @@ impl Program {
                 let def = &self.defs[def];
                 Some((self.files[def.file].path.as_str(), def.span))
             }
-            Res::Err => None,
+            Res::Operator(_) | Res::Err => None,
         }
     }
 
