@@ -210,9 +210,9 @@ pub fn symbol_at(entry: &str, files: &str, line: usize, column: usize) -> Result
 
 /// The names usable at 1-based `line` and UTF-16 `column` of `entry`, for completion:
 /// `{ symbols, structs, members }`, where `members` lists a library's or contract's names
-/// under the name the entry uses for it, and `structs` gives the fields of every struct
-/// analyzed, since a field's type can name a struct the entry does not see, first those the
-/// entry sees under the names it uses for them.
+/// under the name the entry uses for it, and `structs` gives the fields of each struct the
+/// entry sees, under the name it uses for it, then of every struct analyzed under its declared
+/// name, since a field's type can name a struct the entry does not see or sees under an alias.
 #[wasm_bindgen]
 pub fn completions_at(
     entry: &str,
@@ -246,8 +246,9 @@ pub fn completions_at(
     // The structs the entry sees come first, under the names it uses for them, so they win
     // over another file's struct of the same name.
     // ponytail: a field's type names its struct as the declaring file does, so a field whose
-    // struct shares its name with one the entry sees completes the entry's; give field types in
-    // the entry's names if that misleads.
+    // struct shares its name with one the entry sees completes the entry's, and one whose file
+    // imports its struct under an alias completes nothing; give field types in the entry's names
+    // if that misleads.
     let mut seen = Vec::new();
     for (name, definition) in symbols.visible_at(&entry, offset) {
         if definition.kind == SymbolKind::Tapscript {

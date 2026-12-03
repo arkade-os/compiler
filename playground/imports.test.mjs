@@ -434,6 +434,8 @@ const aliasFiles = {
 const aliased = await completionsAt({ entry: 'main.ark', files: aliasFiles }, { line: 4, column: 1 });
 assert.ok(names(aliased).includes('Spot') && !names(aliased).includes('Point'));
 assert.deepEqual(aliased.structs[0], { name: 'Spot', fields: [{ name: 'x', type: 'int' }] });
+// It is also listed under its declared name, which its own file's field types use.
+assert.deepEqual(aliased.structs.map(struct => struct.name), ['Spot', 'Point']);
 for (const column of [11, 20]) {
     const listed = await symbolAt({ entry: 'main.ark', files: aliasFiles }, { line: 1, column });
     assert.deepEqual([listed.name, listed.kind, listed.definition.file], ['Point', 'struct', 'b.ark']);
