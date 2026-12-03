@@ -409,6 +409,595 @@ fn imported_struct_dependencies_are_available_for_layout_but_not_declaration() {
     }
 }
 
+const SELECTABLE: &str = r#"import "inner.ark";
+struct Policy { Inner inner; int maximum; }
+struct Other { int x; }
+library Fees {
+    const int MIN = 10;
+    function calculate(int amount) int { return amount / 100; }
+}"#;
+
+fn selecting(imports: &str, body: &str) -> BTreeMap<String, String> {
+    [
+        ("main.ark", format!("{imports}\n{body}")),
+        ("lib.ark", SELECTABLE.to_string()),
+        ("inner.ark", "struct Inner { int number; }".to_string()),
+        ("wrap.ark", r#"import "lib.ark"; struct Wrap { Policy p; }"#.to_string()),
+        (
+            "child.ark",
+            "struct Terms { int x; } contract Child(pubkey k) { function spend(signature s, Terms t) { require(t.x > 0); require(checkSig(s, k)); } }".to_string(),
+        ),
+    ]
+    .map(|(path, source)| (path.to_string(), source))
+    .into()
+}
+
+#[test]
+fn selective_imports_compile_like_importing_everything() {
+    let body = "contract Main(Policy policy, pubkey k) { function spend(int amount) { require(amount >= Fees.MIN); require(Fees.calculate(amount) <= policy.maximum + policy.inner.number); require(tx.outputs[0].script == new Child(k)); } }";
+    let compile = |imports: &str| {
+        let mut output = compile_sources("main.ark", &selecting(imports, body)).unwrap();
+        output.source = None;
+        output.updated_at = None;
+        output.fingerprint = None;
+        serde_json::to_value(output).unwrap()
+    };
+    let everything = compile(r#"import "lib.ark"; import "child.ark";"#);
+    for imports in [
+        r#"import { Policy, Fees } from "lib.ark"; import { Child } from "child.ark";"#,
+        r#"import { Fees, Policy, } from "./lib.ark"; import { Child } from "child.ark";"#,
+        r#"import { Policy } from "lib.ark"; import { Fees } from "lib.ark"; import { Child } from "child.ark";"#,
+        r#"import "lib.ark"; import { Policy } from "lib.ark"; import { Child } from "child.ark";"#,
+    ] {
+        assert_eq!(compile(imports), everything, "{imports}");
+    }
+}
+
+#[test]
+fn selective_imports_hide_the_names_they_do_not_list() {
+    // Each error starts where `at` does in the importing file.
+    for (imports, body, at, expected) in [
+        (
+            r#"import { Fees } from "lib.ark";"#,
+            "contract Main(Policy p) { function spend() { require(p.maximum > 0); } }",
+            "p)",
+            "'Policy' is not in the list of names imported from 'lib.ark'",
+        ),
+        (
+            r#"import { Policy } from "lib.ark";"#,
+            "contract Main(Policy p) { function spend(int a) { require(Fees.calculate(a) > p.maximum); } }",
+            "Fees.calculate",
+            "'Fees' is not in the list of names imported from 'lib.ark'",
+        ),
+        (
+            r#"import { Policy } from "./lib.ark";"#,
+            "contract Main(Policy p) { function spend(int a) { require(a > Fees.MIN + p.maximum); } }",
+            "Fees.MIN",
+            "'Fees' is not in the list of names imported from './lib.ark'",
+        ),
+        (
+            r#"import { Policy } from "lib.ark";"#,
+            "contract Main(Policy p, bytes32 id) { function spend(int a) { require(Fees.controlIs(id)); require(a > p.maximum); } }",
+            "Fees.controlIs",
+            "'Fees' is not in the list of names imported from 'lib.ark'",
+        ),
+        (
+            r#"import { Policy } from "lib.ark";"#,
+            "contract Main(Other o) { function spend() { require(o.x > 0); } }",
+            "o)",
+            "'Other' is not in the list of names imported from 'lib.ark'",
+        ),
+        (
+            r#"import { Policy } from "lib.ark";"#,
+            "contract Main() { function spend(int a) { let o = Other { x: a }; require(o.x > 0); } }",
+            "Other {",
+            "'Other' is not in the list of names imported from 'lib.ark'",
+        ),
+        (
+            r#"import { Policy } from "lib.ark";"#,
+            "contract Main(Inner i) { function spend() { require(i.number > 0); } }",
+            "i)",
+            "unknown type 'Inner'; import its defining file",
+        ),
+        (
+            r#"import { Terms } from "child.ark";"#,
+            "contract Main(pubkey k) { function spend() { require(tx.outputs[0].script == new Child(k)); } }",
+            "new Child",
+            "'Child' is not in the list of names imported from 'child.ark'",
+        ),
+        (
+            r#"import { Policy, Fees } from "lib.ark";"#,
+            "struct Policy { int a; } contract Main() { function spend() { require(true); } }",
+            "Policy {",
+            "duplicate declaration 'Policy' in 'lib.ark' and 'main.ark'; import one of them under another name with `as`",
+        ),
+        (
+            r#"import { Other as Policy } from "lib.ark";"#,
+            "struct Policy { int a; } contract Main() { function spend() { require(true); } }",
+            "Policy {",
+            "duplicate name 'Policy' for 'Other' in 'lib.ark' and 'Policy' in 'main.ark'; import one of them under another name with `as`",
+        ),
+        (
+            r#"import { Policy as Terms } from "lib.ark";"#,
+            "contract Main(Policy p) { function spend() { require(p.maximum > 0); } }",
+            "p)",
+            "'Policy' is imported from 'lib.ark' as 'Terms'",
+        ),
+        (
+            r#"import { Policy, Fees as Costs } from "lib.ark";"#,
+            "contract Main(Policy p) { function spend(int a) { require(a > Fees.MIN + p.maximum); } }",
+            "Fees.MIN",
+            "'Fees' is imported from 'lib.ark' as 'Costs'",
+        ),
+        (
+            r#"import "wrap.ark"; import { Policy } from "lib.ark";"#,
+            "contract Main(Wrap w, Other o) { function spend() { require(w.p.maximum > o.x); } }",
+            "o)",
+            "'Other' is not in the list of names imported from 'lib.ark'",
+        ),
+    ] {
+        let files = selecting(imports, body);
+        let diagnostics = arkade_compiler::check("main.ark", &files);
+        let error = diagnostics
+            .iter()
+            .find(|d| d.severity == arkade_compiler::Severity::Error)
+            .unwrap_or_else(|| panic!("{body}: {diagnostics:?}"));
+        assert_eq!(error.message, expected, "{body}");
+        let start = files["main.ark"].find(at).unwrap();
+        assert_eq!(error.span.unwrap().start, start, "{body}");
+    }
+    // A binding may take a name its import leaves out, and a declaration a name the file does
+    // not see.
+    let body = "contract Main(Policy p) { function spend(int a) { let Fees = a + 1; require(Fees > p.maximum); } }";
+    let files = selecting(r#"import { Policy } from "lib.ark";"#, body);
+    compile_sources("main.ark", &files).unwrap();
+    let body = "struct Policy { int a; } contract Main(Policy p) { function spend(int a) { require(a > Fees.MIN + p.a); } }";
+    let files = selecting(r#"import { Fees } from "lib.ark";"#, body);
+    compile_sources("main.ark", &files).unwrap();
+}
+
+#[test]
+fn selective_imports_reject_names_the_file_does_not_declare_where_they_are_listed() {
+    let body = "contract Main() { function spend() { require(true); } }";
+    // Each error spans `text`, which starts where `at` does in the import.
+    for (imports, at, text, message) in [
+        (
+            r#"import { Policy, Polcy } from "lib.ark";"#,
+            "Polcy",
+            "Polcy",
+            "'lib.ark' declares no struct, contract or library 'Polcy'; did you mean 'Policy'?",
+        ),
+        (
+            r#"import { Inner } from "./lib.ark";"#,
+            "Inner",
+            "Inner",
+            "'./lib.ark' declares no struct, contract or library 'Inner'",
+        ),
+        (
+            r#"import { MIN } from "lib.ark";"#,
+            "MIN",
+            "MIN",
+            "'lib.ark' declares no struct, contract or library 'MIN'",
+        ),
+        (
+            r#"import { Policy as int } from "lib.ark";"#,
+            "int",
+            "int",
+            "alias 'int' is reserved",
+        ),
+        (
+            r#"import { Policy as P, Other as P } from "lib.ark";"#,
+            "P }",
+            "P",
+            "duplicate name 'P' for 'Policy' in 'lib.ark' and 'Other' in 'lib.ark'; import one of them under another name with `as`",
+        ),
+        (
+            r#"import { Policy } from "lib.ark"; import { Policy as P } from "./lib.ark";"#,
+            "P }",
+            "P",
+            "'Policy' from 'lib.ark' is already imported as 'Policy'",
+        ),
+        (
+            r#"import { Wrap as Policy } from "wrap.ark"; import "lib.ark";"#,
+            r#"import "lib"#,
+            r#"import "lib.ark";"#,
+            "duplicate name 'Policy' for 'Wrap' in 'wrap.ark' and 'Policy' in 'lib.ark'; import one of them under another name with `as`",
+        ),
+        (
+            r#"import { Fees, Fees } from "lib.ark";"#,
+            "Fees }",
+            "Fees",
+            "duplicate import 'Fees'",
+        ),
+        (
+            r#"import { } from "lib.ark";"#,
+            "} from",
+            "}",
+            "expected a name",
+        ),
+        (
+            r#"import { Fees } "lib.ark";"#,
+            "\"lib",
+            "\"",
+            "expected 'from'",
+        ),
+        ("import ;", ";", ";", "expected '{' or a string"),
+        (
+            r#"import { Policy Fees } from "lib.ark";"#,
+            "Fees",
+            "F",
+            "expected ',', '}' or 'as'",
+        ),
+        (r#"import { Policy } from ;"#, ";", ";", "expected a string"),
+        (
+            r#"import "inner.ark"; import Policy from "lib.ark";"#,
+            "Policy",
+            "P",
+            "expected '{' or a string",
+        ),
+    ] {
+        let files = selecting(imports, body);
+        let [diagnostic]: [_; 1] = arkade_compiler::check("main.ark", &files)
+            .try_into()
+            .unwrap();
+        assert_eq!(diagnostic.file, "main.ark");
+        assert_eq!(diagnostic.message, message);
+        let span = diagnostic.span.unwrap();
+        assert_eq!(span.start, imports.find(at).unwrap(), "{imports}");
+        assert_eq!(&files["main.ark"][span.start..span.end], text, "{imports}");
+    }
+}
+
+/// Whether `fingerprint` is the SHA-256 of the rest of `output`, apart from `updatedAt`.
+fn assert_fingerprint(output: &ContractJson) {
+    use sha2::Digest;
+    let mut copy = output.clone();
+    copy.fingerprint = None;
+    copy.updated_at = None;
+    let digest = sha2::Sha256::digest(serde_json::to_vec(&copy).unwrap());
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(output.fingerprint, Some(format!("sha256:{hex}")));
+}
+
+/// Each struct's name, each constructor input's type and each `contracts` key, space-separated.
+fn artifact_names(output: &ContractJson) -> [String; 3] {
+    let structs = output.structs.iter().map(|s| s.name.clone());
+    let inputs = output.parameters.iter().map(|p| p.param_type.to_string());
+    let contracts = output.contracts.keys().cloned();
+    [
+        structs.collect::<Vec<_>>().join(" "),
+        inputs.collect::<Vec<_>>().join(" "),
+        contracts.collect::<Vec<_>>().join(" "),
+    ]
+}
+
+#[test]
+fn aliases_name_imports_in_the_artifact_and_keep_the_code_hash() {
+    let spell = "struct Inner { int n; }
+struct Policy { Inner inner; int cap; }
+library Spell {
+    const int MIN = 3;
+    function check(Policy p, int amount) { Policy q = p; require(amount <= q.cap + q.inner.n); }
+}";
+    let child = "contract Child(pubkey k, int limit) { function spend(signature s) { require(tx.outputs[0].value >= limit); require(checkSig(s, k)); } }";
+    // The file's own struct is `own`, and it imports `Policy`, `Spell` and `Child` as the rest.
+    let compile = |own: &str, policy: &str, library: &str, contract: &str| {
+        let alias = |declared: &str, local: &str| match declared == local {
+            true => declared.to_string(),
+            false => format!("{declared} as {local}"),
+        };
+        let main = format!(
+            r#"import {{ {}, {} }} from "spell.ark";
+import {{ {} }} from "child.ark";
+struct {own} {{ int maximum; }}
+contract Vault({own} own, {policy} spell, pubkey k) {{
+    function spend(signature sig, int amount) {{
+        require(amount >= {library}.MIN);
+        {library}.check(spell, amount);
+        require(amount <= own.maximum);
+        require(tx.outputs[1].script == new {contract}(k, 7));
+        require(checkSig(sig, k));
+    }}
+}}"#,
+            alias("Policy", policy),
+            alias("Spell", library),
+            alias("Child", contract)
+        );
+        let files = [
+            ("main.ark", &*main),
+            ("spell.ark", spell),
+            ("child.ark", child),
+        ];
+        project("main.ark", &files).unwrap()
+    };
+    let plain = compile("Own", "Policy", "Spell", "Child");
+    let child_hash = project("child.ark", &[("child.ark", child)])
+        .unwrap()
+        .code_hash;
+    for (own, policy, library, contract) in [
+        ("Own", "Policy", "Spell", "Child"),
+        ("Own", "Terms", "Spell", "Child"),
+        ("Own", "Policy", "Rules", "Child"),
+        ("Own", "Policy", "Spell", "Box"),
+        // The motivating case: a file's own `Policy` beside a library's, aliased.
+        ("Policy", "SpellPolicy", "S", "C"),
+    ] {
+        let aliased = compile(own, policy, library, contract);
+        assert_eq!(
+            aliased.code_hash, plain.code_hash,
+            "{policy} {library} {contract}"
+        );
+        assert_eq!(
+            artifact_names(&aliased),
+            [
+                format!("{own} Inner {policy}"),
+                format!("{own} {policy} pubkey"),
+                contract.to_string()
+            ]
+        );
+        assert_eq!(aliased.contracts[contract], child_hash.clone().unwrap());
+        let tokens = arkade_asm_tokens(&aliased, "spend");
+        let placeholder = format!("<CONTRACT:{contract}(<k>,7)>");
+        assert!(tokens.contains(&placeholder), "{tokens:?}");
+        assert_fingerprint(&aliased);
+    }
+}
+
+#[test]
+fn files_may_declare_the_same_names_when_one_file_sees_them_apart() {
+    let library = |dust: u32, version: &str| {
+        format!(
+            "struct Terms {{ {version}int fee; }}
+library Outputs {{
+    const int DUST = {dust};
+    function pays(int index, int amount) {{ require(tx.outputs[index].value >= amount + DUST); }}
+}}"
+        )
+    };
+    let vault = |check: &str| {
+        format!(
+            r#"import "./lib.ark";
+contract Vault(pubkey owner, Terms terms) {{
+    function spend(signature sig) {{
+        Outputs.pays(0, terms.fee);{check}
+        require(checkSig(sig, owner));
+    }}
+}}"#
+        )
+    };
+    let (a, b) = (library(330, ""), library(546, "bytes32 id; "));
+    let (a_vault, b_vault) = (
+        vault(""),
+        vault("\n        require(tx.outputs[1].script == tx.input.current.script);"),
+    );
+    let router = |imports: &str| {
+        format!(
+            "{imports}
+contract Router(pubkey owner, ATerms a, BTerms b) {{
+    function spend(signature sig, int amount) {{
+        AOutputs.pays(0, amount + AOutputs.DUST);
+        BOutputs.pays(1, amount + BOutputs.DUST);
+        require(tx.outputs[2].script == new AVault(owner, a));
+        require(tx.outputs[3].script == new BVault(owner, b));
+        require(checkSig(sig, owner));
+    }}
+}}"
+        )
+    };
+    let compile = |imports: &str| {
+        let main = router(imports);
+        project(
+            "main.ark",
+            &[
+                ("main.ark", &main),
+                ("a/lib.ark", &a),
+                ("a/vault.ark", &a_vault),
+                ("b/lib.ark", &b),
+                ("b/vault.ark", &b_vault),
+            ],
+        )
+    };
+    let output = compile(
+        r#"import { Outputs as AOutputs, Terms as ATerms } from "./a/lib.ark";
+import { Outputs as BOutputs, Terms as BTerms } from "./b/lib.ark";
+import { Vault as AVault } from "./a/vault.ark";
+import { Vault as BVault } from "./b/vault.ark";"#,
+    )
+    .unwrap();
+    assert_eq!(
+        artifact_names(&output),
+        [
+            "ATerms BTerms".to_string(),
+            "pubkey ATerms BTerms".to_string(),
+            "AVault BVault".to_string()
+        ]
+    );
+    // Each pin is the `codeHash` its contract has compiled alone.
+    let standalone = |dir: &str, vault: &str, library: &str| {
+        let (vault_path, library_path) = (format!("{dir}/vault.ark"), format!("{dir}/lib.ark"));
+        let files = [(&*vault_path, vault), (&*library_path, library)];
+        project(&vault_path, &files).unwrap().code_hash.unwrap()
+    };
+    let (a_hash, b_hash) = (standalone("a", &a_vault, &a), standalone("b", &b_vault, &b));
+    assert_ne!(a_hash, b_hash);
+    assert_eq!(output.contracts["AVault"], a_hash);
+    assert_eq!(output.contracts["BVault"], b_hash);
+    let tokens = arkade_asm_tokens(&output, "spend");
+    for expected in [
+        "<CONTRACT:AVault(<owner>,<a.fee>)>",
+        "<CONTRACT:BVault(<owner>,<b.id>,<b.fee>)>",
+    ] {
+        assert!(
+            tokens.iter().any(|t| t == expected),
+            "{expected}: {tokens:?}"
+        );
+    }
+    // Each library's constant is its own.
+    for dust in ["330", "546"] {
+        assert!(tokens.iter().any(|t| t == dust), "{dust}: {tokens:?}");
+    }
+    // Seen together, the two files' names clash where the second import brings them in.
+    let main = router(r#"import "./a/lib.ark"; import "./b/lib.ark";"#);
+    let files = [
+        ("main.ark", main.clone()),
+        ("a/lib.ark", a.clone()),
+        ("b/lib.ark", b.clone()),
+    ]
+    .map(|(path, source)| (path.to_string(), source))
+    .into();
+    let [diagnostic]: [_; 1] = arkade_compiler::check("main.ark", &files)
+        .try_into()
+        .unwrap();
+    assert_eq!(
+        diagnostic.message,
+        "duplicate declaration 'Terms' in 'a/lib.ark' and 'b/lib.ark'; import one of them under another name with `as`"
+    );
+    let span = diagnostic.span.unwrap();
+    assert_eq!(&main[span.start..span.end], r#"import "./b/lib.ark";"#);
+}
+
+#[test]
+fn the_artifact_names_what_the_entry_does_not_see_by_its_declared_name() {
+    const KEY: &str = "0x0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    let wrap = "struct P { int x; } struct Wrap { P p; }";
+    let rules = "struct P { bytes32 y; } library Rules { function next(int n) int { P q = P { y: sha256(bytes(n)) }; require(q.y != 0x00); return n + 1; } }";
+    let single =
+        "contract Vault(pubkey k) { function spend(signature s) { require(checkSig(s, k)); } }";
+    let timed = "contract Vault(pubkey k, int delay) { function spend(signature s) { require(checkSig(s, k)); } function exit(signature s) tapscript { require(older(delay)); require(checkSig(s, k)); } }";
+    let pays = format!(
+        r#"import "./single.ark"; library Pays {{ function single(int i) {{ require(tx.outputs[i].script == new Vault({KEY})); }} }}"#
+    );
+    let compile = |main: &str| {
+        let files = [
+            ("main.ark", main),
+            ("wrap.ark", wrap),
+            ("rules.ark", rules),
+            ("single.ark", single),
+            ("timed.ark", timed),
+            ("pays.ark", &pays),
+        ];
+        let files = files.map(|(path, source)| (path.to_string(), source.to_string()));
+        let files: BTreeMap<_, _> = files.into();
+        let diagnostics = arkade_compiler::check("main.ark", &files);
+        (compile_sources("main.ark", &files), diagnostics)
+    };
+    let spend = |checks: &str| {
+        format!("function spend(signature s) {{ {checks} require(checkSig(s, k)); }}")
+    };
+    // `P` in `wrap.ark` reaches the artifact through `Wrap`, under its declared name, though the
+    // entry's own `P` takes that name in the entry, or `rules.ark`'s `P` reached it first.
+    for main in [
+        format!(
+            r#"import {{ Wrap }} from "wrap.ark"; struct P {{ int z; }} contract C(Wrap w, pubkey k) {{ {} }}"#,
+            spend("P mine = P { z: 1 }; require(w.p.x > mine.z);")
+        ),
+        format!(
+            r#"import {{ Rules }} from "rules.ark"; import {{ Wrap }} from "wrap.ark"; contract C(Wrap w, pubkey k) {{ {} }}"#,
+            spend("require(Rules.next(w.p.x) > 0);")
+        ),
+    ] {
+        let output = compile(&main).0.unwrap();
+        assert_eq!(
+            artifact_names(&output),
+            [
+                "P Wrap".to_string(),
+                "Wrap pubkey".to_string(),
+                String::new()
+            ]
+        );
+        assert_eq!(output.structs[1].fields[0].param_type.to_string(), "P");
+        assert_fingerprint(&output);
+    }
+    // A child that only a library helper instantiates is named as declared, beside one the entry
+    // imports under an alias, even when the entry contract takes that name itself.
+    let main = format!(
+        r#"import {{ Pays }} from "pays.ark"; import {{ Vault as Timed }} from "timed.ark"; contract Vault(pubkey k) {{ {} }}"#,
+        spend("Pays.single(0); require(tx.outputs[1].script == new Timed(k, 10));")
+    );
+    let output = compile(&main).0.unwrap();
+    assert_eq!(artifact_names(&output)[2], "Timed Vault");
+    let tokens = arkade_asm_tokens(&output, "spend");
+    let single_child = format!("<CONTRACT:Vault({KEY})>");
+    assert!(tokens.contains(&single_child), "{tokens:?}");
+    assert!(
+        tokens.contains(&"<CONTRACT:Timed(<k>,10)>".to_string()),
+        "{tokens:?}"
+    );
+    assert_fingerprint(&output);
+    // Two declarations that would share a name in the artifact are an error at the import that
+    // reaches the one the entry does not see.
+    for (main, at, message) in [
+        (
+            format!(
+                r#"import {{ Wrap }} from "wrap.ark"; struct P {{ int z; }} contract C(Wrap w, P mine, pubkey k) {{ {} }}"#,
+                spend("require(w.p.x > mine.z);")
+            ),
+            r#"import { Wrap } from "wrap.ark";"#,
+            "two structs would be named 'P' in the artifact: 'P' in 'wrap.ark' and 'P' in 'main.ark'; import one of them in this file under another name with `as`",
+        ),
+        (
+            format!(
+                r#"import {{ Pays }} from "pays.ark"; import {{ Vault }} from "timed.ark"; contract C(pubkey k) {{ {} }}"#,
+                spend("Pays.single(0); require(tx.outputs[1].script == new Vault(k, 10));")
+            ),
+            r#"import { Pays } from "pays.ark";"#,
+            "two contracts would be named 'Vault' in the artifact: 'Vault' in 'timed.ark' and 'Vault' in 'single.ark'; import one of them in this file under another name with `as`",
+        ),
+    ] {
+        let (output, diagnostics) = compile(&main);
+        assert!(output.is_err());
+        let [diagnostic]: [_; 1] = diagnostics.try_into().unwrap();
+        assert_eq!(diagnostic.message, message);
+        let span = diagnostic.span.unwrap();
+        assert_eq!(&main[span.start..span.end], at);
+    }
+}
+
+#[test]
+fn messages_name_a_struct_the_file_reaches_through_an_import_by_that_import() {
+    let spell = "struct Policy { int cap; }
+library Spell {
+    function mk(int c) Policy { return Policy { cap: c }; }
+    function check(Policy p, int amount) { require(amount <= p.cap); }
+}";
+    let child = r#"import "./spell.ark"; contract Kid(pubkey k, Policy p) { function spend(signature s) { require(p.cap > 0); require(checkSig(s, k)); } }"#;
+    // The file's own `Policy` takes the name, so `spell.ark`'s is a stand-in in it.
+    for (body, expected) in [
+        (
+            "S.check(own, a);",
+            "argument 'p' to 'S.check': expected 'Policy' from './spell.ark', got 'Policy'",
+        ),
+        (
+            "Policy made = S.mk(a); require(made.maximum > 0);",
+            "binding 'made' declares type 'Policy' but initializer has type 'Policy' from './spell.ark'",
+        ),
+        (
+            "require(S.mk(a) == own);",
+            "comparison '==' is not defined between 'Policy' from './spell.ark' and 'Policy'",
+        ),
+        (
+            "require(tx.outputs[0].script == new Kid(k, own));",
+            "constructor 'Kid' argument 'p' expects 'Policy' from './spell.ark', got Policy",
+        ),
+    ] {
+        let main = format!(
+            r#"import {{ Spell as S }} from "./spell.ark"; import {{ Kid }} from "./child.ark";
+struct Policy {{ int maximum; }}
+contract Vault(Policy own, pubkey k) {{ function spend(signature s, int a) {{ {body} require(checkSig(s, k)); }} }}"#
+        );
+        let files: BTreeMap<_, _> = [("main.ark", &*main), ("spell.ark", spell), ("child.ark", child)]
+            .map(|(path, source)| (path.to_string(), source.to_string()))
+            .into();
+        let messages: Vec<_> = arkade_compiler::check("main.ark", &files)
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .collect();
+        assert_eq!(messages, [expected], "{body}");
+        let error = compile_sources("main.ark", &files).unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
 #[test]
 fn imported_helpers_cannot_capture_callers_state_or_call_private_functions() {
     for (body, expected) in [
@@ -777,10 +1366,21 @@ fn qualified_static_calls_are_distinct_from_group_methods() {
         ("main.ark", r#"import "helper.ark"; contract Main(bytes32 txid) { function spend(int index) { require(Helper.controlIs(txid, index)); require(Helper.controlIs(sha256(txid), index)); } }"#),
         ("helper.ark", "contract Helper() { static function controlIs(bytes32 txid, int index) bool { return index == size(txid) - 32; } }"),
     ]).unwrap();
-    project("main.ark", &[
-        ("main.ark", r#"import "helper.ark"; contract Main(bytes32 txid) { function spend(int index) { require(Helper.controlIs({ txid: txid, gidx: index })); } }"#),
-        ("helper.ark", "contract Helper() { static function controlIs(AssetId id) bool { return id.gidx == size(id.txid) - 32; } }"),
-    ]).unwrap();
+    for import in [
+        r#"import "helper.ark";"#,
+        r#"import { Helper as H } from "helper.ark";"#,
+    ] {
+        let helper = if import.contains(" as H") {
+            "H"
+        } else {
+            "Helper"
+        };
+        let main = format!("{import} contract Main(bytes32 txid) {{ function spend(int index) {{ require({helper}.controlIs({{ txid: txid, gidx: index }})); }} }}");
+        project("main.ark", &[
+            ("main.ark", &main),
+            ("helper.ark", "contract Helper() { static function controlIs(AssetId id) bool { return id.gidx == size(id.txid) - 32; } }"),
+        ]).unwrap();
+    }
 }
 
 #[test]

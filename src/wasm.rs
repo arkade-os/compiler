@@ -9,7 +9,7 @@ use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 
 use crate::diagnostics::{self, Span};
-use crate::symbols::SymbolKind;
+use crate::symbols::{Definition, SymbolKind};
 use crate::{compiler, imports};
 
 /// Sends Rust panic messages to the browser console.
@@ -210,8 +210,9 @@ pub fn symbol_at(entry: &str, files: &str, line: usize, column: usize) -> Result
 
 /// The names usable at 1-based `line` and UTF-16 `column` of `entry`, for completion:
 /// `{ symbols, structs, members }`, where `members` lists a library's or contract's names
-/// under its own, and `structs` gives the fields of every struct analyzed, since a field's type
-/// can name a struct the entry does not see.
+/// under the name the entry uses for it, and `structs` gives the fields of each struct the
+/// entry sees, under the name it uses for it, then of every struct analyzed under its declared
+/// name, since a field's type can name a struct the entry does not see or sees under an alias.
 #[wasm_bindgen]
 pub fn completions_at(
     entry: &str,
@@ -225,40 +226,62 @@ pub fn completions_at(
         .source(&entry)
         .and_then(|source| diagnostics::offset(source, line, column))
         .unwrap_or_default();
+    let definitions = symbols.definitions();
+    let struct_item = |name: &str, definition: &Definition| {
+        let fields: Vec<_> = definitions
+            .iter()
+            .filter(|field| {
+                field.owner.as_deref() == Some(definition.name.as_str())
+                    && field.file == definition.file
+            })
+            .map(|field| {
+                let ty = field.ty.as_ref().map(ToString::to_string);
+                serde_json::json!({ "name": field.name, "type": ty })
+            })
+            .collect();
+        serde_json::json!({ "name": name, "fields": fields })
+    };
     let mut names = Vec::new();
     let mut members: BTreeMap<&str, Vec<serde_json::Value>> = Default::default();
+    // The structs the entry sees come first, under the names it uses for them, so they win
+    // over another file's struct of the same name.
+    // ponytail: a field's type names its struct as the declaring file does, so a field whose
+    // struct shares its name with one the entry sees completes the entry's, and one whose file
+    // imports its struct under an alias completes nothing; give field types in the entry's names
+    // if that misleads.
+    let mut seen = Vec::new();
     for (name, definition) in symbols.visible_at(&entry, offset) {
         if definition.kind == SymbolKind::Tapscript {
             continue;
         }
-        let item = serde_json::json!({
-            "name": definition.name,
-            "kind": format!("{:?}", definition.kind).to_lowercase(),
-            "type": definition.ty.as_ref().map(ToString::to_string),
-        });
+        let item = |name: &str| {
+            serde_json::json!({
+                "name": name,
+                "kind": format!("{:?}", definition.kind).to_lowercase(),
+                "type": definition.ty.as_ref().map(ToString::to_string),
+            })
+        };
         match name.split_once('.') {
-            Some((owner, _)) => members.entry(owner).or_default().push(item),
-            None => names.push(item),
+            Some((owner, _)) => members
+                .entry(owner)
+                .or_default()
+                .push(item(&definition.name)),
+            None => names.push(item(name)),
+        }
+        if definition.kind == SymbolKind::Struct {
+            seen.push((name, definition));
         }
     }
-    let definitions = symbols.definitions();
-    let structs: Vec<_> = definitions
+    let unseen = definitions
         .iter()
         .filter(|definition| definition.kind == SymbolKind::Struct)
-        .map(|definition| {
-            let fields: Vec<_> = definitions
-                .iter()
-                .filter(|field| {
-                    field.owner.as_deref() == Some(definition.name.as_str())
-                        && field.file == definition.file
-                })
-                .map(|field| {
-                    let ty = field.ty.as_ref().map(ToString::to_string);
-                    serde_json::json!({ "name": field.name, "type": ty })
-                })
-                .collect();
-            serde_json::json!({ "name": definition.name, "fields": fields })
-        })
+        .map(|definition| (definition.name.as_str(), definition))
+        .filter(|candidate| !seen.contains(candidate));
+    let structs: Vec<_> = seen
+        .iter()
+        .copied()
+        .chain(unseen)
+        .map(|(name, definition)| struct_item(name, definition))
         .collect();
     Ok(serde_json::json!({ "symbols": names, "structs": structs, "members": members }).to_string())
 }

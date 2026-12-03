@@ -49,7 +49,7 @@ for (const d of diagnostics) console.log(d.severity, `${d.file}:${d.start?.line}
 
 `symbolAt(input: CompileInput, position: Position): Promise<SymbolInfo | null>` returns the name at a 1-based `{ line, column }` of the entry file, for hover, go to definition and highlighting: its `name`, `kind`, `type`, the location it was found `at`, its `definition`, and its `references`, each `{ file, start, end }`. It returns `null` when no name is there.
 
-`completionsAt(input: CompileInput, position: Position): Promise<Completions>` returns the names usable at a position: `symbols`, `members` (a library's or contract's names under its own), and `structs` with their fields. Files that fail validation still get symbols, but a file that does not parse gives none.
+`completionsAt(input: CompileInput, position: Position): Promise<Completions>` returns the names usable at a position: `symbols`, `members` (a library's or contract's names under the name the entry uses for it), and `structs` with their fields, under the names the entry uses and under their declared names. Files that fail validation still get symbols, but a file that does not parse gives none.
 
 `builtinDocs(): Promise<BuiltinDocs>` returns every builtin function under `functions`, keyed by name, and every `tx`/`this` member under `members`, keyed by its path with indexes as `[]`, such as `tx.outputs[].value`. Each entry has its `doc`, `params` as `type name` strings with a trailing `?` on optional ones, and its `result` or `type`; an array member also has the `index` name it suggests, and a tapscript-only function `tapscript: true`. `arkadec --builtins` prints the same JSON.
 
