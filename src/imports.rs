@@ -868,21 +868,8 @@ fn restore_declared_names(module: &Module, json: &mut ContractJson) -> Result<()
     if names.is_empty() {
         return Ok(());
     }
-    let retype = |ty: &mut String| {
-        let mut parsed = models::TypeName::parse(ty);
-        rename_type(&mut parsed, &names);
-        *ty = parsed.to_string();
-    };
-    let rename_contracts = |asm: &mut Vec<String>| {
-        for token in asm {
-            let child = token.strip_prefix("<CONTRACT:");
-            if let Some((local, rest)) = child.and_then(|child| child.split_once('(')) {
-                if let Some(name) = names.get(local) {
-                    *token = format!("<CONTRACT:{name}({rest}");
-                }
-            }
-        }
-    };
+    // The file writes only names it sees, so a stand-in can be only a struct the structs' fields
+    // name, or a contract an imported helper instantiates in an Arkade Script.
     for definition in &mut json.structs {
         if let Some(name) = names.get(&definition.name) {
             definition.name = name.clone();
@@ -891,22 +878,14 @@ fn restore_declared_names(module: &Module, json: &mut ContractJson) -> Result<()
             rename_type(&mut field.param_type, &names);
         }
     }
-    for parameter in &mut json.parameters {
-        rename_type(&mut parameter.param_type, &names);
-    }
     for group in &mut json.functions {
-        if let Some(arkade) = &mut group.arkade {
-            arkade
-                .inputs
-                .iter_mut()
-                .for_each(|input| retype(&mut input.param_type));
-            rename_contracts(&mut arkade.asm);
-        }
-        for leaf in &mut group.leaves {
-            leaf.witness
-                .iter_mut()
-                .for_each(|element| retype(&mut element.elem_type));
-            rename_contracts(&mut leaf.asm);
+        for token in group.arkade.iter_mut().flat_map(|arkade| &mut arkade.asm) {
+            let child = token.strip_prefix("<CONTRACT:");
+            if let Some((local, rest)) = child.and_then(|child| child.split_once('(')) {
+                if let Some(name) = names.get(local) {
+                    *token = format!("<CONTRACT:{name}({rest}");
+                }
+            }
         }
     }
     json.contracts = mem::take(&mut json.contracts)
