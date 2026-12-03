@@ -66,7 +66,7 @@ pub(crate) fn imports(
                 let declared = parts.next().expect("import name");
                 let at: Span = declared.as_span().into();
                 let name = declared.as_str().to_string();
-                if let Some(alias) = parts.last() {
+                if let Some(alias) = parts.next_back() {
                     let end = alias.as_span().end();
                     let error = ParseError::ImportAlias { name };
                     return Err(CompileError::from(error).at(Span { end, ..at }));
@@ -441,7 +441,7 @@ pub(crate) fn build_ast(
                     match inner_pair.as_rule() {
                         Rule::attribute => attributes.push(parse_attribute(inner_pair)?),
                         Rule::import_stmt => {
-                            if let Some(path_pair) = inner_pair.into_inner().last() {
+                            if let Some(path_pair) = inner_pair.into_inner().next_back() {
                                 let path = expr::parse_string_literal(path_pair.as_str())?;
                                 contract.imports.push(path);
                             }
