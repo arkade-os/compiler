@@ -211,8 +211,8 @@ pub fn symbol_at(entry: &str, files: &str, line: usize, column: usize) -> Result
 /// The names usable at 1-based `line` and UTF-16 `column` of `entry`, for completion:
 /// `{ symbols, structs, members }`, where `members` lists a library's or contract's names
 /// under the name the entry uses for it, and `structs` gives the fields of every struct
-/// analyzed, since a field's type can name a struct the entry does not see, first under the
-/// aliases the entry imports structs as.
+/// analyzed, since a field's type can name a struct the entry does not see, first those the
+/// entry sees under the names it uses for them.
 #[wasm_bindgen]
 pub fn completions_at(
     entry: &str,
@@ -243,8 +243,12 @@ pub fn completions_at(
     };
     let mut names = Vec::new();
     let mut members: BTreeMap<&str, Vec<serde_json::Value>> = Default::default();
-    // A struct the entry imports under an alias comes first under that name.
-    let mut structs = Vec::new();
+    // The structs the entry sees come first, under the names it uses for them, so they win
+    // over another file's struct of the same name.
+    // ponytail: a field's type names its struct as the declaring file does, so a field whose
+    // struct shares its name with one the entry sees completes the entry's; give field types in
+    // the entry's names if that misleads.
+    let mut seen = Vec::new();
     for (name, definition) in symbols.visible_at(&entry, offset) {
         if definition.kind == SymbolKind::Tapscript {
             continue;
@@ -263,15 +267,20 @@ pub fn completions_at(
                 .push(item(&definition.name)),
             None => names.push(item(name)),
         }
-        if definition.kind == SymbolKind::Struct && name != definition.name {
-            structs.push(struct_item(name, definition));
+        if definition.kind == SymbolKind::Struct {
+            seen.push((name, definition));
         }
     }
-    structs.extend(
-        definitions
-            .iter()
-            .filter(|definition| definition.kind == SymbolKind::Struct)
-            .map(|definition| struct_item(&definition.name, definition)),
-    );
+    let unseen = definitions
+        .iter()
+        .filter(|definition| definition.kind == SymbolKind::Struct)
+        .map(|definition| (definition.name.as_str(), definition))
+        .filter(|candidate| !seen.contains(candidate));
+    let structs: Vec<_> = seen
+        .iter()
+        .copied()
+        .chain(unseen)
+        .map(|(name, definition)| struct_item(name, definition))
+        .collect();
     Ok(serde_json::json!({ "symbols": names, "structs": structs, "members": members }).to_string())
 }
