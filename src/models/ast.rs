@@ -558,6 +558,52 @@ pub enum TimeUnit {
     Seconds,
 }
 
+/// A tapscript `require` as written: its check, its message, and the check's byte range.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct TapRequire {
+    pub check: TapCheck,
+    pub message: Option<String>,
+    pub span: Span,
+}
+
+/// The check a tapscript `require` states, before constants and bindings are resolved.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum TapCheck {
+    /// `hashFn(preimage) == hash`, the hash a byte literal or a binding.
+    Hash {
+        hash_fn: HashFn,
+        preimage: Expression,
+        hash: Expression,
+    },
+    /// `older(value)` when `relative`, else `after(value)`, the value optionally wrapped in
+    /// `blocks(...)` or `seconds(...)`.
+    Timelock {
+        relative: bool,
+        value: Expression,
+        unit: Option<TimeUnit>,
+    },
+    /// `checkSig(sig, key)` or `checkMultisig([keys], [sigs])`.
+    Sig {
+        keys: Vec<TapKey>,
+        sigs: Vec<Expression>,
+    },
+}
+
+/// A key in a tapscript signature check, as written.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum TapKey {
+    Binding(Expression),
+    /// `tweak(base, func)`, with the spans of `base` and `func`.
+    Tweak {
+        base: String,
+        func: String,
+        names: Vec<Span>,
+    },
+}
+
 /// A `tapscript`-modified function declaration: an L1 tapleaf source member.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -570,7 +616,8 @@ pub struct NamedTapscript {
     pub attributes: Vec<Attribute>,
     /// Declared witness inputs (signatures, preimages, …), in source order.
     pub inputs: Vec<Parameter>,
-    /// Ordered closure components.
+    pub requires: Vec<TapRequire>,
+    /// Ordered closure components, built from `requires` once constants are known.
     pub items: Vec<TapItem>,
 }
 

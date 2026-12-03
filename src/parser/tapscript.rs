@@ -2,7 +2,7 @@
 //! into literals. Arkade-Script-only members and witness inputs used twice are rejected here.
 
 use std::collections::HashSet;
-use std::{iter, slice};
+use std::iter;
 
 use pest::iterators::Pair;
 
@@ -12,8 +12,8 @@ use crate::builtins;
 use crate::compiler::constants::{self, ConstantError};
 use crate::diagnostics::CompileError;
 use crate::models::{
-    Constant, ExprKind, Expression, HashFn, KeyExpr, NamedTapscript, Path, TapItem, TapOperand,
-    TimeUnit,
+    Constant, ExprKind, Expression, HashFn, KeyExpr, NamedTapscript, Parameter, Path, TapCheck,
+    TapItem, TapKey, TapOperand, TapRequire, TimeUnit,
 };
 use crate::types::ArkType;
 
@@ -45,117 +45,182 @@ pub(crate) fn parse_named_tapscript(
     let block = inner.next().ok_or(ParseError::Missing {
         part: "tapscript body",
     })?;
-    let mut items = Vec::new();
-    let mut consumed = HashSet::new();
+    let mut requires = Vec::new();
     for stmt in block.into_inner() {
         if stmt.as_rule() == Rule::tap_require_stmt {
             let mut inner = stmt.into_inner();
             let expr = inner.next().ok_or(ParseError::Empty {
                 what: "require() in tapscript",
             })?;
-            // Start and text of the older/after argument a blocks/seconds unit may fill.
-            let mut units = Vec::new();
-            for part in iter::once(expr.clone()).chain(expr.clone().into_inner().flatten()) {
-                let name = match part.as_rule() {
-                    Rule::function_call => {
-                        let mut call = part.clone().into_inner();
-                        let callee = call
-                            .next()
-                            .ok_or(ParseError::Missing { part: "call name" })?
-                            .as_str();
-                        let args: Vec<_> = call.collect();
-                        if HashFn::parse(callee).is_some() {
-                            let callee = callee.to_string();
-                            let error = ParseError::HashOutsideComparison { callee };
-                            return Err(CompileError::from(error).at(part.as_span().into()));
-                        }
-                        if let Some(params) = builtins::tapscript_params(callee) {
-                            let whole = matches!(callee, "older" | "after")
-                                && part.as_str() == super::trim_trivia_end(expr.as_str());
-                            if whole {
-                                units.extend(args.first().map(|arg| {
-                                    (arg.as_span().start(), super::trim_trivia_end(arg.as_str()))
-                                }));
-                            }
-                            let unit = matches!(callee, "blocks" | "seconds")
-                                && units.contains(&(part.as_span().start(), part.as_str()));
-                            if whole || unit || params.len() != args.len() {
-                                continue;
-                            }
-                            let error = ParseError::TapscriptCallMisplaced {
-                                callee: callee.to_string(),
-                                signature: format!("{callee}({})", params.join(", ")),
-                            };
-                            return Err(CompileError::from(error).at(part.as_span().into()));
-                        }
-                        let tapscript_call = callee != "requireRenewal"
-                            && builtins::find(callee)
-                                .is_none_or(|b| matches!(b.name, "checkSig" | "checkMultisig"));
-                        if tapscript_call {
-                            continue;
-                        }
-                        format!("{callee}(...)")
-                    }
-                    Rule::primary_expr => match arkade_script_member(&part) {
-                        Some(name) => name,
-                        None => continue,
-                    },
-                    _ => continue,
-                };
-                let error = ParseError::ArkadeScriptOnly { name };
-                return Err(CompileError::from(error).at(part.as_span().into()));
-            }
-            let at = expr.as_span().into();
-            let item = parse_tap_item(expr.clone(), constants)
-                .map_err(|e| CompileError::from(e).at(at))?;
-            let operands = match &item {
-                TapItem::Hash { preimage, .. } => slice::from_ref(preimage),
-                TapItem::Sig { sigs, .. } => sigs.as_slice(),
-                _ => &[],
-            };
-            for (path, operand) in operands.iter().zip(witness_operands(&expr)) {
-                let input = path.key();
-                if inputs.iter().any(|p| p.name == input) && !consumed.insert(input.clone()) {
-                    let error = ParseError::WitnessInputReused {
-                        tapscript: name,
-                        input,
-                    };
-                    return Err(CompileError::from(error).at(operand.as_span().into()));
-                }
-            }
-            items.push(item);
-            if let Some(message) = inner.next() {
-                expr::parse_string_literal(message.as_str())?;
-            }
+            reject_misplaced_calls(&expr)?;
+            let span = expr.as_span().into();
+            let check = parse_tap_check(expr).map_err(|e| CompileError::from(e).at(span))?;
+            let message = inner
+                .next()
+                .map(|message| expr::parse_string_literal(message.as_str()))
+                .transpose()?;
+            requires.push(TapRequire {
+                check,
+                message,
+                span,
+            });
         }
     }
+    let items = items(&name, &inputs, &requires, constants)?;
     Ok(NamedTapscript {
         name,
         span,
         declaration,
         attributes: Vec::new(),
         inputs,
+        requires,
         items,
     })
 }
 
-/// The operands a tapscript require consumes from the witness, in source order: a hash's
-/// preimage or a signature check's signatures.
-fn witness_operands<'a>(expr: &Pair<'a, Rule>) -> Vec<Pair<'a, Rule>> {
-    let mut inner = expr.clone().into_inner();
-    match expr.as_rule() {
-        Rule::hash_comparison => inner
-            .next()
-            .and_then(|f| f.into_inner().nth(1))
-            .into_iter()
-            .collect(),
-        Rule::check_sig => inner.take(1).collect(),
-        Rule::check_multisig => inner
-            .nth(1)
-            .into_iter()
-            .flat_map(|sigs| sigs.into_inner())
-            .collect(),
-        _ => Vec::new(),
+/// Reject a hash outside a comparison, a tapscript call out of place, and Arkade Script members.
+fn reject_misplaced_calls(expr: &Pair<Rule>) -> Result<(), CompileError> {
+    // Start and text of the older/after argument a blocks/seconds unit may fill.
+    let mut units = Vec::new();
+    for part in iter::once(expr.clone()).chain(expr.clone().into_inner().flatten()) {
+        let name = match part.as_rule() {
+            Rule::function_call => {
+                let mut call = part.clone().into_inner();
+                let callee = call
+                    .next()
+                    .ok_or(ParseError::Missing { part: "call name" })?
+                    .as_str();
+                let args: Vec<_> = call.collect();
+                if HashFn::parse(callee).is_some() {
+                    let callee = callee.to_string();
+                    let error = ParseError::HashOutsideComparison { callee };
+                    return Err(CompileError::from(error).at(part.as_span().into()));
+                }
+                if let Some(params) = builtins::tapscript_params(callee) {
+                    let whole = matches!(callee, "older" | "after")
+                        && part.as_str() == super::trim_trivia_end(expr.as_str());
+                    if whole {
+                        units.extend(args.first().map(|arg| {
+                            (arg.as_span().start(), super::trim_trivia_end(arg.as_str()))
+                        }));
+                    }
+                    let unit = matches!(callee, "blocks" | "seconds")
+                        && units.contains(&(part.as_span().start(), part.as_str()));
+                    if whole || unit || params.len() != args.len() {
+                        continue;
+                    }
+                    let error = ParseError::TapscriptCallMisplaced {
+                        callee: callee.to_string(),
+                        signature: format!("{callee}({})", params.join(", ")),
+                    };
+                    return Err(CompileError::from(error).at(part.as_span().into()));
+                }
+                let tapscript_call = callee != "requireRenewal"
+                    && builtins::find(callee)
+                        .is_none_or(|b| matches!(b.name, "checkSig" | "checkMultisig"));
+                if tapscript_call {
+                    continue;
+                }
+                format!("{callee}(...)")
+            }
+            Rule::primary_expr => match arkade_script_member(&part) {
+                Some(name) => name,
+                None => continue,
+            },
+            _ => continue,
+        };
+        let error = ParseError::ArkadeScriptOnly { name };
+        return Err(CompileError::from(error).at(part.as_span().into()));
+    }
+    Ok(())
+}
+
+/// The leaf items `requires` of `tapscript` state, with `constants` folded in; a witness input
+/// among `inputs` consumed twice is an error.
+pub(crate) fn items(
+    tapscript: &str,
+    inputs: &[Parameter],
+    requires: &[TapRequire],
+    constants: &[Constant],
+) -> Result<Vec<TapItem>, CompileError> {
+    let mut consumed = HashSet::new();
+    let mut items = Vec::new();
+    for require in requires {
+        let item = tap_item(&require.check, constants)
+            .map_err(|e| CompileError::from(e).at(require.span))?;
+        let operands = match (&item, &require.check) {
+            (
+                TapItem::Hash { preimage, .. },
+                TapCheck::Hash {
+                    preimage: written, ..
+                },
+            ) => {
+                vec![(preimage, written)]
+            }
+            (TapItem::Sig { sigs, .. }, TapCheck::Sig { sigs: written, .. }) => {
+                sigs.iter().zip(written).collect()
+            }
+            _ => Vec::new(),
+        };
+        for (path, written) in operands {
+            let input = path.key();
+            if inputs.iter().any(|p| p.name == input) && !consumed.insert(input.clone()) {
+                let tapscript = tapscript.to_string();
+                let error = ParseError::WitnessInputReused { tapscript, input };
+                return Err(CompileError::from(error).at(written.span));
+            }
+        }
+        items.push(item);
+    }
+    Ok(items)
+}
+
+fn tap_item(check: &TapCheck, constants: &[Constant]) -> Result<TapItem> {
+    match check {
+        TapCheck::Hash {
+            hash_fn,
+            preimage,
+            hash,
+        } => {
+            let preimage_path =
+                operand_path(preimage, constants).ok_or_else(|| ParseError::PreimageNotInput {
+                    preimage: preimage.source_text(),
+                })?;
+            let hash = match &hash.kind {
+                ExprKind::Literal(value) => TapOperand::Literal(value.clone()),
+                _ => {
+                    let path = binding(hash, constants)?;
+                    match constant_value(&path, constants) {
+                        Some(value) if value.starts_with("0x") => TapOperand::Literal(value),
+                        _ => TapOperand::Name(path),
+                    }
+                }
+            };
+            Ok(TapItem::Hash {
+                hash_fn: hash_fn.clone(),
+                preimage: preimage_path,
+                hash,
+            })
+        }
+        TapCheck::Timelock {
+            relative,
+            value,
+            unit,
+        } => {
+            let (value, unit) = (time_value(value, constants)?, *unit);
+            Ok(match relative {
+                true => TapItem::Older { value, unit },
+                false => TapItem::After { value, unit },
+            })
+        }
+        TapCheck::Sig { keys, sigs } => Ok(TapItem::Sig {
+            keys: (keys.iter())
+                .map(|key| key_expr(key, constants))
+                .collect::<Result<_>>()?,
+            sigs: (sigs.iter())
+                .map(|sig| binding(sig, constants))
+                .collect::<Result<_>>()?,
+        }),
     }
 }
 
@@ -186,7 +251,8 @@ fn arkade_script_member(pair: &Pair<Rule>) -> Option<String> {
     None
 }
 
-pub(crate) fn parse_tap_item(pair: Pair<Rule>, constants: &[Constant]) -> Result<TapItem> {
+/// The check a tapscript `require`'s condition `pair` states.
+fn parse_tap_check(pair: Pair<Rule>) -> Result<TapCheck> {
     match pair.as_rule() {
         Rule::primary_expr if pair.clone().into_inner().nth(1).is_some() => {
             Err(ParseError::TapscriptCheckUnsupported {
@@ -203,7 +269,7 @@ pub(crate) fn parse_tap_item(pair: Pair<Rule>, constants: &[Constant]) -> Result
             if inner.next().is_some() {
                 return Err(ParseError::CompoundTapscriptRequire);
             }
-            parse_tap_item(item, constants)
+            parse_tap_check(item)
         }
         Rule::hash_comparison => {
             let mut inner = pair.into_inner();
@@ -225,23 +291,16 @@ pub(crate) fn parse_tap_item(pair: Pair<Rule>, constants: &[Constant]) -> Result
                 expr::parse_general_expression(f_inner.next().ok_or(ParseError::Missing {
                     part: "hash preimage",
                 })?)?;
-            let preimage =
-                operand_path(&preimage, constants).ok_or_else(|| ParseError::PreimageNotInput {
-                    preimage: preimage.source_text(),
-                })?;
             let hash = inner
                 .next()
                 .ok_or(ParseError::Missing { part: "hash value" })?;
             let hash = if hash.as_rule() == Rule::named_binding {
-                let path = parse_binding(hash, constants)?;
-                match constant_value(&path, constants) {
-                    Some(value) if value.starts_with("0x") => TapOperand::Literal(value),
-                    _ => TapOperand::Name(path),
-                }
+                expr::parse_property_access(hash)?
             } else {
-                TapOperand::Literal(expr::parse_named_operand(hash)?)
+                let span = hash.as_span().into();
+                Expression::new(ExprKind::Literal(expr::parse_named_operand(hash)?), span)
             };
-            Ok(TapItem::Hash {
+            Ok(TapCheck::Hash {
                 hash_fn,
                 preimage,
                 hash,
@@ -250,22 +309,35 @@ pub(crate) fn parse_tap_item(pair: Pair<Rule>, constants: &[Constant]) -> Result
         Rule::time_comparison => Err(ParseError::LocktimeInTapscript),
         Rule::check_sig => {
             let mut inner = pair.into_inner();
-            let sig = parse_binding(
-                inner
-                    .next()
-                    .ok_or(ParseError::Missing { part: "signature" })?,
-                constants,
-            )?;
-            let key = parse_key_expr(
-                inner.next().ok_or(ParseError::Missing { part: "key" })?,
-                constants,
-            )?;
-            Ok(TapItem::Sig {
-                keys: vec![key],
-                sigs: vec![sig],
+            let sig = inner
+                .next()
+                .ok_or(ParseError::Missing { part: "signature" })?;
+            let key = inner.next().ok_or(ParseError::Missing { part: "key" })?;
+            Ok(TapCheck::Sig {
+                keys: vec![parse_tap_key(key)?],
+                sigs: vec![expr::parse_property_access(sig)?],
             })
         }
-        Rule::check_multisig => parse_tap_multisig(pair, constants),
+        Rule::check_multisig => {
+            let mut keys = Vec::new();
+            let mut sigs = Vec::new();
+            for child in pair.into_inner() {
+                match child.as_rule() {
+                    Rule::key_array => {
+                        for key in child.into_inner() {
+                            keys.push(parse_tap_key(key)?);
+                        }
+                    }
+                    Rule::array => {
+                        for sig in child.into_inner() {
+                            sigs.push(expr::parse_property_access(sig)?);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(TapCheck::Sig { keys, sigs })
+        }
         Rule::function_call => {
             let mut inner = pair.into_inner();
             let name = inner
@@ -281,12 +353,13 @@ pub(crate) fn parse_tap_item(pair: Pair<Rule>, constants: &[Constant]) -> Result
             if inner.next().is_some() {
                 return Err(one_argument());
             }
-            let (value, unit) = parse_time_operand(&name, arg, constants)?;
-            if name == "older" {
-                Ok(TapItem::Older { value, unit })
-            } else {
-                Ok(TapItem::After { value, unit })
-            }
+            let (value, unit) = parse_time_operand(&name, arg)?;
+            let relative = name == "older";
+            Ok(TapCheck::Timelock {
+                relative,
+                value,
+                unit,
+            })
         }
         rule => Err(ParseError::TapscriptCheckRuleUnsupported { rule }),
     }
@@ -294,11 +367,7 @@ pub(crate) fn parse_tap_item(pair: Pair<Rule>, constants: &[Constant]) -> Result
 
 /// Split a timelock operand into its value and the unit of a `blocks(n)` or
 /// `seconds(n)` wrapper.
-fn parse_time_operand(
-    call: &str,
-    arg: Pair<Rule>,
-    constants: &[Constant],
-) -> Result<(TapOperand, Option<TimeUnit>)> {
+fn parse_time_operand(call: &str, arg: Pair<Rule>) -> Result<(Expression, Option<TimeUnit>)> {
     let text = super::trim_trivia_end(arg.as_str());
     let Some(wrapper) = arg
         .clone()
@@ -306,7 +375,7 @@ fn parse_time_operand(
         .flatten()
         .find(|p| p.as_rule() == Rule::function_call && p.as_str() == text)
     else {
-        return Ok((parse_time_value(arg, constants)?, None));
+        return Ok((expr::parse_general_expression(arg)?, None));
     };
     let mut parts = wrapper.into_inner();
     let unit_name = parts
@@ -330,18 +399,45 @@ fn parse_time_operand(
     if parts.next().is_some() {
         return Err(one_argument());
     }
-    Ok((parse_time_value(value, constants)?, Some(unit)))
+    Ok((expr::parse_general_expression(value)?, Some(unit)))
+}
+
+/// A `key_expr`: a pubkey binding or `tweak(base, func)`.
+fn parse_tap_key(pair: Pair<Rule>) -> Result<TapKey> {
+    match pair.as_rule() {
+        Rule::named_binding => Ok(TapKey::Binding(expr::parse_property_access(pair)?)),
+        Rule::key_expr => {
+            let inner = pair.into_inner().next().ok_or(ParseError::Empty {
+                what: "key expression",
+            })?;
+            parse_tap_key(inner)
+        }
+        Rule::tweak_key => {
+            let mut inner = pair.into_inner();
+            let base = inner
+                .next()
+                .ok_or(ParseError::Missing { part: "tweak base" })?;
+            let func = inner.next().ok_or(ParseError::Missing {
+                part: "tweak func name",
+            })?;
+            Ok(TapKey::Tweak {
+                base: base.as_str().to_string(),
+                func: func.as_str().to_string(),
+                names: vec![base.as_span().into(), func.as_span().into()],
+            })
+        }
+        rule => Err(ParseError::UnexpectedKeyExpression { rule }),
+    }
 }
 
 /// A timelock value: a literal, with constants folded in, or the binding it reads.
-fn parse_time_value(pair: Pair<Rule>, constants: &[Constant]) -> Result<TapOperand> {
-    let value = expr::parse_general_expression(pair)?;
+fn time_value(value: &Expression, constants: &[Constant]) -> Result<TapOperand> {
     let mut constant =
         |path: &Path| constant_value(path, constants).ok_or_else(|| ConstantError::unknown(path));
-    if let Ok(literal) = constants::evaluate(&value, &mut constant) {
+    if let Ok(literal) = constants::evaluate(value, &mut constant) {
         return Ok(TapOperand::Literal(literal));
     }
-    operand_path(&value, constants)
+    operand_path(value, constants)
         .map(TapOperand::Name)
         .ok_or_else(|| ParseError::TimelockNotOperand {
             value: value.source_text(),
@@ -382,39 +478,17 @@ pub(crate) fn constant_value(path: &Path, constants: &[Constant]) -> Option<Stri
     }
 }
 
-fn parse_binding(pair: Pair<Rule>, constants: &[Constant]) -> Result<Path> {
-    let binding = expr::parse_property_access(pair)?;
-    operand_path(&binding, constants).ok_or_else(|| ParseError::IndexNotConstant {
+fn binding(binding: &Expression, constants: &[Constant]) -> Result<Path> {
+    operand_path(binding, constants).ok_or_else(|| ParseError::IndexNotConstant {
         binding: binding.source_text(),
     })
 }
 
-pub(crate) fn parse_tap_multisig(pair: Pair<Rule>, constants: &[Constant]) -> Result<TapItem> {
-    let mut keys = Vec::new();
-    let mut sigs = Vec::new();
-    for child in pair.into_inner() {
-        match child.as_rule() {
-            Rule::key_array => {
-                for k in child.into_inner() {
-                    keys.push(parse_key_expr(k, constants)?);
-                }
-            }
-            Rule::array => {
-                for s in child.into_inner() {
-                    sigs.push(parse_binding(s, constants)?);
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(TapItem::Sig { keys, sigs })
-}
-
-/// A `key_expr`: a pubkey binding, a 32-byte pubkey constant or `tweak(base, func)`.
-pub(crate) fn parse_key_expr(pair: Pair<Rule>, constants: &[Constant]) -> Result<KeyExpr> {
-    match pair.as_rule() {
-        Rule::named_binding => {
-            let path = parse_binding(pair, constants)?;
+/// A key: a pubkey binding, a 32-byte pubkey constant or `tweak(base, func)`.
+fn key_expr(key: &TapKey, constants: &[Constant]) -> Result<KeyExpr> {
+    match key {
+        TapKey::Binding(written) => {
+            let path = binding(written, constants)?;
             let pubkey = constants
                 .iter()
                 .any(|c| c.name == path.key() && c.const_type.ark_type() == ArkType::Bytes);
@@ -430,29 +504,10 @@ pub(crate) fn parse_key_expr(pair: Pair<Rule>, constants: &[Constant]) -> Result
                 width => Err(ParseError::TapscriptKeyWidth { key: path, width }),
             }
         }
-        Rule::key_expr => {
-            let inner = pair.into_inner().next().ok_or(ParseError::Empty {
-                what: "key expression",
-            })?;
-            parse_key_expr(inner, constants)
-        }
-        Rule::tweak_key => {
-            let mut inner = pair.into_inner();
-            let base = inner
-                .next()
-                .ok_or(ParseError::Missing { part: "tweak base" })?
-                .as_str()
-                .to_string();
-            let func = inner
-                .next()
-                .ok_or(ParseError::Missing {
-                    part: "tweak func name",
-                })?
-                .as_str()
-                .to_string();
-            Ok(KeyExpr::Tweak { base, func })
-        }
-        rule => Err(ParseError::UnexpectedKeyExpression { rule }),
+        TapKey::Tweak { base, func, .. } => Ok(KeyExpr::Tweak {
+            base: base.clone(),
+            func: func.clone(),
+        }),
     }
 }
 
