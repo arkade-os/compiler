@@ -245,8 +245,8 @@ fn out_dir_writes_each_instantiated_contract() {
 #[test]
 fn out_dir_with_include_paths_writes_each_child_as_its_own_compile_does() {
     let dir = tempfile::tempdir().unwrap();
-    // `Child` sits in a subfolder and imports a package through an include path, and the
-    // `Vault` of package `@a` imports a file next to it.
+    // `Child` sits in a subfolder and imports a package through an include path, the `Vault`
+    // of package `@a` imports a file next to it, and package `@b` declares another `Vault`.
     for (path, source) in [
         (
             "contracts/main.ark",
@@ -258,6 +258,17 @@ contract Main(pubkey k) { function go(signature s) { require(tx.outputs[0].scrip
             "contracts/sub/child.ark",
             r#"import "@scope/pkg/x.ark";
 contract Child(pubkey k) { function go(signature s) { require(X.value() == 2); require(checkSig(s, k)); } }"#,
+        ),
+        (
+            "contracts/both.ark",
+            r#"import { Vault as AVault } from "@a/vault.ark";
+import { Vault as BVault } from "@b/vault.ark";
+contract Both(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new AVault(k)); require(tx.outputs[1].script == new BVault(k)); require(checkSig(s, k)); } }"#,
+        ),
+        (
+            "contracts/own.ark",
+            r#"import { Vault as AVault } from "@a/vault.ark";
+contract Vault(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new AVault(k)); require(checkSig(s, k)); } }"#,
         ),
         (
             "node_modules/@scope/pkg/x.ark",
@@ -273,12 +284,18 @@ contract Child(pubkey k) { function go(signature s) { require(X.value() == 2); r
 contract Vault(pubkey k) { function go(signature s) { require(tx.outputs[0].value >= Terms.MIN); require(checkSig(s, k)); } }"#,
         ),
         ("inc/@a/terms.ark", "library Terms { const int MIN = 2; }"),
+        (
+            "node_modules/@b/vault.ark",
+            "contract Vault(pubkey k) { function go(signature s) { require(checkSig(s, k)); } }",
+        ),
     ] {
         let path = dir.path().join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, source).unwrap();
     }
-    fs::create_dir(dir.path().join("out")).unwrap();
+    for out in ["out", "both"] {
+        fs::create_dir(dir.path().join(out)).unwrap();
+    }
     let run = |args: &[&str]| {
         let flags = ["--include-path", "inc", "--include-path", "node_modules"];
         let output = Command::new(env!("CARGO_BIN_EXE_arkadec"))
@@ -360,6 +377,19 @@ contract Vault(pubkey k) { function go(signature s) { require(tx.outputs[0].valu
         rebuilt.updated_at = None;
         assert_eq!(value(rebuilt), value(child));
     }
+
+    // Two packages' `Vault`s, or a `Vault` and the one it instantiates, would share a file.
+    for file in ["contracts/both.ark", "contracts/own.ark"] {
+        let (status, stderr) = run(&[file, "--out-dir", "both"]);
+        assert_eq!(status, 1);
+        assert!(
+            stderr.contains(
+                "two different contracts are named 'Vault', so their files in 'both' would collide"
+            ),
+            "{stderr}"
+        );
+    }
+    assert!(written("both").is_empty());
 }
 
 #[test]

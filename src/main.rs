@@ -192,8 +192,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let outputs: Vec<(&ContractJson, PathBuf)> = match &args.out_dir {
         Some(dir) => {
             let artifacts: Vec<_> = iter::once(&output).chain(&contracts).collect();
-            // Names are unique, but a filesystem that ignores case would write two into one file,
-            // and Windows opens a device, not a file, for these names whatever the extension.
+            // Two contracts may declare one name, a filesystem that ignores case writes names
+            // that differ only in case into one file, and Windows opens a device, not a file, for
+            // these names whatever the extension. Each artifact has its own `codeHash`.
             let mut names = HashMap::new();
             for artifact in &artifacts {
                 let name = &artifact.name;
@@ -209,7 +210,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                     return Err(format!("contract '{name}' has a name Windows reserves for a device, so its file in '{dir}' would not be written").into());
                 }
                 if let Some(other) = names.insert(name.to_lowercase(), name) {
-                    return Err(format!("contracts '{other}' and '{name}' differ only in case, so their files in '{dir}' would collide").into());
+                    let clash = match other == name {
+                        true => format!("two different contracts are named '{name}'"),
+                        false => format!("contracts '{other}' and '{name}' differ only in case"),
+                    };
+                    return Err(format!("{clash}, so their files in '{dir}' would collide").into());
                 }
             }
             artifacts

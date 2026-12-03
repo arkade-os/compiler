@@ -46,10 +46,10 @@ From a checkout, `cargo run -- examples/htlc/htlc.ark -o /tmp/htlc.json` is the 
 
 A contract that uses `new Child(...)` pins the child's `codeHash` in its `contracts`, and a client needs the child's artifact to resolve the `<CONTRACT:Child(...)>` placeholder. `--out-dir <dir>` writes those artifacts with the entry's, all from one compile:
 
-- `<ContractName>.json` for the entry and for each contract it instantiates, directly or through another one, and with `--debug` each `<ContractName>.debug.json`.
+- `<ContractName>.json` for the entry and for each contract it instantiates, directly or through another one, and with `--debug` each `<ContractName>.debug.json`. `<ContractName>` is the name the contract declares, not the alias an import gives it.
 - A contract appears once per `codeHash`: one used twice, or two that compile to the same `codeHash` under different names, are written once, under the name that sorts first.
 - Each child's artifact is the one compiling its own file with the same `--include-path` folders writes: it has the `codeHash` its parent pins, and its `source` holds only the files it reaches, a file found under an include path under its path from that folder and the others below their common folder.
-- `<dir>` must exist. Files of those names are overwritten, and other files in `<dir>` are left alone. When two contract names differ only in case, `arkadec` fails before writing anything, since a case-insensitive filesystem would put both in one file. It also fails when a contract has a name Windows reserves for a device, such as `CON`, `NUL` or `COM1`, on every platform, since Windows would open the device instead of writing the file.
+- `<dir>` must exist. Files of those names are overwritten, and other files in `<dir>` are left alone. When two different contracts would be written to one file, because they declare the same name, as two packages' `Vault` imported as `AVault` and `BVault` do, or names that differ only in case, which a case-insensitive filesystem treats as one, `arkadec` fails before writing anything. It also fails when a contract has a name Windows reserves for a device, such as `CON`, `NUL` or `COM1`, on every platform, since Windows would open the device instead of writing the file.
 - `--out-dir` cannot be combined with `-o` or `--check`. Without `--out-dir`, `arkadec` writes only the entry.
 
 ## Packages
