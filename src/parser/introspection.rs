@@ -7,9 +7,9 @@ use pest::iterators::Pair;
 
 use super::error::{ParseError, Result};
 use super::expr::{self, Suffix};
-use super::{tapscript, Rule};
+use super::Rule;
 use crate::builtins;
-use crate::compiler::constants::ConstantError;
+use crate::compiler::constants::{self, ConstantError};
 use crate::diagnostics::{CompileError, Span};
 use crate::models::{AssetLookupSource, Constant, ExprKind, Expression, Path};
 use crate::operators::BinaryOperator;
@@ -451,7 +451,7 @@ pub(crate) fn parse_renewal(
         None => at(ExprKind::Literal(DEFAULT_RENEWAL_WINDOW.to_string())),
     };
     let mut constant = |path: &Path| {
-        tapscript::constant_value(path, constants).ok_or_else(|| ConstantError::unknown(path))
+        constants::constant_value(path, constants).ok_or_else(|| ConstantError::unknown(path))
     };
     let range = validator::constant_domain_error("requireRenewal", 0, &window, &mut constant);
     if let Some(error) = range {

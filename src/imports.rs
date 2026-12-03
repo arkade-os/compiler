@@ -680,7 +680,7 @@ impl Loaded {
                         (import, selection)
                     })
                     .collect();
-                // The parser folds imported constants into tapscript operands, so it needs them.
+                // The parser evaluates constants, which can read imported ones.
                 let imported: Vec<_> = module
                     .contract
                     .constants
@@ -1158,7 +1158,9 @@ fn load(
                 constants.push(constant);
             }
         }
-        let mut contract = match parser::build_ast(pairs, &constants) {
+        let parsed = parser::build_ast(pairs, &constants)
+            .and_then(|mut contract| compiler::leaf::fill(&mut contract).map(|()| contract));
+        let mut contract = match parsed {
             Ok(contract) => contract,
             Err(error) => return Err(failed.unwrap_or_else(|| error.into())),
         };

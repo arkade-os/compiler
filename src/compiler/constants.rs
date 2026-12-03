@@ -601,3 +601,16 @@ fn fold_expression(
         fold_expression(child, values, uses);
     }
 }
+
+/// The literal value of the constant `path` names among `constants`.
+pub(crate) fn constant_value(path: &Path, constants: &[Constant]) -> Option<String> {
+    let key = path.key();
+    match constants
+        .iter()
+        .find(|c| c.name == key)
+        .map(|c| &c.value.kind)
+    {
+        Some(ExprKind::Literal(value)) => Some(value.clone()),
+        _ => None,
+    }
+}

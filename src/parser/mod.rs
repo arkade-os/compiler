@@ -35,7 +35,9 @@ use error::Result;
 
 #[cfg(test)]
 pub fn parse(source: &str) -> Result<Contract, CompileError> {
-    build_ast(parse_main(source)?, &[])
+    let mut contract = build_ast(parse_main(source)?, &[])?;
+    compiler::leaf::fill(&mut contract)?;
+    Ok(contract)
 }
 
 /// A name `import { ... } from` lists, with its span, and the alias `as` gives it, with its span.
@@ -593,8 +595,7 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
             if contract.is_library {
                 return Err(CompileError::from(ParseError::LibraryTapscript).at(span));
             }
-            let ts = tapscript::parse_named_tapscript(func_pair, &parsing_constants)
-                .map_err(|error| error.at(span))?;
+            let ts = tapscript::parse_named_tapscript(func_pair).map_err(|error| error.at(span))?;
             contract
                 .tapscripts
                 .push(NamedTapscript { attributes, ..ts });

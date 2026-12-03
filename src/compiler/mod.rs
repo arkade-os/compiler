@@ -35,6 +35,7 @@ mod functions;
 mod ir;
 pub(crate) use ir::{Op, Spanned};
 mod introspection;
+pub(crate) mod leaf;
 mod loops;
 mod lowering;
 mod optimization;
