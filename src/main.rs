@@ -128,7 +128,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .as_deref()
         .filter(|dir| !Path::new(dir).is_dir())
     {
-        return Err(format!("output directory '{dir}' does not exist").into());
+        return Err(format!("output directory '{dir}' is not an existing directory").into());
     }
 
     // Level flags apply in the order given, so a later one wins, except that a lint

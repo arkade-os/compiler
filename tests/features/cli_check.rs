@@ -214,7 +214,7 @@ fn out_dir_writes_each_instantiated_contract() {
     let (status, stderr) = run(&["contracts/main.ark", "--out-dir", "missing"]);
     assert_eq!(status, 1);
     assert!(
-        stderr.contains("output directory 'missing' does not exist"),
+        stderr.contains("output directory 'missing' is not an existing directory"),
         "{stderr}"
     );
     assert_eq!(
