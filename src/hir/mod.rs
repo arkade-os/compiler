@@ -153,7 +153,7 @@ pub(crate) struct Program {
     members: HashMap<(DefId, DefKind, String), DefId>,
     /// Each function's body and each constant's value.
     pub(crate) bodies: HashMap<DefId, (Body, BodySourceMap)>,
-    pub(crate) tapscripts: HashMap<DefId, TapBody>,
+    pub(crate) tapscripts: HashMap<DefId, (TapBody, BodySourceMap)>,
 }
 
 impl Program {
@@ -231,7 +231,11 @@ impl Program {
     }
 
     /// The leaf bodies of `module`'s tapscripts, which `file` declares.
-    fn lower_tapscripts(&self, file: FileId, module: &Module) -> Vec<(DefId, TapBody)> {
+    fn lower_tapscripts(
+        &self,
+        file: FileId,
+        module: &Module,
+    ) -> Vec<(DefId, (TapBody, BodySourceMap))> {
         let Some(owner) = self.files[file].contract else {
             return Vec::new();
         };

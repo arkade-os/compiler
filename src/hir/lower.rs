@@ -5,13 +5,13 @@ use std::collections::HashMap;
 
 use super::body::{
     ArrayLen, Body, BodySourceMap, Expr, ExprId, Key, Local, LocalId, Operator, Place, Res, Root,
-    Stmt, StmtId, TapBody, TapCondition, TapOperand, Target, Type,
+    Stmt, StmtId, TapBody, TapCheck, TapRequire, Target, Type,
 };
 use super::{Arena, DefId, DefKind, FileId, Program};
 use crate::diagnostics::Span;
 use crate::models::{
-    self, ArraySize, AssignmentTarget, ExprKind, Expression, Function, KeyExpr, LocatedStatement,
-    NamedTapscript, Parameter, Path, Segment, Statement, TapItem, TypeName, OPERATOR,
+    self, ArraySize, AssignmentTarget, ExprKind, Expression, Function, LocatedStatement,
+    NamedTapscript, Parameter, Path, Segment, Statement, TapKey, TypeName, OPERATOR,
     OPERATOR_EXIT_DELAY,
 };
 
@@ -46,16 +46,21 @@ pub(super) fn tapscript(
     file: FileId,
     owner: DefId,
     tapscript: &NamedTapscript,
-) -> TapBody {
+) -> (TapBody, BodySourceMap) {
     let mut lowerer = Lowerer::new(program, file, owner, true);
     let inputs = lowerer.parameters(&tapscript.inputs);
-    let conditions = tapscript.items.iter().map(|item| lowerer.condition(item));
-    let conditions = conditions.collect();
-    TapBody {
+    let requires = tapscript.requires.iter().map(|require| TapRequire {
+        check: lowerer.check(&require.check),
+        message: require.message.clone(),
+    });
+    let requires = requires.collect();
+    let body = TapBody {
+        exprs: lowerer.exprs,
         locals: lowerer.locals,
         inputs,
-        conditions,
-    }
+        requires,
+    };
+    (body, lowerer.map)
 }
 
 struct Lowerer<'a> {
@@ -491,58 +496,44 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn condition(&self, item: &TapItem) -> TapCondition {
-        match item {
-            TapItem::Hash {
+    fn check(&mut self, check: &models::TapCheck) -> TapCheck {
+        match check {
+            models::TapCheck::Hash {
                 hash_fn,
                 preimage,
                 hash,
-            } => TapCondition::Hash {
+            } => TapCheck::Hash {
                 hash_fn: hash_fn.clone(),
-                preimage: self.tap_place(preimage),
-                hash: self.operand(hash),
+                preimage: self.expr(preimage),
+                hash: self.expr(hash),
             },
-            TapItem::Older { value, unit } => TapCondition::Older {
-                value: self.operand(value),
+            models::TapCheck::Timelock {
+                relative,
+                value,
+                unit,
+            } => TapCheck::Timelock {
+                relative: *relative,
+                value: self.expr(value),
                 unit: *unit,
             },
-            TapItem::After { value, unit } => TapCondition::After {
-                value: self.operand(value),
-                unit: *unit,
-            },
-            TapItem::Sig { keys, sigs } => TapCondition::Sig {
+            models::TapCheck::Sig { keys, sigs } => TapCheck::Sig {
                 keys: keys.iter().map(|key| self.key(key)).collect(),
-                sigs: sigs.iter().map(|sig| self.tap_place(sig)).collect(),
+                sigs: self.exprs(sigs),
             },
         }
     }
 
-    fn operand(&self, operand: &models::TapOperand) -> TapOperand {
-        match operand {
-            models::TapOperand::Literal(value) => TapOperand::Literal(value.clone()),
-            models::TapOperand::Name(path) => TapOperand::Place(self.tap_place(path)),
-        }
-    }
-
-    fn key(&self, key: &KeyExpr) -> Key {
+    fn key(&mut self, key: &TapKey) -> Key {
         match key {
-            KeyExpr::Ident(path) => Key::Place(self.tap_place(path)),
-            KeyExpr::Literal(key) => Key::Literal(key.clone()),
-            KeyExpr::Tweak { base, func } => Key::Tweak {
-                base: self.value(base),
-                function: self
-                    .program
-                    .member(self.owner, DefKind::Function, func)
-                    .into(),
-            },
-        }
-    }
-
-    /// The place a tapscript operand reads; operands have no spans, so no names are recorded.
-    fn tap_place(&self, path: &Path) -> Place {
-        Place {
-            res: self.value(&path.root),
-            segments: path.segments.clone(),
+            TapKey::Binding(binding) => Key::Expr(self.expr(binding)),
+            TapKey::Tweak { base, func, names } => {
+                let base = self.value(base);
+                self.record(names.first(), base);
+                let function = self.program.member(self.owner, DefKind::Function, func);
+                let function = function.into();
+                self.record(names.get(1), function);
+                Key::Tweak { base, function }
+            }
         }
     }
 
