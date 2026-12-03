@@ -14,6 +14,16 @@ pub(crate) fn validate_output(output: &ContractJson) -> Vec<ValidationError> {
         issues.push(ValidationError::NoSpendGroups);
     }
 
+    // A constructor placeholder is pushed at most once: in the prologue, or inline
+    // at its single read.
+    let placeholders = compiler::expanded_placeholder_params(&output.parameters, &output.structs)
+        .map(|parameters| {
+            parameters
+                .into_iter()
+                .map(|parameter| format!("<{}>", parameter.name))
+                .collect::<HashSet<_>>()
+        });
+
     for group in &output.functions {
         let name = || group.name.clone();
         if group.leaves.is_empty() {
@@ -23,22 +33,16 @@ pub(crate) fn validate_output(output: &ContractJson) -> Vec<ValidationError> {
             if arkade.asm.is_empty() {
                 issues.push(ValidationError::EmptyArkadeAsm { group: name() });
             }
-            // A constructor placeholder is pushed at most once: in the prologue, or inline
-            // at its single read.
-            let placeholders =
-                match compiler::expanded_placeholder_params(&output.parameters, &output.structs) {
-                    Ok(parameters) => parameters
-                        .into_iter()
-                        .map(|parameter| format!("<{}>", parameter.name))
-                        .collect::<HashSet<_>>(),
-                    Err(error) => {
-                        issues.push(ValidationError::InvalidTypeLayout {
-                            group: name(),
-                            error,
-                        });
-                        continue;
-                    }
-                };
+            let placeholders = match &placeholders {
+                Ok(placeholders) => placeholders,
+                Err(error) => {
+                    issues.push(ValidationError::InvalidTypeLayout {
+                        group: name(),
+                        error: error.clone(),
+                    });
+                    continue;
+                }
+            };
             let mut pushed = HashSet::new();
             if arkade
                 .asm
@@ -63,10 +67,11 @@ pub(crate) fn validate_output(output: &ContractJson) -> Vec<ValidationError> {
                 });
             }
             // Signatures are witness data. Matched case-insensitively, as a leaked placeholder
-            // may be `<ownersig>` or `<operatorSig>`.
+            // may be `<ownersig>` or `<operatorSig>`; a constructor key may be named `adminSig`.
             if leaf
                 .asm
                 .iter()
+                .filter(|token| !placeholders.as_ref().is_ok_and(|p| p.contains(*token)))
                 .filter_map(|token| token.strip_prefix('<')?.strip_suffix('>'))
                 .any(|name| {
                     name.chars()
