@@ -6,8 +6,9 @@ use std::collections::HashMap;
 use super::body::{Body, Expr, ExprId, LocalId, Place, Res, Root, Stmt, StmtId, Target};
 use super::ty::Ty;
 use super::{DefId, Program};
-use crate::models::Segment;
+use crate::models::{GroupIOSource, Segment};
 use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
+use crate::properties::GroupIoProperty;
 use crate::types;
 
 #[derive(Default)]
@@ -164,6 +165,30 @@ impl Typeck<'_> {
         }
     }
 
+    /// Which records of an asset group `expr` reads one of, as `g.inputs[j]` or `gs[i].outputs[j]`.
+    fn group_record(&self, expr: ExprId) -> Option<GroupIOSource> {
+        match &self.body.exprs[expr] {
+            Expr::IndexAccess { value, .. } => match &self.body.exprs[*value] {
+                Expr::FieldAccess {
+                    value: group,
+                    field,
+                } if self.ty(*group) == Ty::AssetGroup => types::group_io_source(field),
+                _ => None,
+            },
+            Expr::ArrayIndex { array, .. } => {
+                let (Segment::Field(io), base) = array.segments.split_last()? else {
+                    return None;
+                };
+                let base = Place {
+                    segments: base.to_vec(),
+                    ..array.clone()
+                };
+                (self.place(&base) == Ty::AssetGroup).then(|| types::group_io_source(io))?
+            }
+            _ => None,
+        }
+    }
+
     fn expect_operands(&mut self, node: &Expr) {
         match node {
             Expr::Call {
@@ -312,6 +337,12 @@ impl Typeck<'_> {
                     && types::group_io_source(io).is_some() =>
                 {
                     Ty::Int
+                }
+                // Only a proof input has a txid, so only a direct read of an input record does.
+                _ if field == GroupIoProperty::Txid.name()
+                    && self.group_record(*value) == Some(GroupIOSource::Inputs) =>
+                {
+                    Ty::parse(GroupIoProperty::Txid.value_type())
                 }
                 _ => self.member(&self.ty(*value), field),
             },
