@@ -667,7 +667,7 @@ fn aliases_name_imports_in_the_artifact_and_keep_the_code_hash() {
 struct Policy { Inner inner; int cap; }
 library Spell {
     const int MIN = 3;
-    function check(Policy p, int amount) { require(amount <= p.cap + p.inner.n); }
+    function check(Policy p, int amount) { Policy q = p; require(amount <= q.cap + q.inner.n); }
 }";
     let child = "contract Child(pubkey k, int limit) { function spend(signature s) { require(tx.outputs[0].value >= limit); require(checkSig(s, k)); } }";
     // The file's own struct is `own`, and it imports `Policy`, `Spell` and `Child` as the rest.
