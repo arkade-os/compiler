@@ -237,7 +237,8 @@ impl Function {
 #[non_exhaustive]
 pub struct LocatedStatement {
     pub span: Span,
-    /// Byte ranges of the names the statement binds, in binding order.
+    /// Byte ranges of the names the statement binds, in binding order, or of the identifiers
+    /// in its assignment target's path.
     pub names: Vec<Span>,
     /// Byte ranges of an `if`'s then and else blocks.
     pub branches: Vec<Span>,

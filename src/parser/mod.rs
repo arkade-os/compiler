@@ -740,8 +740,9 @@ fn parse_statement(
         }
         Rule::var_assign => {
             let mut inner = pair.into_inner();
-            let target =
-                parse_assignment_target(inner.next().ok_or(missing("assignment target"))?)?;
+            let target = inner.next().ok_or(missing("assignment target"))?;
+            let (target, target_names) = parse_assignment_target(target)?;
+            names = target_names;
             let value_pair = inner.next().ok_or(missing("value in assignment"))?;
             let value = expr::parse_general_expression(value_pair)?;
 
@@ -907,17 +908,20 @@ fn parse_statement(
     }])
 }
 
-fn parse_assignment_target(pair: Pair<Rule>) -> Result<AssignmentTarget> {
+/// The target, and the spans of the identifiers in a binding or array target's path.
+fn parse_assignment_target(pair: Pair<Rule>) -> Result<(AssignmentTarget, Vec<Span>)> {
     Ok(match expr::parse_property_access(pair)? {
         Expression {
             kind: ExprKind::Name(path),
+            names,
             ..
-        } => AssignmentTarget::Binding(path),
+        } => (AssignmentTarget::Binding(path), names),
         Expression {
             kind: ExprKind::ArrayIndex { array, index },
+            names,
             ..
-        } => AssignmentTarget::ArrayIndex { array, index },
-        value => AssignmentTarget::Access(Box::new(value)),
+        } => (AssignmentTarget::ArrayIndex { array, index }, names),
+        value => (AssignmentTarget::Access(Box::new(value)), Vec::new()),
     })
 }
 

@@ -1220,12 +1220,16 @@ fn load(
         }
         for function in &mut contract.functions {
             visit_statements(&mut function.statements, &mut |expression| {
-                if let ExprKind::GroupControlIs { group, asset_id } = &expression.kind {
+                if let ExprKind::GroupControlIs {
+                    group: library,
+                    asset_id,
+                } = &expression.kind
+                {
                     // Only a bare name can be a library; other groups stay asset groups.
                     let ExprKind::Name(models::Path {
                         root: group,
                         segments,
-                    }) = &group.as_ref().kind
+                    }) = &library.as_ref().kind
                     else {
                         return Ok(());
                     };
@@ -1233,6 +1237,8 @@ fn load(
                         return Ok(());
                     }
                     if group == &contract.name || visible_contracts.contains_key(group) {
+                        expression.names =
+                            [library.names.clone(), mem::take(&mut expression.names)].concat();
                         expression.kind = ExprKind::Call {
                             name: format!("{group}.controlIs"),
                             args: vec![*asset_id.clone()],

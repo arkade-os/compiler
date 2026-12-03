@@ -154,7 +154,7 @@ impl fmt::Display for ConstantError {
 impl error::Error for ConstantError {}
 
 /// Returns the path and span of each reference folded inside an expression.
-pub(crate) fn fold(contract: &mut Contract) -> Result<Vec<(Path, Span)>, CompileError> {
+pub(crate) fn fold(contract: &mut Contract) -> Result<Vec<(Path, Vec<Span>)>, CompileError> {
     let values = collect(contract)?;
     let mut uses = Vec::new();
     for parameter in contract
@@ -492,7 +492,7 @@ fn fold_type(declared_type: &mut TypeName, values: &HashMap<String, String>) -> 
 fn fold_statements(
     statements: &mut [LocatedStatement],
     values: &HashMap<String, String>,
-    uses: &mut Vec<(Path, Span)>,
+    uses: &mut Vec<(Path, Vec<Span>)>,
 ) -> Result<(), CompileError> {
     for statement in statements {
         let at = at(statement.span);
@@ -556,7 +556,7 @@ fn fold_statements(
 fn fold_count(
     count: &mut Expression,
     values: &HashMap<String, String>,
-    uses: &mut Vec<(Path, Span)>,
+    uses: &mut Vec<(Path, Vec<Span>)>,
 ) {
     fold_expression(count, values, uses);
     if let Ok(value) = evaluate(count, &mut no_names) {
@@ -567,17 +567,17 @@ fn fold_count(
 fn fold_expression(
     expression: &mut Expression,
     values: &HashMap<String, String>,
-    uses: &mut Vec<(Path, Span)>,
+    uses: &mut Vec<(Path, Vec<Span>)>,
 ) {
     if let ExprKind::Name(path) = &expression.kind {
         if let Some(value) = values.get(&path.key()) {
-            uses.push((path.clone(), expression.span));
+            uses.push((path.clone(), expression.names.clone()));
             expression.kind = ExprKind::Literal(value.clone());
             return;
         }
         if let Some((constant, "length")) = path.split_last() {
             if let Some(value) = values.get(&constant.key()) {
-                uses.push((constant, expression.span));
+                uses.push((constant, expression.names.clone()));
                 let value = Box::new(expression.with_kind(ExprKind::Literal(value.clone())));
                 let field = "length".to_string();
                 expression.kind = ExprKind::FieldAccess { value, field };

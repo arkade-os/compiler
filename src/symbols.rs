@@ -130,7 +130,7 @@ impl Symbols {
         contract: &Contract,
         own_structs: &HashSet<String>,
         imports: &[(String, Span, parser::Selection)],
-        constants: &[(Path, Span)],
+        constants: &[(Path, Vec<Span>)],
     ) {
         let mut names = Names::default();
         // A dependency that failed before its names were recorded has none.
@@ -258,9 +258,8 @@ impl Symbols {
                 }
             }
         }
-        for (path, span) in constants {
-            let start = name_start(source, span.start);
-            collector.qualified(start, &path.key());
+        for (path, names) in constants {
+            collector.qualified(&path.key(), names);
         }
         for function in functions {
             collector.scopes.push(HashMap::new());
@@ -356,45 +355,41 @@ impl Collector<'_> {
         self.bind(name, SymbolKind::Variable, ty, span, visible);
     }
 
-    fn refer(&mut self, name: &str, start: usize) {
+    /// The identifier `name` at `span`, if the parser kept it, refers to its definition.
+    fn refer(&mut self, name: &str, span: Option<&Span>) {
         let found = self.scopes.iter().rev().find_map(|frame| frame.get(name));
-        if let Some(&definition) = found {
-            self.symbols.references.push(Reference {
-                file: self.file.to_string(),
-                span: Span {
-                    start,
-                    end: start + name.len(),
-                },
+        if let (Some(&definition), Some(&span)) = (found, span) {
+            let file = self.file.to_string();
+            let reference = Reference {
+                file,
+                span,
                 definition,
-            });
+            };
+            self.symbols.references.push(reference);
         }
     }
 
-    /// `name` or `Owner.name` spelled at `start`: the owner and the member are each a reference.
-    fn qualified(&mut self, start: usize, spelled: &str) {
-        match spelled.split_once('.') {
-            Some((owner, _)) => {
-                self.refer(owner, start);
-                let found = self.scopes[0].get(spelled).copied();
-                if let Some(definition) = found {
-                    let member_start = start + owner.len() + 1;
-                    self.symbols.references.push(Reference {
-                        file: self.file.to_string(),
-                        span: Span {
-                            start: member_start,
-                            end: start + spelled.len(),
-                        },
-                        definition,
-                    });
-                }
-            }
-            None => self.refer(spelled, start),
+    /// `name` or `Owner.name`, with its identifiers at `names`: the owner and the member are
+    /// each a reference.
+    fn qualified(&mut self, spelled: &str, names: &[Span]) {
+        let Some((owner, _)) = spelled.split_once('.') else {
+            return self.refer(spelled, names.first());
+        };
+        self.refer(owner, names.first());
+        let found = self.scopes[0].get(spelled).copied();
+        if let (Some(definition), Some(&span)) = (found, names.get(1)) {
+            let file = self.file.to_string();
+            let reference = Reference {
+                file,
+                span,
+                definition,
+            };
+            self.symbols.references.push(reference);
         }
     }
 
     fn statements(&mut self, statements: &[LocatedStatement], end: usize) {
         for located in statements {
-            let start = located.span.start;
             match &located.statement {
                 Statement::Declaration {
                     name,
@@ -414,9 +409,11 @@ impl Collector<'_> {
                 }
                 Statement::VarAssign { target, value } => {
                     match target {
-                        AssignmentTarget::Binding(path) => self.refer(&path.root, start),
+                        AssignmentTarget::Binding(path) => {
+                            self.refer(&path.root, located.names.first())
+                        }
                         AssignmentTarget::ArrayIndex { array, index } => {
-                            self.refer(&array.root, start);
+                            self.refer(&array.root, located.names.first());
                             self.expression(index);
                         }
                         AssignmentTarget::Access(access) => self.expression(access),
@@ -488,18 +485,18 @@ impl Collector<'_> {
     }
 
     fn expression(&mut self, expression: &Expression) {
-        let start = name_start(self.source, expression.span.start);
+        let names = &expression.names;
         match &expression.kind {
             ExprKind::Name(path) | ExprKind::ArrayIndex { array: path, .. } => {
-                self.refer(&path.root, start)
+                self.refer(&path.root, names.first())
             }
+            // The callee as written: `Owner.f` for a call the loader renamed to `f`.
             ExprKind::Call { .. } => {
-                let callee = spelled(self.source, start).to_string();
-                self.qualified(start, &callee);
+                let spelled: Vec<_> = names.iter().map(|n| &self.source[n.start..n.end]).collect();
+                self.qualified(&spelled.join("."), names);
             }
             ExprKind::ContractInstance { contract_name, .. } => {
-                let contract_start = name_start(self.source, start + "new".len());
-                self.refer(contract_name, contract_start);
+                self.refer(contract_name, names.first())
             }
             _ => {}
         }
@@ -507,30 +504,6 @@ impl Collector<'_> {
             self.expression(child);
         }
     }
-}
-
-/// The first token at or after `start` in `source`, past the `(`, whitespace and comments that
-/// can open an expression's span.
-// LIMITATION: recovers name positions from source text; syntax that puts anything else before
-// a name needs the parser to record the name's span.
-pub(crate) fn name_start(source: &str, start: usize) -> usize {
-    let mut rest = source.get(start..).unwrap_or_default();
-    loop {
-        rest = rest.trim_start_matches(['(', ' ', '\t', '\r', '\n']);
-        match parser::comment_len(rest) {
-            Some(comment) => rest = &rest[comment..],
-            None => return source.len() - rest.len(),
-        }
-    }
-}
-
-/// The dotted identifier spelled at `start` in `source`, as a call's callee.
-pub(crate) fn spelled(source: &str, start: usize) -> &str {
-    let rest = source.get(start..).unwrap_or_default();
-    let end = rest
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
-        .unwrap_or(rest.len());
-    &rest[..end]
 }
 
 fn known(ty: &ArkType) -> Option<TypeName> {

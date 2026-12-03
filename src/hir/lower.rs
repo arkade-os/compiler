@@ -157,18 +157,12 @@ impl<'a> Lowerer<'a> {
                 Stmt::Let { local, ty, value }
             }
             Statement::VarAssign { target, value } => {
-                // A target's root is the statement's first token.
-                let root = |path: &Path| {
-                    let start = located.span.start;
-                    vec![Span {
-                        start,
-                        end: start + path.root.len(),
-                    }]
-                };
                 let target = match target {
-                    AssignmentTarget::Binding(path) => Target::Place(self.place(path, &root(path))),
+                    AssignmentTarget::Binding(path) => {
+                        Target::Place(self.place(path, &located.names))
+                    }
                     AssignmentTarget::ArrayIndex { array, index } => Target::ArrayIndex {
-                        array: self.place(array, &root(array)),
+                        array: self.place(array, &located.names),
                         index: self.expr(index),
                     },
                     AssignmentTarget::Access(access) => Target::Access(self.expr(access)),
