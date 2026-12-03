@@ -98,6 +98,20 @@ try {
     assert.deepEqual(compiled.contracts.map(child => Object.keys(child.source.files)).sort(), [['child.ark', 'grand.ark'], ['grand.ark']]);
     assert.deepEqual(compiled.contractsDebug.map(debug => debug.artifactFingerprint), compiled.contracts.map(child => child.fingerprint));
     assert.equal(artifact.contracts, undefined);
+    // Two packages' `Vault`s under aliases are two artifacts, and one instantiated under two names is one.
+    const vaults = {
+        'contracts/main.ark': 'import { Vault as AVault } from "@a/vault.ark"; import { Vault as BVault } from "@b/vault.ark"; import "./wrap.ark"; contract Main(pubkey k) { function spend(signature s) { require(checkSig(s, k)); require(tx.outputs[0].script == new AVault(k)); require(tx.outputs[1].script == new BVault(k)); require(tx.outputs[2].script == new Wrap(k)); } }',
+        'contracts/wrap.ark': 'import { Vault as Inner } from "@a/vault.ark"; contract Wrap(pubkey k) { function spend(signature s) { require(checkSig(s, k)); require(tx.outputs[0].script == new Inner(k)); } }',
+        '@a/vault.ark': 'contract Vault(pubkey k) { function spend(signature s) { require(checkSig(s, k)); } }',
+        '@b/vault.ark': 'contract Vault(pubkey k) { function spend(signature s) { require(checkSig(s, k)); require(tx.outputs[0].value >= 1); } }',
+    };
+    const aliased = await esm.compile({ entry: 'contracts/main.ark', files: vaults });
+    const alone = await Promise.all(['@a/vault.ark', '@b/vault.ark', 'contracts/wrap.ark'].map(async entry => (await esm.compile({ entry, files: vaults })).artifact));
+    assert.deepEqual(aliased.artifact.contracts, { AVault: alone[0].codeHash, BVault: alone[1].codeHash, Wrap: alone[2].codeHash });
+    assert.deepEqual(alone[2].contracts, { Inner: alone[0].codeHash });
+    const byHash = (a, b) => a.codeHash.localeCompare(b.codeHash);
+    assert.deepEqual(aliased.contracts.toSorted(byHash).map(normalized), alone.toSorted(byHash).map(normalized));
+    assert.deepEqual(aliased.contractsDebug.map(debug => debug.artifactFingerprint), aliased.contracts.map(child => child.fingerprint));
     // A package's files are keys of `files`, imported by their path from any folder.
     const packaged = { entry: 'contracts/main.ark', files: {
         'contracts/main.ark': 'import "@scope/pkg/fees.ark";\ncontract Main(pubkey k) { function spend(signature s) { require(checkSig(s, k)); require(Fees.VALUE == 1); } }',
