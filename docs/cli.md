@@ -16,12 +16,14 @@ cargo install --path . --locked          # installs arkadec from a checkout
 ```bash
 arkadec contract.ark                     # writes contract.json in the current directory
 arkadec contract.ark -o out.json
+arkadec contract.ark --out-dir build     # writes build/<ContractName>.json for it and each contract it instantiates
 arkadec contract.ark --check             # diagnostics only, no artifact
 ```
 
 | Option | Effect |
 |---|---|
 | `-o`, `--output <path>` | Writes the artifact to `<path>` instead of `<name>.json` in the current directory |
+| `--out-dir <dir>` | Writes `<ContractName>.json` into `<dir>` for the contract and for every contract it instantiates with `new`, directly or through another one; see [Instantiated contracts](#instantiated-contracts) |
 | `--no-optimize` | Skips constant folding, static branch removal, and assembly optimization |
 | `--check` | Prints every error and warning as `file:line:column` and writes no artifact |
 | `--check --json` | Prints the same diagnostics as a JSON array |
@@ -38,6 +40,16 @@ The source file must have the `.ark` extension.
 - A diagnostic with a fix-it prints it as a `help:` line, and `--check --json` gives it as `suggestions`, in the form [the WASM API](api.md#wasm) uses.
 
 From a checkout, `cargo run -- examples/htlc/htlc.ark -o /tmp/htlc.json` is the fastest way to inspect output.
+
+## Instantiated contracts
+
+A contract that uses `new Child(...)` pins the child's `codeHash` in its `contracts`, and a client needs the child's artifact to resolve the `<CONTRACT:Child(...)>` placeholder. `--out-dir <dir>` writes those artifacts with the entry's, all from one compile:
+
+- `<ContractName>.json` for the entry and for each contract it instantiates, directly or through another one, and with `--debug` each `<ContractName>.debug.json`.
+- A contract appears once per `codeHash`: one used twice, or two that compile to the same `codeHash` under different names, are written once, under the name that sorts first.
+- Each child's artifact is the one compiling its own file writes: it has the `codeHash` its parent pins, and its `source` holds only the files it reaches.
+- `<dir>` must exist. Files of those names are overwritten, and other files in `<dir>` are left alone. When two contract names differ only in case, `arkadec` fails before writing anything, since a case-insensitive filesystem would put both in one file.
+- `--out-dir` cannot be combined with `-o` or `--check`. Without `--out-dir`, `arkadec` writes only the entry.
 
 ## Script report
 

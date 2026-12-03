@@ -212,6 +212,8 @@ struct Module {
     structs: HashSet<String>,
     lints: Lints,
     leaves: Vec<compiler::tapscript::CheckedLeaf>,
+    /// The paths the file imports.
+    dependencies: Vec<String>,
 }
 
 /// `load()`'s failure: one error, or the diagnostics `compiler::prepare` collected for one
@@ -346,18 +348,32 @@ impl Analysis {
         options: crate::CompileOptions,
         levels: &Levels,
     ) -> Result<ContractJson, Vec<Diagnostic>> {
+        self.compile_with_contracts(options, levels)
+            .map(|(artifact, _)| artifact)
+    }
+
+    /// [`Analysis::compile_with`], with the artifact of every contract the entry instantiates,
+    /// directly or through another one, once per `codeHash`, in name order. Each is the artifact
+    /// that contract compiles to as the entry, so it has the `codeHash` its parent pins and its
+    /// `source` holds only the files it reaches.
+    pub fn compile_with_contracts(
+        &self,
+        options: crate::CompileOptions,
+        levels: &Levels,
+    ) -> Result<(ContractJson, Vec<ContractJson>), Vec<Diagnostic>> {
         let loaded = self
             .loaded
             .as_ref()
             .map_err(|error| error.diagnostics(&self.entry))?;
-        loaded
+        let mut contracts = BTreeMap::new();
+        let artifact = loaded
             .emit(
                 &self.entry,
                 &self.sources,
                 self.filesystem,
                 options,
                 levels,
-                &mut BTreeMap::new(),
+                &mut contracts,
             )
             .map_err(|error| match error {
                 EmitError::Library => {
@@ -368,7 +384,13 @@ impl Analysis {
                 }
                 EmitError::Lints(errors) => errors,
                 EmitError::Code(error, _) => vec![error.diagnostic(&self.entry)],
-            })
+            })?;
+        let mut hashes = HashSet::new();
+        let contracts = contracts
+            .into_values()
+            .filter(|contract| hashes.insert(contract.code_hash.clone()))
+            .collect();
+        Ok((artifact, contracts))
     }
 
     /// `compile`, failing with the message the `compile_*` functions return.
@@ -588,8 +610,8 @@ impl Loaded {
         })
     }
 
-    /// `files` are the sources of every module, and `hashes` the `codeHash` of each contract
-    /// compiled so far for this artifact.
+    /// `files` are the sources of the modules `entry` reaches, and `contracts` the artifact of
+    /// each contract compiled so far for this artifact, by name.
     fn emit(
         &self,
         entry: &str,
@@ -597,13 +619,16 @@ impl Loaded {
         filesystem: bool,
         options: crate::CompileOptions,
         levels: &Levels,
-        hashes: &mut BTreeMap<String, String>,
+        contracts: &mut BTreeMap<String, ContractJson>,
     ) -> Result<ContractJson, EmitError> {
         let root = &self.modules[entry];
         if root.contract.is_library {
             return Err(EmitError::Library);
         }
-        let lints: Vec<_> = self.warnings(entry, levels).collect();
+        let lints: Vec<_> = self
+            .warnings(entry, levels)
+            .filter(|(path, _)| files.contains_key(*path))
+            .collect();
         let denied: Vec<_> = lints
             .iter()
             .flat_map(|(_, warnings)| warnings)
@@ -672,7 +697,7 @@ impl Loaded {
             warnings,
             options,
             &mut |name| {
-                let hash = self.code_hash(name, files, filesystem, options, levels, hashes);
+                let hash = self.code_hash(name, files, filesystem, options, levels, contracts);
                 hash.map_err(|error| match instantiation(&root.contract, name) {
                     Some(span) => error.at(span),
                     None => error,
@@ -682,9 +707,9 @@ impl Loaded {
         .map_err(|error| EmitError::Code(error, source))
     }
 
-    /// The `codeHash` of contract `name` compiled as the entry, failing where that compilation
-    /// fails, and cached in `hashes`. Imports are acyclic and a contract cannot instantiate
-    /// itself, so the recursion ends.
+    /// The `codeHash` of contract `name` compiled as the entry from the files it reaches, failing
+    /// where that compilation fails, with its artifact kept in `contracts`. Imports are acyclic
+    /// and a contract cannot instantiate itself, so the recursion ends.
     fn code_hash(
         &self,
         name: &str,
@@ -692,10 +717,10 @@ impl Loaded {
         filesystem: bool,
         options: crate::CompileOptions,
         levels: &Levels,
-        hashes: &mut BTreeMap<String, String>,
+        contracts: &mut BTreeMap<String, ContractJson>,
     ) -> Result<String, CompileError> {
-        if let Some(hash) = hashes.get(name) {
-            return Ok(hash.clone());
+        if let Some(contract) = contracts.get(name) {
+            return Ok(contract.code_hash.clone().expect("emit sets codeHash"));
         }
         let (path, module) = self
             .modules
@@ -706,11 +731,19 @@ impl Loaded {
                 CompileError::from(InternalError::ContractNotLoaded { name })
             })?;
         let source = files.get(path).map_or("", String::as_str);
+        let mut reached = BTreeMap::new();
+        let mut pending = vec![path];
+        while let Some(file) = pending.pop() {
+            if !reached.contains_key(file) {
+                reached.insert(file.clone(), files[file].clone());
+                pending.extend(&self.modules[file].dependencies);
+            }
+        }
         // Loading prepared this module as an import, without the checks only an entry gets.
         let compiled = match validator::validate_ast(&module.contract, true).first() {
             Some(issue) => Err(diagnostics::located(&issue.to_string(), issue.span, source)),
             None => self
-                .emit(path, files, filesystem, options, levels, hashes)
+                .emit(path, &reached, filesystem, options, levels, contracts)
                 .map_err(|error| match error {
                     EmitError::Library => LoadError::LibraryEntry.to_string(),
                     EmitError::Lints(errors) => diagnostics::render_errors(&errors, source),
@@ -719,17 +752,15 @@ impl Loaded {
                     }
                 }),
         };
-        let hash = compiled
-            .map_err(|message| {
-                CompileError::from(LoadError::DependencyFails {
-                    name: name.to_string(),
-                    path: path.clone(),
-                    message,
-                })
-            })?
-            .code_hash
-            .expect("emit sets codeHash");
-        hashes.insert(name.to_string(), hash.clone());
+        let artifact = compiled.map_err(|message| {
+            CompileError::from(LoadError::DependencyFails {
+                name: name.to_string(),
+                path: path.clone(),
+                message,
+            })
+        })?;
+        let hash = artifact.code_hash.clone().expect("emit sets codeHash");
+        contracts.insert(name.to_string(), artifact);
         Ok(hash)
     }
 }
@@ -955,6 +986,7 @@ fn load(
                 structs: own_structs,
                 lints: prepared.lints,
                 leaves: prepared.leaves,
+                dependencies,
             },
         );
         Ok(())

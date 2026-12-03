@@ -128,6 +128,111 @@ fn debug_writes_the_source_maps_next_to_the_artifact() {
 }
 
 #[test]
+fn out_dir_writes_each_instantiated_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let grand =
+        "contract Grand(pubkey k) { function go(signature s) { require(checkSig(s, k)); } }";
+    let child = "import \"grand.ark\";\ncontract Child(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new Grand(k)); require(checkSig(s, k)); } }";
+    let main = "import \"../lib/child.ark\";\ncontract Main(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new Child(k)); require(checkSig(s, k)); } }";
+    // `GRAND` and `Grand` name one file where case is ignored.
+    let upper = "import \"lib/grand.ark\";\ncontract GRAND(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new Grand(k)); require(checkSig(s, k)); } }";
+    for (path, source) in [
+        ("lib/grand.ark", grand),
+        ("lib/child.ark", child),
+        ("contracts/main.ark", main),
+        ("upper.ark", upper),
+    ] {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+    fs::create_dir(dir.path().join("out")).unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_arkadec"))
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        (output.status.code().unwrap(), stderr)
+    };
+    let read = |path: &str| -> serde_json::Value {
+        let mut json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join(path)).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("updatedAt");
+        json
+    };
+
+    assert_eq!(
+        run(&["contracts/main.ark", "--out-dir", "out", "--debug"]).0,
+        0
+    );
+    let written = || {
+        let mut files: Vec<_> = fs::read_dir(dir.path().join("out"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        files
+    };
+    assert_eq!(
+        written(),
+        [
+            "Child.debug.json",
+            "Child.json",
+            "Grand.debug.json",
+            "Grand.json",
+            "Main.debug.json",
+            "Main.json"
+        ]
+    );
+    // The entry is what `-o` writes, and each contract what compiling its file writes, with the
+    // files it reaches as its source.
+    for (name, file) in [
+        ("Main", "contracts/main.ark"),
+        ("Child", "lib/child.ark"),
+        ("Grand", "lib/grand.ark"),
+    ] {
+        assert_eq!(run(&[file, "-o", "alone.json"]).0, 0);
+        assert_eq!(read(&format!("out/{name}.json")), read("alone.json"));
+        let debug = read(&format!("out/{name}.debug.json"));
+        assert_eq!(
+            debug["artifactFingerprint"],
+            read("alone.json")["fingerprint"]
+        );
+    }
+    assert_eq!(read("out/Child.json")["source"]["entry"], "child.ark");
+    assert_eq!(
+        read("out/Main.json")["contracts"]["Child"],
+        read("out/Child.json")["codeHash"]
+    );
+    assert_eq!(
+        read("out/Child.json")["contracts"]["Grand"],
+        read("out/Grand.json")["codeHash"]
+    );
+
+    let (status, stderr) = run(&["contracts/main.ark", "--out-dir", "missing"]);
+    assert_eq!(status, 1);
+    assert!(
+        stderr.contains("output directory 'missing' does not exist"),
+        "{stderr}"
+    );
+    assert_eq!(
+        run(&["contracts/main.ark", "--out-dir", "out", "-o", "main.json"]).0,
+        2
+    );
+    let (status, stderr) = run(&["upper.ark", "--out-dir", "out"]);
+    assert_eq!(status, 1);
+    assert!(
+        stderr.contains("contracts 'GRAND' and 'Grand' differ only in case"),
+        "{stderr}"
+    );
+    assert!(!dir.path().join("missing").exists() && !dir.path().join("main.json").exists());
+    assert_eq!(written().len(), 6);
+    assert_eq!(read("out/Grand.json")["contractName"], "Grand");
+}
+
+#[test]
 fn check_suggests_a_close_name_and_explains_its_code() {
     let typo = "contract C(pubkey owner) {\n  function f(signature sig) {\n    require(chekSig(sig, ownr));\n  }\n}\n";
     let (_, stdout) = check(&["main.ark", "--check"], &[("main.ark", typo)]);

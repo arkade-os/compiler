@@ -61,9 +61,12 @@ pub fn compile_sources(entry: &str, files: &str, optimize: Option<bool>) -> Resu
 
 /// Compile a virtual project and report every diagnostic with its position. Compilation
 /// errors are diagnostics, not a thrown error: the result is
-/// `{ artifact: string | null, debug: string | null, diagnostics: Diagnostic[] }`,
-/// where `debug` is the debug file JSON (`ContractJson::debug_info`), built unless `debug` is
-/// `false`, and each diagnostic has `severity`, `code`, `message`, `file`, `suggestions` and, when
+/// `{ artifact: string | null, debug: string | null, contracts: string | null,
+/// contractsDebug: string | null, diagnostics: Diagnostic[] }`, where `debug` is the debug file
+/// JSON (`ContractJson::debug_info`), built unless `debug` is `false`, `contracts` a JSON array of
+/// the artifacts [`crate::Analysis::compile_with_contracts`] returns with `artifact`,
+/// `contractsDebug` a JSON array of their debug files in the same order, set with `debug`, and
+/// each diagnostic has `severity`, `code`, `message`, `file`, `suggestions` and, when
 /// located, 1-based `start` and `end` `{ line, column }` with columns counted in UTF-16 units, as
 /// editors count them.
 #[wasm_bindgen]
@@ -81,19 +84,26 @@ pub fn compile_sources_with_diagnostics(
     };
     let analysis = imports::analyze(entry, &files, false);
     let mut diagnostics = analysis.diagnostics();
-    let mut artifact = None;
-    let mut debug = None;
+    let (mut artifact, mut debug, mut contracts, mut contracts_debug) = (None, None, None, None);
     let failed = diagnostics
         .iter()
         .any(|d| d.severity == crate::Severity::Error);
     if !failed && analysis.contract().is_some() {
-        match analysis.compile(options) {
-            Ok(output) => {
+        match analysis.compile_with_contracts(options, &Default::default()) {
+            Ok((output, children)) => {
                 artifact = Some(
                     serde_json::to_string_pretty(&output)
                         .map_err(|e| format!("Serialization error: {e}"))?,
                 );
+                contracts = Some(
+                    serde_json::to_string_pretty(&children)
+                        .map_err(|e| format!("Serialization error: {e}"))?,
+                );
                 debug = with_debug.then(|| output.debug_info().to_string());
+                contracts_debug = with_debug.then(|| {
+                    let maps: Vec<_> = children.iter().map(|c| c.debug_info()).collect();
+                    serde_json::Value::from(maps).to_string()
+                });
             }
             Err(errors) => diagnostics.extend(errors),
         }
@@ -105,6 +115,8 @@ pub fn compile_sources_with_diagnostics(
     serde_json::to_string(&serde_json::json!({
         "artifact": artifact,
         "debug": debug,
+        "contracts": contracts,
+        "contractsDebug": contracts_debug,
         "diagnostics": diagnostics,
     }))
     .map_err(|e| format!("Serialization error: {e}"))
