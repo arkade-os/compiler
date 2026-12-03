@@ -47,6 +47,10 @@ pub(crate) enum LoadError {
     ImportNotRelative {
         import: String,
     },
+    ImportNotFound {
+        import: String,
+        searched: Vec<String>,
+    },
     ImportNotReproducible {
         import: String,
         path: String,
@@ -142,6 +146,11 @@ impl fmt::Display for LoadError {
             LoadError::ImportNotRelative { import } => write!(
                 f,
                 "import '{import}' must be a relative .ark path using '/'"
+            ),
+            LoadError::ImportNotFound { import, searched } => write!(
+                f,
+                "import '{import}' not found; looked for '{}'",
+                searched.join("', '")
             ),
             LoadError::ImportNotReproducible {
                 import,
@@ -504,14 +513,27 @@ pub(crate) fn analyze_file(path: &Path, include_paths: &[PathBuf], symbols: bool
             .map(|name| import_path(name, import))
             .transpose()?;
         if !is_relative(import) && !Path::new(&path).is_file() {
-            let found = normalize(Path::new(import)).ok().and_then(|name| {
-                include_paths.iter().find_map(|dir| {
+            if let Ok(name) = normalize(Path::new(import)) {
+                let found = include_paths.iter().find_map(|dir| {
                     let file = normalize(&path::absolute(dir.join(&name)).ok()?).ok()?;
-                    Path::new(&file).is_file().then(|| (file, name.clone()))
-                })
-            });
-            if let Some((file, name)) = found {
-                (path, bundled) = (file, Some(name));
+                    Path::new(&file).is_file().then_some(file)
+                });
+                match found {
+                    Some(file) => (path, bundled) = (file, Some(name)),
+                    None if !include_paths.is_empty() => {
+                        let mut searched = vec![path];
+                        searched.extend(
+                            include_paths
+                                .iter()
+                                .map(|dir| dir.join(&name).to_string_lossy().into_owned()),
+                        );
+                        return Err(LoadError::ImportNotFound {
+                            import: import.to_string(),
+                            searched,
+                        });
+                    }
+                    None => {}
+                }
             }
         }
         if let Some(bundled) = bundled {

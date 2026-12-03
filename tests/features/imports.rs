@@ -1022,6 +1022,15 @@ fn include_paths_resolve_imports_on_disk_and_bundle_files_by_their_path_under_it
         write(path, source);
         compile(&dir.path().join(path)).unwrap_err()
     };
+    // An import found nowhere names every place it looked.
+    let error = error_of("contracts/missing.ark", &fees_user("@scope/none/fees.ark"));
+    for looked in [
+        "contracts/@scope/none/fees.ark'",
+        "inc/@scope/none/fees.ark'",
+        "node_modules/@scope/none/fees.ark'",
+    ] {
+        assert!(error.contains(looked), "{error}");
+    }
     // `./` and `../` imports never look under an include path.
     write(
         "node_modules/lib/fees.ark",
