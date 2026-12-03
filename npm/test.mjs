@@ -84,6 +84,15 @@ try {
     assert.match(standalone.codeHash, /^sha256:[0-9a-f]{64}$/);
     assert.deepEqual(parent.contracts, { Child: standalone.codeHash });
     assert.equal(artifact.contracts, undefined);
+    // A package's files are keys of `files`, imported by their path from any folder.
+    const packaged = { entry: 'contracts/main.ark', files: {
+        'contracts/main.ark': 'import "@scope/pkg/fees.ark";\ncontract Main(pubkey k) { function spend(signature s) { require(checkSig(s, k)); require(Fees.VALUE == 1); } }',
+        '@scope/pkg/fees.ark': 'library Fees { const int VALUE = 1; }',
+    } };
+    assert.deepEqual((await esm.compile(packaged)).artifact.source.files, packaged.files);
+    assert.deepEqual(await esm.check(packaged), []);
+    const fees = await esm.symbolAt(packaged, { line: 2, column: packaged.files['contracts/main.ark'].split('\n')[1].indexOf('VALUE') + 1 });
+    assert.equal(fees.definition.file, '@scope/pkg/fees.ark');
     const symbol = await esm.symbolAt(input, position);
     assert.deepEqual(symbol, JSON.parse(wasm.symbol_at(input.entry, files, position.line, position.column)));
     assert.equal(symbol.name, 'sig');

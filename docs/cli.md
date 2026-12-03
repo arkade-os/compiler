@@ -23,6 +23,7 @@ arkadec contract.ark --check             # diagnostics only, no artifact
 |---|---|
 | `-o`, `--output <path>` | Writes the artifact to `<path>` instead of `<name>.json` in the current directory |
 | `--no-optimize` | Skips constant folding, static branch removal, and assembly optimization |
+| `--include-path <dir>` | Looks up an import that does not start with `./` or `../`, and names no file next to its importing file, under `<dir>`; repeat it to search several folders in order. See [Packages](#packages) |
 | `--check` | Prints every error and warning as `file:line:column` and writes no artifact |
 | `--check --json` | Prints the same diagnostics as a JSON array |
 | `--debug` | Also writes `<name>.debug.json` with Arkade Script source maps; see [Debug file](artifact.md#debug-file) |
@@ -38,6 +39,26 @@ The source file must have the `.ark` extension.
 - A diagnostic with a fix-it prints it as a `help:` line, and `--check --json` gives it as `suggestions`, in the form [the WASM API](api.md#wasm) uses.
 
 From a checkout, `cargo run -- examples/htlc/htlc.ark -o /tmp/htlc.json` is the fastest way to inspect output.
+
+## Packages
+
+A package installed into `node_modules`, such as `@arkade-os/spellbook`, is imported by its path from any file, at any depth:
+
+```solidity
+import "@arkade-os/spellbook/lib/outputs.ark";
+```
+
+```bash
+arkadec --include-path node_modules contracts/vault.ark
+```
+
+An import resolves in this order, as [Lookup](language/modules.md#lookup) details:
+
+1. An import that starts with `./` or `../` resolves next to the importing file only.
+2. Any other import resolves next to the importing file when that file exists, so a file there hides a package file at the same path.
+3. Otherwise it resolves under each `--include-path` folder in the order given, which must exist. No lookup climbs out of the folder with `..`, and a file found there imports relatively within it.
+
+The artifact's `source` bundle keeps each file found under an include path, and the files it imports relatively, under its path from that folder, such as `@arkade-os/spellbook/lib/outputs.ark`, so recompiling the bundle with `compile_sources` gives the same `codeHash`. Import a package's files by the package path, not as `../node_modules/...`: a file reached both ways is rejected, since the bundle cannot hold it under both paths.
 
 ## Script report
 

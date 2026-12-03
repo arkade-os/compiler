@@ -78,6 +78,7 @@ pub fn compile_sources_with_diagnostics(
         serde_json::from_str(files).map_err(|e| format!("Invalid source files: {e}"))?;
     let options = crate::CompileOptions {
         optimize: optimize.unwrap_or(true),
+        ..Default::default()
     };
     let analysis = imports::analyze(entry, &files, false);
     let mut diagnostics = analysis.diagnostics();
@@ -119,6 +120,7 @@ pub fn check_sources(entry: &str, files: &str, optimize: Option<bool>) -> Result
         serde_json::from_str(files).map_err(|e| format!("Invalid source files: {e}"))?;
     let options = crate::CompileOptions {
         optimize: optimize.unwrap_or(true),
+        ..Default::default()
     };
     let analysis = imports::analyze(entry, &files, false);
     let diagnostics: Vec<_> = analysis
@@ -137,6 +139,7 @@ fn compile_project(
     let files = serde_json::from_str(files).map_err(|e| format!("Invalid source files: {e}"))?;
     let options = crate::CompileOptions {
         optimize: optimize.unwrap_or(true),
+        ..Default::default()
     };
     imports::compile_sources(entry, &files, options)
 }

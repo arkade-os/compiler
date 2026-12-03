@@ -22,14 +22,14 @@ Release tags publish it to npm, as [Releasing](development.md#releasing) describ
 | Function | Compiles |
 |---|---|
 | `arkade_compiler::compile(source)` | Standalone source, under the filename `main.ark` |
-| `compile_file(path)` | An entry file and its relative imports, loaded from disk |
+| `compile_file(path)` | An entry file and its imports, loaded from disk |
 | `compile_sources(entry, &files)` | An in-memory project: a `BTreeMap<String, String>` mapping paths to source text |
 
-All return `Result<ContractJson, Error>` and optimize. `Error` is `Send + Sync` and displays the error located in its file. `compile_file_with_options(path, options)` and `compile_sources_with_options(entry, &files, options)` take a `CompileOptions`. Outside the crate, start from `CompileOptions::default()`, which enables optimization, and set its `optimize` field.
+All return `Result<ContractJson, Error>` and optimize. `Error` is `Send + Sync` and displays the error located in its file. `compile_file_with_options(path, options)` and `compile_sources_with_options(entry, &files, options)` take a `CompileOptions`. Outside the crate, start from `CompileOptions::default()`, which enables optimization, and set its fields: `optimize`, and `include_paths`, the folders that `compile_file_with_options` looks imports up under, as `arkadec --include-path` does (see [Packages](cli.md#packages)). The artifact does not record `include_paths`.
 
 ### Analyze
 
-For editors and tools, `analyze(entry, &files)` runs parsing, import resolution, typing and validation once. `analyze_file(path)` does the same for an entry file and its imports from the filesystem.
+For editors and tools, `analyze(entry, &files)` runs parsing, import resolution, typing and validation once. `analyze_file(path)` does the same for an entry file and its imports from the filesystem, and `analyze_file_with_options(path, &options)` also looks imports up under `options.include_paths`.
 
 The returned `Analysis` gives:
 
