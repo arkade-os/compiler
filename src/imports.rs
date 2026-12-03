@@ -15,7 +15,7 @@ use crate::models::{
 };
 use crate::parser::ParseError;
 use crate::symbols::Symbols;
-use crate::{compiler, parser, types, validator};
+use crate::{compiler, errors, parser, types, validator};
 
 const MAX_IMPORT_DEPTH: usize = 128;
 
@@ -74,6 +74,11 @@ pub(crate) enum LoadError {
     },
     UnknownContract {
         name: String,
+    },
+    UnknownImport {
+        name: String,
+        import: String,
+        suggestion: Option<String>,
     },
     UnknownFunction {
         name: String,
@@ -168,6 +173,17 @@ impl fmt::Display for LoadError {
             }
             LoadError::UnknownContract { name } => {
                 write!(f, "unknown contract '{name}'; import its defining file")
+            }
+            LoadError::UnknownImport {
+                name,
+                import,
+                suggestion,
+            } => {
+                write!(f, "'{import}' declares no struct, contract or library '{name}'")?;
+                match suggestion {
+                    Some(suggestion) => write!(f, "; did you mean '{suggestion}'?"),
+                    None => Ok(()),
+                }
             }
             LoadError::UnknownFunction { name } => write!(f, "unknown function '{name}'"),
             LoadError::NotStaticFunction { name } => write!(f, "'{name}' is not a static function"),
@@ -786,14 +802,15 @@ fn load(
             let error = ParseError::Syntax(Box::new(error));
             LoadFailure::Located(Box::new(diagnostic), format!("{path}: {error}"))
         })?;
-        let imports =
-            parser::imports(&pairs).map_err(|error| locate(path, source, error.into(), None))?;
+        let imports = parser::imports(&pairs).map_err(|error| locate(path, source, error, None))?;
         let mut dependencies = Vec::new();
+        // Each import's dependency and the names it selects.
+        let mut selections: Vec<(String, parser::Selection)> = Vec::new();
         // LIMITATION: when collecting symbols, a failed import stops loading the rest, though the
         // file's own names are still recorded. Remember failed files, so a diamond of imports
         // does not load one twice, if editors need the later imports' symbols.
         let mut failed = None;
-        for (import, span) in imports {
+        for (import, span, selection) in imports {
             let at_import = |error: LoadFailure| match error {
                 LoadFailure::Message(error) => locate(path, source, error.at(span), None),
                 other => other,
@@ -808,10 +825,33 @@ fn load(
                         active,
                         declarations,
                         symbols.as_deref_mut(),
-                    );
+                    )
+                    .and_then(|()| {
+                        let module = &loaded.modules[&dependency];
+                        let contract = Some(&module.contract.name).filter(|n| !n.is_empty());
+                        let declared: Vec<_> = module
+                            .structs
+                            .iter()
+                            .chain(contract)
+                            .map(String::as_str)
+                            .collect();
+                        let mut selected = selection.iter().flatten();
+                        match selected.find(|(n, _)| !declared.contains(&n.as_str())) {
+                            None => Ok(()),
+                            Some((name, at)) => {
+                                let error = LoadError::UnknownImport {
+                                    name: name.clone(),
+                                    import: import.clone(),
+                                    suggestion: errors::closest(name, declared).map(str::to_string),
+                                };
+                                Err(CompileError::from(error).at(*at).into())
+                            }
+                        }
+                    });
                     if !dependencies.contains(&dependency) {
-                        dependencies.push(dependency);
+                        dependencies.push(dependency.clone());
                     }
+                    selections.push((dependency, selection));
                     imported
                 }
                 Err(error) => Err(error.into()),
@@ -824,9 +864,24 @@ fn load(
                 imported => imported?,
             }
         }
+        // Whether an import of `dependency` brings in its declaration `name`.
+        let selects = |dependency: &str, name: &str| {
+            selections.iter().any(|(imported, selection)| {
+                imported == dependency
+                    && selection
+                        .as_ref()
+                        .is_none_or(|names| names.iter().any(|(selected, _)| selected == name))
+            })
+        };
         let mut constants = Vec::new();
-        for module in dependencies.iter().filter_map(|d| loaded.modules.get(d)) {
+        for (dependency, module) in dependencies
+            .iter()
+            .filter_map(|d| Some((d, loaded.modules.get(d)?)))
+        {
             let contract = &module.contract;
+            if !selects(dependency, &contract.name) {
+                continue;
+            }
             for constant in contract.constants.iter().filter(|c| !c.name.contains('.')) {
                 let mut constant = constant.clone();
                 constant.name = format!("{}.{}", contract.name, constant.name);
@@ -845,7 +900,7 @@ fn load(
         if let Err(error) = declared {
             // The contract is not typed yet, so an inferred `let` gets no type in its symbol.
             if let Some(symbols) = &mut symbols {
-                symbols.collect(path, source, &contract, &own_structs, &dependencies, &[]);
+                symbols.collect(path, source, &contract, &own_structs, &selections, &[]);
             }
             return Err(error);
         }
@@ -853,8 +908,9 @@ fn load(
         let mut visible_contracts = HashMap::new();
         for dependency in &dependencies {
             let module = &loaded.modules[dependency];
-            visible_structs.extend(module.structs.clone());
-            if !module.contract.name.is_empty() {
+            let selected = module.structs.iter().filter(|s| selects(dependency, s));
+            visible_structs.extend(selected.cloned());
+            if !module.contract.name.is_empty() && selects(dependency, &module.contract.name) {
                 visible_contracts.insert(module.contract.name.clone(), &module.contract);
             }
         }
@@ -892,7 +948,7 @@ fn load(
             Err(error) => {
                 // The contract is not typed yet, so an inferred `let` gets no type in its symbol.
                 if let Some(symbols) = &mut symbols {
-                    symbols.collect(path, source, &contract, &own_structs, &dependencies, &[]);
+                    symbols.collect(path, source, &contract, &own_structs, &selections, &[]);
                 }
                 return Err(error.into());
             }
@@ -942,7 +998,7 @@ fn load(
                 source,
                 &contract,
                 &own_structs,
-                &dependencies,
+                &selections,
                 &constant_uses,
             );
         }

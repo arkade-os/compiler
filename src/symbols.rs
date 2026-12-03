@@ -120,20 +120,33 @@ impl Symbols {
         visible
     }
 
-    /// Record `contract`, typed, as `file`; `constants` are the constant references folded away.
+    /// Record `contract`, typed, as `file`, which imports the names each of `imports` selects
+    /// from its dependency; `constants` are the constant references folded away.
     pub(crate) fn collect(
         &mut self,
         file: &str,
         source: &str,
         contract: &Contract,
         own_structs: &HashSet<String>,
-        dependencies: &[String],
+        imports: &[(String, parser::Selection)],
         constants: &[(Path, Span)],
     ) {
         let mut names = Names::default();
         // A dependency that failed before its names were recorded has none.
-        for exports in dependencies.iter().filter_map(|d| self.exports.get(d)) {
-            names.globals.extend(exports.clone());
+        for (dependency, selection) in imports {
+            let Some(exports) = self.exports.get(dependency) else {
+                continue;
+            };
+            let exports = exports.iter().filter(|(name, _)| {
+                // A member such as `Fees.DELAY` comes with its owner.
+                let declaration = name.split('.').next().unwrap_or_default();
+                selection
+                    .as_ref()
+                    .is_none_or(|names| names.iter().any(|(selected, _)| selected == declaration))
+            });
+            names
+                .globals
+                .extend(exports.map(|(name, &id)| (name.clone(), id)));
         }
         let mut collector = Collector {
             symbols: self,
@@ -215,6 +228,12 @@ impl Symbols {
             .globals
             .insert(file.to_string(), names.globals.clone());
         collector.scopes.push(names.globals);
+        for (name, span) in imports
+            .iter()
+            .flat_map(|(_, selection)| selection.iter().flatten())
+        {
+            collector.refer(name, span.start);
+        }
         for (path, span) in constants {
             let start = collector.token(span.start);
             collector.qualified(start, &path.key());

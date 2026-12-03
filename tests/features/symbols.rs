@@ -393,3 +393,41 @@ fn a_file_keeps_its_names_when_an_import_fails() {
         );
     }
 }
+
+#[test]
+fn a_selective_import_limits_the_names_seen_and_resolves_the_names_listed() {
+    let types = "struct Policy { int maximum; }
+struct Other { int x; }
+library Limits { const int CAP = 5; function cap() int { return CAP; } }";
+    let main = "import { Policy } from \"types.ark\";
+import \"fees.ark\";
+contract C(Policy p) { function spend(int n) { require(n >= Fees.DELAY + p.maximum); } }";
+    let files = BTreeMap::from([
+        ("main.ark".to_string(), main.to_string()),
+        ("types.ark".to_string(), types.to_string()),
+        ("fees.ark".to_string(), FEES.to_string()),
+    ]);
+    let analysis = analyze("main.ark", &files);
+    assert!(
+        analysis.contract().is_some(),
+        "{:?}",
+        analysis.diagnostics()
+    );
+    let symbols = analysis.symbols();
+    let visible: Vec<_> = symbols
+        .visible_at("main.ark", main.find("require").unwrap())
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    for name in ["Policy", "Fees", "Fees.DELAY", "Fees.calculate", "p", "n"] {
+        assert!(visible.contains(&name), "{name}: {visible:?}");
+    }
+    for name in ["Other", "Limits", "Limits.CAP", "Limits.cap"] {
+        assert!(!visible.contains(&name), "{name}: {visible:?}");
+    }
+    let listed = main.find("Policy").unwrap();
+    let definition = symbols.definition_at("main.ark", listed).unwrap();
+    assert_eq!(describe(&files, definition), "Struct Policy types.ark:1:8");
+    let reference = "main.ark:1:10 Policy -> Struct Policy types.ark:1:8".to_string();
+    assert!(references(&files, symbols).contains(&reference));
+}

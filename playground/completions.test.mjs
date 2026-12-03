@@ -102,6 +102,8 @@ for (const path of [
 const { tokenizer } = context.window.arkadeMonarch;
 const opensLints = text => new RegExp(`^(?:${tokenizer.root.find(rule => rule[1]?.next === '@lints')[0].source})`).test(text);
 assert(opensLints('@allow (unused-variable)') && !opensLints('@allow let'));
+const from = tokenizer.root.find(rule => rule[1] === 'keyword')[0];
+assert(from.test('from "./a.ark"') && !from.test('from.x') && !from.test('fromage "x"'));
 assert.equal('Unused_lint-2)'.match(tokenizer.lints[1][0])[0], 'Unused_lint-2');
 assert.equal(complete('', null).find(item => item.label === 'checkMultisig').insertText, 'checkMultisig([${1:pubkeys}], [${2:sigs}])');
 assert.deepEqual(labels('tx.input.current.'), ['arkadeScriptHash', 'arkadeWitnessHash', 'outpoint', 'script', 'sequence', 'value', 'witnessVersion']);
