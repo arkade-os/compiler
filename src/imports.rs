@@ -297,8 +297,8 @@ struct Module {
     /// file's own, those its imports make visible, and those it reaches only through them.
     names: BTreeMap<String, Declaration>,
     /// Each name in `names` standing in for a declared name that another declaration takes in
-    /// this file, with the span of the import that reaches it.
-    renamed: HashMap<String, Span>,
+    /// this file, with the import that reaches it, as written, and its span.
+    renamed: HashMap<String, (String, Span)>,
     lints: Lints,
     leaves: Vec<compiler::tapscript::CheckedLeaf>,
 }
@@ -858,7 +858,7 @@ fn restore_declared_names(module: &Module, json: &mut ContractJson) -> Result<()
                         [&module.names[other], &module.names[local]].map(Clone::clone),
                     ),
                 };
-                return Err(CompileError::from(error).at(*span.expect("one is a stand-in")));
+                return Err(CompileError::from(error).at(span.expect("one is a stand-in").1));
             }
             if name != local {
                 names.insert(local.clone(), name.clone());
@@ -941,6 +941,8 @@ fn load(
     // An unreadable file is an error of the file importing it.
     let source = read(path)?;
     active.push(path.to_string());
+    // Each stand-in in this file's AST, with its declared name and the import reaching it.
+    let mut stand_ins = HashMap::new();
     let result = (|| -> Result<_, LoadFailure> {
         let source = &source;
         parser::check_pragma(source, env!("CARGO_PKG_VERSION"))
@@ -1063,6 +1065,9 @@ fn load(
         }
         let visible: HashSet<String> = names.keys().cloned().collect();
         let renamed = reached_names(&dependencies, loaded, &spelled, &mut names, &mut locals);
+        for (name, (import, _)) in &renamed {
+            stand_ins.insert(name.clone(), (names[name].1.clone(), import.clone()));
+        }
         // Each dependency's names for the declarations this file names otherwise, with this
         // file's names.
         let renames: HashMap<&String, HashMap<String, String>> = dependencies
@@ -1183,6 +1188,9 @@ fn load(
         contract.functions.extend(helpers.into_values());
         let require_entrypoint = path == entry && !contract.is_library;
         let prepared = compiler::prepare(&mut contract, require_entrypoint, path);
+        // ponytail: a local typed by a stand-in, such as `let made = S.mk(a);`, keeps the stand-in
+        // as its symbol's type, so hover shows `Policy#2` and completion offers no fields; give
+        // symbols the readable name and its struct's fields if editors need them.
         if let Some(symbols) = &mut symbols {
             symbols.collect(
                 path,
@@ -1209,17 +1217,60 @@ fn load(
         Ok(())
     });
     active.pop();
-    result.map_err(|error| match error {
-        LoadFailure::Message(error) => {
-            let code = if error.is_internal() {
-                "internal"
-            } else {
-                "validation"
-            };
-            locate(path, &source, error, Some(code))
+    result.map_err(|error| {
+        let mut failure = match error {
+            LoadFailure::Message(error) => {
+                let code = if error.is_internal() {
+                    "internal"
+                } else {
+                    "validation"
+                };
+                locate(path, &source, error, Some(code))
+            }
+            other => other,
+        };
+        let readable = |message: &mut String| *message = readable(message, &stand_ins);
+        match &mut failure {
+            LoadFailure::Located(diagnostic, message) => {
+                readable(&mut diagnostic.message);
+                readable(message);
+            }
+            LoadFailure::Diagnostics(diagnostics, _) => {
+                for diagnostic in diagnostics {
+                    readable(&mut diagnostic.message);
+                }
+            }
+            LoadFailure::Message(_) => {}
         }
-        other => other,
+        failure
     })
+}
+
+/// `message` with each stand-in of `stand_ins` written as its declared name and the import that
+/// reaches it: `'P#2[2]'` reads `'P[2]' from './wrap.ark'`, and a bare `P#2` reads
+/// `'P' from './wrap.ark'`.
+fn readable(message: &str, stand_ins: &HashMap<String, (String, String)>) -> String {
+    let mut out = String::new();
+    let mut rest = message;
+    while let Some(at) = rest.find('#') {
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let start = rest[..at].trim_end_matches(word).len();
+        let digits = rest[at + 1..].trim_start_matches(|c: char| c.is_ascii_digit());
+        let end = rest.len() - digits.len();
+        let Some((declared, import)) = stand_ins.get(&rest[start..end]) else {
+            out.push_str(&rest[..=at]);
+            rest = &rest[at + 1..];
+            continue;
+        };
+        // A quoted stand-in keeps what follows it in the quotes, such as `[2]` or `.member`.
+        let quoted = rest[..start].ends_with('\'');
+        let close = rest[end..].find('\'').filter(|_| quoted);
+        let suffix = close.map_or("", |close| &rest[end..end + close]);
+        out.push_str(&rest[..start - usize::from(close.is_some())]);
+        out.push_str(&format!("'{declared}{suffix}' from '{import}'"));
+        rest = &rest[close.map_or(end, |close| end + close + 1)..];
+    }
+    out + rest
 }
 
 /// `error` in the file at `path`, with `code`; import errors have none.
@@ -1286,14 +1337,14 @@ fn import_names(
 
 /// Name each declaration `dependencies` reach that the file does not name yet: by its declared
 /// name, or when the file uses that, by a stand-in no identifier can spell. Returns each
-/// stand-in with the span of the import reaching its declaration.
+/// stand-in with the import reaching its declaration, as written, and its span.
 fn reached_names(
     dependencies: &[String],
     loaded: &Loaded,
     spelled: &HashMap<String, (String, Span)>,
     names: &mut BTreeMap<String, Declaration>,
     locals: &mut HashMap<Declaration, String>,
-) -> HashMap<String, Span> {
+) -> HashMap<String, (String, Span)> {
     let mut renamed = HashMap::new();
     for dependency in dependencies {
         for declaration in loaded.modules[dependency].names.values() {
@@ -1303,13 +1354,11 @@ fn reached_names(
             let declared = &declaration.1;
             let mut name = declared.clone();
             if names.contains_key(declared) {
-                // ponytail: a type error naming the declaration shows the stand-in, such as `P#2`;
-                // name its file in messages if that confuses.
                 name = (2..)
                     .map(|n| format!("{declared}#{n}"))
                     .find(|n| !names.contains_key(n))
                     .expect("a free name");
-                renamed.insert(name.clone(), spelled[dependency].1);
+                renamed.insert(name.clone(), spelled[dependency].clone());
             }
             names.insert(name.clone(), declaration.clone());
             locals.insert(declaration.clone(), name);

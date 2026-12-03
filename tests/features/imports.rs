@@ -944,6 +944,51 @@ fn the_artifact_names_what_the_entry_does_not_see_by_its_declared_name() {
 }
 
 #[test]
+fn messages_name_a_struct_the_file_reaches_through_an_import_by_that_import() {
+    let spell = "struct Policy { int cap; }
+library Spell {
+    function mk(int c) Policy { return Policy { cap: c }; }
+    function check(Policy p, int amount) { require(amount <= p.cap); }
+}";
+    let child = r#"import "./spell.ark"; contract Kid(pubkey k, Policy p) { function spend(signature s) { require(p.cap > 0); require(checkSig(s, k)); } }"#;
+    // The file's own `Policy` takes the name, so `spell.ark`'s is a stand-in in it.
+    for (body, expected) in [
+        (
+            "S.check(own, a);",
+            "argument 'p' to 'S.check': expected 'Policy' from './spell.ark', got 'Policy'",
+        ),
+        (
+            "Policy made = S.mk(a); require(made.maximum > 0);",
+            "binding 'made' declares type 'Policy' but initializer has type 'Policy' from './spell.ark'",
+        ),
+        (
+            "require(S.mk(a) == own);",
+            "comparison '==' is not defined between 'Policy' from './spell.ark' and 'Policy'",
+        ),
+        (
+            "require(tx.outputs[0].script == new Kid(k, own));",
+            "constructor 'Kid' argument 'p' expects 'Policy' from './spell.ark', got Policy",
+        ),
+    ] {
+        let main = format!(
+            r#"import {{ Spell as S }} from "./spell.ark"; import {{ Kid }} from "./child.ark";
+struct Policy {{ int maximum; }}
+contract Vault(Policy own, pubkey k) {{ function spend(signature s, int a) {{ {body} require(checkSig(s, k)); }} }}"#
+        );
+        let files: BTreeMap<_, _> = [("main.ark", &*main), ("spell.ark", spell), ("child.ark", child)]
+            .map(|(path, source)| (path.to_string(), source.to_string()))
+            .into();
+        let messages: Vec<_> = arkade_compiler::check("main.ark", &files)
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .collect();
+        assert_eq!(messages, [expected], "{body}");
+        let error = compile_sources("main.ark", &files).unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+#[test]
 fn imported_helpers_cannot_capture_callers_state_or_call_private_functions() {
     for (body, expected) in [
         (
