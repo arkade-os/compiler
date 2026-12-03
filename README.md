@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/logo.png" alt="Arkade Compiler logo" width="400"></p>
+<p align="center"><img src="docs/banner.png" alt="Arkade: a contract language for Bitcoin" width="720"></p>
 
 # Arkade Compiler
 
