@@ -782,3 +782,22 @@ fn arkade_scripts_over_the_vm_script_size_do_not_compile() {
         "{error}"
     );
 }
+
+#[test]
+fn a_local_is_initialized_where_every_path_that_goes_on_assigns_it() {
+    let check = |body: &str| {
+        compile(&format!(
+            "contract C(pubkey k) {{ private function f(int n) {{ {body} }} function spend(signature s) {{ f(1); require(checkSig(s, k)); }} }}"
+        ))
+    };
+    // A failing `require` still goes on as far as initialization is concerned; a `return` does not.
+    let error = check("int x; if (n > 0) { require(false); } else { x = 1; } require(x == 1);")
+        .expect_err("the then path reaches the read unassigned")
+        .to_string();
+    assert!(
+        error.contains("binding 'x' may be uninitialized"),
+        "{error}"
+    );
+    check("int x; if (n > 0) { return; } else { x = 1; } require(x == 1);")
+        .expect("only the assigning path reaches the read");
+}

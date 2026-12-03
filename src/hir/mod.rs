@@ -3,7 +3,7 @@
 
 #[expect(dead_code, reason = "passes read bodies as they move onto the HIR")]
 pub(crate) mod body;
-mod consts;
+pub(crate) mod consts;
 mod lower;
 pub(crate) mod ty;
 pub(crate) mod typeck;
@@ -109,6 +109,11 @@ pub(crate) struct File {
     /// The structs, contracts and libraries the file can name, by the name it uses: its own,
     /// then those its imports list.
     pub(crate) scope: BTreeMap<String, DefId>,
+    /// `scope`, and each declaration the file reaches only through its imports, by its name or,
+    /// where the file uses that name, by a stand-in such as `Policy#2`.
+    // TODO(ir): the loader names declarations so; goes once messages name a declaration by its
+    // file instead.
+    pub(crate) names: BTreeMap<String, DefId>,
     pub(crate) structs: Vec<DefId>,
     pub(crate) contract: Option<DefId>,
 }
@@ -180,6 +185,7 @@ impl Program {
         let file = self.declare(module);
         self.paths.insert(module.path.clone(), file);
         self.files[file].scope = self.scope(file, module);
+        self.files[file].names = self.names(file, module);
         for (def, ty, written) in self.declared_types(file, module) {
             self.types.insert(def, ty);
             self.written.insert(def, written);
@@ -249,6 +255,34 @@ impl Program {
         let constants =
             constants.map(|(def, c)| (def, lower::constant(self, file, owner, &c.value)));
         functions.chain(constants).collect()
+    }
+
+    /// `file`'s scope, and what its imports reach by their own names, as the loader names them.
+    fn names(&self, file: FileId, module: &SourceFile) -> BTreeMap<String, DefId> {
+        let mut names = self.files[file].scope.clone();
+        let mut dependencies: Vec<FileId> = Vec::new();
+        for (import, _) in &module.imports {
+            if let Some(imported) = self.file(import).filter(|f| !dependencies.contains(f)) {
+                dependencies.push(imported);
+            }
+        }
+        for dependency in dependencies {
+            for &def in self.files[dependency].names.values() {
+                if names.values().any(|&named| named == def) {
+                    continue;
+                }
+                let declared = &self.defs[def].name;
+                let mut name = declared.clone();
+                if names.contains_key(declared) {
+                    let mut stand_ins = (2..).map(|n| format!("{declared}#{n}"));
+                    name = stand_ins
+                        .find(|n| !names.contains_key(n))
+                        .expect("a free name");
+                }
+                names.insert(name, def);
+            }
+        }
+        names
     }
 
     /// The names `file` uses: its own declarations, then those `module`'s imports list.
@@ -326,6 +360,7 @@ impl Program {
         let file = self.files.alloc(File {
             path: module.path.clone(),
             scope: BTreeMap::new(),
+            names: BTreeMap::new(),
             structs: Vec::new(),
             contract: None,
         });

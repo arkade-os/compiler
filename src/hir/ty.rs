@@ -1,9 +1,13 @@
 //! The types of HIR values. A struct is its definition, so two structs of one name in two files
 //! are two types; `pubkey` is a type of its own that converts to and from `bytes`.
 
-use super::body::{ArrayLen, Res, Type};
-use super::{DefId, Program};
-use crate::models::{self, ArraySize, TypeName};
+use std::collections::HashMap;
+
+use super::body::{ArrayLen, LocalId, Operator, Place, Res, Type};
+use super::{DefId, DefKind, FileId, Program};
+use crate::models::{self, ArraySize, Segment, TypeName};
+use crate::properties::GroupProperty;
+use crate::types::{self, ArkType};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ty {
@@ -120,13 +124,82 @@ impl Program {
     pub(crate) fn field_ty(&self, ty: &Ty, field: &str) -> Ty {
         match ty {
             Ty::Struct(def) => {
-                let field = self.member(*def, super::DefKind::Field, field);
+                let field = self.member(*def, DefKind::Field, field);
                 field.map_or(Ty::Unknown, |field| self.def_ty(field))
             }
             Ty::Builtin(name) => models::builtin_struct_fields(name)
                 .and_then(|fields| fields.iter().find(|(name, _)| *name == field))
                 .map_or(Ty::Unknown, |(_, ty)| Ty::parse(ty)),
             _ => Ty::Unknown,
+        }
+    }
+
+    /// The type of the value `place` reads, given the types of the locals.
+    pub(crate) fn place_ty(&self, locals: &HashMap<LocalId, Ty>, place: &Place) -> Ty {
+        let mut ty = match place.res {
+            Res::Local(local) => locals.get(&local).cloned(),
+            // A constant reads as its value, so a sized literal keeps its width.
+            Res::Def(def) if self.defs[def].kind == DefKind::Constant => {
+                Some(self.constant_ty(def))
+            }
+            Res::Def(def) if self.defs[def].kind == DefKind::Parameter => Some(self.def_ty(def)),
+            Res::Operator(Operator::Key) => Some(Ty::Pubkey),
+            Res::Operator(Operator::ExitDelay) => Some(Ty::Int),
+            _ => None,
+        }
+        .unwrap_or(Ty::Unknown);
+        let mut segments = place.segments.iter();
+        while let Some(segment) = segments.next() {
+            ty = match (segment, &ty) {
+                (Segment::Index(_), _) => ty.element(),
+                // `g.inputs.length`
+                (Segment::Field(io), Ty::AssetGroup) if types::group_io_source(io).is_some() => {
+                    match segments.next() {
+                        Some(Segment::Field(length)) if length == "length" => Ty::Int,
+                        _ => Ty::Unknown,
+                    }
+                }
+                (Segment::Field(field), _) => self.member_ty(&ty, field),
+            };
+        }
+        ty
+    }
+
+    /// The type of `field` read from a value of type `ty`: a struct's field, an asset group's
+    /// property, or the length of an array or bytes.
+    pub(crate) fn member_ty(&self, ty: &Ty, field: &str) -> Ty {
+        match ty {
+            Ty::AssetGroup => GroupProperty::from_name(field)
+                .map_or(Ty::Unknown, |property| Ty::parse(property.value_type())),
+            Ty::Array(..) if field == "length" => Ty::Int,
+            ty if ty.is_bytes_like() && field == "length" => Ty::Int,
+            ty => self.field_ty(ty, field),
+        }
+    }
+
+    /// `ty` as the AST's typing writes it in `file`: `pubkey` as `bytes`, and a struct by the
+    /// name `file` gives it.
+    pub(crate) fn ark_type(&self, file: FileId, ty: &Ty) -> ArkType {
+        match ty {
+            Ty::Signature => ArkType::Signature,
+            Ty::Bytes | Ty::Pubkey => ArkType::Bytes,
+            Ty::Bytes20 => ArkType::Bytes20,
+            Ty::Bytes32 => ArkType::Bytes32,
+            Ty::Int => ArkType::Int,
+            Ty::Bool => ArkType::Bool,
+            Ty::AssetGroup => ArkType::AssetGroup,
+            Ty::Array(element, len) => ArkType::Array(Box::new(self.ark_type(file, element)), *len),
+            Ty::Struct(def) => {
+                let names = &self.files[file].names;
+                let local = names
+                    .iter()
+                    .find(|(_, d)| **d == *def)
+                    .map(|(name, _)| name);
+                ArkType::Struct(local.unwrap_or(&self.defs[*def].name).clone())
+            }
+            Ty::Builtin(name) => ArkType::Struct(name.clone()),
+            Ty::Void => ArkType::Void,
+            Ty::Unknown => ArkType::Unknown,
         }
     }
 

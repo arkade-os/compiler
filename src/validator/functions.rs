@@ -678,10 +678,3 @@ fn flow_block(
     }
     flow
 }
-
-/// Whether any path reaches the next statement, independent of spend conditions.
-pub(crate) fn falls_through(statements: &[LocatedStatement]) -> bool {
-    flow_block(statements, Paths::UNENFORCED, &HashMap::new())
-        .fallthrough
-        .any()
-}

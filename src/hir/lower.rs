@@ -476,11 +476,13 @@ impl<'a> Lowerer<'a> {
                 let segments = path.segments[1..].to_vec();
                 Place {
                     res: constant,
+                    written: path.clone(),
                     segments,
                 }
             }
             None => Place {
                 res: root,
+                written: path.clone(),
                 segments: path.segments.clone(),
             },
         }

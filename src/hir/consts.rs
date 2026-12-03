@@ -30,6 +30,16 @@ pub(crate) fn evaluate(
     evaluator.values
 }
 
+/// The value of `expr`, an expression of `body` built from literals, constants and operators.
+pub(crate) fn evaluate_expr(program: &Program, body: &Body, expr: ExprId) -> Result<String> {
+    let mut evaluator = Evaluator {
+        program,
+        values: HashMap::new(),
+        active: Vec::new(),
+    };
+    evaluator.evaluate(body, expr)
+}
+
 struct Evaluator<'a> {
     program: &'a Program,
     values: HashMap<DefId, Result<String>>,

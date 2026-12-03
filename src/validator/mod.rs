@@ -15,10 +15,9 @@ use crate::models::{
 use crate::types::ArkType;
 
 mod assets;
-mod bindings;
+mod body;
 mod declarations;
 pub(crate) mod error;
-mod expressions;
 mod functions;
 mod operands;
 mod output;
@@ -26,12 +25,10 @@ pub(crate) mod references;
 mod shadowing;
 
 use assets::check_asset_id_operands;
-use bindings::check_binding_semantics;
 use error::Declared;
 pub(crate) use error::ValidationError;
 use shadowing::check_shadowing;
 
-pub(crate) use functions::falls_through;
 pub(crate) use operands::constant_domain_error;
 pub(crate) use output::validate_output;
 
@@ -106,7 +103,7 @@ pub(crate) fn validate_ast(
 
     check_shadowing(contract, &mut issues);
     check_unused(contract, &mut issues);
-    check_binding_semantics(contract, &mut issues);
+    body::check(program, file, &mut issues);
     check_asset_id_operands(contract, &mut issues);
     for (_, attributes) in contract.attributed() {
         for attribute in attributes {

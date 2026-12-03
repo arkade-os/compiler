@@ -971,41 +971,13 @@ impl Loaded {
                 };
                 let span = map.exprs[expr];
                 if let Some(expected) = typed.get(&(span, kind)) {
-                    let found = self.ark_type(program, file, ty);
+                    let found = program.ark_type(program.defs[def].file, ty);
                     assert!(
                         expected.contains(&found),
                         "{file}:{span:?}: {found:?}, {expected:?}"
                     );
                 }
             }
-        }
-    }
-
-    /// `ty` as `types::annotate` writes it in the file `file`, which names structs its own way.
-    fn ark_type(&self, program: &hir::Program, file: &str, ty: &hir::ty::Ty) -> types::ArkType {
-        use hir::ty::Ty;
-        use types::ArkType;
-        match ty {
-            Ty::Signature => ArkType::Signature,
-            Ty::Bytes | Ty::Pubkey => ArkType::Bytes,
-            Ty::Bytes20 => ArkType::Bytes20,
-            Ty::Bytes32 => ArkType::Bytes32,
-            Ty::Int => ArkType::Int,
-            Ty::Bool => ArkType::Bool,
-            Ty::AssetGroup => ArkType::AssetGroup,
-            Ty::Array(element, len) => {
-                ArkType::Array(Box::new(self.ark_type(program, file, element)), *len)
-            }
-            Ty::Struct(def) => {
-                let def = &program.defs[*def];
-                let declared = (program.files[def.file].path.clone(), def.name.clone());
-                let names = &self.modules[file].names;
-                let local = names.iter().find(|(_, d)| **d == declared);
-                ArkType::Struct(local.map_or_else(|| def.name.clone(), |(name, _)| name.clone()))
-            }
-            Ty::Builtin(name) => ArkType::Struct(name.clone()),
-            Ty::Void => ArkType::Void,
-            Ty::Unknown => ArkType::Unknown,
         }
     }
 

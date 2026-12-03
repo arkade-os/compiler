@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use super::{Arena, DefId, Idx};
 use crate::builtins::Builtin;
 use crate::diagnostics::Span;
-use crate::models::{AssetLookupSource, GroupIOSource, HashFn, Segment, TimeUnit, TypeName};
+use crate::models::{AssetLookupSource, GroupIOSource, HashFn, Path, Segment, TimeUnit, TypeName};
 use crate::operators::{BinaryOperator, UnaryOperator};
 use crate::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
@@ -93,6 +93,8 @@ pub(crate) enum ArrayLen {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Place {
     pub(crate) res: Res,
+    /// The path as written, such as `Lib.C` for a library's constant, which diagnostics spell.
+    pub(crate) written: Path,
     pub(crate) segments: Vec<Segment>,
 }
 

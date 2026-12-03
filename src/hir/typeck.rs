@@ -5,10 +5,9 @@ use std::collections::HashMap;
 
 use super::body::{Body, Expr, ExprId, LocalId, Place, Res, Root, Stmt, StmtId, Target};
 use super::ty::Ty;
-use super::{DefId, DefKind, Program};
+use super::{DefId, Program};
 use crate::models::Segment;
 use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
-use crate::properties::GroupProperty;
 use crate::types;
 
 #[derive(Default)]
@@ -271,49 +270,12 @@ impl Typeck<'_> {
         }
     }
 
-    /// The type of the value `place` reads.
     fn place(&self, place: &Place) -> Ty {
-        let mut ty = match place.res {
-            Res::Local(local) => self.types.locals.get(&local).cloned(),
-            // A constant reads as its value, so a sized literal keeps its width.
-            Res::Def(def) if self.program.defs[def].kind == DefKind::Constant => {
-                Some(self.program.constant_ty(def))
-            }
-            Res::Def(def) if self.program.defs[def].kind == DefKind::Parameter => {
-                Some(self.program.def_ty(def))
-            }
-            Res::Operator(super::body::Operator::Key) => Some(Ty::Pubkey),
-            Res::Operator(super::body::Operator::ExitDelay) => Some(Ty::Int),
-            _ => None,
-        }
-        .unwrap_or(Ty::Unknown);
-        let mut segments = place.segments.iter().peekable();
-        while let Some(segment) = segments.next() {
-            ty = match (segment, &ty) {
-                (Segment::Index(_), _) => ty.element(),
-                // `g.inputs.length`
-                (Segment::Field(io), Ty::AssetGroup) if types::group_io_source(io).is_some() => {
-                    match segments.next() {
-                        Some(Segment::Field(length)) if length == "length" => Ty::Int,
-                        _ => Ty::Unknown,
-                    }
-                }
-                (Segment::Field(field), _) => self.member(&ty, field),
-            };
-        }
-        ty
+        self.program.place_ty(&self.types.locals, place)
     }
 
-    /// The type of `field` read from a value of type `ty`: a struct's field, an asset group's
-    /// property, or the length of an array or bytes.
     fn member(&self, ty: &Ty, field: &str) -> Ty {
-        match ty {
-            Ty::AssetGroup => GroupProperty::from_name(field)
-                .map_or(Ty::Unknown, |property| Ty::parse(property.value_type())),
-            Ty::Array(..) if field == "length" => Ty::Int,
-            ty if ty.is_bytes_like() && field == "length" => Ty::Int,
-            ty => self.program.field_ty(ty, field),
-        }
+        self.program.member_ty(ty, field)
     }
 
     fn infer(&self, node: &Expr, expr: ExprId) -> Ty {
@@ -366,6 +328,7 @@ impl Typeck<'_> {
                 let (last, base) = array.segments.split_last().unzip();
                 let base = base.map(|base| Place {
                     res: array.res,
+                    written: array.written.clone(),
                     segments: base.to_vec(),
                 });
                 match (last, base) {
