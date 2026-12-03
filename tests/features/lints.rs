@@ -95,6 +95,18 @@ fn security_lints_report_unauthorized_and_half_constrained_spends() {
             &[],
         ),
         (
+            "function f(signature s, pubkey a, signature b) { require(checkSig(s, owner)); require(sha256(a + b) == hash); }",
+            &["ambiguous-hash-concat"],
+        ),
+        (
+            "function f(signature s) { let ok = checkSig(s, owner); if (ok) { require(checkTime(100)); } else { require(checkSig(s, oracle)); } }",
+            &["signature-may-fail"],
+        ),
+        (
+            "function f(signature s) { let ok = checkSig(s, owner); require(ok); }",
+            &[],
+        ),
+        (
             "function f(signature s, bytes p) { require(checkSig(s, owner)); require(sha256(p) == hash); } function g(signature s) { require(checkSig(s, owner)); require(checkTime(100)); }",
             &[],
         ),
