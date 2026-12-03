@@ -482,7 +482,7 @@ pub(crate) fn prepare(
         return Err(leaf_errors);
     }
     Ok(Prepared {
-        lints: lint::check(contract),
+        lints: lint::check(contract, checked),
         leaves,
     })
 }

@@ -8,6 +8,7 @@ use std::str::FromStr;
 use std::{error, fmt};
 
 use crate::diagnostics::{Diagnostic, Span};
+use crate::hir;
 use crate::models::{Contract, TapItem, TapOperand};
 
 pub(crate) mod attributes;
@@ -70,10 +71,10 @@ impl Lints {
 }
 
 /// Every lint's findings in a contract that passed validation.
-pub(crate) fn check(contract: &Contract) -> Lints {
+pub(crate) fn check(contract: &Contract, (program, file): (&hir::Program, hir::FileId)) -> Lints {
     let mut findings = Vec::new();
     timelock_units(contract, &mut findings);
-    unused::check(contract, &mut findings);
+    unused::check(program, file, &mut findings);
     inspections::check(contract, &mut findings);
     signatures::check(contract, &mut findings);
     functions::check(contract, &mut findings);

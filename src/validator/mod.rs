@@ -2,13 +2,12 @@
 //! grammar cannot express; [`validate_output`] self-checks the emitted `ContractJson`. Code that
 //! compiles but is likely wrong is a [`crate::lint`] warning instead.
 
-use std::collections::HashSet;
-use std::{fmt, iter};
+use std::fmt;
 
 use crate::diagnostics::Span;
 use crate::hir;
 use crate::lint::attributes;
-use crate::models::{Contract, KeyExpr, NamedTapscript, TapItem, RESERVED_PLACEHOLDERS};
+use crate::models::{Contract, RESERVED_PLACEHOLDERS};
 use crate::types::{self, ArkType};
 
 mod assets;
@@ -16,6 +15,7 @@ mod body;
 mod declarations;
 pub(crate) mod error;
 mod functions;
+pub(crate) mod liveness;
 mod operands;
 mod output;
 pub(crate) mod references;
@@ -97,7 +97,7 @@ pub(crate) fn validate_ast(
     declarations.tapscript_names(&mut issues);
 
     shadowing::check(program, file, &mut issues);
-    check_unused(contract, &mut issues);
+    check_unused(program, file, &mut issues);
     body::check(program, file, &mut issues);
     assets::check(program, file, &mut issues);
     for (_, attributes) in contract.attributed() {
@@ -208,60 +208,39 @@ pub(crate) fn is_reserved_word(name: &str) -> bool {
 /// local or assignment nothing later reads does not count, since the script drops the
 /// value. An unread constructor parameter or local is itself only a lint, since neither
 /// can be malleated.
-fn check_unused(contract: &Contract, issues: &mut Vec<ValidationIssue>) {
-    for tapscript in &contract.tapscripts {
-        let used = tapscript_reads(tapscript);
-        for input in tapscript
-            .inputs
-            .iter()
-            .filter(|i| !used.contains(i.name.as_str()))
-        {
-            let error = ValidationError::UnusedTapscriptInput {
-                input: input.name.clone(),
-                tapscript: tapscript.name.clone(),
-            };
-            issues.push(error.at(input.span));
-        }
-    }
-    for function in contract.functions.iter().filter(|f| !f.is_imported()) {
-        let (used, _) = references::live_reads(&function.statements);
-        for parameter in function
-            .parameters
-            .iter()
-            .filter(|p| !used.contains(p.name.as_str()))
-        {
-            let error = ValidationError::UnusedParameter {
-                parameter: parameter.name.clone(),
-                function: function.name.clone(),
-            };
-            issues.push(error.at(parameter.span));
-        }
-    }
-}
-
-/// The bindings a tapscript's items read: `guardians` for `guardians[0]`, `policy` for
-/// `policy.owner`.
-pub(crate) fn tapscript_reads(tapscript: &NamedTapscript) -> HashSet<&str> {
-    let mut used = HashSet::new();
-    for item in &tapscript.items {
-        match item {
-            TapItem::Hash { preimage, hash, .. } => {
-                used.extend(iter::once(preimage).chain(hash.path()).map(|p| &*p.root));
-            }
-            TapItem::Older { value, .. } | TapItem::After { value, .. } => {
-                used.extend(value.path().map(|p| &*p.root));
-            }
-            TapItem::Sig { keys, sigs, .. } => {
-                used.extend(keys.iter().filter_map(|key| match key {
-                    KeyExpr::Ident(path) => Some(&*path.root),
-                    KeyExpr::Literal(_) => None,
-                    KeyExpr::Tweak { base, .. } => Some(base.as_str()),
-                }));
-                used.extend(sigs.iter().map(|p| &*p.root));
+fn check_unused(program: &hir::Program, file: hir::FileId, issues: &mut Vec<ValidationIssue>) {
+    let Some(owner) = program.files[file].contract else {
+        return;
+    };
+    for tapscript in program.children(owner, hir::DefKind::Tapscript) {
+        let Some((body, map)) = program.tapscripts.get(&tapscript) else {
+            continue;
+        };
+        let used = liveness::tapscript_reads(program, body);
+        for &input in &body.inputs {
+            let name = &body.locals[input].name;
+            if !used.contains(name.as_str()) {
+                let error = ValidationError::UnusedTapscriptInput {
+                    input: name.clone(),
+                    tapscript: program.defs[tapscript].name.clone(),
+                };
+                issues.push(error.at(map.locals[&input]));
             }
         }
     }
-    used
+    for (checker, statements) in body::checkers(program, file) {
+        let (used, _) = liveness::live_reads(checker.body, statements);
+        for &parameter in &checker.body.params {
+            let name = &checker.body.locals[parameter].name;
+            if !used.contains(name.as_str()) {
+                let error = ValidationError::UnusedParameter {
+                    parameter: name.clone(),
+                    function: checker.function_name(),
+                };
+                issues.push(error.at(checker.map.locals[&parameter]));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
