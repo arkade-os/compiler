@@ -485,6 +485,12 @@ fn selective_imports_hide_the_names_they_do_not_list() {
         ),
         (
             r#"import { Policy } from "lib.ark";"#,
+            "contract Main() { function spend(int a) { let o = Other { x: a }; require(o.x > 0); } }",
+            "Other {",
+            "'Other' is not in the list of names imported from 'lib.ark'",
+        ),
+        (
+            r#"import { Policy } from "lib.ark";"#,
             "contract Main(Inner i) { function spend() { require(i.number > 0); } }",
             "i)",
             "unknown type 'Inner'; import its defining file",

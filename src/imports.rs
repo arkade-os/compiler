@@ -1101,8 +1101,9 @@ fn validate_scope(
         result.map_err(|error| CompileError::from(error).at(span))
     };
     // Every name bound so far, so a binding that takes an unlisted name is not reported as one.
-    // ponytail: bindings of other blocks and earlier functions count too, so their unlisted names
-    // keep the undefined-binding error; track scopes here if that hides a real mistake.
+    // ponytail: locals of other blocks and earlier functions, and every function's parameters,
+    // count too, so their unlisted names keep the undefined-binding error; track scopes here if
+    // that hides a real mistake.
     let bound = RefCell::new(HashSet::new());
     let check_binding = |name: &str| {
         bound.borrow_mut().insert(name.to_string());
