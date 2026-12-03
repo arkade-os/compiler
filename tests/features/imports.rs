@@ -875,9 +875,10 @@ contract Main(Policy policy, pubkey owner) {
         require(X.value() == policy.maximum);
     }
 }"#;
-const PACKAGE_X: &str =
-    r#"import "./y.ark"; library X { function value() int { return Y.VALUE + 1; } }"#;
+const PACKAGE_X: &str = r#"import "./y.ark"; import "@scope/other/z.ark";
+library X { function value() int { return Y.VALUE + Z.ONE; } }"#;
 const PACKAGE_Y: &str = "library Y { const int VALUE = 1; }";
+const PACKAGE_Z: &str = "library Z { const int ONE = 1; }";
 const TYPES: &str = "struct Policy { int maximum; }";
 
 /// `Fees.VALUE == 1` checked by a contract importing `import`.
@@ -894,6 +895,7 @@ fn non_relative_imports_fall_back_to_the_root_of_files() {
         ("shared/types.ark", TYPES),
         ("@scope/pkg/lib/x.ark", PACKAGE_X),
         ("@scope/pkg/lib/y.ark", PACKAGE_Y),
+        ("@scope/other/z.ark", PACKAGE_Z),
     ]
     .map(|(path, source)| (path.to_string(), source.to_string()))
     .into();
@@ -967,6 +969,9 @@ fn include_paths_resolve_imports_on_disk_and_bundle_files_by_their_path_under_it
     write("shared/types.ark", TYPES);
     write("node_modules/@scope/pkg/lib/x.ark", PACKAGE_X);
     write("node_modules/@scope/pkg/lib/y.ark", PACKAGE_Y);
+    // The first include path that has a file wins.
+    write("inc/@scope/other/z.ark", PACKAGE_Z);
+    write("node_modules/@scope/other/z.ark", "library Decoy {}");
     let entry = dir.path().join("contracts/main.ark");
     let error = compile_file(&entry).unwrap_err().to_string();
     assert!(error.contains("cannot read"), "{error}");
@@ -983,6 +988,7 @@ fn include_paths_resolve_imports_on_disk_and_bundle_files_by_their_path_under_it
     assert_eq!(
         bundle.files.keys().collect::<Vec<_>>(),
         [
+            "@scope/other/z.ark",
             "@scope/pkg/lib/x.ark",
             "@scope/pkg/lib/y.ark",
             "contracts/main.ark",
@@ -1063,6 +1069,7 @@ fn include_paths_resolve_imports_on_disk_and_bundle_files_by_their_path_under_it
             ("node_modules/@scope/pkg/lib/y.ark", PACKAGE_Y),
             ("@scope/pkg/lib/x.ark", PACKAGE_X),
             ("@scope/pkg/lib/y.ark", PACKAGE_Y),
+            ("@scope/other/z.ark", PACKAGE_Z),
         ],
     )
     .unwrap_err()
@@ -1077,7 +1084,7 @@ fn include_paths_resolve_imports_on_disk_and_bundle_files_by_their_path_under_it
         r#"import "../lib/v.ark"; import "lib/v.ark"; contract C() { function spend() { require(true); } }"#,
     );
     assert!(
-        error.contains("which is 'lib/v.ark' in the artifact's source"),
+        error.contains("is also 'lib/v.ark' in the artifact's source"),
         "{error}"
     );
 }

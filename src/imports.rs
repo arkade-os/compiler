@@ -52,6 +52,12 @@ pub(crate) enum LoadError {
         path: String,
         bundled: String,
     },
+    SourcePathShared {
+        import: String,
+        path: String,
+        other: String,
+        bundled: String,
+    },
     CircularImport {
         chain: Vec<String>,
         path: String,
@@ -144,6 +150,15 @@ impl fmt::Display for LoadError {
             } => write!(
                 f,
                 "import '{import}' reaches '{path}', which is '{bundled}' in the artifact's source, where the import would not reach it; import each file through one path"
+            ),
+            LoadError::SourcePathShared {
+                import,
+                path,
+                other,
+                bundled,
+            } => write!(
+                f,
+                "import '{import}' reaches '{path}', but '{other}' is also '{bundled}' in the artifact's source, which holds one file per path; rename or move one of them"
             ),
             LoadError::CircularImport { chain, path } => {
                 write!(f, "circular import: {} -> {path}", chain.join(" -> "))
@@ -555,10 +570,22 @@ fn bundle_paths(
         for (importer, import, span, path) in &loaded.imports {
             let resolved = resolve_in(&files, &paths[importer], import);
             if resolved.ok().and_then(|bundled| files.get(&bundled)) != Some(path) {
-                let error = LoadError::ImportNotReproducible {
-                    import: import.clone(),
-                    path: path.clone(),
-                    bundled: paths[path].replace('\\', "/"),
+                let (import, path) = (import.clone(), path.clone());
+                let bundled = paths[&path].replace('\\', "/");
+                let other = files[&paths[&path]].clone();
+                let error = if other != path {
+                    LoadError::SourcePathShared {
+                        import,
+                        path,
+                        other,
+                        bundled,
+                    }
+                } else {
+                    LoadError::ImportNotReproducible {
+                        import,
+                        path,
+                        bundled,
+                    }
                 };
                 let error = CompileError::from(error).at(*span);
                 return Err(locate(importer, &sources[importer], error, None));
