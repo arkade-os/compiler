@@ -365,7 +365,7 @@ impl Analysis {
         // TODO(hir): passes move onto the HIR one by one; until then debug builds check that it
         // names what the loader does.
         if let (true, Ok(loaded)) = (cfg!(debug_assertions), &loaded) {
-            loaded.check_hir(&loaded.hir(&sources));
+            loaded.check_hir(&loaded.hir(&sources), symbols.then_some(&table));
         }
         Analysis {
             entry,
@@ -664,12 +664,14 @@ enum EmitError {
 }
 
 impl Loaded {
+    /// The HIR of the loaded files, built from their text again, so from ASTs no pass rewrote.
     fn hir(&self, sources: &BTreeMap<String, String>) -> hir::Program {
         let modules: Vec<_> = self
             .modules
             .iter()
             .map(|(path, module)| {
-                let pairs = parser::try_parse(&sources[path]).expect("a loaded file parses");
+                let source = &sources[path];
+                let pairs = parser::try_parse(source).expect("a loaded file parses");
                 let imports = parser::imports(&pairs).expect("a loaded file's imports parse");
                 let imports = imports
                     .into_iter()
@@ -678,10 +680,19 @@ impl Loaded {
                         (import, selection)
                     })
                     .collect();
+                // The parser folds imported constants into tapscript operands, so it needs them.
+                let imported: Vec<_> = module
+                    .contract
+                    .constants
+                    .iter()
+                    .filter(|c| c.name.contains('.'))
+                    .cloned()
+                    .collect();
+                let ast = parser::build_ast(pairs, &imported).expect("a loaded file's AST");
                 hir::Module {
                     path,
-                    contract: &module.contract,
-                    structs: &module.structs,
+                    source,
+                    ast,
                     imports,
                 }
             })
@@ -689,39 +700,72 @@ impl Loaded {
         hir::Program::new(&modules)
     }
 
-    /// Panics unless each name a file of `program` uses is the declaration its module names,
-    /// and each member of a file's contract is the one its AST declares.
-    fn check_hir(&self, program: &hir::Program) {
-        use hir::DefKind;
+    /// Panics unless `program` resolves each name as the loader and, when collected, `symbols`
+    /// do.
+    fn check_hir(&self, program: &hir::Program, symbols: Option<&Symbols>) {
         for (_, file) in program.files.iter() {
-            let module = &self.modules[&file.path];
-            for (name, &def) in &file.scope {
-                let def = &program.defs[def];
-                let owner = &self.modules[&program.files[def.file].path];
-                let declared = (program.files[def.file].path.clone(), def.name.clone());
-                assert_eq!(
-                    module.names.get(name),
-                    Some(&declared),
-                    "'{name}' in {}",
-                    file.path
-                );
-                let is_struct = def.kind == DefKind::Struct;
-                assert_eq!(is_struct, owner.structs.contains(&def.name), "'{name}'");
+            self.check_hir_scope(program, file);
+        }
+        // Each reference symbols found, with the file and name span of its definition.
+        let expected: HashMap<_, _> = symbols
+            .into_iter()
+            .flat_map(|symbols| {
+                symbols.references().iter().map(|reference| {
+                    let definition = &symbols.definitions()[reference.definition];
+                    let target = (definition.file.as_str(), definition.span);
+                    ((reference.file.as_str(), reference.span), target)
+                })
+            })
+            .collect();
+        let mut names = HashSet::new();
+        for (&def, (_, map)) in &program.bodies {
+            let at = program.defs[def].file;
+            let file = program.files[at].path.as_str();
+            for &(span, res) in &map.names {
+                let target = program.target(at, res, map);
+                assert!(target.is_some(), "unresolved name at {file}:{span:?}");
+                if let Some(&expected) = expected.get(&(file, span)) {
+                    assert_eq!(target, Some(expected), "name at {file}:{span:?}");
+                }
+                names.insert((file, span));
             }
-            let Some(owner) = file.contract else {
-                continue;
-            };
-            for (kind, name, span) in hir::members(&module.contract) {
-                let def = program
-                    .member(owner, kind, name)
-                    .map(|def| &program.defs[def]);
-                assert_eq!(
-                    def.map(|def| def.span),
-                    Some(span),
-                    "{kind:?} '{name}' in {}",
-                    file.path
+        }
+        // Each name symbols finds in a function, the HIR finds too.
+        for &(file, span) in expected.keys() {
+            let functions = self.modules[file].contract.functions.iter();
+            let mut functions = functions
+                .filter(|f| !f.is_imported())
+                .map(|f| f.declaration);
+            if functions.any(|f| f.start <= span.start && span.end <= f.end) {
+                assert!(
+                    names.contains(&(file, span)),
+                    "{file}:{span:?} missing from the HIR"
                 );
             }
+        }
+    }
+
+    /// Panics unless each name `file` uses is the declaration its module names, and each member
+    /// of its contract is the one its AST declares.
+    fn check_hir_scope(&self, program: &hir::Program, file: &hir::File) {
+        use hir::DefKind;
+        let module = &self.modules[&file.path];
+        for (name, &def) in &file.scope {
+            let def = &program.defs[def];
+            let owner = &self.modules[&program.files[def.file].path];
+            let declared = (program.files[def.file].path.clone(), def.name.clone());
+            let at = &file.path;
+            assert_eq!(module.names.get(name), Some(&declared), "'{name}' in {at}");
+            let is_struct = def.kind == DefKind::Struct;
+            assert_eq!(is_struct, owner.structs.contains(&def.name), "'{name}'");
+        }
+        let Some(owner) = file.contract else {
+            return;
+        };
+        for (kind, name, span) in hir::members(&module.contract) {
+            let def = program.member(owner, kind, name);
+            let found = def.map(|def| program.defs[def].span);
+            assert_eq!(found, Some(span), "{kind:?} '{name}' in {}", file.path);
         }
     }
 

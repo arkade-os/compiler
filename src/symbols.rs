@@ -259,7 +259,7 @@ impl Symbols {
             }
         }
         for (path, span) in constants {
-            let start = collector.token(span.start);
+            let start = name_start(source, span.start);
             collector.qualified(start, &path.key());
         }
         for function in functions {
@@ -392,30 +392,6 @@ impl Collector<'_> {
         }
     }
 
-    /// The first token at or after `start`, past the `(`, whitespace and comments that can open
-    /// an expression's span.
-    // LIMITATION: recovers name positions from source text; syntax that puts anything else before
-    // a name needs the parser to record the name's span.
-    fn token(&self, start: usize) -> usize {
-        let mut rest = self.source.get(start..).unwrap_or_default();
-        loop {
-            rest = rest.trim_start_matches(['(', ' ', '\t', '\r', '\n']);
-            match parser::comment_len(rest) {
-                Some(comment) => rest = &rest[comment..],
-                None => return self.source.len() - rest.len(),
-            }
-        }
-    }
-
-    /// The dotted identifier spelled at `start`, as a call's callee.
-    fn spelled(&self, start: usize) -> &str {
-        let rest = self.source.get(start..).unwrap_or_default();
-        let end = rest
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
-            .unwrap_or(rest.len());
-        &rest[..end]
-    }
-
     fn statements(&mut self, statements: &[LocatedStatement], end: usize) {
         for located in statements {
             let start = located.span.start;
@@ -512,18 +488,18 @@ impl Collector<'_> {
     }
 
     fn expression(&mut self, expression: &Expression) {
-        let start = self.token(expression.span.start);
+        let start = name_start(self.source, expression.span.start);
         match &expression.kind {
             ExprKind::Name(path) | ExprKind::ArrayIndex { array: path, .. } => {
                 self.refer(&path.root, start)
             }
             ExprKind::Call { .. } => {
-                let spelled = self.spelled(start).to_string();
-                self.qualified(start, &spelled);
+                let callee = spelled(self.source, start).to_string();
+                self.qualified(start, &callee);
             }
             ExprKind::ContractInstance { contract_name, .. } => {
-                let name_start = self.token(start + "new".len());
-                self.refer(contract_name, name_start);
+                let contract_start = name_start(self.source, start + "new".len());
+                self.refer(contract_name, contract_start);
             }
             _ => {}
         }
@@ -531,6 +507,30 @@ impl Collector<'_> {
             self.expression(child);
         }
     }
+}
+
+/// The first token at or after `start` in `source`, past the `(`, whitespace and comments that
+/// can open an expression's span.
+// LIMITATION: recovers name positions from source text; syntax that puts anything else before
+// a name needs the parser to record the name's span.
+pub(crate) fn name_start(source: &str, start: usize) -> usize {
+    let mut rest = source.get(start..).unwrap_or_default();
+    loop {
+        rest = rest.trim_start_matches(['(', ' ', '\t', '\r', '\n']);
+        match parser::comment_len(rest) {
+            Some(comment) => rest = &rest[comment..],
+            None => return source.len() - rest.len(),
+        }
+    }
+}
+
+/// The dotted identifier spelled at `start` in `source`, as a call's callee.
+pub(crate) fn spelled(source: &str, start: usize) -> &str {
+    let rest = source.get(start..).unwrap_or_default();
+    let end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+        .unwrap_or(rest.len());
+    &rest[..end]
 }
 
 fn known(ty: &ArkType) -> Option<TypeName> {

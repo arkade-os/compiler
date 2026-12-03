@@ -1,7 +1,11 @@
 //! The high-level IR: every declaration of a program, each with a [`DefId`], and the names each
 //! file can use for them. Names resolve once, here, instead of by comparing strings in each pass.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+#[expect(dead_code, reason = "passes read bodies as they move onto the HIR")]
+pub(crate) mod body;
+mod lower;
+
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
@@ -10,6 +14,7 @@ use std::ops::{Index, IndexMut};
 use crate::diagnostics::Span;
 use crate::models::Contract;
 use crate::parser::Selection;
+use body::{Body, BodySourceMap, Res};
 
 /// An index into an [`Arena`] of `T`.
 pub(crate) struct Idx<T> {
@@ -131,12 +136,12 @@ pub(crate) struct Def {
     pub(crate) span: Span,
 }
 
-/// One file's declarations as the loader holds them: `contract` with its own structs `structs`
-/// and the imports its source lists, each resolved to the imported file's path.
+/// One file: its text, its AST as parsed, and the imports it lists, each resolved to the
+/// imported file's path.
 pub(crate) struct Module<'a> {
     pub(crate) path: &'a str,
-    pub(crate) contract: &'a Contract,
-    pub(crate) structs: &'a HashSet<String>,
+    pub(crate) source: &'a str,
+    pub(crate) ast: Contract,
     pub(crate) imports: Vec<(String, Selection)>,
 }
 
@@ -147,6 +152,8 @@ pub(crate) struct Program {
     /// Each contract's and struct's members by kind and name; a function and a tapscript may
     /// share a name.
     members: HashMap<(DefId, DefKind, String), DefId>,
+    /// Each function's body and each constant's value.
+    pub(crate) bodies: HashMap<DefId, (Body, BodySourceMap)>,
 }
 
 impl Program {
@@ -161,7 +168,38 @@ impl Program {
             let file = files[module.path];
             program.files[file].scope = program.scope(file, module, &files);
         }
+        let bodies: Vec<_> = modules
+            .iter()
+            .flat_map(|module| program.lower(files[module.path], module))
+            .collect();
+        program.bodies.extend(bodies);
         program
+    }
+
+    /// The bodies of `module`'s functions and constants, which `file` declares.
+    fn lower(&self, file: FileId, module: &Module) -> Vec<(DefId, (Body, BodySourceMap))> {
+        let Some(owner) = self.files[file].contract else {
+            return Vec::new();
+        };
+        let at = (file, module.source);
+        let member = |kind, name| {
+            let def = self.member(owner, kind, name);
+            def.expect("every member is declared")
+        };
+        let functions = module.ast.functions.iter().map(|function| {
+            let def = member(DefKind::Function, &function.name);
+            (def, lower::function(self, at, owner, function))
+        });
+        let constants = module
+            .ast
+            .constants
+            .iter()
+            .filter(|c| !c.name.contains('.'));
+        let constants = constants.map(|constant| {
+            let def = member(DefKind::Constant, &constant.name);
+            (def, lower::constant(self, at, owner, &constant.value))
+        });
+        functions.chain(constants).collect()
     }
 
     /// The names `file` uses: its own declarations, then those `module`'s imports list.
@@ -189,6 +227,23 @@ impl Program {
         scope
     }
 
+    /// The file and name span of what `res` names, in a body of `file` with `map`.
+    pub(crate) fn target(
+        &self,
+        file: FileId,
+        res: Res,
+        map: &BodySourceMap,
+    ) -> Option<(&str, Span)> {
+        match res {
+            Res::Local(local) => Some((self.files[file].path.as_str(), map.locals[&local])),
+            Res::Def(def) => {
+                let def = &self.defs[def];
+                Some((self.files[def.file].path.as_str(), def.span))
+            }
+            Res::Err => None,
+        }
+    }
+
     /// `kind` named `name` in `owner`.
     pub(crate) fn member(&self, owner: DefId, kind: DefKind, name: &str) -> Option<DefId> {
         self.members.get(&(owner, kind, name.to_string())).copied()
@@ -201,12 +256,8 @@ impl Program {
             structs: Vec::new(),
             contract: None,
         });
-        let contract = module.contract;
-        for definition in contract
-            .structs
-            .iter()
-            .filter(|s| module.structs.contains(&s.name))
-        {
+        let contract = &module.ast;
+        for definition in &contract.structs {
             let span = definition.span;
             let owner = self.def(DefKind::Struct, &definition.name, file, span, None);
             for field in &definition.fields {
