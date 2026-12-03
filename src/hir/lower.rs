@@ -18,7 +18,8 @@ use crate::symbols;
 /// The body of `function`, a member of `owner` in `file`, whose text is `source`.
 pub(super) fn function(
     program: &Program,
-    (file, source): (FileId, &str),
+    file: FileId,
+    source: &str,
     owner: DefId,
     function: &Function,
 ) -> (Body, BodySourceMap) {
@@ -38,7 +39,8 @@ pub(super) fn function(
 /// The body of a constant of `owner` in `file` whose value is `value`.
 pub(super) fn constant(
     program: &Program,
-    (file, source): (FileId, &str),
+    file: FileId,
+    source: &str,
     owner: DefId,
     value: &Expression,
 ) -> (Body, BodySourceMap) {
@@ -421,8 +423,10 @@ impl<'a> Lowerer<'a> {
                 let len = match size {
                     ArraySize::Fixed(len) => ArrayLen::Fixed(*len),
                     ArraySize::Const(name) => {
-                        let (root, constant) = self.resolve(&Path::from_key(name));
-                        ArrayLen::Const(constant.unwrap_or(root))
+                        let path = Path::from_key(name);
+                        let root = self.value(&path.root);
+                        let constant = self.constant_of(root, &path);
+                        ArrayLen::Const(constant.map_or(root, |(_, constant)| constant))
                     }
                 };
                 Type::Array(Box::new(self.ty(element)), len)
@@ -432,37 +436,33 @@ impl<'a> Lowerer<'a> {
 
     /// The place `path`, spelled at `start`, reads, recording the names it spells.
     fn place(&mut self, path: &Path, start: usize) -> Place {
-        let (root, constant) = self.resolve(path);
+        let root = self.value(&path.root);
         self.record(start, &path.root, root);
-        let Some((constant, member)) = constant.zip(path.segments.first()) else {
-            let segments = path.segments.clone();
-            return Place {
+        match self.constant_of(root, path) {
+            Some((member, constant)) => {
+                self.record(start + path.root.len() + 1, member, constant);
+                let segments = path.segments[1..].to_vec();
+                Place {
+                    res: constant,
+                    segments,
+                }
+            }
+            None => Place {
                 res: root,
-                segments,
-            };
-        };
-        if let Segment::Field(member) = member {
-            self.record(start + path.root.len() + 1, member, constant);
-        }
-        let segments = path.segments[1..].to_vec();
-        Place {
-            res: constant,
-            segments,
+                segments: path.segments.clone(),
+            },
         }
     }
 
-    /// What `path`'s root names, and for a contract or library root, the constant its first
-    /// field names.
-    fn resolve(&self, path: &Path) -> (Res, Option<Res>) {
-        let root = self.value(&path.root);
-        let constant = match (root, path.segments.first()) {
-            (Res::Def(owner), Some(Segment::Field(member))) if self.is_contract(owner) => {
-                let constant = self.program.member(owner, DefKind::Constant, member);
-                Some(constant.map_or(Res::Err, Res::Def))
-            }
-            _ => None,
+    /// For `Lib.C`, whose `root` is a contract or library, the member `C` and the constant it
+    /// names.
+    fn constant_of<'p>(&self, root: Res, path: &'p Path) -> Option<(&'p str, Res)> {
+        let (Res::Def(owner), Some(Segment::Field(member))) = (root, path.segments.first()) else {
+            return None;
         };
-        (root, constant)
+        let constant = self.program.member(owner, DefKind::Constant, member);
+        self.is_contract(owner)
+            .then(|| (member.as_str(), constant.into()))
     }
 
     fn value(&self, name: &str) -> Res {
@@ -479,7 +479,7 @@ impl<'a> Lowerer<'a> {
 
     fn global(&self, name: &str) -> Res {
         let scope = &self.program.files[self.file].scope;
-        scope.get(name).copied().map_or(Res::Err, Res::Def)
+        scope.get(name).copied().into()
     }
 
     fn is_contract(&self, def: DefId) -> bool {
@@ -511,10 +511,9 @@ impl<'a> Lowerer<'a> {
             None => (Res::Def(self.owner), name, start),
         };
         let function = match owner {
-            Res::Def(owner) => self.program.member(owner, DefKind::Function, member),
-            _ => None,
+            Res::Def(owner) => self.program.member(owner, DefKind::Function, member).into(),
+            _ => Res::Err,
         };
-        let function = function.map_or(Res::Err, Res::Def);
         self.record(member_start, member, function);
         function
     }

@@ -181,14 +181,16 @@ impl Program {
         let Some(owner) = self.files[file].contract else {
             return Vec::new();
         };
-        let at = (file, module.source);
         let member = |kind, name| {
             let def = self.member(owner, kind, name);
             def.expect("every member is declared")
         };
         let functions = module.ast.functions.iter().map(|function| {
             let def = member(DefKind::Function, &function.name);
-            (def, lower::function(self, at, owner, function))
+            (
+                def,
+                lower::function(self, file, module.source, owner, function),
+            )
         });
         let constants = module
             .ast
@@ -197,7 +199,10 @@ impl Program {
             .filter(|c| !c.name.contains('.'));
         let constants = constants.map(|constant| {
             let def = member(DefKind::Constant, &constant.name);
-            (def, lower::constant(self, at, owner, &constant.value))
+            (
+                def,
+                lower::constant(self, file, module.source, owner, &constant.value),
+            )
         });
         functions.chain(constants).collect()
     }

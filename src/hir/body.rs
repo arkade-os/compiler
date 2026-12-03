@@ -57,6 +57,12 @@ pub(crate) enum Res {
     Err,
 }
 
+impl From<Option<DefId>> for Res {
+    fn from(def: Option<DefId>) -> Self {
+        def.map_or(Res::Err, Res::Def)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Type {
     /// A builtin type or struct, such as `int` or `ScriptPubKey`.
