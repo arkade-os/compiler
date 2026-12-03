@@ -75,7 +75,7 @@ const arkadeCompletions = [
     S('const', 'Keyword', 'const ${1:int} ${2:NAME} = ${3:0};'),
     S('return', 'Keyword', 'return ${1:value};'),
     S('new', 'Keyword', 'new ${1:Contract}(${2:args})'),
-    S('import', 'Keyword', 'import "${1:./contract.ark}";', 'Import structs, a contract, or a library from a relative file'),
+    S('import', 'Keyword', 'import "${1:./contract.ark}";', 'Import structs, a contract, or a library from another file'),
     S('pragma', 'Keyword', 'pragma arkade ^${1:0.2.0};', 'Compiler version constraint'),
     S('true', 'Keyword', 'true'),
     S('false', 'Keyword', 'false'),

@@ -2,13 +2,15 @@
 //! explains lints and error codes, or lists the builtins.
 use std::error::Error;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::{env, fs, process};
 
 use arkade_compiler::errors::ErrorCode;
 use arkade_compiler::lint::{Level, Levels, Lint};
 use arkade_compiler::models::ContractJson;
-use arkade_compiler::{analyze_file, diagnostics, CompileOptions, Severity};
+use arkade_compiler::{
+    analyze_file_with_include_paths, diagnostics, Analysis, CompileOptions, Severity,
+};
 use clap::{CommandFactory, FromArgMatches, Parser as ClapParser};
 
 #[derive(ClapParser, Debug)]
@@ -27,6 +29,11 @@ struct Args {
     /// Disable constant folding, static branch removal, and assembly optimizations
     #[arg(long)]
     no_optimize: bool,
+
+    /// Look up an import that does not start with `./` or `../`, when no file next to the
+    /// importing file has its path, under this folder; repeat to search several in order
+    #[arg(long, value_name = "DIR")]
+    include_path: Vec<PathBuf>,
 
     /// Report every error and warning, with its location, instead of writing an artifact;
     /// exits with status 1 when there is an error
@@ -141,14 +148,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
 
+    if let Some(dir) = args.include_path.iter().find(|dir| !dir.is_dir()) {
+        return Err(format!("include path '{}' is not a directory", dir.display()).into());
+    }
     let mut options = CompileOptions::default();
     options.optimize = !args.no_optimize;
+    let analysis = analyze_file_with_include_paths(file_path, &args.include_path);
     if args.check {
-        check(file_path, args.json, options, &levels)?;
+        check(analysis, args.json, options, &levels)?;
         return Ok(());
     }
 
-    let analysis = analyze_file(file_path);
     let diagnostics = analysis.diagnostics_with(&levels);
     print_diagnostics(&analysis, &diagnostics, &mut io::stderr())?;
     if diagnostics.iter().any(|d| d.severity == Severity::Error) {
@@ -191,14 +201,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Print every diagnostic of the file at `path`, and exit with status 1 if one is an error.
+/// Print every diagnostic of `analysis`, and exit with status 1 if one is an error.
 fn check(
-    path: &Path,
+    analysis: Analysis,
     json: bool,
     options: CompileOptions,
     levels: &Levels,
 ) -> Result<(), Box<dyn Error>> {
-    let analysis = analyze_file(path);
     let diagnostics = analysis.check_with(options, levels);
     if json {
         let diagnostics: Vec<_> = diagnostics
