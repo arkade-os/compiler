@@ -1,4 +1,4 @@
-`checkSig`, `checkSigFromStack` or `checkMultisig` used as a value that can be false: an `if` condition, a `||` operand, a negation or a comparison.
+`checkSig`, `checkSigFromStack` or `checkMultisig` used, directly or through a `let`, as a value that can be false: an `if` condition, a `||` operand, a negation or a comparison.
 
 The VM fails the whole spend on an invalid non-empty signature, so the check is false only for an empty one.
 

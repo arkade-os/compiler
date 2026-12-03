@@ -1,4 +1,4 @@
-A hash of two or more `bytes` parameters joined with `+`.
+A hash of two or more `bytes`, `pubkey` or `signature` parameters joined with `+`.
 
 Their lengths vary, so `a + b` and `a' + b'` can be the same bytes for different values. A signature or commitment over the hash then also covers the other values.
 
