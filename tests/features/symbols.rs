@@ -118,12 +118,8 @@ fn symbols_resolve_bindings_calls_and_constants_across_files() {
         references(&files, symbols),
         [
             "fees.ark:3:49 amount -> Parameter amount int fees.ark:3:28",
-            "main.ark:6:29 LIMIT -> Constant LIMIT int main.ark:4:15",
-            "main.ark:9:56 Fees -> Library Fees fees.ark:1:9",
-            "main.ark:9:61 DELAY -> Constant DELAY int fees.ark:2:15",
-            "main.ark:15:63 Vault -> Contract Vault main.ark:3:10",
-            "main.ark:15:69 LIMIT -> Constant LIMIT int main.ark:4:15",
             "main.ark:6:21 xs -> Parameter xs int[2] main.ark:5:42",
+            "main.ark:6:29 LIMIT -> Constant LIMIT int main.ark:4:15",
             "main.ark:7:23 xs -> Parameter xs int[2] main.ark:5:42",
             "main.ark:8:27 x -> Variable x int main.ark:7:17",
             "main.ark:8:34 doubled -> Variable doubled int main.ark:8:17",
@@ -134,12 +130,18 @@ fn symbols_resolve_bindings_calls_and_constants_across_files() {
             "main.ark:9:36 Fees -> Library Fees fees.ark:1:9",
             "main.ark:9:41 calculate -> Function calculate int fees.ark:3:14",
             "main.ark:9:51 x -> Variable x int main.ark:7:17",
+            "main.ark:9:56 Fees -> Library Fees fees.ark:1:9",
+            "main.ark:9:61 DELAY -> Constant DELAY int fees.ark:2:15",
             "main.ark:11:26 sig -> Parameter sig signature main.ark:5:30",
             "main.ark:11:31 owner -> Parameter owner pubkey main.ark:3:32",
             "main.ark:12:17 helper -> Function helper int main.ark:15:22",
             "main.ark:12:24 total -> Variable total int main.ark:6:13",
             "main.ark:12:34 p -> Parameter p Point main.ark:3:22",
             "main.ark:15:54 amount -> Parameter amount int main.ark:15:33",
+            "main.ark:15:63 Vault -> Contract Vault main.ark:3:10",
+            "main.ark:15:69 LIMIT -> Constant LIMIT int main.ark:4:15",
+            "main.ark:18:26 ownerSig -> Parameter ownerSig signature main.ark:16:35",
+            "main.ark:18:36 owner -> Parameter owner pubkey main.ark:3:32",
         ]
     );
 }

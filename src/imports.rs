@@ -361,11 +361,21 @@ impl Analysis {
             sources.insert(path.to_string(), source.clone());
             Ok(source)
         };
-        let loaded = Loaded::load(&entry, &mut record, symbols.then_some(&mut table));
+        let mut files = Vec::new();
+        let loaded = Loaded::load(
+            &entry,
+            &mut record,
+            symbols.then_some(&mut table),
+            &mut files,
+        );
+        let program = hir::Program::new(&files);
+        if symbols {
+            table.resolve(&program);
+        }
         // TODO(hir): passes move onto the HIR one by one; until then debug builds check that it
         // names what the loader does.
         if let (true, Ok(loaded)) = (cfg!(debug_assertions), &loaded) {
-            loaded.check_hir(&loaded.hir(&sources), symbols.then_some(&table));
+            loaded.check_hir(&program);
         }
         Analysis {
             entry,
@@ -664,84 +674,16 @@ enum EmitError {
 }
 
 impl Loaded {
-    /// The HIR of the loaded files, built from their text again, so from ASTs no pass rewrote.
-    fn hir(&self, sources: &BTreeMap<String, String>) -> hir::Program {
-        let modules: Vec<_> = self
-            .modules
-            .iter()
-            .map(|(path, module)| {
-                let source = &sources[path];
-                let pairs = parser::try_parse(source).expect("a loaded file parses");
-                let imports = parser::imports(&pairs).expect("a loaded file's imports parse");
-                let imports = imports
-                    .into_iter()
-                    .map(|(import, _, selection)| {
-                        let import = import_path(path, &import).expect("a loaded import");
-                        (import, selection)
-                    })
-                    .collect();
-                // The parser evaluates constants, which can read imported ones.
-                let imported: Vec<_> = module
-                    .contract
-                    .constants
-                    .iter()
-                    .filter(|c| c.name.contains('.'))
-                    .cloned()
-                    .collect();
-                let ast = parser::build_ast(pairs, &imported).expect("a loaded file's AST");
-                hir::Module { path, ast, imports }
-            })
-            .collect();
-        hir::Program::new(&modules)
-    }
-
-    /// Panics unless `program` resolves each name as the loader and, when collected, `symbols`
-    /// do.
-    fn check_hir(&self, program: &hir::Program, symbols: Option<&Symbols>) {
+    /// Panics unless `program` names what the loader does and resolves every name.
+    fn check_hir(&self, program: &hir::Program) {
         for (_, file) in program.files.iter() {
             self.check_hir_scope(program, file);
         }
-        // Each reference symbols found, with the file and name span of its definition.
-        let expected: HashMap<_, _> = symbols
-            .into_iter()
-            .flat_map(|symbols| {
-                symbols.references().iter().map(|reference| {
-                    let definition = &symbols.definitions()[reference.definition];
-                    let target = (definition.file.as_str(), definition.span);
-                    ((reference.file.as_str(), reference.span), target)
-                })
-            })
-            .collect();
-        let mut names = HashSet::new();
-        let bodies = program.bodies.iter().map(|(def, (_, map))| (def, map));
-        let tapscripts = program.tapscripts.iter().map(|(def, (_, map))| (def, map));
-        for (&def, map) in bodies.chain(tapscripts) {
-            let at = program.defs[def].file;
-            let file = program.files[at].path.as_str();
+        for (def, map) in program.source_maps() {
+            let file = &program.files[program.defs[def].file].path;
             for &(span, res) in &map.names {
-                assert_ne!(
-                    res,
-                    hir::body::Res::Err,
-                    "unresolved name at {file}:{span:?}"
-                );
-                let target = program.target(at, res, map);
-                if let Some(&expected) = expected.get(&(file, span)) {
-                    assert_eq!(target, Some(expected), "name at {file}:{span:?}");
-                }
-                names.insert((file, span));
-            }
-        }
-        // Each name symbols finds in a function, the HIR finds too.
-        for &(file, span) in expected.keys() {
-            let functions = self.modules[file].contract.functions.iter();
-            let mut functions = functions
-                .filter(|f| !f.is_imported())
-                .map(|f| f.declaration);
-            if functions.any(|f| f.start <= span.start && span.end <= f.end) {
-                assert!(
-                    names.contains(&(file, span)),
-                    "{file}:{span:?} missing from the HIR"
-                );
+                let unresolved = res == hir::body::Res::Err;
+                assert!(!unresolved, "unresolved name at {file}:{span:?}");
             }
         }
     }
@@ -770,15 +712,25 @@ impl Loaded {
         }
     }
 
+    /// Load `entry` and its imports, adding each file that parses to `files`, failing or not.
     fn load(
         entry: &str,
         read: &mut impl FnMut(&str) -> Result<String, LoadError>,
         symbols: Option<&mut Symbols>,
+        files: &mut Vec<hir::SourceFile>,
     ) -> Result<Self, LoadFailure> {
         let mut loaded = Loaded {
             modules: BTreeMap::new(),
         };
-        load(entry, entry, read, &mut loaded, &mut Vec::new(), symbols)?;
+        load(
+            entry,
+            entry,
+            read,
+            &mut loaded,
+            &mut Vec::new(),
+            symbols,
+            files,
+        )?;
         Ok(loaded)
     }
 
@@ -1033,6 +985,7 @@ fn load(
     loaded: &mut Loaded,
     active: &mut Vec<String>,
     mut symbols: Option<&mut Symbols>,
+    files: &mut Vec<hir::SourceFile>,
 ) -> Result<(), LoadFailure> {
     if loaded.modules.contains_key(path) {
         return Ok(());
@@ -1087,6 +1040,7 @@ fn load(
                         loaded,
                         active,
                         symbols.as_deref_mut(),
+                        files,
                     )
                     .and_then(|()| {
                         let module = &loaded.modules[&dependency];
@@ -1164,6 +1118,13 @@ fn load(
             Ok(contract) => contract,
             Err(error) => return Err(failed.unwrap_or_else(|| error.into())),
         };
+        files.push(hir::SourceFile {
+            path: path.to_string(),
+            ast: contract.clone(),
+            imports: (selections.iter())
+                .map(|(dependency, _, selection)| (dependency.clone(), selection.clone()))
+                .collect(),
+        });
         let own_structs: HashSet<_> = contract.structs.iter().map(|s| s.name.clone()).collect();
         let declared = match failed {
             Some(error) => Err(error),
@@ -1172,7 +1133,7 @@ fn load(
         if let Err(error) = declared {
             // The contract is not typed yet, so an inferred `let` gets no type in its symbol.
             if let Some(symbols) = &mut symbols {
-                symbols.collect(path, source, &contract, &own_structs, &selections, &[]);
+                symbols.collect(path, &contract, &own_structs, &selections);
             }
             return Err(error);
         }
@@ -1244,21 +1205,17 @@ fn load(
             })?;
         }
         let own = HashMap::new();
-        let checked = compiler::fold_constants(&mut contract).and_then(|uses| {
+        let checked = compiler::fold_constants(&mut contract).and_then(|()| {
             visible_contracts.insert(contract.name.clone(), (&contract, &own));
             validate_scope(&contract, &visible_structs, &visible_contracts, &unlisted)
-                .map(|()| uses)
         });
-        let constant_uses = match checked {
-            Ok(uses) => uses,
-            Err(error) => {
-                // The contract is not typed yet, so an inferred `let` gets no type in its symbol.
-                if let Some(symbols) = &mut symbols {
-                    symbols.collect(path, source, &contract, &own_structs, &selections, &[]);
-                }
-                return Err(error.into());
+        if let Err(error) = checked {
+            // The contract is not typed yet, so an inferred `let` gets no type in its symbol.
+            if let Some(symbols) = &mut symbols {
+                symbols.collect(path, &contract, &own_structs, &selections);
             }
-        };
+            return Err(error.into());
+        }
         let mut seen: HashSet<_> = contract.structs.iter().map(|s| s.name.clone()).collect();
         let mut helpers = BTreeMap::new();
         for dependency in &dependencies {
@@ -1311,14 +1268,7 @@ fn load(
         // as its symbol's type, so hover shows `Policy#2` and completion offers no fields; give
         // symbols the readable name and its struct's fields if editors need them.
         if let Some(symbols) = &mut symbols {
-            symbols.collect(
-                path,
-                source,
-                &contract,
-                &own_structs,
-                &selections,
-                &constant_uses,
-            );
+            symbols.collect(path, &contract, &own_structs, &selections);
         }
         let prepared = prepared
             .map_err(|diagnostics| LoadFailure::Diagnostics(diagnostics, source.clone()))?;

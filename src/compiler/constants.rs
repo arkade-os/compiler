@@ -153,10 +153,9 @@ impl fmt::Display for ConstantError {
 
 impl error::Error for ConstantError {}
 
-/// Returns the path and span of each reference folded inside an expression.
-pub(crate) fn fold(contract: &mut Contract) -> Result<Vec<(Path, Vec<Span>)>, CompileError> {
+/// Fold every constant reference in `contract`'s types and function bodies into its value.
+pub(crate) fn fold(contract: &mut Contract) -> Result<(), CompileError> {
     let values = collect(contract)?;
-    let mut uses = Vec::new();
     for parameter in contract
         .parameters
         .iter_mut()
@@ -171,14 +170,14 @@ pub(crate) fn fold(contract: &mut Contract) -> Result<Vec<(Path, Vec<Span>)>, Co
         if let Some(return_type) = &mut function.return_type {
             fold_type(return_type, &values).map_err(at(function.span))?;
         }
-        fold_statements(&mut function.statements, &values, &mut uses)?;
+        fold_statements(&mut function.statements, &values)?;
     }
     for tapscript in &mut contract.tapscripts {
         for input in &mut tapscript.inputs {
             fold_type(&mut input.param_type, &values).map_err(at(input.span))?;
         }
     }
-    Ok(uses)
+    Ok(())
 }
 
 fn at(span: Span) -> impl Fn(ConstantError) -> CompileError {
@@ -492,14 +491,13 @@ fn fold_type(declared_type: &mut TypeName, values: &HashMap<String, String>) -> 
 fn fold_statements(
     statements: &mut [LocatedStatement],
     values: &HashMap<String, String>,
-    uses: &mut Vec<(Path, Vec<Span>)>,
 ) -> Result<(), CompileError> {
     for statement in statements {
         let at = at(statement.span);
         match &mut statement.statement {
             Statement::Call(expression)
             | Statement::Return(Some(expression))
-            | Statement::Require(expression) => fold_expression(expression, values, uses),
+            | Statement::Require(expression) => fold_expression(expression, values),
             Statement::Declaration { declared_type, .. } => {
                 fold_type(declared_type, values).map_err(at)?
             }
@@ -511,41 +509,41 @@ fn fold_statements(
                 if let Some(declared_type) = declared_type {
                     fold_type(declared_type, values).map_err(at)?;
                 }
-                fold_expression(value, values, uses);
+                fold_expression(value, values);
             }
             Statement::VarAssign { target, value } => {
                 if let AssignmentTarget::ArrayIndex { index, .. }
                 | AssignmentTarget::Access(index) = target
                 {
-                    fold_expression(index, values, uses);
+                    fold_expression(index, values);
                 }
-                fold_expression(value, values, uses);
+                fold_expression(value, values);
             }
             Statement::IfElse {
                 condition,
                 then_body,
                 else_body,
             } => {
-                fold_expression(condition, values, uses);
-                fold_statements(then_body, values, uses)?;
+                fold_expression(condition, values);
+                fold_statements(then_body, values)?;
                 if let Some(body) = else_body {
-                    fold_statements(body, values, uses)?;
+                    fold_statements(body, values)?;
                 }
             }
             Statement::ForIn { iterable, body, .. } => {
-                fold_expression(iterable, values, uses);
-                fold_statements(body, values, uses)?;
+                fold_expression(iterable, values);
+                fold_statements(body, values)?;
             }
             Statement::ForCount { count, body } => {
-                fold_count(count, values, uses);
-                fold_statements(body, values, uses)?;
+                fold_count(count, values);
+                fold_statements(body, values)?;
             }
             Statement::ForRange {
                 start, end, body, ..
             } => {
-                fold_count(start, values, uses);
-                fold_count(end, values, uses);
-                fold_statements(body, values, uses)?;
+                fold_count(start, values);
+                fold_count(end, values);
+                fold_statements(body, values)?;
             }
             Statement::Return(None) => {}
         }
@@ -553,31 +551,21 @@ fn fold_statements(
     Ok(())
 }
 
-fn fold_count(
-    count: &mut Expression,
-    values: &HashMap<String, String>,
-    uses: &mut Vec<(Path, Vec<Span>)>,
-) {
-    fold_expression(count, values, uses);
+fn fold_count(count: &mut Expression, values: &HashMap<String, String>) {
+    fold_expression(count, values);
     if let Ok(value) = evaluate(count, &mut no_names) {
         count.kind = ExprKind::Literal(value);
     }
 }
 
-fn fold_expression(
-    expression: &mut Expression,
-    values: &HashMap<String, String>,
-    uses: &mut Vec<(Path, Vec<Span>)>,
-) {
+fn fold_expression(expression: &mut Expression, values: &HashMap<String, String>) {
     if let ExprKind::Name(path) = &expression.kind {
         if let Some(value) = values.get(&path.key()) {
-            uses.push((path.clone(), expression.names.clone()));
             expression.kind = ExprKind::Literal(value.clone());
             return;
         }
         if let Some((constant, "length")) = path.split_last() {
             if let Some(value) = values.get(&constant.key()) {
-                uses.push((constant, expression.names.clone()));
                 let value = Box::new(expression.with_kind(ExprKind::Literal(value.clone())));
                 let field = "length".to_string();
                 expression.kind = ExprKind::FieldAccess { value, field };
@@ -598,7 +586,7 @@ fn fold_expression(
         }
     }
     for child in models::child_exprs_mut(expression) {
-        fold_expression(child, values, uses);
+        fold_expression(child, values);
     }
 }
 

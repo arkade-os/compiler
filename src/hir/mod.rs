@@ -138,8 +138,8 @@ pub(crate) struct Def {
 
 /// One file: its AST as parsed and the imports it lists, each resolved to the imported file's
 /// path.
-pub(crate) struct Module<'a> {
-    pub(crate) path: &'a str,
+pub(crate) struct SourceFile {
+    pub(crate) path: String,
     pub(crate) ast: Contract,
     pub(crate) imports: Vec<(String, Selection)>,
 }
@@ -157,21 +157,21 @@ pub(crate) struct Program {
 }
 
 impl Program {
-    /// The program of `modules`, which the loader has checked, so every import resolves.
-    pub(crate) fn new(modules: &[Module]) -> Self {
+    /// The program of `modules`, the files that parsed, whether or not they check.
+    pub(crate) fn new(modules: &[SourceFile]) -> Self {
         let mut program = Program::default();
         let files: HashMap<&str, FileId> = modules
             .iter()
-            .map(|module| (module.path, program.declare(module)))
+            .map(|module| (module.path.as_str(), program.declare(module)))
             .collect();
         for module in modules {
-            let file = files[module.path];
+            let file = files[module.path.as_str()];
             program.files[file].scope = program.scope(file, module, &files);
         }
         let mut bodies = Vec::new();
         let mut tapscripts = Vec::new();
         for module in modules {
-            let file = files[module.path];
+            let file = files[module.path.as_str()];
             bodies.extend(program.lower(file, module));
             tapscripts.extend(program.lower_tapscripts(file, module));
         }
@@ -181,7 +181,7 @@ impl Program {
     }
 
     /// The bodies of `module`'s functions and constants, which `file` declares.
-    fn lower(&self, file: FileId, module: &Module) -> Vec<(DefId, (Body, BodySourceMap))> {
+    fn lower(&self, file: FileId, module: &SourceFile) -> Vec<(DefId, (Body, BodySourceMap))> {
         let Some(owner) = self.files[file].contract else {
             return Vec::new();
         };
@@ -209,21 +209,23 @@ impl Program {
     fn scope(
         &self,
         file: FileId,
-        module: &Module,
+        module: &SourceFile,
         files: &HashMap<&str, FileId>,
     ) -> BTreeMap<String, DefId> {
         let named = |def: DefId| (self.defs[def].name.clone(), def);
         let mut scope: BTreeMap<_, _> = self.files[file].declared().map(named).collect();
+        // An import whose file failed to parse, or a name it does not declare, adds nothing.
         for (import, selection) in &module.imports {
-            let imported = &self.files[files[import.as_str()]];
+            let Some(&imported) = files.get(import.as_str()) else {
+                continue;
+            };
+            let imported = &self.files[imported];
             match selection {
                 None => scope.extend(imported.declared().map(named)),
-                Some(names) => scope.extend(names.iter().map(|name| {
-                    let def = imported
-                        .declared()
-                        .find(|&def| self.defs[def].name == name.name)
-                        .expect("the loader checked every listed name");
-                    (name.local().0.to_string(), def)
+                Some(names) => scope.extend(names.iter().filter_map(|name| {
+                    let mut declared = imported.declared();
+                    let def = declared.find(|&def| self.defs[def].name == name.name)?;
+                    Some((name.local().0.to_string(), def))
                 })),
             }
         }
@@ -234,7 +236,7 @@ impl Program {
     fn lower_tapscripts(
         &self,
         file: FileId,
-        module: &Module,
+        module: &SourceFile,
     ) -> Vec<(DefId, (TapBody, BodySourceMap))> {
         let Some(owner) = self.files[file].contract else {
             return Vec::new();
@@ -265,14 +267,23 @@ impl Program {
         }
     }
 
+    /// The source map of each function, constant and tapscript body, in declaration order.
+    pub(crate) fn source_maps(&self) -> impl Iterator<Item = (DefId, &BodySourceMap)> {
+        self.defs.iter().filter_map(|(def, _)| {
+            let body = self.bodies.get(&def).map(|(_, map)| map);
+            let map = body.or_else(|| self.tapscripts.get(&def).map(|(_, map)| map))?;
+            Some((def, map))
+        })
+    }
+
     /// `kind` named `name` in `owner`.
     pub(crate) fn member(&self, owner: DefId, kind: DefKind, name: &str) -> Option<DefId> {
         self.members.get(&(owner, kind, name.to_string())).copied()
     }
 
-    fn declare(&mut self, module: &Module) -> FileId {
+    fn declare(&mut self, module: &SourceFile) -> FileId {
         let file = self.files.alloc(File {
-            path: module.path.to_string(),
+            path: module.path.clone(),
             scope: BTreeMap::new(),
             structs: Vec::new(),
             contract: None,

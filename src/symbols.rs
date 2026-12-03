@@ -1,15 +1,13 @@
 //! Definitions and references with their source positions, for editors. Each analyzed file's
-//! typed `Contract` is collected in turn; an import resolves through its dependency's exports.
+//! typed `Contract` gives its definitions, in turn, so an import lists its dependency's exports;
+//! the HIR gives the references.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::Span;
-use crate::models::{
-    self, AssignmentTarget, Contract, ExprKind, Expression, LocatedStatement, Path, Statement,
-    TypeName,
-};
-use crate::parser;
+use crate::models::{Contract, LocatedStatement, Statement, TypeName};
 use crate::types::ArkType;
+use crate::{hir, parser};
 
 /// What a [`Definition`] declares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,17 +118,14 @@ impl Symbols {
         visible
     }
 
-    /// Record `contract`, typed, as `file`, which imports the names each of `imports` selects
-    /// from its dependency, under their aliases; `constants` are the constant references folded
-    /// away.
+    /// Record the definitions of `contract`, typed, as `file`, which imports the names each of
+    /// `imports` selects from its dependency, under their aliases.
     pub(crate) fn collect(
         &mut self,
         file: &str,
-        source: &str,
         contract: &Contract,
         own_structs: &HashSet<String>,
         imports: &[(String, Span, parser::Selection)],
-        constants: &[(Path, Vec<Span>)],
     ) {
         let mut names = Names::default();
         // A dependency that failed before its names were recorded has none.
@@ -158,8 +153,6 @@ impl Symbols {
         let mut collector = Collector {
             symbols: self,
             file,
-            source,
-            scopes: Vec::new(),
         };
         let owner = (!contract.name.is_empty()).then_some(contract.name.as_str());
         if let Some(owner) = owner {
@@ -233,8 +226,7 @@ impl Symbols {
         collector
             .symbols
             .globals
-            .insert(file.to_string(), names.globals.clone());
-        collector.scopes.push(names.globals);
+            .insert(file.to_string(), names.globals);
         // A listed name and its alias each refer to the declaration.
         for (dependency, _, selection) in imports {
             let exports = collector.symbols.exports.get(dependency);
@@ -258,26 +250,40 @@ impl Symbols {
                 }
             }
         }
-        for (path, names) in constants {
-            collector.qualified(&path.key(), names);
-        }
         for function in functions {
-            collector.scopes.push(HashMap::new());
             for parameter in &function.parameters {
                 let ty = Some(parameter.param_type.clone());
                 let visible = Some(function.declaration);
-                collector.bind(
-                    &parameter.name,
-                    SymbolKind::Parameter,
-                    ty,
-                    parameter.span,
-                    visible,
-                );
+                let (name, span) = (&parameter.name, parameter.span);
+                collector.define(name, SymbolKind::Parameter, ty, span, visible);
             }
             collector.statements(&function.statements, function.declaration.end);
-            collector.scopes.pop();
         }
         self.exports.insert(file.to_string(), names.exports);
+    }
+
+    /// Add a reference for each name `program` resolves to a recorded definition, then order
+    /// every reference by its position.
+    pub(crate) fn resolve(&mut self, program: &hir::Program) {
+        let definitions: HashMap<_, _> = (self.definitions.iter().enumerate())
+            .map(|(id, definition)| ((definition.file.as_str(), definition.span), id))
+            .collect();
+        for (def, map) in program.source_maps() {
+            let file = program.defs[def].file;
+            for &(span, res) in &map.names {
+                let target = program.target(file, res, map);
+                if let Some(&definition) = target.and_then(|target| definitions.get(&target)) {
+                    let file = program.files[file].path.clone();
+                    let reference = Reference {
+                        file,
+                        span,
+                        definition,
+                    };
+                    self.references.push(reference);
+                }
+            }
+        }
+        (self.references).sort_by(|a, b| (&a.file, a.span.start).cmp(&(&b.file, b.span.start)));
     }
 }
 
@@ -308,12 +314,10 @@ impl Names {
     }
 }
 
+/// Records one file's definitions.
 struct Collector<'a> {
     symbols: &'a mut Symbols,
     file: &'a str,
-    source: &'a str,
-    /// File-level names, then one frame per enclosing block.
-    scopes: Vec<HashMap<String, usize>>,
 }
 
 impl Collector<'_> {
@@ -337,98 +341,41 @@ impl Collector<'_> {
         self.symbols.definitions.len() - 1
     }
 
-    fn bind(
-        &mut self,
-        name: &str,
-        kind: SymbolKind,
-        ty: Option<TypeName>,
-        span: Span,
-        visible: Option<Span>,
-    ) {
-        let id = self.define(name, kind, ty, span, visible);
-        let frame = self.scopes.last_mut().expect("a block frame");
-        frame.insert(name.to_string(), id);
-    }
-
     fn local(&mut self, name: &str, ty: Option<TypeName>, span: Span, start: usize, end: usize) {
         let visible = Some(Span { start, end });
-        self.bind(name, SymbolKind::Variable, ty, span, visible);
+        self.define(name, SymbolKind::Variable, ty, span, visible);
     }
 
-    /// The identifier `name` at `span`, if the parser kept it, refers to its definition.
-    fn refer(&mut self, name: &str, span: Option<&Span>) {
-        let found = self.scopes.iter().rev().find_map(|frame| frame.get(name));
-        if let (Some(&definition), Some(&span)) = (found, span) {
-            let file = self.file.to_string();
-            let reference = Reference {
-                file,
-                span,
-                definition,
-            };
-            self.symbols.references.push(reference);
-        }
-    }
-
-    /// `name` or `Owner.name`, with its identifiers at `names`: the owner and the member are
-    /// each a reference.
-    fn qualified(&mut self, spelled: &str, names: &[Span]) {
-        let Some((owner, _)) = spelled.split_once('.') else {
-            return self.refer(spelled, names.first());
-        };
-        self.refer(owner, names.first());
-        let found = self.scopes[0].get(spelled).copied();
-        if let (Some(definition), Some(&span)) = (found, names.get(1)) {
-            let file = self.file.to_string();
-            let reference = Reference {
-                file,
-                span,
-                definition,
-            };
-            self.symbols.references.push(reference);
-        }
-    }
-
+    /// Define the locals `statements` bind, each visible from its binding to `end`, the end of
+    /// its block.
     fn statements(&mut self, statements: &[LocatedStatement], end: usize) {
+        let int = || Some(TypeName::Named("int".to_string()));
         for located in statements {
+            let after = located.span.end;
             match &located.statement {
                 Statement::Declaration {
                     name,
                     declared_type,
                 } => {
                     let ty = Some(declared_type.clone());
-                    self.local(name, ty, located.names[0], located.span.end, end)
+                    self.local(name, ty, located.names[0], after, end)
                 }
                 Statement::LetBinding {
                     name,
                     declared_type,
                     value,
                 } => {
-                    self.expression(value);
                     let ty = declared_type.clone().or_else(|| known(value.ty()));
-                    self.local(name, ty, located.names[0], located.span.end, end);
-                }
-                Statement::VarAssign { target, value } => {
-                    match target {
-                        AssignmentTarget::Binding(path) => {
-                            self.refer(&path.root, located.names.first())
-                        }
-                        AssignmentTarget::ArrayIndex { array, index } => {
-                            self.refer(&array.root, located.names.first());
-                            self.expression(index);
-                        }
-                        AssignmentTarget::Access(access) => self.expression(access),
-                    }
-                    self.expression(value);
+                    self.local(name, ty, located.names[0], after, end);
                 }
                 Statement::IfElse {
-                    condition,
                     then_body,
                     else_body,
+                    ..
                 } => {
-                    self.expression(condition);
-                    self.block(then_body, located.branches[0].end);
+                    self.statements(then_body, located.branches[0].end);
                     if let Some(else_body) = else_body {
-                        self.block(else_body, located.branches[1].end);
+                        self.statements(else_body, located.branches[1].end);
                     }
                 }
                 Statement::ForIn {
@@ -437,71 +384,30 @@ impl Collector<'_> {
                     iterable,
                     body,
                 } => {
-                    self.expression(iterable);
-                    self.scopes.push(HashMap::new());
                     let element = match iterable.ty() {
                         ArkType::Array(element, _) => known(element),
                         _ => None,
                     };
-                    let index_type = Some(TypeName::Named("int".to_string()));
-                    let (start, end) = (iterable.span.end, located.span.end);
-                    self.local(index_var, index_type, located.names[0], start, end);
-                    self.local(value_var, element, located.names[1], start, end);
-                    self.statements(body, located.span.end);
-                    self.scopes.pop();
+                    let start = iterable.span.end;
+                    self.local(index_var, int(), located.names[0], start, after);
+                    self.local(value_var, element, located.names[1], start, after);
+                    self.statements(body, after);
                 }
-                Statement::ForCount { count, body } => {
-                    self.expression(count);
-                    self.block(body, located.span.end);
-                }
+                Statement::ForCount { body, .. } => self.statements(body, after),
                 Statement::ForRange {
                     index_var,
-                    start,
-                    end,
+                    end: last,
                     body,
+                    ..
                 } => {
-                    self.expression(start);
-                    self.expression(end);
-                    self.scopes.push(HashMap::new());
-                    let index_type = Some(TypeName::Named("int".to_string()));
-                    let (start, end) = (end.span.end, located.span.end);
-                    self.local(index_var, index_type, located.names[0], start, end);
-                    self.statements(body, located.span.end);
-                    self.scopes.pop();
+                    self.local(index_var, int(), located.names[0], last.span.end, after);
+                    self.statements(body, after);
                 }
-                Statement::Call(_) | Statement::Return(_) | Statement::Require(_) => {
-                    for expression in located.statement.expressions() {
-                        self.expression(expression);
-                    }
-                }
+                Statement::VarAssign { .. }
+                | Statement::Call(_)
+                | Statement::Return(_)
+                | Statement::Require(_) => {}
             }
-        }
-    }
-
-    fn block(&mut self, statements: &[LocatedStatement], end: usize) {
-        self.scopes.push(HashMap::new());
-        self.statements(statements, end);
-        self.scopes.pop();
-    }
-
-    fn expression(&mut self, expression: &Expression) {
-        let names = &expression.names;
-        match &expression.kind {
-            ExprKind::Name(path) | ExprKind::ArrayIndex { array: path, .. } => {
-                self.refer(&path.root, names.first())
-            }
-            // The callee as written: `Owner.f` for a call the loader renamed to `f`.
-            ExprKind::Call { .. } => {
-                let spelled: Vec<_> = names.iter().map(|n| &self.source[n.start..n.end]).collect();
-                self.qualified(&spelled.join("."), names);
-            }
-            ExprKind::ContractInstance { contract_name, .. } => {
-                self.refer(contract_name, names.first())
-            }
-            _ => {}
-        }
-        for child in models::child_exprs(expression) {
-            self.expression(child);
         }
     }
 }
