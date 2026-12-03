@@ -128,6 +128,315 @@ fn debug_writes_the_source_maps_next_to_the_artifact() {
 }
 
 #[test]
+fn out_dir_writes_each_instantiated_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let grand =
+        "contract Grand(pubkey k) { function go(signature s) { require(checkSig(s, k)); } }";
+    let child = "import \"grand.ark\";\ncontract Child(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new Grand(k)); require(checkSig(s, k)); } }";
+    let main = "import \"../lib/child.ark\";\ncontract Main(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new Child(k)); require(checkSig(s, k)); } }";
+    // `GRAND` and `Grand` name one file where case is ignored.
+    let upper = "import \"lib/grand.ark\";\ncontract GRAND(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new Grand(k)); require(checkSig(s, k)); } }";
+    // Windows opens the `COM1` device for `Com1.json`.
+    let device =
+        "contract Com1(pubkey k) { function go(signature s) { require(checkSig(s, k)); } }";
+    for (path, source) in [
+        ("lib/grand.ark", grand),
+        ("lib/child.ark", child),
+        ("contracts/main.ark", main),
+        ("upper.ark", upper),
+        ("device.ark", device),
+    ] {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+    fs::create_dir(dir.path().join("out")).unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_arkadec"))
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        (output.status.code().unwrap(), stderr)
+    };
+    let read = |path: &str| -> serde_json::Value {
+        let mut json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join(path)).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("updatedAt");
+        json
+    };
+
+    assert_eq!(
+        run(&["contracts/main.ark", "--out-dir", "out", "--debug"]).0,
+        0
+    );
+    let written = || {
+        let mut files: Vec<_> = fs::read_dir(dir.path().join("out"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        files
+    };
+    assert_eq!(
+        written(),
+        [
+            "Child.debug.json",
+            "Child.json",
+            "Grand.debug.json",
+            "Grand.json",
+            "Main.debug.json",
+            "Main.json"
+        ]
+    );
+    // The entry is what `-o` writes, and each contract what compiling its file writes, with the
+    // files it reaches as its source.
+    for (name, file) in [
+        ("Main", "contracts/main.ark"),
+        ("Child", "lib/child.ark"),
+        ("Grand", "lib/grand.ark"),
+    ] {
+        assert_eq!(run(&[file, "-o", "alone.json"]).0, 0);
+        assert_eq!(read(&format!("out/{name}.json")), read("alone.json"));
+        let debug = read(&format!("out/{name}.debug.json"));
+        assert_eq!(
+            debug["artifactFingerprint"],
+            read("alone.json")["fingerprint"]
+        );
+    }
+    assert_eq!(read("out/Child.json")["source"]["entry"], "child.ark");
+    assert_eq!(
+        read("out/Main.json")["contracts"]["Child"],
+        read("out/Child.json")["codeHash"]
+    );
+    assert_eq!(
+        read("out/Child.json")["contracts"]["Grand"],
+        read("out/Grand.json")["codeHash"]
+    );
+
+    let (status, stderr) = run(&["contracts/main.ark", "--out-dir", "missing"]);
+    assert_eq!(status, 1);
+    assert!(
+        stderr.contains("output directory 'missing' is not an existing directory"),
+        "{stderr}"
+    );
+    assert_eq!(
+        run(&["contracts/main.ark", "--out-dir", "out", "-o", "main.json"]).0,
+        2
+    );
+    let (status, stderr) = run(&["upper.ark", "--out-dir", "out"]);
+    assert_eq!(status, 1);
+    assert!(
+        stderr.contains("contracts 'GRAND' and 'Grand' differ only in case"),
+        "{stderr}"
+    );
+    let (status, stderr) = run(&["device.ark", "--out-dir", "out"]);
+    assert_eq!(status, 1);
+    assert!(
+        stderr.contains("contract 'Com1' has a name Windows reserves for a device"),
+        "{stderr}"
+    );
+    assert!(!dir.path().join("missing").exists() && !dir.path().join("main.json").exists());
+    assert_eq!(written().len(), 6);
+    assert_eq!(read("out/Grand.json")["contractName"], "Grand");
+}
+
+#[test]
+fn out_dir_with_include_paths_writes_each_child_as_its_own_compile_does() {
+    let dir = tempfile::tempdir().unwrap();
+    // `Child` sits in a subfolder and imports a package through an include path, the `Vault`
+    // of package `@a` imports a file next to it, package `@b` declares another `Vault`, and
+    // `Twin` reaches a `pkg/x.ark` next to it and, through its helper, one under an include path.
+    for (path, source) in [
+        (
+            "contracts/main.ark",
+            r#"import "./sub/child.ark";
+import { Vault as AVault } from "@a/vault.ark";
+contract Main(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new Child(k)); require(tx.outputs[1].script == new AVault(k)); require(checkSig(s, k)); } }"#,
+        ),
+        (
+            "contracts/sub/child.ark",
+            r#"import "@scope/pkg/x.ark";
+contract Child(pubkey k) { function go(signature s) { require(X.value() == 2); require(checkSig(s, k)); } }"#,
+        ),
+        (
+            "contracts/both.ark",
+            r#"import { Vault as AVault } from "@a/vault.ark";
+import { Vault as BVault } from "@b/vault.ark";
+contract Both(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new AVault(k)); require(tx.outputs[1].script == new BVault(k)); require(checkSig(s, k)); } }"#,
+        ),
+        (
+            "contracts/own.ark",
+            r#"import { Vault as AVault } from "@a/vault.ark";
+contract Vault(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new AVault(k)); require(checkSig(s, k)); } }"#,
+        ),
+        (
+            "contracts/split.ark",
+            r#"import "./sub/twin.ark";
+contract Split(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new Twin(k)); require(checkSig(s, k)); } }"#,
+        ),
+        (
+            "contracts/sub/twin.ark",
+            r#"import "./pkg/x.ark"; import "./bridge/helper.ark";
+contract Twin(pubkey k) { function go(signature s) { require(Near.ONE + Helper.value() == 3); require(checkSig(s, k)); } }"#,
+        ),
+        (
+            "contracts/sub/pkg/x.ark",
+            "library Near { const int ONE = 1; }",
+        ),
+        (
+            "contracts/sub/bridge/helper.ark",
+            r#"import "pkg/x.ark"; library Helper { function value() int { return Far.TWO; } }"#,
+        ),
+        ("inc/pkg/x.ark", "library Far { const int TWO = 2; }"),
+        (
+            "node_modules/@scope/pkg/x.ark",
+            r#"import "./y.ark"; library X { function value() int { return Y.VALUE + 1; } }"#,
+        ),
+        (
+            "node_modules/@scope/pkg/y.ark",
+            "library Y { const int VALUE = 1; }",
+        ),
+        (
+            "inc/@a/vault.ark",
+            r#"import "./terms.ark";
+contract Vault(pubkey k) { function go(signature s) { require(tx.outputs[0].value >= Terms.MIN); require(checkSig(s, k)); } }"#,
+        ),
+        ("inc/@a/terms.ark", "library Terms { const int MIN = 2; }"),
+        (
+            "node_modules/@b/vault.ark",
+            "contract Vault(pubkey k) { function go(signature s) { require(checkSig(s, k)); } }",
+        ),
+    ] {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+    for out in ["out", "both", "split"] {
+        fs::create_dir(dir.path().join(out)).unwrap();
+    }
+    let run = |args: &[&str]| {
+        let flags = ["--include-path", "inc", "--include-path", "node_modules"];
+        let output = Command::new(env!("CARGO_BIN_EXE_arkadec"))
+            .current_dir(dir.path())
+            .args(flags.iter().chain(args))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        (output.status.code().unwrap(), stderr)
+    };
+    let read = |path: &str| -> arkade_compiler::ContractJson {
+        let mut json: arkade_compiler::ContractJson =
+            serde_json::from_str(&fs::read_to_string(dir.path().join(path)).unwrap()).unwrap();
+        json.updated_at = None;
+        json
+    };
+    let value = |json| serde_json::to_value(json).unwrap();
+    let written = |out: &str| {
+        let mut files: Vec<_> = fs::read_dir(dir.path().join(out))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        files
+    };
+
+    let (status, stderr) = run(&["contracts/main.ark", "--out-dir", "out", "--debug"]);
+    assert_eq!(status, 0, "{stderr}");
+    assert_eq!(
+        written("out"),
+        [
+            "Child.debug.json",
+            "Child.json",
+            "Main.debug.json",
+            "Main.json",
+            "Vault.debug.json",
+            "Vault.json"
+        ]
+    );
+    // Each is what compiling its file with the same include paths writes.
+    for (name, file) in [
+        ("Main", "contracts/main.ark"),
+        ("Child", "contracts/sub/child.ark"),
+        ("Vault", "inc/@a/vault.ark"),
+    ] {
+        assert_eq!(run(&[file, "-o", "alone.json"]).0, 0);
+        assert_eq!(
+            value(read(&format!("out/{name}.json"))),
+            value(read("alone.json"))
+        );
+        let debug: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(dir.path().join(format!("out/{name}.debug.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            debug["artifactFingerprint"].as_str(),
+            read("alone.json").fingerprint.as_deref()
+        );
+    }
+    // Keyed as its own compile would key them, `Twin`'s two `pkg/x.ark` would share a path, so
+    // that compile fails and `Twin` keeps the paths its parent's bundle gives them.
+    assert_eq!(run(&["contracts/sub/twin.ark", "-o", "alone.json"]).0, 1);
+    assert_eq!(run(&["contracts/split.ark", "--out-dir", "split"]).0, 0);
+    let include_paths = [dir.path().join("inc"), dir.path().join("node_modules")];
+    let (_, mut returned) = arkade_compiler::analyze_file_with_include_paths(
+        dir.path().join("contracts/split.ark"),
+        &include_paths,
+    )
+    .compile_with_contracts(Default::default(), &Default::default())
+    .unwrap();
+    // A child's bundle keys a package file by its path under the include path and the others
+    // below their common folder, and recompiles to the `codeHash` its parent pins.
+    let (main, split) = (read("out/Main.json"), read("split/Split.json"));
+    let twin = &[
+        "pkg/x.ark",
+        "sub/bridge/helper.ark",
+        "sub/pkg/x.ark",
+        "sub/twin.ark",
+    ][..];
+    for (parent, pin, child, keys) in [
+        (
+            &main,
+            "Child",
+            read("out/Child.json"),
+            &["@scope/pkg/x.ark", "@scope/pkg/y.ark", "child.ark"][..],
+        ),
+        (
+            &main,
+            "AVault",
+            read("out/Vault.json"),
+            &["terms.ark", "vault.ark"],
+        ),
+        (&split, "Twin", read("split/Twin.json"), twin),
+        (&split, "Twin", returned.remove(0), twin),
+    ] {
+        let bundle = child.source.as_ref().unwrap();
+        assert_eq!(bundle.files.keys().collect::<Vec<_>>(), keys);
+        let options = child.compiler.as_ref().unwrap().options.unwrap();
+        let mut rebuilt =
+            arkade_compiler::compile_sources_with_options(&bundle.entry, &bundle.files, options)
+                .unwrap();
+        assert_eq!(rebuilt.code_hash.as_ref(), Some(&parent.contracts[pin]));
+        rebuilt.updated_at = child.updated_at.clone();
+        assert_eq!(value(rebuilt), value(child));
+    }
+
+    // Two packages' `Vault`s, or a `Vault` and the one it instantiates, would share a file.
+    for file in ["contracts/both.ark", "contracts/own.ark"] {
+        let (status, stderr) = run(&[file, "--out-dir", "both"]);
+        assert_eq!(status, 1);
+        assert!(
+            stderr.contains(
+                "two different contracts are named 'Vault', so their files in 'both' would collide"
+            ),
+            "{stderr}"
+        );
+    }
+    assert!(written("both").is_empty());
+}
+
+#[test]
 fn check_suggests_a_close_name_and_explains_its_code() {
     let typo = "contract C(pubkey owner) {\n  function f(signature sig) {\n    require(chekSig(sig, ownr));\n  }\n}\n";
     let (_, stdout) = check(&["main.ark", "--check"], &[("main.ark", typo)]);

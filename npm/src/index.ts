@@ -170,10 +170,12 @@ export interface BuiltinDocs {
 
 /**
  * Source errors are diagnostics with a `null` artifact, not a rejection. `diagnostics` lists every
- * error and warning, warnings included on success. `debug` is `null` with `{ debug: false }`.
+ * error and warning, warnings included on success. `contracts` holds the artifact of every contract
+ * the entry instantiates, directly or through another one, once per `codeHash`, and `contractsDebug`
+ * their debug files in the same order. `debug` and `contractsDebug` are `null` with `{ debug: false }`.
  */
 export type CompileResult =
-    | { artifact: CompilerArtifact; debug: DebugInfo | null; diagnostics: Diagnostic[] }
+    | { artifact: CompilerArtifact; debug: DebugInfo | null; contracts: CompilerArtifact[]; contractsDebug: DebugInfo[] | null; diagnostics: Diagnostic[] }
     | { artifact: null; debug: null; diagnostics: Diagnostic[] };
 
 let initialization: ReturnType<typeof load> | undefined;
@@ -220,11 +222,12 @@ async function call<T>(method: (wasm: Awaited<ReturnType<typeof load>>) => strin
 export async function compile(input: CompileInput, options?: CompileOptions): Promise<CompileResult> {
     const { entry, files } = serializeInput(input);
     const { optimize, debug: withDebug } = options ?? {};
-    const { artifact, debug, diagnostics } = await call<{ artifact: string | null; debug: string | null; diagnostics: Diagnostic[] }>(
+    const { artifact, debug, contracts, contractsDebug, diagnostics } = await call<{ artifact: string | null; debug: string | null; contracts: string | null; contractsDebug: string | null; diagnostics: Diagnostic[] }>(
         wasm => wasm.compile_sources_with_diagnostics(entry, files, optimize, withDebug));
+    const parse = (json: string | null) => json === null ? null : JSON.parse(json);
     return artifact === null
         ? { artifact: null, debug: null, diagnostics }
-        : { artifact: JSON.parse(artifact), debug: debug === null ? null : JSON.parse(debug), diagnostics };
+        : { artifact: JSON.parse(artifact), debug: parse(debug), contracts: parse(contracts), contractsDebug: parse(contractsDebug), diagnostics };
 }
 
 /** Every diagnostic of a project without generating an artifact; a library entry is not an error. */

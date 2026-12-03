@@ -490,18 +490,32 @@ impl Analysis {
         options: crate::CompileOptions,
         levels: &Levels,
     ) -> Result<ContractJson, Vec<Diagnostic>> {
+        self.compile_with_contracts(options, levels)
+            .map(|(artifact, _)| artifact)
+    }
+
+    /// [`Analysis::compile_with`], with the artifact of every contract the entry instantiates,
+    /// directly or through another one, once per `codeHash`, in name order. Each is the artifact
+    /// that contract's file compiles to as the entry, with the same include paths, so it has the
+    /// `codeHash` its parent pins and its `source` holds only the files it reaches.
+    pub fn compile_with_contracts(
+        &self,
+        options: crate::CompileOptions,
+        levels: &Levels,
+    ) -> Result<(ContractJson, Vec<ContractJson>), Vec<Diagnostic>> {
         let loaded = self
             .loaded
             .as_ref()
             .map_err(|error| error.diagnostics(&self.entry))?;
-        loaded
+        let mut contracts = BTreeMap::new();
+        let artifact = loaded
             .emit(
                 &self.entry,
                 &self.sources,
                 &self.paths,
                 options,
                 levels,
-                &mut BTreeMap::new(),
+                &mut contracts,
             )
             .map_err(|error| match error {
                 EmitError::Library => {
@@ -512,7 +526,12 @@ impl Analysis {
                 }
                 EmitError::Lints(errors) => errors,
                 EmitError::Code(error, _) => vec![error.diagnostic(&self.entry)],
-            })
+            })?;
+        let mut contracts: Vec<_> = contracts.into_values().collect();
+        contracts.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut hashes = HashSet::new();
+        contracts.retain(|contract| hashes.insert(contract.code_hash.clone()));
+        Ok((artifact, contracts))
     }
 
     /// `compile`, failing with the message the `compile_*` functions return.
@@ -665,25 +684,7 @@ fn bundle_paths(
     included: &HashMap<String, String>,
     loaded: &Loaded,
 ) -> Result<BTreeMap<String, String>, LoadFailure> {
-    let mut base = Path::new(entry)
-        .parent()
-        .expect("absolute entry")
-        .to_path_buf();
-    for path in sources.keys().filter(|path| !included.contains_key(*path)) {
-        while !Path::new(path).starts_with(&base) {
-            base.pop();
-        }
-    }
-    let paths: BTreeMap<_, _> = sources
-        .keys()
-        .map(|path| {
-            let bundled = included.get(path).cloned().unwrap_or_else(|| {
-                let relative = Path::new(path).strip_prefix(&base).expect("common root");
-                relative.to_string_lossy().into_owned()
-            });
-            (path.clone(), bundled)
-        })
-        .collect();
+    let paths = bundle_keys(entry, sources, included);
     if !included.is_empty() {
         // The file each bundle path holds, the entry's first.
         let mut files = BTreeMap::from([(paths[entry].clone(), entry.to_string())]);
@@ -719,6 +720,33 @@ fn bundle_paths(
         .into_iter()
         .map(|(path, bundled)| (path, bundled.replace('\\', "/")))
         .collect())
+}
+
+/// [`bundle_paths`] without the check, with the platform's separators.
+fn bundle_keys(
+    entry: &str,
+    sources: &BTreeMap<String, String>,
+    included: &HashMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut base = Path::new(entry)
+        .parent()
+        .expect("absolute entry")
+        .to_path_buf();
+    for path in sources.keys().filter(|path| !included.contains_key(*path)) {
+        while !Path::new(path).starts_with(&base) {
+            base.pop();
+        }
+    }
+    sources
+        .keys()
+        .map(|path| {
+            let bundled = included.get(path).cloned().unwrap_or_else(|| {
+                let relative = Path::new(path).strip_prefix(&base).expect("common root");
+                relative.to_string_lossy().into_owned()
+            });
+            (path.clone(), bundled)
+        })
+        .collect()
 }
 
 pub(crate) fn check_sources(entry: &str, files: &BTreeMap<String, String>) -> Vec<Diagnostic> {
@@ -871,8 +899,9 @@ impl Loaded {
         })
     }
 
-    /// `files` are the sources of every module, `paths` their bundle paths where those differ,
-    /// and `hashes` the `codeHash` of each contract compiled so far for this artifact.
+    /// `files` are the sources of the modules `entry` reaches, `paths` their bundle paths where
+    /// those differ, and `contracts` the artifact of each contract compiled so far for this
+    /// artifact, by path.
     fn emit(
         &self,
         entry: &str,
@@ -880,13 +909,16 @@ impl Loaded {
         paths: &BTreeMap<String, String>,
         options: crate::CompileOptions,
         levels: &Levels,
-        hashes: &mut BTreeMap<String, String>,
+        contracts: &mut BTreeMap<String, ContractJson>,
     ) -> Result<ContractJson, EmitError> {
         let root = &self.modules[entry];
         if root.contract.is_library {
             return Err(EmitError::Library);
         }
-        let lints: Vec<_> = self.warnings(entry, levels).collect();
+        let lints: Vec<_> = self
+            .warnings(entry, levels)
+            .filter(|(path, _)| files.contains_key(*path))
+            .collect();
         let denied: Vec<_> = lints
             .iter()
             .flat_map(|(_, warnings)| warnings)
@@ -925,7 +957,9 @@ impl Loaded {
             options,
             &mut |name| {
                 let hash = match root.names.get(name) {
-                    Some((path, _)) => self.code_hash(path, files, paths, options, levels, hashes),
+                    Some((path, _)) => {
+                        self.code_hash(path, files, paths, options, levels, contracts)
+                    }
                     None => Err(InternalError::ContractNotLoaded {
                         name: name.to_string(),
                     }
@@ -941,9 +975,9 @@ impl Loaded {
         .map_err(|error| EmitError::Code(error, source))
     }
 
-    /// The `codeHash` of the contract declared in `path`, compiled as the entry, failing where
-    /// that compilation fails, and cached in `hashes` by path. Imports are acyclic and a contract
-    /// cannot instantiate itself, so the recursion ends.
+    /// The `codeHash` of the contract declared in `path`, compiled as the entry from the files it
+    /// reaches, failing where that compilation fails, with its artifact kept in `contracts` by
+    /// path. Imports are acyclic and a contract cannot instantiate itself, so the recursion ends.
     fn code_hash(
         &self,
         path: &str,
@@ -951,21 +985,62 @@ impl Loaded {
         paths: &BTreeMap<String, String>,
         options: crate::CompileOptions,
         levels: &Levels,
-        hashes: &mut BTreeMap<String, String>,
+        contracts: &mut BTreeMap<String, ContractJson>,
     ) -> Result<String, CompileError> {
-        if let Some(hash) = hashes.get(path) {
-            return Ok(hash.clone());
+        if let Some(contract) = contracts.get(path) {
+            return Ok(contract.code_hash.clone().expect("emit sets codeHash"));
         }
         let (path, module) = self.modules.get_key_value(path).ok_or_else(|| {
             let name = path.to_string();
             CompileError::from(InternalError::ContractNotLoaded { name })
         })?;
         let source = files.get(path).map_or("", String::as_str);
+        // The files the contract reaches. On disk, as its own compile keys them, those it reaches
+        // through an import found under an include path keep their bundle path, and the others
+        // are below their common folder. Where that gives two files one path, its own compile
+        // fails, and they keep their paths in this bundle, which holds one file per path.
+        // ponytail: scans every import for each file reached, O(files × imports) per contract;
+        // index the imports by importer if projects grow to thousands of files. A package file
+        // that imports one sibling both relatively and by package path gets a bundle that does not
+        // recompile, as its own compile rejects it (#362).
+        let mut reached = BTreeMap::new();
+        let mut included = HashMap::new();
+        let mut pending = vec![(path, false)];
+        let mut seen = HashSet::new();
+        while let Some((file, through)) = pending.pop() {
+            if !seen.insert((file, through)) {
+                continue;
+            }
+            reached.insert(file.clone(), files[file].clone());
+            if let Some(bundled) = paths.get(file).filter(|_| through) {
+                included.insert(file.clone(), bundled.clone());
+            }
+            for (_, import, _, dependency) in self.imports.iter().filter(|edge| edge.0 == *file) {
+                let found = import_path(file, import).ok().as_ref() != Some(dependency);
+                pending.push((dependency, through || found));
+            }
+        }
+        let paths = match paths.is_empty() {
+            true => BTreeMap::new(),
+            false => {
+                let keys: BTreeMap<_, _> = bundle_keys(path, &reached, &included)
+                    .into_iter()
+                    .map(|(path, bundled)| (path, bundled.replace('\\', "/")))
+                    .collect();
+                match keys.values().collect::<HashSet<_>>().len() == keys.len() {
+                    true => keys,
+                    false => reached
+                        .keys()
+                        .map(|file| (file.clone(), paths[file].clone()))
+                        .collect(),
+                }
+            }
+        };
         // Loading prepared this module as an import, without the checks only an entry gets.
         let compiled = match validator::validate_ast(&module.contract, true).first() {
             Some(issue) => Err(diagnostics::located(&issue.to_string(), issue.span, source)),
             None => self
-                .emit(path, files, paths, options, levels, hashes)
+                .emit(path, &reached, &paths, options, levels, contracts)
                 .map_err(|error| match error {
                     EmitError::Library => LoadError::LibraryEntry.to_string(),
                     EmitError::Lints(errors) => diagnostics::render_errors(&errors, source),
@@ -974,17 +1049,15 @@ impl Loaded {
                     }
                 }),
         };
-        let hash = compiled
-            .map_err(|message| {
-                CompileError::from(LoadError::DependencyFails {
-                    name: module.contract.name.clone(),
-                    path: path.clone(),
-                    message,
-                })
-            })?
-            .code_hash
-            .expect("emit sets codeHash");
-        hashes.insert(path.clone(), hash.clone());
+        let artifact = compiled.map_err(|message| {
+            CompileError::from(LoadError::DependencyFails {
+                name: module.contract.name.clone(),
+                path: path.clone(),
+                message,
+            })
+        })?;
+        let hash = artifact.code_hash.clone().expect("emit sets codeHash");
+        contracts.insert(path.clone(), artifact);
         Ok(hash)
     }
 }

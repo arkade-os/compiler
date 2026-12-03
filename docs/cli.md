@@ -16,12 +16,14 @@ cargo install --path . --locked          # installs arkadec from a checkout
 ```bash
 arkadec contract.ark                     # writes contract.json in the current directory
 arkadec contract.ark -o out.json
+arkadec contract.ark --out-dir build     # writes build/<ContractName>.json for it and each contract it instantiates
 arkadec contract.ark --check             # diagnostics only, no artifact
 ```
 
 | Option | Effect |
 |---|---|
 | `-o`, `--output <path>` | Writes the artifact to `<path>` instead of `<name>.json` in the current directory |
+| `--out-dir <dir>` | Writes `<ContractName>.json` into `<dir>` for the contract and for every contract it instantiates with `new`, directly or through another one; see [Instantiated contracts](#instantiated-contracts) |
 | `--no-optimize` | Skips constant folding, static branch removal, and assembly optimization |
 | `--include-path <dir>` | Looks up an import that does not start with `./` or `../`, and names no file next to its importing file, under `<dir>`; repeat it to search several folders in order. See [Packages](#packages) |
 | `--check` | Prints every error and warning as `file:line:column` and writes no artifact |
@@ -39,6 +41,16 @@ The source file must have the `.ark` extension.
 - A diagnostic with a fix-it prints it as a `help:` line, and `--check --json` gives it as `suggestions`, in the form [the WASM API](api.md#wasm) uses.
 
 From a checkout, `cargo run -- examples/htlc/htlc.ark -o /tmp/htlc.json` is the fastest way to inspect output.
+
+## Instantiated contracts
+
+A contract that uses `new Child(...)` pins the child's `codeHash` in its `contracts`, and a client needs the child's artifact to resolve the `<CONTRACT:Child(...)>` placeholder. `--out-dir <dir>` writes those artifacts with the entry's, all from one compile:
+
+- `<ContractName>.json` for the entry and for each contract it instantiates, directly or through another one, and with `--debug` each `<ContractName>.debug.json`. `<ContractName>` is the name the contract declares, not the alias an import gives it.
+- A contract appears once per `codeHash`: one used twice, or two that compile to the same `codeHash` under different names, are written once, under the name that sorts first.
+- Each child's artifact is the one compiling its own file with the same `--include-path` folders writes: it has the `codeHash` its parent pins, and its `source` holds only the files it reaches, a file found under an include path under its path from that folder and the others below their common folder. When that would give two files one path, so that compiling the child's file on its own fails, the child keeps the paths those files have in the entry's `source` instead.
+- `<dir>` must exist. Files of those names are overwritten, and other files in `<dir>` are left alone. When two different contracts would be written to one file, because they declare the same name, as two packages' `Vault` imported as `AVault` and `BVault` do, or names that differ only in case, which a case-insensitive filesystem treats as one, `arkadec` fails before writing anything. It also fails when a contract has a name Windows reserves for a device, such as `CON`, `NUL` or `COM1`, on every platform, since Windows would open the device instead of writing the file.
+- `--out-dir` cannot be combined with `-o` or `--check`. Without `--out-dir`, `arkadec` writes only the entry.
 
 ## Packages
 
