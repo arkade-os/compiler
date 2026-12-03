@@ -997,7 +997,8 @@ impl Loaded {
         let source = files.get(path).map_or("", String::as_str);
         // The files the contract reaches. On disk, as its own compile keys them, those it reaches
         // through an import found under an include path keep their bundle path, and the others
-        // are below their common folder.
+        // are below their common folder. Where that gives two files one path, its own compile
+        // fails, and they keep their paths in this bundle, which holds one file per path.
         // ponytail: scans every import for each file reached, O(files × imports) per contract;
         // index the imports by importer if projects grow to thousands of files. A package file
         // that imports one sibling both relatively and by package path gets a bundle that does not
@@ -1021,10 +1022,19 @@ impl Loaded {
         }
         let paths = match paths.is_empty() {
             true => BTreeMap::new(),
-            false => bundle_keys(path, &reached, &included)
-                .into_iter()
-                .map(|(path, bundled)| (path, bundled.replace('\\', "/")))
-                .collect(),
+            false => {
+                let keys: BTreeMap<_, _> = bundle_keys(path, &reached, &included)
+                    .into_iter()
+                    .map(|(path, bundled)| (path, bundled.replace('\\', "/")))
+                    .collect();
+                match keys.values().collect::<HashSet<_>>().len() == keys.len() {
+                    true => keys,
+                    false => reached
+                        .keys()
+                        .map(|file| (file.clone(), paths[file].clone()))
+                        .collect(),
+                }
+            }
         };
         // Loading prepared this module as an import, without the checks only an entry gets.
         let compiled = match validator::validate_ast(&module.contract, true).first() {

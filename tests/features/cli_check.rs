@@ -246,7 +246,8 @@ fn out_dir_writes_each_instantiated_contract() {
 fn out_dir_with_include_paths_writes_each_child_as_its_own_compile_does() {
     let dir = tempfile::tempdir().unwrap();
     // `Child` sits in a subfolder and imports a package through an include path, the `Vault`
-    // of package `@a` imports a file next to it, and package `@b` declares another `Vault`.
+    // of package `@a` imports a file next to it, package `@b` declares another `Vault`, and
+    // `Twin` reaches a `pkg/x.ark` next to it and, through its helper, one under an include path.
     for (path, source) in [
         (
             "contracts/main.ark",
@@ -271,6 +272,25 @@ contract Both(pubkey k) { function go(signature s) { require(tx.outputs[0].scrip
 contract Vault(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new AVault(k)); require(checkSig(s, k)); } }"#,
         ),
         (
+            "contracts/split.ark",
+            r#"import "./sub/twin.ark";
+contract Split(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new Twin(k)); require(checkSig(s, k)); } }"#,
+        ),
+        (
+            "contracts/sub/twin.ark",
+            r#"import "./pkg/x.ark"; import "./bridge/helper.ark";
+contract Twin(pubkey k) { function go(signature s) { require(Near.ONE + Helper.value() == 3); require(checkSig(s, k)); } }"#,
+        ),
+        (
+            "contracts/sub/pkg/x.ark",
+            "library Near { const int ONE = 1; }",
+        ),
+        (
+            "contracts/sub/bridge/helper.ark",
+            r#"import "pkg/x.ark"; library Helper { function value() int { return Far.TWO; } }"#,
+        ),
+        ("inc/pkg/x.ark", "library Far { const int TWO = 2; }"),
+        (
             "node_modules/@scope/pkg/x.ark",
             r#"import "./y.ark"; library X { function value() int { return Y.VALUE + 1; } }"#,
         ),
@@ -293,7 +313,7 @@ contract Vault(pubkey k) { function go(signature s) { require(tx.outputs[0].valu
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, source).unwrap();
     }
-    for out in ["out", "both"] {
+    for out in ["out", "both", "split"] {
         fs::create_dir(dir.path().join(out)).unwrap();
     }
     let run = |args: &[&str]| {
@@ -355,26 +375,50 @@ contract Vault(pubkey k) { function go(signature s) { require(tx.outputs[0].valu
             read("alone.json").fingerprint.as_deref()
         );
     }
+    // Keyed as its own compile would key them, `Twin`'s two `pkg/x.ark` would share a path, so
+    // that compile fails and `Twin` keeps the paths its parent's bundle gives them.
+    assert_eq!(run(&["contracts/sub/twin.ark", "-o", "alone.json"]).0, 1);
+    assert_eq!(run(&["contracts/split.ark", "--out-dir", "split"]).0, 0);
+    let include_paths = [dir.path().join("inc"), dir.path().join("node_modules")];
+    let (_, mut returned) = arkade_compiler::analyze_file_with_include_paths(
+        dir.path().join("contracts/split.ark"),
+        &include_paths,
+    )
+    .compile_with_contracts(Default::default(), &Default::default())
+    .unwrap();
     // A child's bundle keys a package file by its path under the include path and the others
     // below their common folder, and recompiles to the `codeHash` its parent pins.
-    let main = read("out/Main.json");
-    for (pin, name, keys) in [
+    let (main, split) = (read("out/Main.json"), read("split/Split.json"));
+    let twin = &[
+        "pkg/x.ark",
+        "sub/bridge/helper.ark",
+        "sub/pkg/x.ark",
+        "sub/twin.ark",
+    ][..];
+    for (parent, pin, child, keys) in [
         (
+            &main,
             "Child",
-            "Child",
+            read("out/Child.json"),
             &["@scope/pkg/x.ark", "@scope/pkg/y.ark", "child.ark"][..],
         ),
-        ("AVault", "Vault", &["terms.ark", "vault.ark"]),
+        (
+            &main,
+            "AVault",
+            read("out/Vault.json"),
+            &["terms.ark", "vault.ark"],
+        ),
+        (&split, "Twin", read("split/Twin.json"), twin),
+        (&split, "Twin", returned.remove(0), twin),
     ] {
-        let child = read(&format!("out/{name}.json"));
         let bundle = child.source.as_ref().unwrap();
         assert_eq!(bundle.files.keys().collect::<Vec<_>>(), keys);
         let options = child.compiler.as_ref().unwrap().options.unwrap();
         let mut rebuilt =
             arkade_compiler::compile_sources_with_options(&bundle.entry, &bundle.files, options)
                 .unwrap();
-        assert_eq!(rebuilt.code_hash.as_ref(), Some(&main.contracts[pin]));
-        rebuilt.updated_at = None;
+        assert_eq!(rebuilt.code_hash.as_ref(), Some(&parent.contracts[pin]));
+        rebuilt.updated_at = child.updated_at.clone();
         assert_eq!(value(rebuilt), value(child));
     }
 
