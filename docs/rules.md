@@ -4,7 +4,7 @@ Clippy (`[lints]` in `Cargo.toml`), rustfmt and the tests enforce what they can;
 
 ## Output
 
-- **A change not meant to change compiled contracts leaves every artifact byte-identical.** Compare the artifacts `arkadec` writes before and after, apart from `updatedAt`, optimized and with `--no-optimize`. `scripts/check-output-version.sh` cannot stand in for this: it compares with the last release only, so it stops seeing changes once the version has left that release's range.
+- **A change not meant to change compiled contracts leaves every `codeHash` and compile result unchanged.** Compile `examples/` and `tests/e2e/contracts/` before and after, optimized and with `--no-optimize`, and compare each artifact's `codeHash` and whether it compiled. `codeHash` covers the scripts; `updatedAt`, `compiler.version` and `fingerprint` may change without changing them. `scripts/check-output-version.sh` cannot stand in for this: it compares with the last release only, so it stops seeing changes once the version has left that release's range.
 
 ## Types
 

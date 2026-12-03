@@ -28,7 +28,7 @@ source ─ imports ─ parser ─ types ─ validator ─┬─ lint ───�
 
 ## Design decisions
 
-- **Typing happens once.** Everything after `types/` reads `Expression::ty`, so the validator and emission cannot disagree about a type.
+- **Types are computed by `types/` alone.** The validator and emission read `Expression::ty` instead of inferring types themselves, so they cannot disagree about a type. Code that builds new expressions after `types/` (loop unrolling in `compiler/lowering.rs`, `new X(...)` arguments in `imports.rs`) annotates them with `types/` too.
 - **Tables over names.** Each opcode, operator, `tx`/`this` property and builtin is described once (`opcodes/`, `operators.rs`, `properties.rs`, `builtins.rs`), and code reads that description rather than matching names. Syntax with its own parsing, such as `this.tunnel` and `requireRenewal`, is the exception and is matched in `parser/`.
 - **Arkade Script and tapscript leaves share no emission code.** They run on different VMs with different opcodes, and a leaf must keep a closure shape the operator recognizes.
 - **`codeHash` hashes a positionally renamed copy** (`canonical` in `compiler/mod.rs`), because clients recompute it from the [public recipe](docs/artifact.md#verifying-artifacts) and a rename must not change it.

@@ -175,12 +175,12 @@ mod tests {
     use std::path::Path;
 
     fn assert_module_headers(directory: &Path) {
-        for entry in fs::read_dir(directory).unwrap() {
-            let path = entry.unwrap().path();
+        for entry in fs::read_dir(directory).expect("src/ and its subdirectories are readable") {
+            let path = entry.expect("src/ entries are readable").path();
             if path.is_dir() {
                 assert_module_headers(&path);
             } else if path.extension().is_some_and(|extension| extension == "rs") {
-                let source = fs::read_to_string(&path).unwrap();
+                let source = fs::read_to_string(&path).expect("Rust sources are UTF-8");
                 assert!(
                     source.starts_with("//!"),
                     "{} has no //! header",
