@@ -8,7 +8,7 @@ mod lower;
 pub(crate) mod ty;
 pub(crate) mod typeck;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
@@ -16,7 +16,7 @@ use std::ops::{Index, IndexMut};
 
 use crate::compiler::constants::ConstantError;
 use crate::diagnostics::Span;
-use crate::models::{self, Contract};
+use crate::models::{Contract, TypeName};
 use crate::parser::Selection;
 use body::{Body, BodySourceMap, Res, TapBody, Type};
 
@@ -158,6 +158,12 @@ pub(crate) struct Program {
     members: HashMap<(DefId, DefKind, String), DefId>,
     /// The type each parameter, field and constant declares, and each function's result.
     pub(crate) types: HashMap<DefId, Type>,
+    /// Each of `types` as its declaration spells it.
+    pub(crate) written: HashMap<DefId, TypeName>,
+    /// The members of each contract and library, and the fields of each struct.
+    children: HashMap<DefId, Vec<DefId>>,
+    /// The private functions, which a transaction cannot call.
+    pub(crate) private: HashSet<DefId>,
     /// Each function's body and each constant's value.
     pub(crate) bodies: HashMap<DefId, (Body, BodySourceMap)>,
     pub(crate) tapscripts: HashMap<DefId, (TapBody, BodySourceMap)>,
@@ -174,8 +180,10 @@ impl Program {
         let file = self.declare(module);
         self.paths.insert(module.path.clone(), file);
         self.files[file].scope = self.scope(file, module);
-        let types = self.declared_types(file, module);
-        self.types.extend(types);
+        for (def, ty, written) in self.declared_types(file, module) {
+            self.types.insert(def, ty);
+            self.written.insert(def, written);
+        }
         let bodies = self.lower(file, module);
         self.bodies.extend(bodies);
         let tapscripts = self.lower_tapscripts(file, module);
@@ -200,33 +208,31 @@ impl Program {
         self.paths.get(path).copied()
     }
 
-    /// The types `module`'s declarations in `file` state.
-    fn declared_types(&self, file: FileId, module: &SourceFile) -> Vec<(DefId, Type)> {
+    /// The types `module`'s declarations in `file` state, resolved and as written.
+    fn declared_types(&self, file: FileId, module: &SourceFile) -> Vec<(DefId, Type, TypeName)> {
         let owner = self.files[file].contract;
-        let ty = |ty| lower::declared_type(self, file, owner, ty);
+        let ty =
+            |def, ty: &TypeName| (def, lower::declared_type(self, file, owner, ty), ty.clone());
         let mut types = Vec::new();
         for (&def, definition) in self.files[file].structs.iter().zip(&module.ast.structs) {
-            for field in &definition.fields {
-                let field_def = self.member(def, DefKind::Field, &field.name);
-                types.extend(field_def.map(|field_def| (field_def, ty(&field.param_type))));
-            }
+            let fields = self.children(def, DefKind::Field).zip(&definition.fields);
+            types.extend(fields.map(|(field, written)| ty(field, &written.param_type)));
         }
         let Some(owner) = owner else {
             return types;
         };
         let contract = &module.ast;
-        let parameters =
-            (contract.parameters.iter()).map(|p| (DefKind::Parameter, &p.name, &p.param_type));
-        let constants = (contract.constants.iter())
-            .filter(|c| !c.name.contains('.'))
-            .map(|c| (DefKind::Constant, &c.name, &c.const_type));
-        let results = (contract.functions.iter())
-            .filter_map(|f| Some((DefKind::Function, &f.name, f.return_type.as_ref()?)));
-        for (kind, name, declared) in parameters.chain(constants).chain(results) {
-            if let Some(def) = self.member(owner, kind, name) {
-                types.push((def, ty(declared)));
-            }
-        }
+        let parameters = self
+            .children(owner, DefKind::Parameter)
+            .zip(&contract.parameters);
+        types.extend(parameters.map(|(def, p)| ty(def, &p.param_type)));
+        let own = contract.constants.iter().filter(|c| !c.name.contains('.'));
+        let constants = self.children(owner, DefKind::Constant).zip(own);
+        types.extend(constants.map(|(def, c)| ty(def, &c.const_type)));
+        let own = contract.functions.iter().filter(|f| !f.is_imported());
+        let functions = self.children(owner, DefKind::Function).zip(own);
+        let results = functions.filter_map(|(def, f)| Some(ty(def, f.return_type.as_ref()?)));
+        types.extend(results);
         types
     }
 
@@ -235,23 +241,13 @@ impl Program {
         let Some(owner) = self.files[file].contract else {
             return Vec::new();
         };
-        let member = |kind, name| {
-            let def = self.member(owner, kind, name);
-            def.expect("every member is declared")
-        };
-        let functions = module.ast.functions.iter().map(|function| {
-            let def = member(DefKind::Function, &function.name);
-            (def, lower::function(self, file, owner, function))
-        });
-        let constants = module
-            .ast
-            .constants
-            .iter()
-            .filter(|c| !c.name.contains('.'));
-        let constants = constants.map(|constant| {
-            let def = member(DefKind::Constant, &constant.name);
-            (def, lower::constant(self, file, owner, &constant.value))
-        });
+        let ast = &module.ast;
+        let functions = self.children(owner, DefKind::Function).zip(&ast.functions);
+        let functions = functions.map(|(def, f)| (def, lower::function(self, file, owner, f)));
+        let own = ast.constants.iter().filter(|c| !c.name.contains('.'));
+        let constants = self.children(owner, DefKind::Constant).zip(own);
+        let constants =
+            constants.map(|(def, c)| (def, lower::constant(self, file, owner, &c.value)));
         functions.chain(constants).collect()
     }
 
@@ -286,12 +282,12 @@ impl Program {
         let Some(owner) = self.files[file].contract else {
             return Vec::new();
         };
-        let lower = |tapscript: &models::NamedTapscript| {
-            let def = self.member(owner, DefKind::Tapscript, &tapscript.name);
-            let def = def.expect("every tapscript is declared");
-            (def, lower::tapscript(self, file, owner, tapscript))
-        };
-        module.ast.tapscripts.iter().map(lower).collect()
+        let tapscripts = self
+            .children(owner, DefKind::Tapscript)
+            .zip(&module.ast.tapscripts);
+        tapscripts
+            .map(|(def, tapscript)| (def, lower::tapscript(self, file, owner, tapscript)))
+            .collect()
     }
 
     /// The file and name span of what `res` declares, in a body of `file` with `map`; `None`
@@ -337,9 +333,10 @@ impl Program {
         for definition in &contract.structs {
             let span = definition.span;
             let owner = self.def(DefKind::Struct, &definition.name, file, span, None);
-            for field in &definition.fields {
-                self.def(DefKind::Field, &field.name, file, field.span, Some(owner));
-            }
+            let fields = (definition.fields.iter())
+                .map(|field| self.def(DefKind::Field, &field.name, file, field.span, Some(owner)));
+            let fields = fields.collect();
+            self.children.insert(owner, fields);
             self.files[file].structs.push(owner);
         }
         if !contract.name.is_empty() {
@@ -349,12 +346,26 @@ impl Program {
                 DefKind::Contract
             };
             let owner = self.def(kind, &contract.name, file, contract.span, None);
-            for (kind, name, span) in members(contract) {
-                self.def(kind, name, file, span, Some(owner));
-            }
+            let members = (members(contract).collect::<Vec<_>>().into_iter())
+                .map(|(kind, name, span)| self.def(kind, name, file, span, Some(owner)));
+            let members: Vec<_> = members.collect();
+            let functions = members
+                .iter()
+                .filter(|&&m| self.defs[m].kind == DefKind::Function);
+            let own = contract.functions.iter().filter(|f| !f.is_imported());
+            let private = functions.zip(own).filter(|(_, f)| f.is_private);
+            let private: Vec<_> = private.map(|(&def, _)| def).collect();
+            self.private.extend(private);
+            self.children.insert(owner, members);
             self.files[file].contract = Some(owner);
         }
         file
+    }
+
+    /// The members of a contract or library, or the fields of a struct, in declaration order.
+    pub(crate) fn children(&self, owner: DefId, kind: DefKind) -> impl Iterator<Item = DefId> + '_ {
+        let children = self.children.get(&owner).into_iter().flatten().copied();
+        children.filter(move |&child| self.defs[child].kind == kind)
     }
 
     fn def(

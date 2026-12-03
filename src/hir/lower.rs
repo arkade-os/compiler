@@ -128,7 +128,9 @@ impl<'a> Lowerer<'a> {
     fn parameters(&mut self, parameters: &[Parameter]) -> Vec<LocalId> {
         let bind = |p: &Parameter| {
             let ty = self.ty(&p.param_type);
-            self.bind(&p.name, Some(ty), p.span)
+            let local = self.bind(&p.name, Some(ty), p.span);
+            self.map.types.insert(local, p.param_type.clone());
+            local
         };
         parameters.iter().map(bind).collect()
     }
@@ -159,6 +161,7 @@ impl<'a> Lowerer<'a> {
             } => {
                 let ty = self.ty(declared_type);
                 let local = self.bind(name, Some(ty.clone()), located.names[0]);
+                self.map.types.insert(local, declared_type.clone());
                 Stmt::Declare { local, ty }
             }
             Statement::LetBinding {
@@ -169,6 +172,9 @@ impl<'a> Lowerer<'a> {
                 let value = self.expr(value);
                 let ty = declared_type.as_ref().map(|ty| self.ty(ty));
                 let local = self.bind(name, ty.clone(), located.names[0]);
+                self.map
+                    .types
+                    .extend(declared_type.clone().map(|written| (local, written)));
                 Stmt::Let { local, ty, value }
             }
             Statement::VarAssign { target, value } => {

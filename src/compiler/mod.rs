@@ -17,7 +17,7 @@ use crate::models::{
 };
 use crate::opcodes::Opcode;
 use crate::validator::{self, references};
-use crate::{imports, types};
+use crate::{hir, imports, types};
 use error::{CompileErrorKind, InternalError};
 
 pub mod tapscript;
@@ -442,11 +442,12 @@ pub(crate) struct Prepared {
 /// `diagnostics::render_errors` adds `line N, column M: ` when it joins them.
 pub(crate) fn prepare(
     contract: &mut Contract,
+    checked: (&hir::Program, hir::FileId),
     require_entrypoint: bool,
     file: &str,
 ) -> Result<Prepared, Vec<Diagnostic>> {
     types::annotate(contract);
-    let ast_issues = validator::validate_ast(contract, require_entrypoint);
+    let ast_issues = validator::validate_ast(contract, checked, require_entrypoint);
     if !ast_issues.is_empty() {
         return Err(ast_issues
             .iter()

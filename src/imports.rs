@@ -408,10 +408,11 @@ impl Analysis {
         if symbols {
             table.resolve(&program);
         }
+        let loaded = loaded.map(|loaded| Loaded { program, ..loaded });
         // TODO(hir): passes move onto the HIR one by one; until then debug builds check that it
         // names what the loader does.
         if let (true, Ok(loaded)) = (cfg!(debug_assertions), &loaded) {
-            loaded.check_hir(&program);
+            loaded.check_hir(&loaded.program);
         }
         Analysis {
             entry,
@@ -873,6 +874,7 @@ struct Loaded {
     modules: BTreeMap<String, Module>,
     /// Each import as its importer, its text and span, and the path it resolved to.
     imports: Vec<(String, String, Span, String)>,
+    program: hir::Program,
 }
 
 enum EmitError {
@@ -1041,6 +1043,7 @@ impl Loaded {
         let mut loaded = Loaded {
             modules: BTreeMap::new(),
             imports: Vec::new(),
+            program: hir::Program::default(),
         };
         let active = &mut Vec::new();
         load(entry, entry, read, resolve, &mut loaded, active, collected)?;
@@ -1195,7 +1198,12 @@ impl Loaded {
             }
         };
         // Loading prepared this module as an import, without the checks only an entry gets.
-        let compiled = match validator::validate_ast(&module.contract, true).first() {
+        let file = self
+            .program
+            .file(path)
+            .expect("a loaded file is in the HIR");
+        let checked = (&self.program, file);
+        let compiled = match validator::validate_ast(&module.contract, checked, true).first() {
             Some(issue) => Err(diagnostics::located(&issue.to_string(), issue.span, source)),
             None => self
                 .emit(path, &reached, &paths, options, levels, contracts)
@@ -1435,15 +1443,15 @@ fn load(
         }
         let parsed = parser::build_ast(pairs, &constants);
         // The HIR evaluates constants itself, so it takes the AST before they are folded.
-        if let Ok(contract) = &parsed {
+        let hir_file = parsed.as_ref().ok().map(|contract| {
             collected.program.add(&hir::SourceFile {
                 path: path.to_string(),
                 ast: contract.clone(),
                 imports: (selections.iter())
                     .map(|(dependency, _, selection)| (dependency.clone(), selection.clone()))
                     .collect(),
-            });
-        }
+            })
+        });
         let parsed = parsed.and_then(|mut contract| {
             compiler::resolve_constants(&mut contract)?;
             compiler::leaf::fill(&mut contract)?;
@@ -1591,7 +1599,9 @@ fn load(
         }
         contract.functions.extend(helpers.into_values());
         let require_entrypoint = path == entry && !contract.is_library;
-        let prepared = compiler::prepare(&mut contract, require_entrypoint, path);
+        let hir_file = hir_file.expect("a file that parsed is in the HIR");
+        let checked = (&collected.program, hir_file);
+        let prepared = compiler::prepare(&mut contract, checked, require_entrypoint, path);
         // ponytail: a local typed by a stand-in, such as `let made = S.mk(a);`, keeps the stand-in
         // as its symbol's type, so hover shows `Policy#2` and completion offers no fields; give
         // symbols the readable name and its struct's fields if editors need them.

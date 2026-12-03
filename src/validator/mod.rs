@@ -6,16 +6,17 @@ use std::collections::{HashMap, HashSet};
 use std::{fmt, iter};
 
 use crate::diagnostics::Span;
+use crate::hir;
 use crate::lint::attributes;
 use crate::models::{
     self, child_exprs, Contract, Expression, KeyExpr, LocatedStatement, NamedTapscript, Statement,
-    StructDefinition, TapItem, TypeName, RESERVED_NAMES, RESERVED_PLACEHOLDERS,
+    StructDefinition, TapItem, TypeName, RESERVED_PLACEHOLDERS,
 };
-use crate::parser;
 use crate::types::ArkType;
 
 mod assets;
 mod bindings;
+mod declarations;
 pub(crate) mod error;
 mod expressions;
 mod functions;
@@ -89,158 +90,19 @@ fn locate(issues: &mut [ValidationIssue], span: Span) {
 
 /// Reads `Expression::ty`, so `types::annotate` must run first; an expression it
 /// leaves `Unknown` is an error.
-pub(crate) fn validate_ast(contract: &Contract, require_entrypoint: bool) -> Vec<ValidationIssue> {
+pub(crate) fn validate_ast(
+    contract: &Contract,
+    (program, file): (&hir::Program, hir::FileId),
+    require_entrypoint: bool,
+) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
-
-    check_struct_definitions(contract, &mut issues);
-
-    if require_entrypoint && contract.name.is_empty() {
-        issues.push(ValidationError::EmptyContractName.into());
-    }
-
-    let public_count = contract.functions.iter().filter(|f| !f.is_private).count();
-    if require_entrypoint && public_count == 0 && contract.tapscripts.is_empty() {
-        // A file with no contract has no name to locate this at.
-        issues.push(ValidationIssue {
-            span: (!contract.name.is_empty()).then_some(contract.span),
-            ..ValidationError::NoEntrypoint.into()
-        });
-    }
-
-    // Structs, parameters, inputs and locals are checked where they are walked.
-    let kind = if contract.is_library {
-        Declared::Library
-    } else {
-        Declared::Contract
-    };
-    let constants = contract.constants.iter().filter(|c| !c.name.contains('.'));
-    let functions = contract.functions.iter().filter(|f| !f.is_imported());
-    let tapscripts = contract.tapscripts.iter();
-    let declarations = iter::once((kind, &contract.name, contract.span))
-        .chain(constants.map(|c| (Declared::Constant, &c.name, c.span)))
-        .chain(functions.map(|f| (Declared::Function, &f.name, f.span)))
-        .chain(tapscripts.map(|t| (Declared::Tapscript, &t.name, t.span)));
-    for (context, name, span) in declarations {
-        let first = issues.len();
-        let callable = matches!(context, Declared::Function | Declared::Tapscript);
-        validate_source_identifier(name, context, &mut issues);
-        if callable && parser::reserved_function_signature(name).is_some() {
-            let name = name.clone();
-            issues.push(ValidationError::ReservedFunctionName { name }.into());
-        }
-        locate(&mut issues[first..], span);
-    }
-
-    {
-        let mut seen: HashSet<&str> = HashSet::new();
-        for func in contract.functions.iter().filter(|f| !f.is_imported()) {
-            if !seen.insert(func.name.as_str()) {
-                let name = func.name.clone();
-                issues.push(ValidationError::DuplicateFunction { name }.at(func.span));
-            }
-        }
-    }
-
-    {
-        let mut seen: HashSet<&str> = HashSet::new();
-        for param in &contract.parameters {
-            let first = issues.len();
-            validate_source_identifier(&param.name, Declared::ConstructorParameter, &mut issues);
-            if !seen.insert(param.name.as_str()) {
-                let name = param.name.clone();
-                issues.push(ValidationError::DuplicateConstructorParameter { name }.into());
-            }
-            locate(&mut issues[first..], param.span);
-        }
-    }
-
-    for func in contract.functions.iter().filter(|f| !f.is_imported()) {
-        let first = issues.len();
-        let mut seen: HashSet<&str> = HashSet::new();
-        for param in &func.parameters {
-            let function = func.name.clone();
-            let context = Declared::FunctionParameter { function };
-            validate_source_identifier(&param.name, context, &mut issues);
-            if !seen.insert(param.name.as_str()) {
-                issues.push(
-                    ValidationError::DuplicateParameter {
-                        name: param.name.clone(),
-                        function: func.name.clone(),
-                    }
-                    .into(),
-                );
-            }
-        }
-        locate(&mut issues[first..], func.span);
-    }
+    let declarations = declarations::Declarations::new(program, file);
+    declarations.structs(&mut issues);
+    declarations.entrypoint(require_entrypoint, &mut issues);
+    declarations.names(&mut issues);
 
     functions::validate_functions(contract, &mut issues);
-
-    {
-        let mut seen: HashSet<&str> = HashSet::new();
-        for ts in &contract.tapscripts {
-            if !seen.insert(ts.name.as_str()) {
-                let name = ts.name.clone();
-                issues.push(ValidationError::DuplicateTapscript { name }.at(ts.span));
-            }
-        }
-    }
-
-    // The operator supplies the reserved names, so no constructor parameter may.
-    for p in &contract.parameters {
-        if RESERVED_NAMES.contains(&p.name.as_str()) {
-            let name = p.name.clone();
-            issues.push(ValidationError::ReservedConstructorParameter { name }.at(p.span));
-        }
-    }
-
-    for ts in &contract.tapscripts {
-        for p in &ts.inputs {
-            let first = issues.len();
-            let tapscript = ts.name.clone();
-            validate_source_identifier(
-                &p.name,
-                Declared::TapscriptInput { tapscript },
-                &mut issues,
-            );
-            let (tapscript, input, ty) = (ts.name.clone(), p.name.clone(), p.param_type.clone());
-            if RESERVED_NAMES.contains(&p.name.as_str()) {
-                let (tapscript, input) = (tapscript.clone(), input.clone());
-                issues.push(ValidationError::ReservedTapscriptInput { tapscript, input }.into());
-            }
-            if p.param_type.array_parts().is_some() {
-                let (tapscript, input, ty) = (tapscript.clone(), input.clone(), ty.clone());
-                let error = ValidationError::ArrayTapscriptInput {
-                    tapscript,
-                    input,
-                    ty,
-                };
-                issues.push(error.into());
-            }
-            if p.param_type.is_builtin_struct()
-                || contract
-                    .structs
-                    .iter()
-                    .any(|definition| p.param_type.name() == Some(&definition.name))
-            {
-                let error = ValidationError::StructTapscriptInput {
-                    tapscript,
-                    input,
-                    ty,
-                };
-                issues.push(error.into());
-            }
-            locate(&mut issues[first..], p.span);
-        }
-        let mut seen = HashSet::new();
-        for p in &ts.inputs {
-            if !seen.insert(p.name.as_str()) {
-                let (input, tapscript) = (p.name.clone(), ts.name.clone());
-                issues
-                    .push(ValidationError::DuplicateTapscriptInput { input, tapscript }.at(p.span));
-            }
-        }
-    }
+    declarations.tapscript_names(&mut issues);
 
     check_shadowing(contract, &mut issues);
     check_unused(contract, &mut issues);
@@ -298,160 +160,7 @@ fn check_typed(statements: &[LocatedStatement], issues: &mut Vec<ValidationIssue
     }
 }
 
-fn check_struct_definitions(contract: &Contract, issues: &mut Vec<ValidationIssue>) {
-    let mut names = HashSet::new();
-    for definition in &contract.structs {
-        if models::is_builtin_type(&definition.name) || models::is_builtin_struct(&definition.name)
-        {
-            let name = definition.name.clone();
-            issues.push(ValidationError::StructCollidesWithBuiltin { name }.at(definition.span));
-        } else {
-            let first = issues.len();
-            validate_source_identifier(&definition.name, Declared::Struct, issues);
-            locate(&mut issues[first..], definition.span);
-        }
-        if !names.insert(definition.name.as_str()) {
-            let name = definition.name.clone();
-            issues.push(ValidationError::DuplicateStruct { name }.into());
-        }
-        let mut fields = HashSet::new();
-        for field in &definition.fields {
-            let first = issues.len();
-            let name = definition.name.clone();
-            validate_source_identifier(&field.name, Declared::StructField { name }, issues);
-            locate(&mut issues[first..], field.span);
-            if !fields.insert(field.name.as_str()) {
-                let error = ValidationError::DuplicateStructField {
-                    field: field.name.clone(),
-                    name: definition.name.clone(),
-                };
-                issues.push(error.at(field.span));
-            }
-        }
-    }
-
-    let definitions = contract
-        .structs
-        .iter()
-        .map(|definition| (definition.name.as_str(), definition))
-        .collect::<HashMap<_, _>>();
-    let mut validated = HashSet::new();
-    for definition in &contract.structs {
-        validate_struct_fields(
-            definition,
-            &definitions,
-            &mut Vec::new(),
-            &mut validated,
-            issues,
-        );
-    }
-    for parameter in contract.parameters.iter().chain(
-        contract
-            .tapscripts
-            .iter()
-            .flat_map(|tapscript| &tapscript.inputs),
-    ) {
-        validate_declared_type(
-            &parameter.param_type,
-            Declared::Parameter,
-            &definitions,
-            issues,
-        );
-    }
-    for function in &contract.functions {
-        let first = issues.len();
-        for parameter in &function.parameters {
-            validate_declared_type(
-                &parameter.param_type,
-                Declared::Parameter,
-                &definitions,
-                issues,
-            );
-        }
-        // Imported helpers are positioned in their defining file.
-        if !function.is_imported() {
-            validate_local_types(&function.statements, &function.name, &definitions, issues);
-            locate(&mut issues[first..], function.span);
-        }
-    }
-}
-
-fn validate_local_types(
-    statements: &[LocatedStatement],
-    function_name: &str,
-    definitions: &HashMap<&str, &StructDefinition>,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    for statement in statements {
-        let first = issues.len();
-        match &statement.statement {
-            Statement::Declaration { declared_type, .. }
-            | Statement::LetBinding {
-                declared_type: Some(declared_type),
-                ..
-            } => {
-                if !declared_type.is_builtin_struct() {
-                    let function = function_name.to_string();
-                    let context = Declared::LocalDeclaration { function };
-                    validate_declared_type(declared_type, context, definitions, issues);
-                }
-            }
-            Statement::IfElse {
-                then_body,
-                else_body,
-                ..
-            } => {
-                validate_local_types(then_body, function_name, definitions, issues);
-                if let Some(else_body) = else_body {
-                    validate_local_types(else_body, function_name, definitions, issues);
-                }
-            }
-            Statement::ForIn { body, .. }
-            | Statement::ForCount { body, .. }
-            | Statement::ForRange { body, .. } => {
-                validate_local_types(body, function_name, definitions, issues);
-            }
-            _ => {}
-        }
-        locate(&mut issues[first..], statement.span);
-    }
-}
-
-fn validate_struct_fields<'a>(
-    definition: &'a StructDefinition,
-    definitions: &HashMap<&'a str, &'a StructDefinition>,
-    stack: &mut Vec<&'a str>,
-    validated: &mut HashSet<&'a str>,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    if stack.contains(&definition.name.as_str()) {
-        let cycle = stack.iter().copied().chain([definition.name.as_str()]);
-        let cycle = cycle.map(str::to_string).collect();
-        issues.push(ValidationError::RecursiveStruct { cycle }.at(definition.span));
-        return;
-    }
-    if !validated.insert(definition.name.as_str()) {
-        return;
-    }
-    stack.push(&definition.name);
-    for field in &definition.fields {
-        let base = field.param_type.base_name();
-        // A built-in name keeps its built-in layout even where a struct reuses it.
-        if models::is_builtin_type(base) || models::is_builtin_struct(base) {
-            continue;
-        }
-        let context = Declared::Field {
-            name: definition.name.clone(),
-            field: field.name.clone(),
-        };
-        validate_declared_type(&field.param_type, context, definitions, issues);
-        if let Some(nested) = definitions.get(base) {
-            validate_struct_fields(nested, definitions, stack, validated, issues);
-        }
-    }
-    stack.pop();
-}
-
+// TODO(hir): goes once the function checks read the HIR's declared types.
 fn validate_declared_type(
     declared_type: &TypeName,
     context: Declared,
@@ -617,9 +326,15 @@ mod tests {
     }
 
     fn validate(contract: &Contract) -> Vec<ValidationIssue> {
+        let mut program = hir::Program::default();
+        let file = program.add(&hir::SourceFile {
+            path: "main.ark".to_string(),
+            ast: contract.clone(),
+            imports: Vec::new(),
+        });
         let mut contract = contract.clone();
         types::annotate(&mut contract);
-        validate_ast(&contract, true)
+        validate_ast(&contract, (&program, file), true)
     }
 
     #[test]

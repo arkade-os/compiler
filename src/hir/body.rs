@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use super::{Arena, DefId, Idx};
 use crate::builtins::Builtin;
 use crate::diagnostics::Span;
-use crate::models::{AssetLookupSource, GroupIOSource, HashFn, Segment, TimeUnit};
+use crate::models::{AssetLookupSource, GroupIOSource, HashFn, Segment, TimeUnit, TypeName};
 use crate::operators::{BinaryOperator, UnaryOperator};
 use crate::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
@@ -39,6 +39,8 @@ pub(crate) struct BodySourceMap {
     pub(crate) stmts: HashMap<StmtId, Span>,
     /// Each local's name.
     pub(crate) locals: HashMap<LocalId, Span>,
+    /// Each local's declared type, as written.
+    pub(crate) types: HashMap<LocalId, TypeName>,
     /// Each name the body spells, in source order, and what it names.
     pub(crate) names: Vec<(Span, Res)>,
 }
