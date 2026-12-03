@@ -543,6 +543,19 @@ fn selective_imports_reject_names_the_file_does_not_declare_where_they_are_liste
             "expected 'from'",
         ),
         ("import ;", ";", ";", "expected '{' or a string"),
+        (
+            r#"import { Policy Fees } from "lib.ark";"#,
+            "Fees",
+            "F",
+            "expected ',', '}' or 'as'",
+        ),
+        (r#"import { Policy } from ;"#, ";", ";", "expected a string"),
+        (
+            r#"import "inner.ark"; import Policy from "lib.ark";"#,
+            "Policy",
+            "P",
+            "expected '{' or a string",
+        ),
     ] {
         let files = selecting(imports, body);
         let [diagnostic]: [_; 1] = arkade_compiler::check("main.ark", &files)

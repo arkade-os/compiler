@@ -303,8 +303,14 @@ fn lone_word(source: &str, at: usize) -> Option<Range<usize>> {
         .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_')
         .len();
     let word = &source[start..end];
-    let starts_statement = source[..code_end(source, start)].ends_with([';', '{', '}']);
-    let keyword = ["return", "else", "require", "let", "if", "for"].contains(&word);
+    let before = &source[..code_end(source, start)];
+    // The `{` of `import {` opens a list of names, not a block.
+    let starts_statement = before.ends_with([';', '{', '}'])
+        && !trim_trivia_end(&before[..before.len() - 1]).ends_with("import");
+    let keyword = [
+        "return", "else", "require", "let", "if", "for", "import", "from",
+    ]
+    .contains(&word);
     // A word the error splits, as at the `é` of `héllo`, is not one on its own.
     let split = source[end..].starts_with(char::is_alphanumeric);
     let lone = word.starts_with(|c: char| c.is_ascii_alphabetic())
