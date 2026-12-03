@@ -4,6 +4,8 @@
 #[expect(dead_code, reason = "passes read bodies as they move onto the HIR")]
 pub(crate) mod body;
 mod lower;
+pub(crate) mod ty;
+pub(crate) mod typeck;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -14,7 +16,7 @@ use std::ops::{Index, IndexMut};
 use crate::diagnostics::Span;
 use crate::models::{self, Contract};
 use crate::parser::Selection;
-use body::{Body, BodySourceMap, Res, TapBody};
+use body::{Body, BodySourceMap, Res, TapBody, Type};
 
 /// An index into an [`Arena`] of `T`.
 pub(crate) struct Idx<T> {
@@ -151,9 +153,13 @@ pub(crate) struct Program {
     /// Each contract's and struct's members by kind and name; a function and a tapscript may
     /// share a name.
     members: HashMap<(DefId, DefKind, String), DefId>,
+    /// The type each parameter, field and constant declares, and each function's result.
+    pub(crate) types: HashMap<DefId, Type>,
     /// Each function's body and each constant's value.
     pub(crate) bodies: HashMap<DefId, (Body, BodySourceMap)>,
     pub(crate) tapscripts: HashMap<DefId, (TapBody, BodySourceMap)>,
+    /// The types in each function's body.
+    pub(crate) typeck: HashMap<DefId, typeck::Types>,
 }
 
 impl Program {
@@ -168,6 +174,11 @@ impl Program {
             let file = files[module.path.as_str()];
             program.files[file].scope = program.scope(file, module, &files);
         }
+        let types: Vec<_> = modules
+            .iter()
+            .flat_map(|module| program.declared_types(files[module.path.as_str()], module))
+            .collect();
+        program.types.extend(types);
         let mut bodies = Vec::new();
         let mut tapscripts = Vec::new();
         for module in modules {
@@ -177,7 +188,42 @@ impl Program {
         }
         program.bodies.extend(bodies);
         program.tapscripts.extend(tapscripts);
+        let functions = (program.bodies.iter())
+            .filter(|(&def, _)| program.defs[def].kind == DefKind::Function)
+            .map(|(&def, (body, _))| (def, typeck::function(&program, def, body)));
+        let typeck: HashMap<_, _> = functions.collect();
+        program.typeck = typeck;
         program
+    }
+
+    /// The types `module`'s declarations in `file` state.
+    fn declared_types(&self, file: FileId, module: &SourceFile) -> Vec<(DefId, Type)> {
+        let owner = self.files[file].contract;
+        let ty = |ty| lower::declared_type(self, file, owner, ty);
+        let mut types = Vec::new();
+        for (&def, definition) in self.files[file].structs.iter().zip(&module.ast.structs) {
+            for field in &definition.fields {
+                let field_def = self.member(def, DefKind::Field, &field.name);
+                types.extend(field_def.map(|field_def| (field_def, ty(&field.param_type))));
+            }
+        }
+        let Some(owner) = owner else {
+            return types;
+        };
+        let contract = &module.ast;
+        let parameters =
+            (contract.parameters.iter()).map(|p| (DefKind::Parameter, &p.name, &p.param_type));
+        let constants = (contract.constants.iter())
+            .filter(|c| !c.name.contains('.'))
+            .map(|c| (DefKind::Constant, &c.name, &c.const_type));
+        let results = (contract.functions.iter())
+            .filter_map(|f| Some((DefKind::Function, &f.name, f.return_type.as_ref()?)));
+        for (kind, name, declared) in parameters.chain(constants).chain(results) {
+            if let Some(def) = self.member(owner, kind, name) {
+                types.push((def, ty(declared)));
+            }
+        }
+        types
     }
 
     /// The bodies of `module`'s functions and constants, which `file` declares.

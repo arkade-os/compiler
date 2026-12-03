@@ -22,7 +22,7 @@ pub(super) fn function(
     owner: DefId,
     function: &Function,
 ) -> (Body, BodySourceMap) {
-    let mut lowerer = Lowerer::new(program, file, owner, !function.is_static);
+    let mut lowerer = Lowerer::new(program, file, Some(owner), !function.is_static);
     let params = lowerer.parameters(&function.parameters);
     let statements = lowerer.statements(&function.statements);
     lowerer.finish(params, Root::Statements(statements))
@@ -35,9 +35,19 @@ pub(super) fn constant(
     owner: DefId,
     value: &Expression,
 ) -> (Body, BodySourceMap) {
-    let mut lowerer = Lowerer::new(program, file, owner, false);
+    let mut lowerer = Lowerer::new(program, file, Some(owner), false);
     let value = lowerer.expr(value);
     lowerer.finish(Vec::new(), Root::Value(value))
+}
+
+/// The type `ty` declares in `file`, whose contract or library, if any, is `owner`.
+pub(super) fn declared_type(
+    program: &Program,
+    file: FileId,
+    owner: Option<DefId>,
+    ty: &TypeName,
+) -> Type {
+    Lowerer::new(program, file, owner, false).ty(ty)
 }
 
 /// The body of `tapscript`, a member of `owner` in `file`.
@@ -47,7 +57,7 @@ pub(super) fn tapscript(
     owner: DefId,
     tapscript: &NamedTapscript,
 ) -> (TapBody, BodySourceMap) {
-    let mut lowerer = Lowerer::new(program, file, owner, true);
+    let mut lowerer = Lowerer::new(program, file, Some(owner), true);
     let inputs = lowerer.parameters(&tapscript.inputs);
     let requires = tapscript.requires.iter().map(|require| TapRequire {
         check: lowerer.check(&require.check),
@@ -66,8 +76,8 @@ pub(super) fn tapscript(
 struct Lowerer<'a> {
     program: &'a Program,
     file: FileId,
-    /// The contract or library the body belongs to.
-    owner: DefId,
+    /// The contract or library the body belongs to; a file of structs alone has none.
+    owner: Option<DefId>,
     /// Whether the body reads constructor parameters, which a static helper cannot.
     stateful: bool,
     /// One frame per enclosing block, the parameters' first.
@@ -79,7 +89,7 @@ struct Lowerer<'a> {
 }
 
 impl<'a> Lowerer<'a> {
-    fn new(program: &'a Program, file: FileId, owner: DefId, stateful: bool) -> Self {
+    fn new(program: &'a Program, file: FileId, owner: Option<DefId>, stateful: bool) -> Self {
         Lowerer {
             program,
             file,
@@ -486,7 +496,7 @@ impl<'a> Lowerer<'a> {
         if let Some(&local) = self.scopes.iter().rev().find_map(|frame| frame.get(name)) {
             return Res::Local(local);
         }
-        let member = |kind| self.program.member(self.owner, kind, name);
+        let member = |kind| self.member(kind, name);
         let parameter = self.stateful.then(|| member(DefKind::Parameter)).flatten();
         match (parameter.or_else(|| member(DefKind::Constant)), name) {
             (Some(def), _) => Res::Def(def),
@@ -529,12 +539,16 @@ impl<'a> Lowerer<'a> {
             TapKey::Tweak { base, func, names } => {
                 let base = self.value(base);
                 self.record(names.first(), base);
-                let function = self.program.member(self.owner, DefKind::Function, func);
+                let function = self.member(DefKind::Function, func);
                 let function = function.into();
                 self.record(names.get(1), function);
                 Key::Tweak { base, function }
             }
         }
+    }
+
+    fn member(&self, kind: DefKind, name: &str) -> Option<DefId> {
+        self.program.member(self.owner?, kind, name)
     }
 
     fn global(&self, name: &str) -> Res {
@@ -569,7 +583,7 @@ impl<'a> Lowerer<'a> {
                 self.record(names.first(), res);
                 (res, member)
             }
-            None => (Res::Def(self.owner), name),
+            None => (self.owner.into(), name),
         };
         let function = match owner {
             Res::Def(owner) => self.program.member(owner, DefKind::Function, member).into(),

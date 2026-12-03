@@ -145,6 +145,7 @@ pub(crate) enum Target {
 
 /// The AST's expressions, each name resolved; see [`crate::models::ExprKind`] for each one's
 /// meaning.
+#[derive(Debug)]
 pub(crate) enum Expr {
     Path(Place),
     Literal(String),
@@ -307,4 +308,69 @@ pub(crate) enum Key {
         base: Res,
         function: Res,
     },
+}
+
+impl Expr {
+    /// The expressions this one evaluates directly, in source order.
+    pub(crate) fn children(&self) -> Vec<ExprId> {
+        match self {
+            Expr::Path(_)
+            | Expr::Literal(_)
+            | Expr::This(_)
+            | Expr::TxIntrospection(_)
+            | Expr::AssetGroupsLength => Vec::new(),
+            Expr::Call { args, .. }
+            | Expr::Builtin { args, .. }
+            | Expr::ArrayLiteral(args)
+            | Expr::ContractInstance { args, .. } => args.clone(),
+            Expr::StructLiteral { fields, .. } => fields.iter().map(|(_, value)| *value).collect(),
+            Expr::Tunnel {
+                output_index,
+                policy,
+                exceptions,
+            } => [*output_index]
+                .into_iter()
+                .chain(*policy)
+                .chain(exceptions.iter().copied())
+                .collect(),
+            Expr::IntentInspect { path: value, .. }
+            | Expr::FieldAccess { value, .. }
+            | Expr::ArrayIndex { index: value, .. }
+            | Expr::AssetCount { index: value, .. }
+            | Expr::InputIntrospection { index: value, .. }
+            | Expr::OutputIntrospection { index: value, .. }
+            | Expr::GroupLookup { asset_id: value }
+            | Expr::GroupHas { asset_id: value }
+            | Expr::AssetGroupAt { index: value }
+            | Expr::GroupProperty { group: value, .. }
+            | Expr::Unary { value, .. }
+            | Expr::Cast { data: value, .. }
+            | Expr::PacketInspect {
+                packet_type: value, ..
+            } => vec![*value],
+            Expr::IndexAccess { value, index } => vec![*value, *index],
+            Expr::AssetLookup {
+                index, asset_id, ..
+            }
+            | Expr::AssetHas {
+                index, asset_id, ..
+            }
+            | Expr::AssetTryLookup {
+                index, asset_id, ..
+            } => vec![*index, *asset_id],
+            Expr::AssetAt {
+                io_index,
+                asset_index,
+                ..
+            } => vec![*io_index, *asset_index],
+            Expr::BinaryOp { left, right, .. } => vec![*left, *right],
+            Expr::GroupControlIs { group, asset_id } => vec![*group, *asset_id],
+            Expr::GroupIoAccess {
+                group, io_index, ..
+            } => vec![*group, *io_index],
+            Expr::InputPacketInspect {
+                index, packet_type, ..
+            } => vec![*index, *packet_type],
+        }
+    }
 }

@@ -679,12 +679,106 @@ impl Loaded {
         for (_, file) in program.files.iter() {
             self.check_hir_scope(program, file);
         }
+        self.check_hir_types(program);
         for (def, map) in program.source_maps() {
             let file = &program.files[program.defs[def].file].path;
             for &(span, res) in &map.names {
                 let unresolved = res == hir::body::Res::Err;
                 assert!(!unresolved, "unresolved name at {file}:{span:?}");
             }
+        }
+    }
+
+    /// Panics unless the HIR types each function's expressions as `types::annotate` does, where
+    /// the typed AST still has a node of the same kind at the expression's span.
+    // TODO(hir): goes once the validator, lints and emission read the HIR's types.
+    fn check_hir_types(&self, program: &hir::Program) {
+        for (&def, types) in &program.typeck {
+            let file = &program.files[program.defs[def].file].path;
+            let module = &self.modules[file];
+            let name = &program.defs[def].name;
+            let Some(function) = module.contract.functions.iter().find(|f| f.name == *name) else {
+                continue;
+            };
+            // Each typed AST node by its span, with the name of its kind, but a node typing
+            // built in place of another under its span, such as the group in `g.delta`.
+            // `requireRenewal` expands into nodes that share its span, so a key has several types.
+            let mut typed: HashMap<(Span, String), Vec<types::ArkType>> = HashMap::new();
+            visit_ast(&function.statements, &mut |root| {
+                let mut stack = vec![(root, None)];
+                while let Some((e, parent)) = stack.pop() {
+                    if parent != Some(e.span) {
+                        let kind = variant(&format!("{:?}", e.kind));
+                        typed.entry((e.span, kind)).or_default().push(e.ty.clone());
+                    }
+                    stack.extend(
+                        models::child_exprs(e)
+                            .into_iter()
+                            .map(|c| (c, Some(e.span))),
+                    );
+                }
+            });
+            let (body, map) = &program.bodies[&def];
+            let inherited: HashSet<_> = (body.exprs.iter())
+                .flat_map(|(parent, e)| e.children().into_iter().map(move |c| (parent, c)))
+                .filter(|&(parent, child)| map.exprs[&parent] == map.exprs[&child])
+                .map(|(_, child)| child)
+                .collect();
+            for (expr, ty) in types.exprs.iter().filter(|(e, _)| !inherited.contains(*e)) {
+                let node = &body.exprs[*expr];
+                // A constant reads as its value, which folding put in its place.
+                let constant = |place: &hir::body::Place| match place.res {
+                    hir::body::Res::Def(def) => {
+                        program.defs[def].kind == hir::DefKind::Constant
+                            && place.segments.is_empty()
+                    }
+                    _ => false,
+                };
+                let kind = match variant(&format!("{node:?}")).as_str() {
+                    "Path" if matches!(node, hir::body::Expr::Path(place) if constant(place)) => {
+                        "Literal".to_string()
+                    }
+                    "Path" => "Name".to_string(),
+                    "GroupIoAccess" => "GroupIOAccess".to_string(),
+                    kind => kind.to_string(),
+                };
+                let span = map.exprs[expr];
+                if let Some(expected) = typed.get(&(span, kind)) {
+                    let found = self.ark_type(program, file, ty);
+                    assert!(
+                        expected.contains(&found),
+                        "{file}:{span:?}: {found:?}, {expected:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `ty` as `types::annotate` writes it in the file `file`, which names structs its own way.
+    fn ark_type(&self, program: &hir::Program, file: &str, ty: &hir::ty::Ty) -> types::ArkType {
+        use hir::ty::Ty;
+        use types::ArkType;
+        match ty {
+            Ty::Signature => ArkType::Signature,
+            Ty::Bytes | Ty::Pubkey => ArkType::Bytes,
+            Ty::Bytes20 => ArkType::Bytes20,
+            Ty::Bytes32 => ArkType::Bytes32,
+            Ty::Int => ArkType::Int,
+            Ty::Bool => ArkType::Bool,
+            Ty::AssetGroup => ArkType::AssetGroup,
+            Ty::Array(element, len) => {
+                ArkType::Array(Box::new(self.ark_type(program, file, element)), *len)
+            }
+            Ty::Struct(def) => {
+                let def = &program.defs[*def];
+                let declared = (program.files[def.file].path.clone(), def.name.clone());
+                let names = &self.modules[file].names;
+                let local = names.iter().find(|(_, d)| **d == declared);
+                ArkType::Struct(local.map_or_else(|| def.name.clone(), |(name, _)| name.clone()))
+            }
+            Ty::Builtin(name) => ArkType::Struct(name.clone()),
+            Ty::Void => ArkType::Void,
+            Ty::Unknown => ArkType::Unknown,
         }
     }
 
@@ -1817,6 +1911,37 @@ fn validate_local_types(
         }
     }
     Ok(())
+}
+
+/// Call `visit` on each expression `statements` evaluate directly, nested blocks included.
+fn visit_ast(statements: &[LocatedStatement], visit: &mut impl FnMut(&Expression)) {
+    for statement in statements {
+        for expression in statement.statement.expressions() {
+            visit(expression);
+        }
+        match &statement.statement {
+            Statement::IfElse {
+                then_body,
+                else_body,
+                ..
+            } => {
+                visit_ast(then_body, visit);
+                visit_ast(else_body.as_deref().unwrap_or_default(), visit);
+            }
+            Statement::ForIn { body, .. }
+            | Statement::ForCount { body, .. }
+            | Statement::ForRange { body, .. } => visit_ast(body, visit),
+            _ => {}
+        }
+    }
+}
+
+/// The name of the variant a `Debug` rendering starts with.
+fn variant(debug: &str) -> String {
+    let end = debug
+        .find(|c: char| !c.is_alphanumeric())
+        .unwrap_or(debug.len());
+    debug[..end].to_string()
 }
 
 fn visit_statements(
