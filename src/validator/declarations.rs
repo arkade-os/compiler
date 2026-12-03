@@ -215,7 +215,7 @@ impl<'a> Declarations<'a> {
         }
     }
 
-    fn declared_type(
+    pub(super) fn declared_type(
         &self,
         written: Option<&TypeName>,
         ty: Option<&Type>,

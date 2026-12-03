@@ -68,40 +68,69 @@ enum Group {
 }
 
 pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<ValidationIssue>) {
-    let Some(owner) = program.files[file].contract else {
-        return;
-    };
-    for function in program.children(owner, DefKind::Function) {
-        let (Some((body, map)), Some(types)) =
-            (program.bodies.get(&function), program.typeck.get(&function))
-        else {
-            continue;
-        };
-        let mut checker = Checker {
-            program,
-            file,
-            owner,
-            function,
-            body,
-            map,
-            types,
-            initialized: HashMap::new(),
-            loops: HashSet::new(),
-            frames: vec![body.params.clone()],
-        };
-        if let Root::Statements(statements) = &body.root {
-            checker.statements(statements, issues);
-        }
+    for (mut checker, statements) in checkers(program, file) {
+        checker.statements(statements, issues);
     }
 }
 
-struct Checker<'a> {
-    program: &'a Program,
-    file: FileId,
+/// A checker for each function `file` declares, with its statements.
+pub(super) fn checkers(program: &Program, file: FileId) -> Vec<(Checker<'_>, &[StmtId])> {
+    let owner = program.files[file].contract;
+    let functions = owner.into_iter().flat_map(|owner| {
+        program
+            .children(owner, DefKind::Function)
+            .map(move |function| (owner, function))
+    });
+    let checkers = functions.filter_map(|(owner, function)| {
+        let (body, map) = program.bodies.get(&function)?;
+        let types = program.typeck.get(&function)?;
+        let Root::Statements(statements) = &body.root else {
+            return None;
+        };
+        let checker = Checker::new(program, file, owner, function, (body, map), types);
+        Some((checker, statements.as_slice()))
+    });
+    checkers.collect()
+}
+
+/// The expressions `statement` evaluates itself, in source order.
+pub(super) fn statement_exprs(body: &Body, statement: StmtId) -> Vec<ExprId> {
+    match &body.stmts[statement] {
+        Stmt::Call(expr) | Stmt::Return(Some(expr)) => vec![*expr],
+        Stmt::Require { condition, .. } => vec![*condition],
+        Stmt::Let { value, .. } => vec![*value],
+        Stmt::Assign { target, value } => match target {
+            Target::ArrayIndex { index, .. } | Target::Access(index) => vec![*index, *value],
+            Target::Place(_) => vec![*value],
+        },
+        Stmt::If { condition, .. } => vec![*condition],
+        Stmt::ForIn { iterable, .. } => vec![*iterable],
+        Stmt::ForCount { count, .. } => vec![*count],
+        Stmt::ForRange { start, end, .. } => vec![*start, *end],
+        Stmt::Return(None) | Stmt::Declare { .. } => Vec::new(),
+    }
+}
+
+/// The blocks nested in `statement`: an `if`'s arms or a loop's body.
+pub(super) fn blocks(body: &Body, statement: StmtId) -> Vec<&[StmtId]> {
+    match &body.stmts[statement] {
+        Stmt::If {
+            then, otherwise, ..
+        } => vec![then, otherwise.as_deref().unwrap_or_default()],
+        Stmt::ForIn { body, .. } | Stmt::ForCount { body, .. } | Stmt::ForRange { body, .. } => {
+            vec![body]
+        }
+        _ => Vec::new(),
+    }
+}
+
+pub(super) struct Checker<'a> {
+    pub(super) program: &'a Program,
+    pub(super) file: FileId,
     owner: DefId,
-    function: DefId,
-    body: &'a Body,
-    map: &'a BodySourceMap,
+    pub(super) function: DefId,
+    pub(super) body: &'a Body,
+    pub(super) map: &'a BodySourceMap,
     types: &'a Types,
     /// Whether each local is initialized on every path to the statement being checked.
     initialized: HashMap<LocalId, bool>,
@@ -112,24 +141,46 @@ struct Checker<'a> {
 }
 
 impl<'a> Checker<'a> {
-    fn ark(&self, ty: &Ty) -> ArkType {
+    pub(super) fn new(
+        program: &'a Program,
+        file: FileId,
+        owner: DefId,
+        function: DefId,
+        (body, map): (&'a Body, &'a BodySourceMap),
+        types: &'a Types,
+    ) -> Self {
+        Checker {
+            program,
+            file,
+            owner,
+            function,
+            body,
+            map,
+            types,
+            initialized: HashMap::new(),
+            loops: HashSet::new(),
+            frames: vec![body.params.clone()],
+        }
+    }
+
+    pub(super) fn ark(&self, ty: &Ty) -> ArkType {
         self.program.ark_type(self.file, ty)
     }
 
-    fn ty(&self, expr: ExprId) -> ArkType {
+    pub(super) fn ty(&self, expr: ExprId) -> ArkType {
         let ty = self.types.exprs.get(&expr);
         ty.map_or(ArkType::Unknown, |ty| self.ark(ty))
     }
 
-    fn node(&self, expr: ExprId) -> &'a Expr {
+    pub(super) fn node(&self, expr: ExprId) -> &'a Expr {
         &self.body.exprs[expr]
     }
 
-    fn span(&self, expr: ExprId) -> Span {
+    pub(super) fn span(&self, expr: ExprId) -> Span {
         self.map.exprs[&expr]
     }
 
-    fn function_name(&self) -> String {
+    pub(super) fn function_name(&self) -> String {
         self.program.defs[self.function].name.clone()
     }
 
@@ -1192,7 +1243,7 @@ impl<'a> Checker<'a> {
 
     /// The binding path `expr` reads, with a runtime index read as element 0, as the AST's
     /// `binding_path` gives it.
-    fn access_path(&self, expr: ExprId) -> Option<Place> {
+    pub(super) fn access_path(&self, expr: ExprId) -> Option<Place> {
         let index = |index: ExprId| {
             let literal = matches!(self.node(index), Expr::Literal(_));
             let value = consts::evaluate_expr(self.program, self.body, index).ok();
@@ -1580,7 +1631,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Check a struct or array literal against `expected`, the type its position needs.
-    fn literal(
+    pub(super) fn literal(
         &self,
         expected: &TypeName,
         value: ExprId,
@@ -1623,7 +1674,7 @@ impl<'a> Checker<'a> {
         locate(&mut issues[first..], self.span(value));
     }
 
-    fn fields(
+    pub(super) fn fields(
         &self,
         name: &str,
         fields: &[(String, ExprId)],
@@ -1716,28 +1767,16 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The function a call names, as the AST's call spells it: `Owner.f` for another file's.
-    fn callee(&self, expr: ExprId) -> String {
-        let Expr::Call {
-            function: Res::Def(function),
-            ..
-        } = self.node(expr)
-        else {
-            return String::new();
-        };
-        let function = &self.program.defs[*function];
-        if function.file == self.file {
-            return function.name.clone();
+    /// The function a call names, as written.
+    pub(super) fn callee(&self, expr: ExprId) -> String {
+        match self.node(expr) {
+            Expr::Call { name, .. } => name.clone(),
+            _ => String::new(),
         }
-        let owner = self.program.files[function.file].contract;
-        let names = &self.program.files[self.file].names;
-        let owner = owner.and_then(|owner| names.iter().find(|(_, &def)| def == owner));
-        let owner = owner.map(|(name, _)| name.as_str()).unwrap_or_default();
-        format!("{owner}.{}", function.name)
     }
 
     /// `expr` as diagnostics spell it, with a constant as its value, as `source_text` does.
-    fn text(&self, expr: ExprId) -> String {
+    pub(super) fn text(&self, expr: ExprId) -> String {
         match self.node(expr) {
             Expr::Literal(value) => value.clone(),
             Expr::Path(place) if self.is_constant(place) => {

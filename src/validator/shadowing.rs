@@ -4,239 +4,272 @@
 use std::collections::HashSet;
 
 use super::error::Declared;
-use super::{ValidationError, ValidationIssue};
-use crate::models::{AssignmentTarget, Contract, LocatedStatement, Path, Statement};
+use super::{locate, validate_source_identifier, ValidationError, ValidationIssue};
+use crate::hir::body::{Body, BodySourceMap, Expr, ExprId, LocalId, Root, Stmt, StmtId, Target};
+use crate::hir::{consts, DefKind, FileId, Program};
+use crate::models::Path;
 
-pub(super) fn check_shadowing(contract: &Contract, issues: &mut Vec<ValidationIssue>) {
-    let ctor_names: HashSet<&str> = contract
-        .parameters
-        .iter()
-        .map(|p| p.name.as_str())
-        .collect();
-    let const_names: HashSet<&str> = contract.constants.iter().map(|c| c.name.as_str()).collect();
+pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<ValidationIssue>) {
+    let Some(owner) = program.files[file].contract else {
+        return;
+    };
+    let names = |kind| {
+        program
+            .children(owner, kind)
+            .map(|def| program.defs[def].name.as_str())
+    };
+    let parameters: HashSet<&str> = names(DefKind::Parameter).collect();
+    let constants: HashSet<&str> = names(DefKind::Constant).collect();
 
-    for tapscript in &contract.tapscripts {
-        for input in &tapscript.inputs {
-            let (input_name, tapscript) = (input.name.clone(), tapscript.name.clone());
-            if ctor_names.contains(input.name.as_str()) {
-                let error = ValidationError::InputShadowsParameter {
-                    input: input_name.clone(),
-                    tapscript: tapscript.clone(),
-                };
-                issues.push(error.at(input.span));
+    for tapscript in program.children(owner, DefKind::Tapscript) {
+        let Some((body, map)) = program.tapscripts.get(&tapscript) else {
+            continue;
+        };
+        for &local in &body.inputs {
+            let input = body.locals[local].name.clone();
+            let tapscript = program.defs[tapscript].name.clone();
+            let span = map.locals[&local];
+            if parameters.contains(input.as_str()) {
+                let (input, tapscript) = (input.clone(), tapscript.clone());
+                issues.push(ValidationError::InputShadowsParameter { input, tapscript }.at(span));
             }
-            if const_names.contains(input.name.as_str()) {
-                let error = ValidationError::InputShadowsConstant {
-                    input: input_name,
-                    tapscript,
-                };
-                issues.push(error.at(input.span));
+            if constants.contains(input.as_str()) {
+                issues.push(ValidationError::InputShadowsConstant { input, tapscript }.at(span));
             }
         }
     }
 
-    for func in contract.functions.iter().filter(|f| !f.is_imported()) {
+    for function in program.children(owner, DefKind::Function) {
+        let Some((body, map)) = program.bodies.get(&function) else {
+            continue;
+        };
         let first = issues.len();
-        let mut seed: HashSet<String> = ctor_names
+        let walk = Walk {
+            program,
+            body,
+            map,
+            function: &program.defs[function].name,
+            parameters: &parameters,
+            constants: &constants,
+        };
+        let mut seed: HashSet<String> = parameters
             .iter()
-            .chain(&const_names)
+            .chain(&constants)
             .map(|s| s.to_string())
             .collect();
-        for param in &func.parameters {
-            let (parameter, function) = (param.name.clone(), func.name.clone());
-            if ctor_names.contains(param.name.as_str()) {
-                let error = ValidationError::ParameterShadowsParameter {
-                    parameter: parameter.clone(),
-                    function: function.clone(),
-                };
-                issues.push(error.into());
-            }
-            if const_names.contains(param.name.as_str()) {
-                let error = ValidationError::ParameterShadowsConstant {
-                    parameter,
-                    function,
-                };
-                issues.push(error.into());
-            }
-            seed.insert(param.name.clone());
-        }
-
-        let mut stack: Vec<HashSet<String>> = vec![seed];
-        walk_scope(&func.statements, &func.name, &mut stack, issues);
-
-        check_ctor_assignment(
-            &func.statements,
-            &func.name,
-            &ctor_names,
-            &const_names,
-            issues,
-        );
-        super::locate(&mut issues[first..], func.span);
-    }
-}
-
-fn check_ctor_assignment(
-    stmts: &[LocatedStatement],
-    fname: &str,
-    ctor_names: &HashSet<&str>,
-    const_names: &HashSet<&str>,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    for stmt in stmts {
-        let first = issues.len();
-        match &stmt.statement {
-            Statement::VarAssign { target, .. } => {
-                let name = match target {
-                    AssignmentTarget::Access(value) => {
-                        value.binding_path().unwrap_or(Path::new(""))
+        for &parameter in &body.params {
+            let name = &body.locals[parameter].name;
+            let (parameter, function) = (name.clone(), walk.function.clone());
+            if parameters.contains(name.as_str()) {
+                let (parameter, function) = (parameter.clone(), function.clone());
+                issues.push(
+                    ValidationError::ParameterShadowsParameter {
+                        parameter,
+                        function,
                     }
-                    AssignmentTarget::Binding(name) => name.clone(),
-                    AssignmentTarget::ArrayIndex { array, .. } => array.clone(),
-                };
-                let root = name.root.as_str();
-                let function = fname.to_string();
-                if ctor_names.contains(root) {
-                    let error = ValidationError::ConstructorParameterAssigned {
-                        name: name.clone(),
-                        function: function.clone(),
-                    };
-                    issues.push(error.into());
-                }
-                if const_names.contains(root) {
-                    issues.push(ValidationError::ConstantAssigned { name, function }.into());
-                }
+                    .into(),
+                );
             }
-            Statement::IfElse {
-                then_body,
-                else_body,
-                ..
-            } => {
-                check_ctor_assignment(then_body, fname, ctor_names, const_names, issues);
-                if let Some(eb) = else_body {
-                    check_ctor_assignment(eb, fname, ctor_names, const_names, issues);
-                }
+            if constants.contains(name.as_str()) {
+                issues.push(
+                    ValidationError::ParameterShadowsConstant {
+                        parameter,
+                        function,
+                    }
+                    .into(),
+                );
             }
-            Statement::ForIn { body, .. }
-            | Statement::ForCount { body, .. }
-            | Statement::ForRange { body, .. } => {
-                check_ctor_assignment(body, fname, ctor_names, const_names, issues);
-            }
-            Statement::Declaration { .. }
-            | Statement::LetBinding { .. }
-            | Statement::Require(_)
-            | Statement::Call(_)
-            | Statement::Return(_) => {}
+            seed.insert(name.clone());
         }
-        super::locate(&mut issues[first..], stmt.span);
+        if let Root::Statements(statements) = &body.root {
+            walk.scope(statements, &mut vec![seed], issues);
+            walk.assignments(statements, issues);
+        }
+        locate(&mut issues[first..], program.defs[function].span);
     }
 }
 
-fn in_scope(stack: &[HashSet<String>], name: &str) -> bool {
-    stack.iter().any(|frame| frame.contains(name))
+struct Walk<'a> {
+    program: &'a Program,
+    body: &'a Body,
+    map: &'a BodySourceMap,
+    function: &'a String,
+    parameters: &'a HashSet<&'a str>,
+    constants: &'a HashSet<&'a str>,
 }
 
-/// Each block is its own frame, so bindings in sibling blocks do not conflict.
-fn walk_scope(
-    stmts: &[LocatedStatement],
-    fname: &str,
-    stack: &mut Vec<HashSet<String>>,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    for stmt in stmts {
-        let first = issues.len();
-        match &stmt.statement {
-            Statement::Declaration { name, .. } | Statement::LetBinding { name, .. } => {
-                let function = fname.to_string();
-                let context = Declared::FunctionBinding { function };
-                super::validate_source_identifier(name, context, issues);
-                if in_scope(stack, name) {
-                    let error = ValidationError::ShadowsBinding {
-                        name: name.clone(),
-                        function: fname.to_string(),
+impl Walk<'_> {
+    fn name(&self, local: LocalId) -> &String {
+        &self.body.locals[local].name
+    }
+
+    fn assignments(&self, statements: &[StmtId], issues: &mut Vec<ValidationIssue>) {
+        for &statement in statements {
+            let first = issues.len();
+            match &self.body.stmts[statement] {
+                Stmt::Assign { target, .. } => {
+                    let name = match target {
+                        Target::Access(value) => self.access(*value).unwrap_or(Path::new("")),
+                        Target::Place(place) => place.written.clone(),
+                        Target::ArrayIndex { array, .. } => array.written.clone(),
                     };
-                    issues.push(error.into());
-                } else {
-                    stack
-                        .last_mut()
-                        .expect("non-empty scope stack")
-                        .insert(name.clone());
+                    let root = name.root.as_str();
+                    let function = self.function.clone();
+                    if self.parameters.contains(root) {
+                        let (name, function) = (name.clone(), function.clone());
+                        issues.push(
+                            ValidationError::ConstructorParameterAssigned { name, function }.into(),
+                        );
+                    }
+                    if self.constants.contains(root) {
+                        issues.push(ValidationError::ConstantAssigned { name, function }.into());
+                    }
                 }
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    self.assignments(then, issues);
+                    self.assignments(otherwise.as_deref().unwrap_or_default(), issues);
+                }
+                Stmt::ForIn { body, .. }
+                | Stmt::ForCount { body, .. }
+                | Stmt::ForRange { body, .. } => self.assignments(body, issues),
+                Stmt::Declare { .. }
+                | Stmt::Let { .. }
+                | Stmt::Require { .. }
+                | Stmt::Call(_)
+                | Stmt::Return(_) => {}
             }
-            Statement::ForIn {
-                index_var,
-                value_var,
-                body,
-                ..
-            } => {
-                for name in [index_var, value_var] {
-                    let function = fname.to_string();
-                    let context = Declared::LoopVariable { function };
-                    super::validate_source_identifier(name, context, issues);
-                }
-                if index_var == value_var {
-                    let error = ValidationError::SameLoopVariables {
-                        function: fname.to_string(),
-                        name: index_var.clone(),
+            locate(&mut issues[first..], self.map.stmts[&statement]);
+        }
+    }
+
+    /// The path an assignment through `expr` writes, element zero standing for a runtime index.
+    fn access(&self, expr: ExprId) -> Option<Path> {
+        let index = |index: ExprId| {
+            let value = consts::evaluate_expr(self.program, self.body, index).ok();
+            value.and_then(|value| value.parse().ok()).unwrap_or(0)
+        };
+        match &self.body.exprs[expr] {
+            Expr::Path(place) => Some(place.written.clone()),
+            Expr::ArrayIndex { array, index: at } => Some(array.written.clone().index(index(*at))),
+            Expr::IndexAccess { value, index: at } => Some(self.access(*value)?.index(index(*at))),
+            Expr::FieldAccess { value, field } => Some(self.access(*value)?.field(field)),
+            _ => None,
+        }
+    }
+
+    /// Each block is its own frame, so bindings in sibling blocks do not conflict.
+    fn scope(
+        &self,
+        statements: &[StmtId],
+        stack: &mut Vec<HashSet<String>>,
+        issues: &mut Vec<ValidationIssue>,
+    ) {
+        let in_scope =
+            |stack: &[HashSet<String>], name: &str| stack.iter().any(|frame| frame.contains(name));
+        let function = || self.function.clone();
+        for &statement in statements {
+            let first = issues.len();
+            match &self.body.stmts[statement] {
+                Stmt::Declare { local, .. } | Stmt::Let { local, .. } => {
+                    let name = self.name(*local);
+                    let context = Declared::FunctionBinding {
+                        function: function(),
                     };
-                    issues.push(error.into());
+                    validate_source_identifier(name, context, issues);
+                    if in_scope(stack, name) {
+                        let name = name.clone();
+                        issues.push(
+                            ValidationError::ShadowsBinding {
+                                name,
+                                function: function(),
+                            }
+                            .into(),
+                        );
+                    } else {
+                        stack
+                            .last_mut()
+                            .expect("non-empty scope stack")
+                            .insert(name.clone());
+                    }
                 }
-                for v in [index_var, value_var] {
-                    if in_scope(stack, v) {
-                        let error = ValidationError::LoopVariableShadows {
-                            name: v.clone(),
-                            function: fname.to_string(),
+                Stmt::ForIn {
+                    index, value, body, ..
+                } => {
+                    let (index, value) = (self.name(*index), self.name(*value));
+                    for name in [index, value] {
+                        let context = Declared::LoopVariable {
+                            function: function(),
                         };
-                        issues.push(error.into());
+                        validate_source_identifier(name, context, issues);
                     }
-                }
-                let mut frame = HashSet::new();
-                frame.insert(index_var.clone());
-                frame.insert(value_var.clone());
-                stack.push(frame);
-                walk_scope(body, fname, stack, issues);
-                stack.pop();
-            }
-            Statement::ForRange {
-                index_var, body, ..
-            } => {
-                let function = fname.to_string();
-                let context = Declared::LoopVariable { function };
-                super::validate_source_identifier(index_var, context, issues);
-                if in_scope(stack, index_var) {
-                    let error = ValidationError::LoopVariableShadows {
-                        name: index_var.clone(),
-                        function: fname.to_string(),
-                    };
-                    issues.push(error.into());
-                }
-                stack.push(HashSet::from([index_var.clone()]));
-                walk_scope(body, fname, stack, issues);
-                stack.pop();
-            }
-            Statement::ForCount { body, .. } => {
-                stack.push(HashSet::new());
-                walk_scope(body, fname, stack, issues);
-                stack.pop();
-            }
-            Statement::IfElse {
-                then_body,
-                else_body,
-                ..
-            } => {
-                stack.push(HashSet::new());
-                walk_scope(then_body, fname, stack, issues);
-                stack.pop();
-                if let Some(eb) = else_body {
-                    stack.push(HashSet::new());
-                    walk_scope(eb, fname, stack, issues);
+                    if index == value {
+                        let name = index.clone();
+                        issues.push(
+                            ValidationError::SameLoopVariables {
+                                function: function(),
+                                name,
+                            }
+                            .into(),
+                        );
+                    }
+                    for name in [index, value] {
+                        if in_scope(stack, name) {
+                            let name = name.clone();
+                            issues.push(
+                                ValidationError::LoopVariableShadows {
+                                    name,
+                                    function: function(),
+                                }
+                                .into(),
+                            );
+                        }
+                    }
+                    stack.push(HashSet::from([index.clone(), value.clone()]));
+                    self.scope(body, stack, issues);
                     stack.pop();
                 }
+                Stmt::ForRange { index, body, .. } => {
+                    let name = self.name(*index);
+                    let context = Declared::LoopVariable {
+                        function: function(),
+                    };
+                    validate_source_identifier(name, context, issues);
+                    if in_scope(stack, name) {
+                        let name = name.clone();
+                        issues.push(
+                            ValidationError::LoopVariableShadows {
+                                name,
+                                function: function(),
+                            }
+                            .into(),
+                        );
+                    }
+                    stack.push(HashSet::from([name.clone()]));
+                    self.scope(body, stack, issues);
+                    stack.pop();
+                }
+                Stmt::ForCount { body, .. } => {
+                    stack.push(HashSet::new());
+                    self.scope(body, stack, issues);
+                    stack.pop();
+                }
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    stack.push(HashSet::new());
+                    self.scope(then, stack, issues);
+                    stack.pop();
+                    if let Some(otherwise) = otherwise {
+                        stack.push(HashSet::new());
+                        self.scope(otherwise, stack, issues);
+                        stack.pop();
+                    }
+                }
+                Stmt::Assign { .. } | Stmt::Require { .. } | Stmt::Call(_) | Stmt::Return(_) => {}
             }
-            Statement::VarAssign { .. }
-            | Statement::Require(_)
-            | Statement::Call(_)
-            | Statement::Return(_) => {}
+            locate(&mut issues[first..], self.map.stmts[&statement]);
         }
-        super::locate(&mut issues[first..], stmt.span);
     }
 }

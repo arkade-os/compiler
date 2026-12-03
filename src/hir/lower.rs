@@ -259,6 +259,7 @@ impl<'a> Lowerer<'a> {
             ExprKind::Extracted(_) => unreachable!("only code generation extracts operands"),
             ExprKind::Call { name, args, .. } => Expr::Call {
                 function: self.callee(name, names),
+                name: name.clone(),
                 args: self.exprs(args),
             },
             ExprKind::Builtin { builtin, args } => Expr::Builtin {
@@ -379,13 +380,15 @@ impl<'a> Lowerer<'a> {
             },
             // `Lib.controlIs(id)` calls a library's `controlIs`, not an asset group's.
             ExprKind::GroupControlIs { group, asset_id } => match self.declaration(group) {
-                Some(_) => Expr::Call {
-                    function: self.callee(
-                        &format!("{}.controlIs", group.source_text()),
-                        &[group.names.clone(), names.clone()].concat(),
-                    ),
-                    args: vec![self.expr(asset_id)],
-                },
+                Some(_) => {
+                    let name = format!("{}.controlIs", group.source_text());
+                    let names = [group.names.clone(), names.clone()].concat();
+                    Expr::Call {
+                        function: self.callee(&name, &names),
+                        name,
+                        args: vec![self.expr(asset_id)],
+                    }
+                }
                 None => Expr::GroupControlIs {
                     group: self.expr(group),
                     asset_id: self.expr(asset_id),

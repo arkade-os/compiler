@@ -169,6 +169,7 @@ impl Typeck<'_> {
             Expr::Call {
                 function: Res::Def(function),
                 args,
+                ..
             } => {
                 let params = self.program.bodies.get(function).map(|(body, _)| body);
                 let params = params.into_iter().flat_map(|body| {

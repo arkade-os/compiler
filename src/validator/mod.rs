@@ -2,17 +2,14 @@
 //! grammar cannot express; [`validate_output`] self-checks the emitted `ContractJson`. Code that
 //! compiles but is likely wrong is a [`crate::lint`] warning instead.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::{fmt, iter};
 
 use crate::diagnostics::Span;
 use crate::hir;
 use crate::lint::attributes;
-use crate::models::{
-    self, child_exprs, Contract, Expression, KeyExpr, LocatedStatement, NamedTapscript, Statement,
-    StructDefinition, TapItem, TypeName, RESERVED_PLACEHOLDERS,
-};
-use crate::types::ArkType;
+use crate::models::{Contract, KeyExpr, NamedTapscript, TapItem, RESERVED_PLACEHOLDERS};
+use crate::types::{self, ArkType};
 
 mod assets;
 mod body;
@@ -24,10 +21,8 @@ mod output;
 pub(crate) mod references;
 mod shadowing;
 
-use assets::check_asset_id_operands;
 use error::Declared;
 pub(crate) use error::ValidationError;
-use shadowing::check_shadowing;
 
 pub(crate) use operands::constant_domain_error;
 pub(crate) use output::validate_output;
@@ -98,13 +93,13 @@ pub(crate) fn validate_ast(
     declarations.entrypoint(require_entrypoint, &mut issues);
     declarations.names(&mut issues);
 
-    functions::validate_functions(contract, &mut issues);
+    functions::check(program, file, &mut issues);
     declarations.tapscript_names(&mut issues);
 
-    check_shadowing(contract, &mut issues);
+    shadowing::check(program, file, &mut issues);
     check_unused(contract, &mut issues);
     body::check(program, file, &mut issues);
-    check_asset_id_operands(contract, &mut issues);
+    assets::check(program, file, &mut issues);
     for (_, attributes) in contract.attributed() {
         for attribute in attributes {
             if let Some((error, span)) = attributes::error(attribute) {
@@ -115,62 +110,49 @@ pub(crate) fn validate_ast(
     // Errors leave their expressions `Unknown`, so this backstop runs only on a clean contract.
     issues.retain(|issue| issue.kind != ValidationError::Reported);
     if issues.is_empty() {
-        for function in contract.functions.iter().filter(|f| !f.is_imported()) {
-            check_typed(&function.statements, &mut issues);
+        for (checker, statements) in body::checkers(program, file) {
+            checker.typed(statements, &mut issues);
         }
     }
 
     issues
 }
 
-/// Reports each innermost expression `types::annotate` left `Unknown`; every type
-/// check reads `Expression::ty`, so none of them may have passed over it.
-fn check_typed(statements: &[LocatedStatement], issues: &mut Vec<ValidationIssue>) {
-    fn visit(expression: &Expression, issues: &mut Vec<ValidationIssue>) {
-        let children = child_exprs(expression);
-        if expression.ty == ArkType::Unknown && children.iter().all(|c| c.ty != ArkType::Unknown) {
-            let text = expression.source_text();
-            issues.push(ValidationError::CannotInferType { text }.at(expression.span));
-        }
-        children.into_iter().for_each(|child| visit(child, issues));
-    }
-    for statement in statements {
-        statement
-            .statement
-            .expressions()
-            .into_iter()
-            .for_each(|value| visit(value, issues));
-        match &statement.statement {
-            Statement::IfElse {
-                then_body,
-                else_body,
-                ..
-            } => {
-                check_typed(then_body, issues);
-                check_typed(else_body.as_deref().unwrap_or_default(), issues);
+impl body::Checker<'_> {
+    /// Reports each innermost expression typing left `Unknown`; every type check reads the
+    /// types, so none of them may have passed over it.
+    fn typed(&self, statements: &[hir::body::StmtId], issues: &mut Vec<ValidationIssue>) {
+        fn visit(
+            checker: &body::Checker,
+            expr: hir::body::ExprId,
+            issues: &mut Vec<ValidationIssue>,
+        ) {
+            let children = checker.node(expr).children();
+            // `g.inputs` is no value; typing types the `.length` or element read of it.
+            let io = |expr| match checker.node(expr) {
+                hir::body::Expr::FieldAccess { value, field } => {
+                    checker.ty(*value) == ArkType::AssetGroup
+                        && types::group_io_source(field).is_some()
+                }
+                _ => false,
+            };
+            let known = |expr| checker.ty(expr) != ArkType::Unknown || io(expr);
+            if !known(expr) && children.iter().all(|&child| known(child)) {
+                let text = checker.text(expr);
+                issues.push(ValidationError::CannotInferType { text }.at(checker.span(expr)));
             }
-            Statement::ForIn { body, .. }
-            | Statement::ForCount { body, .. }
-            | Statement::ForRange { body, .. } => check_typed(body, issues),
-            _ => {}
+            children
+                .into_iter()
+                .for_each(|child| visit(checker, child, issues));
         }
-    }
-}
-
-// TODO(hir): goes once the function checks read the HIR's declared types.
-fn validate_declared_type(
-    declared_type: &TypeName,
-    context: Declared,
-    definitions: &HashMap<&str, &StructDefinition>,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    let base = declared_type.base_name();
-    if !models::is_builtin_type(base)
-        && !models::is_builtin_struct(base)
-        && !definitions.contains_key(base)
-    {
-        let base = base.to_string();
-        issues.push(ValidationError::UnknownType { context, base }.into());
+        for &statement in statements {
+            for expr in body::statement_exprs(self.body, statement) {
+                visit(self, expr, issues);
+            }
+            for block in body::blocks(self.body, statement) {
+                self.typed(block, issues);
+            }
+        }
     }
 }
 
@@ -293,6 +275,7 @@ mod tests {
     use crate::models::ExprKind;
     use crate::models::{self, ARTIFACT_FORMAT_VERSION};
     use crate::models::{AbiFunctionGroup, AbiLeaf, Contract, Function, Parameter, WitnessElement};
+    use crate::models::{LocatedStatement, Statement};
     use crate::{builtins, parser, types};
 
     #[test]
@@ -710,15 +693,13 @@ contract Demo() {
         );
         assert!(!paths.is_empty());
         for path in paths {
+            // Validation reports what typing left unknown, so compiling is being fully typed.
             let analysis = crate::analyze_file(&path);
-            let contract = analysis
-                .contract()
-                .unwrap_or_else(|| panic!("{} does not compile", path.display()));
-            let mut issues = Vec::new();
-            for function in contract.functions.iter().filter(|f| !f.is_imported()) {
-                check_typed(&function.statements, &mut issues);
-            }
-            assert!(issues.is_empty(), "{}: {issues:?}", path.display());
+            assert!(
+                analysis.contract().is_some(),
+                "{} does not compile",
+                path.display()
+            );
         }
 
         let group = "let g = tx.assetGroups.lookup(aid);";

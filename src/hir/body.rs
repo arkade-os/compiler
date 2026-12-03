@@ -155,6 +155,8 @@ pub(crate) enum Expr {
     Literal(String),
     Call {
         function: Res,
+        /// The callee as written, such as `S.mk`.
+        name: String,
         args: Vec<ExprId>,
     },
     Builtin {

@@ -169,6 +169,8 @@ pub(crate) struct Program {
     children: HashMap<DefId, Vec<DefId>>,
     /// The private functions, which a transaction cannot call.
     pub(crate) private: HashSet<DefId>,
+    /// The static helpers, which cannot read the constructor.
+    pub(crate) statics: HashSet<DefId>,
     /// Each function's body and each constant's value.
     pub(crate) bodies: HashMap<DefId, (Body, BodySourceMap)>,
     pub(crate) tapscripts: HashMap<DefId, (TapBody, BodySourceMap)>,
@@ -388,9 +390,14 @@ impl Program {
                 .iter()
                 .filter(|&&m| self.defs[m].kind == DefKind::Function);
             let own = contract.functions.iter().filter(|f| !f.is_imported());
-            let private = functions.zip(own).filter(|(_, f)| f.is_private);
-            let private: Vec<_> = private.map(|(&def, _)| def).collect();
-            self.private.extend(private);
+            for (&def, function) in functions.zip(own) {
+                if function.is_private {
+                    self.private.insert(def);
+                }
+                if function.is_static {
+                    self.statics.insert(def);
+                }
+            }
             self.children.insert(owner, members);
             self.files[file].contract = Some(owner);
         }
@@ -418,7 +425,10 @@ impl Program {
             span,
         });
         if let Some(owner) = parent {
-            self.members.insert((owner, kind, name.to_string()), def);
+            // A duplicate is an error; the first declaration keeps the name, as in the loader.
+            self.members
+                .entry((owner, kind, name.to_string()))
+                .or_insert(def);
         }
         def
     }

@@ -801,3 +801,14 @@ fn a_local_is_initialized_where_every_path_that_goes_on_assigns_it() {
     check("int x; if (n > 0) { return; } else { x = 1; } require(x == 1);")
         .expect("only the assigning path reaches the read");
 }
+
+#[test]
+fn a_call_to_a_duplicated_function_checks_against_the_first_declaration() {
+    let error = compile(
+        "contract C(pubkey k) { private function f(int a) { require(a > 0); } private function f(int a, int b) { require(a > b); } function spend(signature s) { f(1); require(checkSig(s, k)); } }",
+    )
+    .expect_err("the name is declared twice")
+    .to_string();
+    assert!(error.contains("duplicate function name 'f'"), "{error}");
+    assert!(!error.contains("expects 2 arguments"), "{error}");
+}
