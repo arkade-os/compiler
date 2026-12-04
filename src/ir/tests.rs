@@ -363,3 +363,42 @@ fn a_child_contract_is_a_deploy_time_program_of_version_1() {
         assert!(lowered.contains(line), "{line}\n{lowered}");
     }
 }
+
+#[test]
+fn a_store_through_fields_and_indexes_rebuilds_each_value_along_it() {
+    let source = "struct P { int x; int y; } struct W { P[2] ps; }
+    contract C() { function spend(int i, int v) {
+        W w = {ps: [{x: 1, y: 2}, {x: 3, y: 4}]};
+        w.ps[i].y = v;
+        require(w.ps[1].y == v && w.ps[0].x == 1);
+    } }";
+    let lowered = lowered(source);
+    let expected = [
+        "v9: int = select v0, [v2, v4]",
+        "v10: int = select v0, [v3, v5]",
+        "v14: int, v15: int = insert v0, v9, [v2, v4]",
+        "v16: int, v17: int = insert v0, v1, [v3, v5]",
+        "OP_NUMEQUAL v17, v1",
+        "OP_NUMEQUAL v14, v20",
+    ];
+    for line in expected {
+        assert!(lowered.contains(line), "{line}\n{lowered}");
+    }
+}
+
+#[test]
+fn a_store_at_an_index_after_a_field_inserts_into_that_array() {
+    let source = "struct Q { int[2] n; }
+    contract C() { function spend(int j, int v) {
+        Q[1] qs = [{n: [1, 2]}];
+        qs[0].n[j] = v;
+        require(qs[0].n[1] == v);
+    } }";
+    let lowered = lowered(source);
+    for line in [
+        "v7: int, v8: int = insert v0, v1, [v2, v3]",
+        "OP_NUMEQUAL v8, v1",
+    ] {
+        assert!(lowered.contains(line), "{line}\n{lowered}");
+    }
+}

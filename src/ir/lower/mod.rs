@@ -450,9 +450,36 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 let updated = replace(&root, &array.segments, updated)?;
                 self.vars.insert(Var::Local(local), Some(updated));
             }
-            Target::Access(_) => return unsupported("assigning through a computed access"),
+            Target::Access(access) => self.write(region, *access, value)?,
         }
         Ok(())
+    }
+
+    /// Stores `value` at `access`, a chain of fields and indexes, by rebuilding each value along
+    /// it. Each index is lowered again for the store; GVN merges the copies.
+    fn write(&mut self, region: RegionId, access: ExprId, value: Tree<ValueId>) -> Result<()> {
+        let (base, updated) = match &self.body.exprs[access] {
+            Expr::Path(place) => return self.assign(region, &Target::Place(place.clone()), value),
+            Expr::ArrayIndex { array, index } => {
+                let (array, index) = (array.clone(), *index);
+                return self.assign(region, &Target::ArrayIndex { array, index }, value);
+            }
+            Expr::FieldAccess { value: base, field } => {
+                let old = self.expr(region, *base)?;
+                (
+                    *base,
+                    replace(&old, &[Segment::Field(field.clone())], value)?,
+                )
+            }
+            Expr::IndexAccess { value: base, index } => {
+                let Tree::Elements(elements) = self.expr(region, *base)? else {
+                    return unsupported("indexing a value that is not an array");
+                };
+                (*base, self.insert(region, &elements, *index, value)?)
+            }
+            _ => return unsupported("assigning to a value that is not stored"),
+        };
+        self.write(region, base, updated)
     }
 
     /// `elements` with the one at `index` replaced by `value`.
