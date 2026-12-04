@@ -8,6 +8,7 @@ compiler only when someone adds it to the rewrite table in `src/compiler/optimiz
 cargo run --release -p arkade-superopt -- learn --max-len 3
 cargo run --release -p arkade-superopt -- check "OP_0 OP_ADD" ""
 cargo run --release -p arkade-superopt -- optimize "OP_2 OP_PICK OP_2 OP_PICK"
+cargo run --release -p arkade-superopt -- harvest examples/*/*.ark tests/e2e/contracts/*.ark
 ```
 
 - `learn` lists every rewrite from a script of at most `--max-len` opcodes to a shorter one, and
@@ -15,6 +16,9 @@ cargo run --release -p arkade-superopt -- optimize "OP_2 OP_PICK OP_2 OP_PICK"
 - `check` reports the weakest domain in which the second script can replace the first, and a
   stack that tells them apart in each domain where it cannot.
 - `optimize` searches for the shortest replacement of one script in each domain.
+- `harvest` compiles contracts and counts where the learned rewrites match the Arkade Script of
+  their functions, so the rewrites worth adding to the compiler come first. A rewrite never spans
+  a token `superopt` does not model.
 
 ## What it models
 

@@ -1,9 +1,11 @@
 //! Learns peephole rewrites for Arkade Script: `learn` lists every rewrite up to a length,
 //! `check` compares two scripts, `optimize` searches for a shorter equivalent of one.
 
+mod harvest;
 mod search;
 mod vm;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -37,6 +39,14 @@ enum Command {
     Check { lhs: String, rhs: String },
     /// Search for the shortest script that can replace SCRIPT, in each domain.
     Optimize { script: String },
+    /// Compile contracts and report which learned rewrites match the Arkade Script of their
+    /// functions, and how many opcodes each domain's rewrites would remove.
+    Harvest {
+        #[arg(required = true)]
+        contracts: Vec<PathBuf>,
+        #[arg(long, default_value_t = 3)]
+        max_len: usize,
+    },
     /// Print scripts with their results as JSON lines, to compare against the VM.
     #[command(hide = true)]
     Vectors,
@@ -198,6 +208,77 @@ fn optimize(script: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn harvest(contracts: &[PathBuf], max_len: usize) -> Result<(), String> {
+    let parse = |token: &str| supported().find(|op| op.name() == token);
+    let mut runs: Vec<(String, Vec<Opcode>)> = Vec::new();
+    for path in contracts {
+        let contract = match arkade_compiler::compile_file(path) {
+            Ok(contract) => contract,
+            Err(error) => {
+                eprintln!("skipped {error}");
+                continue;
+            }
+        };
+        for function in &contract.functions {
+            let Some(script) = &function.arkade else {
+                continue;
+            };
+            let name = format!("{}.{}", contract.name, function.name);
+            let found = harvest::runs(&script.asm, parse);
+            runs.extend(found.into_iter().map(|run| (name.clone(), run)));
+        }
+    }
+    let used = |op: &Opcode| runs.iter().any(|(_, run)| run.contains(op));
+    let mut alphabet: Vec<Opcode> = supported().filter(|op| !OPCODES.contains(op)).collect();
+    alphabet.retain(|op| {
+        used(op)
+            || ["-1", "0", "1", "2"]
+                .iter()
+                .any(|value| value.parse().ok().and_then(|value| constant(value).ok()) == Some(*op))
+    });
+    alphabet.extend(OPCODES);
+    let learned = search::learn(&alphabet, max_len);
+
+    let before: usize = runs.iter().map(|(_, run)| run.len()).sum();
+    let mut table = harvest::Table::new();
+    for domain in Domain::ALL {
+        println!("// {}", domain.name());
+        let mut matched: Vec<(usize, &search::Rule, &str)> = learned
+            .rules
+            .iter()
+            .filter(|rule| rule.domain == domain)
+            .filter_map(|rule| {
+                let count = |run: &Vec<Opcode>| harvest::hits(run, &rule.lhs);
+                let total: usize = runs.iter().map(|(_, run)| count(run)).sum();
+                let (first, _) = runs.iter().find(|(_, run)| count(run) > 0)?;
+                Some((total, rule, first.as_str()))
+            })
+            .collect();
+        matched.sort_by_key(|&(total, rule, _)| {
+            std::cmp::Reverse(total * (rule.lhs.len() - rule.rhs.len()))
+        });
+        for (total, rule, first) in matched {
+            println!(
+                "{total:4}x  {} => {}  // {}, first in {first}",
+                asm(&rule.lhs),
+                asm(&rule.rhs),
+                describe(&rule.verdict)
+            );
+        }
+        let rules = learned.rules.iter().filter(|rule| rule.domain == domain);
+        table.extend(rules.map(|rule| (rule.lhs.clone(), rule.rhs.clone())));
+        let after: usize = runs
+            .iter()
+            .map(|(_, run)| harvest::rewrite(run, &table).len())
+            .sum();
+        println!(
+            "// {before} modelled opcodes become {after} with the rewrites down to {}",
+            domain.name()
+        );
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let result = match Command::parse() {
         Command::Learn {
@@ -206,6 +287,7 @@ fn main() -> ExitCode {
             rust,
         } => learn(max_len, &consts, rust),
         Command::Check { lhs, rhs } => check(&lhs, &rhs),
+        Command::Harvest { contracts, max_len } => harvest(&contracts, max_len),
         Command::Optimize { script } => optimize(&script),
         Command::Vectors => {
             search::vectors(
