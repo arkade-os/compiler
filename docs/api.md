@@ -72,7 +72,7 @@ The `wasm` feature exposes `compile`, `compile_sources`, `compile_sources_with_d
 `compile_sources_with_diagnostics` reports compilation errors as diagnostics with a `null` artifact, not a thrown error. Each diagnostic has:
 
 - `severity`, `message` and `file`;
-- `code`: a lint's id, an error code's id such as `unknown-name`, or else the pass that raised it (`validation`, `type`, `emission` or `internal`), and `null` for file, pragma, parse and import errors and for a library compiled as the entry;
+- `code`: a lint's id, an error code's id such as `unknown-name`, or else the pass that raised it (`validation`, `type`, `emission` or `internal`), and `null` for file, pragma, syntax and import errors and for a library compiled as the entry;
 - 1-based `start` and `end` `{ line, column }` positions with UTF-16 columns, or `null` when the diagnostic has no location;
 - `suggestions`: fix-its, each `{ message, start, end, replacement }`.
 
