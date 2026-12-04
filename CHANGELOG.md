@@ -2,7 +2,7 @@
 
 All notable changes to the Arkade Compiler are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `arkade-compiler` and `@arkade-os/compiler` share one version.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-04
 
 - `import { A, B } from "path";` imports only the structs, contract or library it lists, and a listed library brings its constants and helpers. The file still loads whole and the scripts and `codeHash` are the ones `import "path";` gives, but the importing file cannot name what it leaves out: using such a name says it is not in the list of names imported from that file. A name the file does not declare is an error at the import, with a suggestion when one is close, and `check`, `symbolAt` and `completionsAt` follow the selection. `import "path";` still imports every name.
 - `import { A as B } from "path";` imports a struct, contract or library under another name, so a file can declare its own `Policy` beside a library's or use two packages' `Vault` contracts. Names now need to be unique only among the names one file sees, not across every loaded file; a clash within a file is an error that says to import one of them under another name. The artifact names each struct and instantiated contract as the entry file does, by its alias or else its declared name, and fails at the import when two would share a name; an alias never changes a `codeHash`. `check`, `symbolAt` and `completionsAt` offer and resolve aliases.
@@ -20,6 +20,7 @@ All notable changes to the Arkade Compiler are documented here. The format follo
 
 **Breaking**
 
+- `tx.intent.field(path)` and `tx.intent.has(path)`, deprecated in 0.1.1, are removed. Use `tx.proof.field(path)` and `tx.proof.has(path)`, which compile to the same script.
 - In Rust, `Lint::from_str` and `Levels::set_named` fail with `UnknownLint`, and `ErrorCode::from_str` with `UnknownErrorCode`, instead of `String`. Both implement `Display` with the same message and `std::error::Error`.
 
 ## [0.1.1] - 2026-11-25
@@ -92,4 +93,6 @@ The first stable release of Arkade Language and its toolchain.
 - Diagnostics report tapscript-only and Arkade Script-only calls by context (#258) and unknown `tx` and `this` members in validation (#268), and validator errors on parameters, tapscript inputs, structs and empty contracts carry source locations (#280).
 - The script size check and `--report` count wide integer literals and one-byte data pushes at their assembled size (#296), and `--report` aligns its counts to the longest cost name (#300).
 
+[0.2.0]: https://github.com/arkade-os/compiler/compare/v0.1.1...v0.2.0
+[0.1.1]: https://github.com/arkade-os/compiler/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/arkade-os/compiler/compare/v0.1.0-rc.1...v0.1.0

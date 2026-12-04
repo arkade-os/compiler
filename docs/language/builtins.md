@@ -228,8 +228,6 @@ While the operator checks a proof, such as one that registers for a batch, an Ar
 - `tx.proof.field("type")` returns the encoded field bytes and fails the spend when it is absent.
 - `tx.proof.has("type")` returns presence without keeping the value.
 
-`tx.intent.field` and `tx.intent.has` are deprecated aliases, and 0.2 removes them.
-
 **Paths** use dot-separated lowercase keys or canonical decimal indexes, such as `"cosigners.0"`. Queries, wildcards, leading-zero indexes, and indexes at or above 1048576 are invalid:
 
 - for a quoted literal path, they are rejected at compile time;
