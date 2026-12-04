@@ -1,0 +1,37 @@
+pragma arkade ^0.2.0;
+
+import "./loan.ark";
+
+contract BilateralLoan(
+  pubkey lenderPk,
+  pubkey borrowerPk,
+  ScriptPubKey lenderScript,
+  ScriptPubKey borrowerScript,
+  AssetId oracleId,
+  int principal,
+  int marginCall,
+  int startAt,
+  int maturity
+) {
+  @allow(unsigned-spend-path, "the oracle price resolves the loan, and the outputs pay the lender and the borrower")
+  function resolve() {
+    Loan.resolve(oracleId, principal, marginCall, startAt, maturity, lenderScript, borrowerScript);
+  }
+
+  function close(signature lenderSig) {
+    require(tx.numInputs == 1, "single input");
+    require(checkSig(lenderSig, lenderPk), "lender");
+    require(tx.outputs[0].value >= tx.input.current.value, "borrower short");
+    require(tx.outputs[0].script == borrowerScript, "borrower script");
+  }
+
+  @allow(unsigned-spend-path, "a renewal proof continues this output")
+  function renew() {
+    Loan.renew();
+  }
+
+  function unilateral(signature lenderSig, signature borrowerSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkMultisig([lenderPk, borrowerPk], [lenderSig, borrowerSig]));
+  }
+}

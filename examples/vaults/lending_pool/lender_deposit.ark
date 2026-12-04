@@ -1,0 +1,115 @@
+pragma arkade ^0.2.0;
+
+import "./lending_pool.ark";
+
+// Standing stablecoin deposit. payScript receives the lender shares.
+// open creates the pool. sweep joins a pool that already exists. refund pays this output back.
+// tx.numOutputs also counts the extension output and the anchor of an offchain spend, so each check adds 2.
+contract LenderDeposit(
+  ScriptPubKey payScript,
+  bytes32 stableTxid, int stableGidx,
+  bytes32 lenderTxid, int lenderGidx,
+  bytes32 collTxid, int collGidx,
+  bytes32 debtTxid, int debtGidx,
+  bytes32 lenderLedgTxid, int lenderLedgGidx,
+  bytes32 debtLedgTxid, int debtLedgGidx,
+  bytes32 ctrlTxid, int ctrlGidx,
+  int feeBps, int satsPerUnit
+) {
+  const int DUST = 330;
+
+  private function isPool(ScriptPubKey script) {
+    require(script == new LendingPool(
+      stableTxid, stableGidx, lenderTxid, lenderGidx, collTxid, collGidx,
+      debtTxid, debtGidx, lenderLedgTxid, lenderLedgGidx, debtLedgTxid, debtLedgGidx,
+      ctrlTxid, ctrlGidx, feeBps, satsPerUnit
+    ), "pool");
+  }
+
+  // A fresh asset id is this transaction's id. The pool script is built from
+  // those ids, and the transaction id covers that script, so the fresh checks
+  // below cannot be met by a pool output of this transaction. The ids have to
+  // be issued earlier, which this path does not do.
+  @allow(unsigned-spend-path, "the deposit funds the pool, and the outputs pay the pool and the lender shares")
+  function open() {
+    require(tx.numInputs == 1, "one input");
+    require(this.activeInputIndex == 0, "deposit input");
+    require(tx.inputs[0].value == DUST + DUST, "carriers");
+    require(tx.inputs[0].assets.length == 1, "stable only");
+    int added = tx.inputs[0].assets.lookup({ txid: stableTxid, gidx: stableGidx });
+    require(added > 0, "stable");
+    require(tx.numOutputs == 4, "two outputs");
+    isPool(tx.outputs[0].script);
+    require(tx.outputs[0].value == DUST, "pool carrier");
+    require(tx.outputs[0].assets.lookup({ txid: ctrlTxid, gidx: ctrlGidx }) == 1, "ctrl");
+    require(tx.outputs[0].assets.lookup({ txid: stableTxid, gidx: stableGidx }) == added, "stable");
+    require(tx.outputs[0].assets.lookup({ txid: lenderLedgTxid, gidx: lenderLedgGidx }) == added, "ledger");
+    require(!tx.outputs[0].assets.has({ txid: debtLedgTxid, gidx: debtLedgGidx }), "no debt");
+    require(tx.outputs[1].script == payScript, "lender");
+    require(tx.outputs[1].value == DUST, "carrier");
+    require(tx.outputs[1].assets.lookup({ txid: lenderTxid, gidx: lenderGidx }) == added, "shares");
+    require(tx.outputs[1].assets.length == 1, "share assets");
+    let shareGroup = tx.assetGroups.lookup({ txid: lenderTxid, gidx: lenderGidx });
+    require(shareGroup.delta == added, "issued");
+    require(shareGroup.isFresh, "fresh shares");
+    require(shareGroup.controlIs({ txid: ctrlTxid, gidx: ctrlGidx }), "control");
+    let ledgGroup = tx.assetGroups.lookup({ txid: lenderLedgTxid, gidx: lenderLedgGidx });
+    require(ledgGroup.delta == added, "ledger issued");
+    require(ledgGroup.isFresh, "fresh ledger");
+    require(ledgGroup.controlIs({ txid: ctrlTxid, gidx: ctrlGidx }), "ledger control");
+    let ctrlGroup = tx.assetGroups.lookup({ txid: ctrlTxid, gidx: ctrlGidx });
+    require(ctrlGroup.delta == 1, "ctrl issued");
+    require(ctrlGroup.isFresh, "fresh ctrl");
+  }
+
+  @allow(unsigned-spend-path, "the pool at input 0 is the counterparty, and the output pays the lender shares")
+  function sweep() {
+    require(tx.numInputs >= 2, "batch");
+    require(tx.numInputs <= 5, "batch");
+    require(tx.numOutputs == tx.numInputs + 2, "outputs");
+    require(this.activeInputIndex >= 1, "deposit input");
+    isPool(tx.inputs[0].script);
+    int idx = this.activeInputIndex;
+    require(tx.inputs[idx].value == DUST, "carrier");
+    require(tx.inputs[idx].assets.length == 1, "stable only");
+    int mine = tx.inputs[idx].assets.lookup({ txid: stableTxid, gidx: stableGidx });
+    require(mine > 0, "stable");
+    int prev = 0;
+    let stableRow = tx.inputs[0].assets.tryLookup({ txid: stableTxid, gidx: stableGidx });
+    if (stableRow.found) {
+      prev = stableRow.amount;
+    }
+    int ledg = 0;
+    let ledgRow = tx.inputs[0].assets.tryLookup({ txid: lenderLedgTxid, gidx: lenderLedgGidx });
+    if (ledgRow.found) {
+      ledg = ledgRow.amount;
+    }
+    int debt = 0;
+    let debtRow = tx.inputs[0].assets.tryLookup({ txid: debtLedgTxid, gidx: debtLedgGidx });
+    if (debtRow.found) {
+      debt = debtRow.amount;
+    }
+    int shares = mine;
+    if (ledg > 0) {
+      require(prev + debt > 0, "price");
+      shares = mine * ledg / (prev + debt);
+    }
+    require(shares > 0, "shares");
+    require(tx.outputs[idx].script == payScript, "lender");
+    require(tx.outputs[idx].value == DUST, "share carrier");
+    require(tx.outputs[idx].assets.lookup({ txid: lenderTxid, gidx: lenderGidx }) == shares, "shares");
+    require(tx.outputs[idx].assets.length == 1, "share assets");
+  }
+
+  @allow(unsigned-spend-path, "anyone may return the deposit, and the output pays the depositor")
+  function refund() {
+    require(tx.numInputs == 1, "one input");
+    require(this.activeInputIndex == 0, "this output");
+    require(tx.numOutputs == 3, "one output");
+    int amt = tx.inputs[0].assets.lookup({ txid: stableTxid, gidx: stableGidx });
+    require(tx.outputs[0].script == payScript, "lender");
+    require(tx.outputs[0].value == tx.inputs[0].value, "value");
+    require(tx.outputs[0].assets.lookup({ txid: stableTxid, gidx: stableGidx }) == amt, "stable");
+    require(tx.outputs[0].assets.length == 1, "stable only");
+  }
+}

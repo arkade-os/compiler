@@ -3,9 +3,9 @@ import * as contracts from './contracts.js';
 
 // Projects: collections of related contracts
 const projects = {
-    layerzero: {
-        name: 'LayerZero / USDT0',
-        description: 'LayerZero pathway Endpoint + USDT0 OApp with receive/send invocation markers',
+    lock_and_mint: {
+        name: 'Lock and mint',
+        description: 'Lock-and-mint bridge with a 3-of-3 verifier set, in the shape of a LayerZero / USDT0 deployment',
         files: {
             'endpoint.ark': contracts.endpoint,
             'oapp.ark': contracts.oapp,
@@ -13,19 +13,66 @@ const projects = {
             'send_marker.ark': contracts.send_marker,
         }
     },
-    option: {
-        name: 'Option',
-        description: 'Cash-settled covered call and limited put. Settlement price is a three-median oracle TWAP',
+    oracles: {
+        name: 'Oracles',
+        description: 'DIA BTC/USD live and expiry oracles, and a three-signer median',
         files: {
-            'option_vault.ark': contracts.option_vault,
-            'option_intent.ark': contracts.option_intent,
+            'dia_btc_usd_cents.ark': contracts.oracles_dia_btc_usd_cents,
+            'dia_btc_usd_oracle.ark': contracts.dia_btc_usd_oracle,
+            'dia_btc_usd_expiry_oracle.ark': contracts.dia_btc_usd_expiry_oracle,
+            'median_btc_usd_oracle.ark': contracts.median_btc_usd_oracle,
         }
     },
-    bonds: {
-        name: 'Bonds',
-        description: 'Per-issuance collateral vault for a fixed-maturity bond, with repay, liquidate, auction, and roll paths',
+    savings: {
+        name: 'Savings',
+        description: 'Pays a recipient after a date. A reset key can return the output to the owner before then',
         files: {
-            'bond_mint.ark': contracts.bond_mint,
+            'savings.ark': contracts.savings,
+            'savings_stage.ark': contracts.savings_stage,
+        }
+    },
+    options: {
+        name: 'Options',
+        description: 'Covered call and limited put, fixed-party or tokenized, settled from the expiry oracle',
+        files: {
+            'option.ark': contracts.option,
+            'covered_call.ark': contracts.covered_call,
+            'limited_put.ark': contracts.limited_put,
+            'claim_vault.ark': contracts.vaults_options_claim_vault,
+            'tokenized_covered_call.ark': contracts.tokenized_covered_call,
+            'tokenized_limited_put.ark': contracts.tokenized_limited_put,
+        }
+    },
+    loans: {
+        name: 'Loans',
+        description: 'Bilateral and tokenized loans that resolve from a live BTC/USD quote',
+        files: {
+            'dia_btc_usd_cents.ark': contracts.vaults_loans_dia_btc_usd_cents,
+            'loan.ark': contracts.loan,
+            'bilateral_loan.ark': contracts.bilateral_loan,
+            'claim_vault.ark': contracts.vaults_loans_claim_vault,
+            'tokenized_loan.ark': contracts.tokenized_loan,
+        }
+    },
+    lending_pool: {
+        name: 'Lending pool',
+        description: 'Standing lender and borrower deposits batch into one pool spend',
+        files: {
+            'lending_pool.ark': contracts.lending_pool,
+            'lender_deposit.ark': contracts.lender_deposit,
+            'borrower_deposit.ark': contracts.borrower_deposit,
+            'lender_exit.ark': contracts.lender_exit,
+            'borrower_exit.ark': contracts.borrower_exit,
+        }
+    },
+    escrow: {
+        name: 'Escrow',
+        description: 'Oracle release to the seller, or a timeout refund to the buyer. The seller is a fixed key or a claim token',
+        files: {
+            'escrow.ark': contracts.escrow,
+            'bilateral_escrow.ark': contracts.bilateral_escrow,
+            'tokenized_escrow.ark': contracts.tokenized_escrow,
+            'claim_vault.ark': contracts.vaults_escrow_claim_vault,
         }
     },
     constant_product: {
@@ -44,16 +91,10 @@ const projects = {
 // Single file examples
 const examples = {
     single_sig: { name: 'SingleSig', code: contracts.single_sig },
-    htlc: { name: 'HTLC', code: contracts.htlc },
-    escrow: { name: 'Escrow', code: contracts.escrow },
-    swap: { name: 'NonInteractiveSwap', code: contracts.non_interactive_swap },
 };
 
 const examplePaths = {
     single_sig: 'single_sig/single_sig.ark',
-    htlc: 'htlc/htlc.ark',
-    escrow: 'escrow/escrow.ark',
-    swap: 'non_interactive_swap/non_interactive_swap.ark',
 };
 
 const bundledExamples = Object.fromEntries(
@@ -110,6 +151,49 @@ function loadFromStorage() {
         // entries take the current sources and the original snapshot is kept aside.
         if (!data.defaults) localStorage.setItem(`${STORAGE_KEY}-legacy`, raw);
         const base = data.defaults || data;
+        // The lock-and-mint project used to be saved as layerzero. Move it before
+        // reconciliation, which drops unchanged files of an id the bundle no longer has.
+        const legacy = data.projects?.layerzero;
+        if (legacy) {
+            const legacyFiles = base.projects?.layerzero?.files || {};
+            const current = bundledSnapshot.projects.lock_and_mint;
+            if (!data.projects.lock_and_mint) {
+                data.projects.lock_and_mint = {
+                    name: current.name,
+                    description: current.description,
+                    files: {},
+                };
+                for (const name of Object.keys(current.files)) {
+                    const saved = legacy.files?.[name];
+                    data.projects.lock_and_mint.files[name] =
+                        saved !== undefined && saved !== legacyFiles[name] ? saved : current.files[name];
+                }
+            }
+            if (!data.projects.lock_and_mint.files) data.projects.lock_and_mint.files = {};
+            const dest = data.projects.lock_and_mint.files;
+            // A snapshot with defaults can tell an edit from the old bundle. One
+            // without defaults cannot, so every saved file that is not already the
+            // current source is kept: a new name is copied, and a bundled name
+            // that differs is kept beside it.
+            for (const [name, saved] of Object.entries(legacy.files || {})) {
+                if (data.defaults && saved === legacyFiles[name]) continue;
+                if (!Object.hasOwn(dest, name)) {
+                    dest[name] = saved;
+                    continue;
+                }
+                if (dest[name] === saved) continue;
+                const stem = name.replace(/\.ark$/, '');
+                let alt = `${stem}.layerzero.ark`;
+                let n = 1;
+                while (Object.hasOwn(dest, alt) && dest[alt] !== saved) {
+                    alt = `${stem}.layerzero${n}.ark`;
+                    n += 1;
+                }
+                dest[alt] = saved;
+            }
+            delete data.projects.layerzero;
+            if (data.defaults?.projects) delete data.defaults.projects.layerzero;
+        }
         // Entries still equal to the bundled source they were saved with take the current one,
         // or are dropped when the bundle no longer has them. Legacy snapshots only refresh.
         if (data.projects) {
@@ -121,6 +205,9 @@ function loadFromStorage() {
                     if (Object.hasOwn(now, name)) proj.files[name] = now[name];
                     else delete proj.files[name];
                 }
+                // A bundled project that this page no longer ships, and that the user
+                // did not edit, must not come back as an empty folder.
+                if (!bundledSnapshot.projects[id] && Object.keys(proj.files || {}).length === 0) continue;
                 projects[id] = proj;
             }
         }

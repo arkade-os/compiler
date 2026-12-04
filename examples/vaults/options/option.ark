@@ -1,0 +1,69 @@
+pragma arkade ^0.2.0;
+
+// The read of the oracle output, the read fee, and the dust fold. The call and the put each set the holder amount.
+library Option {
+  const int DUST = 330;
+  const int PRICE_MAX = 1000000000;
+  const int Q_MAX = 1000000000;
+  const int STATE = 32;
+  const int SIZE = 329;
+
+  function open(int strike, int collateral, int expiry, AssetId oracleId) {
+    require(strike > 0, "strike");
+    require(strike <= PRICE_MAX, "strike cap");
+    require(collateral > DUST, "collateral");
+    require(collateral <= Q_MAX, "collateral cap");
+    require(checkTime(expiry), "before expiry");
+    require(this.activeInputIndex == 0, "vault is input 0");
+    require(tx.numInputs >= 2, "vault and oracle");
+    require(tx.inputs[1].assets.lookup(oracleId) == 1, "oracle");
+  }
+
+  function price(int expiry) int {
+    bytes state = tx.inputs[1].packet(STATE);
+    require(size(state) == SIZE, "state size");
+    require(substr(state, 0, 1) == 0x01, "state version");
+    int st = 0;
+    int found = 0;
+    int[8] slots = [9, 49, 89, 129, 169, 209, 249, 289];
+    for (i, offset) in slots {
+      if (found == 0 && substr(state, offset, 8) == int2bytes(expiry, 8)) {
+        st = bytes2int(substr(state, (offset + 8), 8));
+        found = 1;
+      }
+    }
+    require(found == 1, "no fixing for expiry");
+    require(st > 0, "price");
+    require(st <= PRICE_MAX, "price cap");
+    return st;
+  }
+
+  function pay(int ph, int collateral, int readFee, ScriptPubKey holderScript, ScriptPubKey writerScript) {
+    require(ph <= collateral, "holder overpaid");
+    int locked = tx.input.current.value;
+    require(locked >= collateral, "underfunded");
+    require(readFee >= 0, "fee");
+    require(locked >= readFee, "fee");
+    int pot = locked - readFee;
+    int phPay = ph;
+    if (phPay > pot) {
+      phPay = pot;
+    }
+    int writerAmt = pot - phPay;
+    let holderOut = tx.outputs[1].script;
+    if (phPay > DUST && writerAmt > DUST) {
+      require(tx.outputs[1].value >= phPay, "holder short");
+      require(holderOut == holderScript, "holder script");
+      require(tx.outputs[2].value >= writerAmt, "writer short");
+      require(tx.outputs[2].script == writerScript, "writer script");
+    }
+    if (phPay <= DUST) {
+      require(tx.outputs[1].value >= pot, "writer short");
+      require(holderOut == writerScript, "writer script");
+    }
+    if (writerAmt <= DUST && phPay > DUST) {
+      require(tx.outputs[1].value >= pot, "holder short");
+      require(holderOut == holderScript, "holder script");
+    }
+  }
+}

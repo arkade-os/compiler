@@ -1,0 +1,38 @@
+pragma arkade ^0.2.0;
+
+import "../../../examples/single_sig/single_sig.ark";
+
+contract HTLC(
+  pubkey sender,
+  pubkey receiver,
+  bytes20 preimageHash,
+  int refundTime
+) {
+  // Covenants (operator-enforced): pin the payout to the right party for >= input value.
+  @allow(unsigned-spend-path, "the claim leaf needs the preimage, and the output pays the receiver")
+  function claim() {
+    require(tx.outputs[this.activeInputIndex].script == new SingleSig(receiver));
+    require(tx.outputs[this.activeInputIndex].value >= tx.input.current.value);
+  }
+  @allow(unsigned-spend-path, "the refund leaf needs the timeout, and the output pays the sender")
+  function refund() {
+    require(tx.outputs[this.activeInputIndex].script == new SingleSig(sender));
+    require(tx.outputs[this.activeInputIndex].value >= tx.input.current.value);
+  }
+
+  // L1 leaves, bound by name: the operator key tweaked by each function's Arkade Script.
+  function claim(bytes preimage, signature operatorSig) tapscript {
+    require(hash160(preimage) == preimageHash);
+    require(checkSig(operatorSig, tweak(operator, claim)));
+  }
+  function refund(signature operatorSig) tapscript {
+    require(after(refundTime));
+    require(checkSig(operatorSig, tweak(operator, refund)));
+  }
+
+  // Unilateral exit (CSV).
+  function unilateral(signature senderSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(senderSig, sender));
+  }
+}

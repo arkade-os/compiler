@@ -1,0 +1,34 @@
+pragma arkade ^0.2.0;
+
+import "./savings_stage.ark";
+
+// The owner signs. The output moves to SavingsStage with the same parameters.
+// tx.numOutputs also counts the extension output and the anchor of an offchain spend, so each check adds 2.
+contract Savings(
+  pubkey owner,
+  pubkey resetPk,
+  ScriptPubKey ownerScript,
+  ScriptPubKey recipientScript,
+  int unlockAt
+) {
+  function stage(signature ownerSig) {
+    require(tx.numInputs == 1, "one input");
+    require(this.activeInputIndex == 0, "this output");
+    require(checkSig(ownerSig, owner), "owner");
+    require(tx.numOutputs == 3, "one output");
+    require(tx.outputs[0].script == new SavingsStage(
+      owner, resetPk, ownerScript, recipientScript, unlockAt
+    ), "stage");
+    require(tx.outputs[0].value >= tx.input.current.value, "value");
+  }
+
+  @allow(unsigned-spend-path, "anyone may renew this output before it expires, and the renewal continues it")
+  function renew() {
+    requireRenewal();
+  }
+
+  function unilateral(signature ownerSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(ownerSig, owner));
+  }
+}

@@ -1,0 +1,9 @@
+pragma arkade ^0.2.0;
+
+contract ClaimVault(AssetId claimId) {
+  @allow(unsigned-spend-path, "burning the claim authorizes the payout")
+  function redeem() {
+    let claim = tx.assetGroups.lookup(claimId);
+    require(claim.sumInputs == 1 && claim.sumOutputs == 0, "burn claim");
+  }
+}

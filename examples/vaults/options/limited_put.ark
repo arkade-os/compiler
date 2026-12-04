@@ -1,0 +1,45 @@
+pragma arkade ^0.2.0;
+
+import "./option.ark";
+
+contract LimitedPut(
+  pubkey writerPk,
+  pubkey holderPk,
+  ScriptPubKey writerScript,
+  ScriptPubKey holderScript,
+  int strike,
+  int collateral,
+  int expiry,
+  AssetId oracleId,
+  int readFee
+) {
+  // Holder amount is collateral * (K - ST) / ST when ST is below the strike, and at most collateral.
+  @allow(unsigned-spend-path, "the expiry oracle fixes the payout, and the outputs pay the holder and the writer")
+  function settle() {
+    Option.open(strike, collateral, expiry, oracleId);
+    int st = Option.price(expiry);
+    int ph = 0;
+    if (st < strike) {
+      ph = collateral * (strike - st) / st;
+      if (ph > collateral) {
+        ph = collateral;
+      }
+    }
+    Option.pay(ph, collateral, readFee, holderScript, writerScript);
+  }
+
+  function close(signature writerSig, signature holderSig) {
+    require(checkSig(writerSig, writerPk), "writer");
+    require(checkSig(holderSig, holderPk), "holder");
+  }
+
+  @allow(unsigned-spend-path, "anyone may renew this output before it expires, and the renewal continues it")
+  function renew() {
+    requireRenewal();
+  }
+
+  function unilateral(signature writerSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(writerSig, writerPk));
+  }
+}

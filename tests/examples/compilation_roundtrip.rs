@@ -179,20 +179,6 @@ fn roundtrip_single_sig() {
 }
 
 #[test]
-fn roundtrip_htlc() {
-    let output = compile_example("htlc/htlc.ark");
-    assert_output_invariants(&output, "htlc/htlc.ark");
-    assert_eq!(output.name, "HTLC");
-    // 3 spend groups: claim, refund (function-backed) + unilateral (standalone)
-    assert_eq!(output.functions.len(), 3);
-    let single_sig = compile_example("single_sig/single_sig.ark");
-    assert_eq!(
-        output.contracts.get("SingleSig"),
-        single_sig.code_hash.as_ref()
-    );
-}
-
-#[test]
 fn roundtrip_controlled_mint() {
     let output = compile_example("controlled_mint/controlled_mint.ark");
     assert_output_invariants(&output, "controlled_mint/controlled_mint.ark");
@@ -225,38 +211,9 @@ fn roundtrip_threshold_oracle() {
 }
 
 #[test]
-fn roundtrip_non_interactive_swap() {
-    let output = compile_example("non_interactive_swap/non_interactive_swap.ark");
-    assert_output_invariants(&output, "non_interactive_swap/non_interactive_swap.ark");
-    let destination = output
-        .functions
-        .iter()
-        .find(|group| group.name == "swap")
-        .and_then(|group| group.arkade.as_ref())
-        .and_then(|arkade| {
-            arkade
-                .inputs
-                .iter()
-                .find(|input| input.name == "takerScriptPubKey")
-        })
-        .expect("swap taker destination input");
-    assert_eq!(destination.param_type, "ScriptPubKey");
-}
-
-#[test]
 fn roundtrip_payment_auth() {
     let output = compile_example("payment_auth/payment_auth.ark");
     assert_output_invariants(&output, "payment_auth/payment_auth.ark");
-}
-
-#[test]
-fn roundtrip_bond_mint() {
-    let output = compile_example("bonds/bond_mint.ark");
-    assert_output_invariants(&output, "bonds/bond_mint.ark");
-    assert_eq!(output.name, "BondMint");
-    // 4 function-backed groups (repay, liquidate, auction, roll) + 1 standalone
-    // unilateral exit tapscript = 5 spend groups.
-    assert_eq!(output.functions.len(), 5);
 }
 
 // ─── Cross-cutting invariant: scan ALL examples ───────────────────────────────
@@ -311,6 +268,44 @@ fn all_examples_compile_and_satisfy_invariants() {
         count >= 14,
         "expected at least 14 example contracts, found {count}"
     );
+}
+
+#[test]
+fn loan_oracle_library_matches_the_oracle_copy() {
+    let root = examples_dir();
+    let oracle = fs::read(root.join("oracles/dia_btc_usd_cents.ark")).unwrap();
+    let loan = fs::read(root.join("vaults/loans/dia_btc_usd_cents.ark")).unwrap();
+    assert_eq!(
+        oracle, loan,
+        "the loan copy of DiaBtcUsdCents must stay identical"
+    );
+}
+
+#[test]
+fn lending_pool_carries_ledgers_it_does_not_change() {
+    let output = compile_example("vaults/lending_pool/lending_pool.ark");
+    let carries = [
+        ("sweepLender", &["<debtLedgTxid>"][..]),
+        ("sweepBorrower", &["<lenderLedgTxid>", "<debtLedgTxid>"]),
+        ("borrow", &["<lenderLedgTxid>"]),
+        ("repay", &["<lenderLedgTxid>"]),
+        ("withdrawLender", &["<debtLedgTxid>"]),
+        ("withdrawColl", &["<lenderLedgTxid>", "<debtLedgTxid>"]),
+    ];
+    for (function, needles) in carries {
+        let asm = common::group(&output, function)
+            .arkade
+            .as_ref()
+            .unwrap()
+            .asm
+            .join(" ");
+        for needle in needles {
+            assert!(
+                asm.contains(needle),
+                "{function} must keep {needle} on the pool output"
+            );
+        }
+    }
 }
 
 #[test]

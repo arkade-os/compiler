@@ -1,0 +1,65 @@
+pragma arkade ^0.2.0;
+
+// 3-signer point-in-time BTC/USD median oracle.
+// oracleId is the contract ID that consumers (such as Loan) store and check on
+// input 1. verify checks 3 independent quotes, writes their median into packet
+// 34, and continues the output on output 0.
+contract MedianBtcUsdOracle(
+  AssetId oracleId,
+  pubkey[3] signers,
+  int maxAge,
+  pubkey adminPk
+) {
+  const int PACKET = 34;
+  const int PRICE_MAX = 1000000000;
+  const bytes TICKER = 0x425443555344; // "BTCUSD"
+
+  private function median3(int a, int b, int c) int {
+    if ((a <= b && b <= c) || (c <= b && b <= a)) { return b; }
+    if ((b <= a && a <= c) || (c <= a && a <= b)) { return a; }
+    return c;
+  }
+
+  @allow(unsigned-spend-path, "three oracle signatures authorize the median, and the output continues the oracle")
+  function verify(int[3] prices, int[3] times, signature[3] sigs) {
+    require(signers[0] != signers[1] && signers[0] != signers[2] && signers[1] != signers[2], "duplicate signer");
+
+    // Verify each independent signer's fresh BTC/USD quote.
+    for (i, pk) in signers {
+      require(prices[i] > 0 && prices[i] <= PRICE_MAX, "price bounds");
+      require(times[i] > 0 && checkTime(times[i]), "future price");
+      require(!checkTime(times[i] + maxAge), "stale price");
+      bytes32 msg = sha256(TICKER + int2bytes(prices[i], 8) + int2bytes(times[i], 8));
+      require(checkSigFromStack(sigs[i], pk, msg), "bad oracle sig");
+    }
+
+    // The packet time is a time at which a signer published the median price.
+    int price = median3(prices[0], prices[1], prices[2]);
+    int time = times[2];
+    if (prices[1] == price) {
+      time = times[1];
+    }
+    if (prices[0] == price) {
+      time = times[0];
+    }
+    require(tx.packet(PACKET) == 0x01 + int2bytes(price, 8) + int2bytes(time, 8), "quote packet");
+
+    // Require a consumer input and continue the same script and contract ID on output 0.
+    require(tx.numInputs >= 2, "consumer required");
+    require(tx.outputs[0].script == tx.input.current.script, "script");
+    require(tx.outputs[0].value >= tx.input.current.value, "value");
+    require(tx.outputs[0].assets.lookup(oracleId) == 1, "identity");
+  }
+
+  function migrate(signature adminSig) {
+    require(tx.numInputs == 1, "single input");
+    require(checkSig(adminSig, adminPk), "admin");
+    require(tx.outputs[0].value >= tx.input.current.value, "value");
+    require(tx.outputs[0].assets.lookup(oracleId) == 1, "identity");
+  }
+
+  function unilateral(signature adminSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(adminSig, adminPk));
+  }
+}

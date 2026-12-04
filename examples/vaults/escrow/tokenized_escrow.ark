@@ -1,0 +1,43 @@
+pragma arkade ^0.2.0;
+
+import "./claim_vault.ark";
+import "./escrow.ark";
+
+// The seller's right to the release is one claim. The buyer stays fixed and receives the refund.
+contract TokenizedEscrow(
+  pubkey partyAPk,
+  pubkey oraclePk,
+  bytes32 oracleMessageHash,
+  ScriptPubKey partyAScript,
+  AssetId claimId,
+  int amount,
+  int timeoutAt
+) {
+  @allow(unsigned-spend-path, "the oracle attestation authorizes the release, and the outputs pay the claim vault and the buyer")
+  function complete(bytes32 oracleMsg, signature oracleSig) {
+    Escrow.release(
+      oracleMessageHash,
+      oraclePk,
+      oracleMsg,
+      oracleSig,
+      amount,
+      new ClaimVault(claimId),
+      partyAScript
+    );
+  }
+
+  @allow(unsigned-spend-path, "anyone may refund the buyer after the timeout")
+  function cancel() {
+    Escrow.refund(timeoutAt, partyAScript);
+  }
+
+  @allow(unsigned-spend-path, "anyone may renew this output before it expires, and the renewal continues it")
+  function renew() {
+    requireRenewal();
+  }
+
+  function unilateral(signature partyASig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(partyASig, partyAPk));
+  }
+}

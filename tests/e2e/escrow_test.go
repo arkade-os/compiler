@@ -29,7 +29,7 @@ func p2trTo(program []byte) []byte {
 
 func TestCompiledEscrow(t *testing.T) {
 	contract := compileArtifact(
-		t, filepath.Join("..", "..", "examples", "escrow", "escrow.ark"),
+		t, filepath.Join("..", "..", "examples", "vaults", "escrow", "bilateral_escrow.ark"),
 	)
 
 	serverKey := fixedPrivateKey(1)

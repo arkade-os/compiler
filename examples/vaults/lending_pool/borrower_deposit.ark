@@ -1,0 +1,79 @@
+pragma arkade ^0.2.0;
+
+import "./lending_pool.ark";
+
+// Standing bitcoin deposit. payScript receives the collateral tokens.
+// tx.numOutputs also counts the extension output and the anchor of an offchain spend, so each check adds 2.
+contract BorrowerDeposit(
+  ScriptPubKey payScript,
+  bytes32 stableTxid, int stableGidx,
+  bytes32 lenderTxid, int lenderGidx,
+  bytes32 collTxid, int collGidx,
+  bytes32 debtTxid, int debtGidx,
+  bytes32 lenderLedgTxid, int lenderLedgGidx,
+  bytes32 debtLedgTxid, int debtLedgGidx,
+  bytes32 ctrlTxid, int ctrlGidx,
+  int feeBps, int satsPerUnit
+) {
+  const int DUST = 330;
+
+  private function isPool(ScriptPubKey script) {
+    require(script == new LendingPool(
+      stableTxid, stableGidx, lenderTxid, lenderGidx, collTxid, collGidx,
+      debtTxid, debtGidx, lenderLedgTxid, lenderLedgGidx, debtLedgTxid, debtLedgGidx,
+      ctrlTxid, ctrlGidx, feeBps, satsPerUnit
+    ), "pool");
+  }
+
+  @allow(unsigned-spend-path, "the deposit funds the pool, and the outputs pay the pool and the collateral token")
+  function open() {
+    require(tx.numInputs == 1, "one input");
+    require(this.activeInputIndex == 0, "deposit input");
+    require(tx.inputs[0].assets.length == 0, "sats");
+    require(tx.inputs[0].value > DUST + DUST, "dust");
+    int added = tx.inputs[0].value - DUST - DUST;
+    require(tx.numOutputs == 4, "two outputs");
+    isPool(tx.outputs[0].script);
+    require(tx.outputs[0].value == added + DUST, "pool sats");
+    require(tx.outputs[0].assets.lookup({ txid: ctrlTxid, gidx: ctrlGidx }) == 1, "ctrl");
+    require(tx.outputs[0].assets.length == 1, "ctrl only");
+    require(tx.outputs[1].script == payScript, "borrower");
+    require(tx.outputs[1].value == DUST, "carrier");
+    require(tx.outputs[1].assets.lookup({ txid: collTxid, gidx: collGidx }) == added, "collateral token");
+    require(tx.outputs[1].assets.length == 1, "coll assets");
+    let collGroup = tx.assetGroups.lookup({ txid: collTxid, gidx: collGidx });
+    require(collGroup.delta == added, "issued");
+    require(collGroup.isFresh, "fresh coll");
+    require(collGroup.controlIs({ txid: ctrlTxid, gidx: ctrlGidx }), "control");
+    let ctrlGroup = tx.assetGroups.lookup({ txid: ctrlTxid, gidx: ctrlGidx });
+    require(ctrlGroup.delta == 1, "ctrl issued");
+    require(ctrlGroup.isFresh, "fresh ctrl");
+  }
+
+  @allow(unsigned-spend-path, "the pool at input 0 is the counterparty, and the output pays the collateral token")
+  function sweep() {
+    require(tx.numInputs >= 2, "batch");
+    require(tx.numInputs <= 5, "batch");
+    require(tx.numOutputs == tx.numInputs + 2, "outputs");
+    require(this.activeInputIndex >= 1, "deposit input");
+    isPool(tx.inputs[0].script);
+    int idx = this.activeInputIndex;
+    require(tx.inputs[idx].assets.length == 0, "sats");
+    require(tx.inputs[idx].value > DUST, "dust");
+    int mine = tx.inputs[idx].value - DUST;
+    require(tx.outputs[idx].script == payScript, "borrower");
+    require(tx.outputs[idx].value == DUST, "carrier");
+    require(tx.outputs[idx].assets.lookup({ txid: collTxid, gidx: collGidx }) == mine, "collateral token");
+    require(tx.outputs[idx].assets.length == 1, "coll assets");
+  }
+
+  // refund reads no assets. A spend that moves none has no asset packet, and an asset check fails without one.
+  @allow(unsigned-spend-path, "anyone may return the deposit, and the output pays the depositor")
+  function refund() {
+    require(tx.numInputs == 1, "one input");
+    require(this.activeInputIndex == 0, "this output");
+    require(tx.numOutputs == 3, "one output");
+    require(tx.outputs[0].script == payScript, "borrower");
+    require(tx.outputs[0].value == tx.inputs[0].value, "value");
+  }
+}

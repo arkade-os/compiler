@@ -1,0 +1,37 @@
+pragma arkade ^0.2.0;
+
+import "./escrow.ark";
+
+// The buyer and the seller are fixed in the address.
+contract BilateralEscrow(
+  pubkey partyAPk,
+  pubkey partyBPk,
+  pubkey oraclePk,
+  bytes32 oracleMessageHash,
+  ScriptPubKey partyAScript,
+  ScriptPubKey partyBScript,
+  int amount,
+  int timeoutAt
+) {
+  @allow(unsigned-spend-path, "the oracle attestation authorizes the release, and the outputs pay the seller and the buyer")
+  function complete(bytes32 oracleMsg, signature oracleSig) {
+    Escrow.release(
+      oracleMessageHash, oraclePk, oracleMsg, oracleSig, amount, partyBScript, partyAScript
+    );
+  }
+
+  @allow(unsigned-spend-path, "anyone may refund after the timeout, and the output pays the buyer")
+  function cancel() {
+    Escrow.refund(timeoutAt, partyAScript);
+  }
+
+  @allow(unsigned-spend-path, "anyone may renew this output before it expires, and the renewal continues it")
+  function renew() {
+    requireRenewal();
+  }
+
+  function unilateral(signature partyASig, signature partyBSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkMultisig([partyAPk, partyBPk], [partyASig, partyBSig]));
+  }
+}

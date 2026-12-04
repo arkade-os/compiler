@@ -1,0 +1,49 @@
+pragma arkade ^0.2.0;
+
+import "./dia_btc_usd_cents.ark";
+
+// Shared resolution logic for bilateral and tokenized loans.
+library Loan {
+  const int SATS_PER_BTC = 100000000;
+
+  function resolve(
+    AssetId oracleId,
+    int principal,
+    int marginCall,
+    int startAt,
+    int maturity,
+    ScriptPubKey payoutScript,
+    ScriptPubKey borrowerScript
+  ) {
+    PriceQuote quote = DiaBtcUsdCents.readPrice(oracleId);
+
+    int locked = tx.input.current.value;
+    int collateralValue = locked * quote.price / SATS_PER_BTC;
+    bool matured = quote.time >= maturity;
+    bool belowMarginCall = quote.time >= startAt && collateralValue < marginCall;
+    require(matured || belowMarginCall, "loan still healthy");
+
+    int owed = (principal * SATS_PER_BTC + quote.price - 1) / quote.price;
+    require(tx.numInputs == 2, "loan and oracle");
+    if (owed > locked) {
+      owed = locked;
+    }
+    int remainder = locked - owed;
+    require(tx.outputs[1].value >= owed, "payout short");
+    require(tx.outputs[1].script == payoutScript, "payout script");
+    if (remainder > 330) {
+      require(tx.outputs[2].value >= remainder, "borrower short");
+      require(tx.outputs[2].script == borrowerScript, "borrower script");
+    }
+  }
+
+  function renew() {
+    bytes kind = tx.proof.field("type");
+    if (kind == "register") {
+      require(tx.proof.field("onchain_output_indexes") == "[]", "no offboard");
+    } else {
+      require(kind == "delete", "batch request");
+    }
+    require(this.tunnel(this.activeInputIndex - 1), "tunnel");
+  }
+}

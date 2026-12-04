@@ -1,0 +1,312 @@
+pragma arkade ^0.2.0;
+
+// The pool only. Deposits and exits are separate contracts.
+// One sweep spends this output once and up to four standing outputs. Output i settles input i.
+// feeBps is the fixed fee paid on repay. satsPerUnit is the collateral sats required per stable unit.
+// Lender supply and debt supply are ledger assets on this output, so this script stays fixed.
+// A batch spend does not check the script of inputs 1..4. The operator must put a deposit
+// or exit output there. A coin that only holds the token can be taken, and this contract
+// does not pin where that payout goes.
+// tx.numOutputs also counts the extension output and the anchor of an offchain spend, so each check adds 2.
+// The operator refuses a mint unless the transaction spends the control asset, and this output keeps it.
+contract LendingPool(
+  bytes32 stableTxid, int stableGidx,
+  bytes32 lenderTxid, int lenderGidx,
+  bytes32 collTxid, int collGidx,
+  bytes32 debtTxid, int debtGidx,
+  bytes32 lenderLedgTxid, int lenderLedgGidx,
+  bytes32 debtLedgTxid, int debtLedgGidx,
+  bytes32 ctrlTxid, int ctrlGidx,
+  int feeBps, int satsPerUnit
+) {
+  const int DUST = 330;
+
+  private function samePool() {
+    require(tx.outputs[0].script == tx.input.current.script, "pool");
+  }
+
+  private function batch() {
+    require(this.activeInputIndex == 0, "pool input");
+    require(tx.numInputs >= 2, "batch");
+    require(tx.numInputs <= 5, "batch");
+    require(tx.numOutputs == tx.numInputs + 2, "outputs");
+    samePool();
+  }
+
+  private function held(bytes32 txid, int gidx) int {
+    let row = tx.inputs[0].assets.tryLookup({ txid: txid, gidx: gidx });
+    if (row.found) {
+      return row.amount;
+    }
+    return 0;
+  }
+
+  // An untouched ledger stays on output 0. A zero balance stays absent.
+  private function carry(bytes32 txid, int gidx) {
+    int amount = held(txid, gidx);
+    if (amount == 0) {
+      require(!tx.outputs[0].assets.has({ txid: txid, gidx: gidx }), "ledger");
+    } else {
+      require(tx.outputs[0].assets.lookup({ txid: txid, gidx: gidx }) == amount, "ledger");
+    }
+  }
+
+  private function keepCtrl() {
+    require(tx.outputs[0].assets.lookup({ txid: ctrlTxid, gidx: ctrlGidx }) == 1, "ctrl");
+    let ctrlGroup = tx.assetGroups.lookup({ txid: ctrlTxid, gidx: ctrlGidx });
+    require(ctrlGroup.delta == 0, "ctrl supply");
+  }
+
+  // Spending the control unit would authorize a collateral mint. Those tokens
+  // withdraw the pool's sats, so a path that does not issue collateral keeps
+  // its supply unchanged. A lender sweep has no collateral group.
+  private function keepColl() {
+    if (tx.assetGroups.has({ txid: collTxid, gidx: collGidx })) {
+      require(tx.assetGroups.lookup({ txid: collTxid, gidx: collGidx }).delta == 0, "collateral");
+    }
+  }
+
+  @allow(unsigned-spend-path, "anyone may renew the pool before it expires, and the renewal continues it")
+  function renew() {
+    requireRenewal();
+  }
+
+  // Sweep standing stablecoin deposits. With no shares outstanding, one unit
+  // mints one share. Otherwise a deposit mints shares at the current price,
+  // cash plus outstanding debt per share, so it does not take fees or
+  // principal already owed to existing lenders.
+  @allow(unsigned-spend-path, "the standing deposits at inputs 1..4 fund the pool, and each output pays that deposit's shares")
+  function sweepLender() {
+    batch();
+    int prev = held(stableTxid, stableGidx);
+    int debt = held(debtLedgTxid, debtLedgGidx);
+    int ledg = held(lenderLedgTxid, lenderLedgGidx);
+    int added = 0;
+    int minted = 0;
+    int[4] slots = [1, 2, 3, 4];
+    for (i, slot) in slots {
+      if (tx.numInputs > slot) {
+        int part = tx.inputs[slot].assets.lookup({ txid: stableTxid, gidx: stableGidx });
+        int shares = part;
+        if (ledg > 0) {
+          require(prev + debt > 0, "price");
+          shares = part * ledg / (prev + debt);
+        }
+        require(shares > 0, "shares");
+        require(tx.outputs[slot].assets.lookup({ txid: lenderTxid, gidx: lenderGidx }) == shares, "shares");
+        added = added + part;
+        minted = minted + shares;
+      }
+    }
+    require(added > 0, "stable");
+    require(tx.outputs[0].value == tx.inputs[0].value, "btc");
+    keepCtrl();
+    require(tx.outputs[0].assets.lookup({ txid: stableTxid, gidx: stableGidx }) == prev + added, "stable");
+    require(tx.outputs[0].assets.lookup({ txid: lenderLedgTxid, gidx: lenderLedgGidx }) == ledg + minted, "ledger");
+    let shareGroup = tx.assetGroups.lookup({ txid: lenderTxid, gidx: lenderGidx });
+    require(shareGroup.delta == minted, "issued");
+    let ledgGroup = tx.assetGroups.lookup({ txid: lenderLedgTxid, gidx: lenderLedgGidx });
+    require(ledgGroup.delta == minted, "ledger");
+    keepColl();
+    carry(debtLedgTxid, debtLedgGidx);
+  }
+
+  // Sweep standing bitcoin deposits. Mint one collateral token per sat above the carrier.
+  @allow(unsigned-spend-path, "the standing deposits at inputs 1..4 fund the pool, and each output pays that deposit's collateral token")
+  function sweepBorrower() {
+    batch();
+    int added = 0;
+    int[4] slots = [1, 2, 3, 4];
+    for (i, slot) in slots {
+      if (tx.numInputs > slot) {
+        int part = tx.inputs[slot].value - DUST;
+        require(tx.outputs[slot].assets.lookup({ txid: collTxid, gidx: collGidx }) == part, "collateral token");
+        added = added + part;
+      }
+    }
+    require(added > 0, "collateral");
+    int prev = held(stableTxid, stableGidx);
+    keepCtrl();
+    require(tx.outputs[0].value == tx.inputs[0].value + added, "btc");
+    if (prev == 0) {
+      require(!tx.outputs[0].assets.has({ txid: stableTxid, gidx: stableGidx }), "no stable");
+    } else {
+      require(tx.outputs[0].assets.lookup({ txid: stableTxid, gidx: stableGidx }) == prev, "stable");
+    }
+    let collGroup = tx.assetGroups.lookup({ txid: collTxid, gidx: collGidx });
+    require(collGroup.delta == added, "issued");
+    carry(lenderLedgTxid, lenderLedgGidx);
+    carry(debtLedgTxid, debtLedgGidx);
+  }
+
+  // Take stablecoin against collateral tokens the holder keeps.
+  @allow(unsigned-spend-path, "the collateral input authorizes the borrow, and the outputs pay the stablecoin and keep the pool")
+  function borrow(int take) {
+    require(this.activeInputIndex == 0, "pool input");
+    require(tx.numInputs == 3, "pool, collateral, carrier");
+    require(take > 0, "take");
+    require(satsPerUnit > 0, "ratio");
+    require(tx.inputs[1].value == DUST, "coll carrier");
+    require(tx.inputs[1].assets.length == 1, "coll only");
+    int coll = tx.inputs[1].assets.lookup({ txid: collTxid, gidx: collGidx });
+    // take * satsPerUnit and (debt + take) * satsPerUnit fail the spend
+    // when the product does not fit in a signed 128-bit value.
+    require(coll >= take * satsPerUnit, "collateral");
+    require(tx.inputs[2].assets.length == 0, "sats");
+    require(tx.inputs[2].value == DUST, "carrier");
+    int prev = held(stableTxid, stableGidx);
+    require(prev >= take, "liquidity");
+    int debt = held(debtLedgTxid, debtLedgGidx);
+    int collSats = tx.inputs[0].value - DUST;
+    require(collSats >= (debt + take) * satsPerUnit, "pool ratio");
+    require(tx.numOutputs == 5, "three outputs");
+    samePool();
+    require(tx.outputs[0].value == tx.inputs[0].value, "btc");
+    keepCtrl();
+    if (prev == take) {
+      require(!tx.outputs[0].assets.has({ txid: stableTxid, gidx: stableGidx }), "drained");
+    } else {
+      require(tx.outputs[0].assets.lookup({ txid: stableTxid, gidx: stableGidx }) == prev - take, "stable");
+    }
+    require(tx.outputs[0].assets.lookup({ txid: debtLedgTxid, gidx: debtLedgGidx }) == debt + take, "debt ledger");
+    let holder = tx.inputs[1].script;
+    require(tx.outputs[1].script == holder, "holder");
+    require(tx.outputs[1].value == DUST, "coll carrier");
+    require(tx.outputs[1].assets.lookup({ txid: collTxid, gidx: collGidx }) == coll, "coll back");
+    require(tx.outputs[1].assets.length == 1, "coll only");
+    require(tx.outputs[2].script == holder, "holder");
+    require(tx.outputs[2].value == DUST, "debt carrier");
+    require(tx.outputs[2].assets.lookup({ txid: debtTxid, gidx: debtGidx }) == take, "debt");
+    require(tx.outputs[2].assets.lookup({ txid: stableTxid, gidx: stableGidx }) == take, "stable out");
+    require(tx.outputs[2].assets.length == 2, "debt and stable");
+    let collGroup = tx.assetGroups.lookup({ txid: collTxid, gidx: collGidx });
+    require(collGroup.delta == 0, "coll supply");
+    let debtGroup = tx.assetGroups.lookup({ txid: debtTxid, gidx: debtGidx });
+    require(debtGroup.delta == take, "debt issued");
+    let ledgGroup = tx.assetGroups.lookup({ txid: debtLedgTxid, gidx: debtLedgGidx });
+    require(ledgGroup.delta == take, "ledger");
+    let stableGroup = tx.assetGroups.lookup({ txid: stableTxid, gidx: stableGidx });
+    require(stableGroup.delta == 0, "stable supply");
+    carry(lenderLedgTxid, lenderLedgGidx);
+  }
+
+  // Burn debt. The stablecoin returned is the debt plus the fixed fee.
+  @allow(unsigned-spend-path, "the debt input and the stablecoin payment authorize the repay, and the outputs keep the pool")
+  function repay() {
+    require(this.activeInputIndex == 0, "pool input");
+    require(tx.numInputs == 3, "pool, debt, payment");
+    require(tx.inputs[1].assets.length == 1, "debt only");
+    require(tx.inputs[1].value == DUST, "debt carrier");
+    int owed = tx.inputs[1].assets.lookup({ txid: debtTxid, gidx: debtGidx });
+    require(owed > 0, "debt");
+    int due = owed + (owed * feeBps) / 10000;
+    require(tx.inputs[2].value == DUST, "pay carrier");
+    require(tx.inputs[2].assets.length == 1, "stable only");
+    require(tx.inputs[2].assets.lookup({ txid: stableTxid, gidx: stableGidx }) == due, "fee");
+    int prev = held(stableTxid, stableGidx);
+    int debt = tx.inputs[0].assets.lookup({ txid: debtLedgTxid, gidx: debtLedgGidx });
+    require(owed <= debt, "ledger");
+    require(tx.numOutputs == 4, "two outputs");
+    samePool();
+    require(tx.outputs[0].value == tx.inputs[0].value, "btc");
+    keepCtrl();
+    keepColl();
+    require(tx.outputs[0].assets.lookup({ txid: stableTxid, gidx: stableGidx }) == prev + due, "stable");
+    if (debt == owed) {
+      require(!tx.outputs[0].assets.has({ txid: debtLedgTxid, gidx: debtLedgGidx }), "debt cleared");
+    } else {
+      require(tx.outputs[0].assets.lookup({ txid: debtLedgTxid, gidx: debtLedgGidx }) == debt - owed, "debt ledger");
+    }
+    require(tx.outputs[1].script == tx.inputs[1].script, "holder");
+    require(tx.outputs[1].value == DUST + DUST, "carriers back");
+    require(tx.outputs[1].assets.length == 0, "no assets");
+    let debtGroup = tx.assetGroups.lookup({ txid: debtTxid, gidx: debtGidx });
+    require(debtGroup.sumInputs == owed, "debt in");
+    require(debtGroup.sumOutputs == 0, "burned");
+    let ledgGroup = tx.assetGroups.lookup({ txid: debtLedgTxid, gidx: debtLedgGidx });
+    require(ledgGroup.delta == 0 - owed, "ledger");
+    let stableGroup = tx.assetGroups.lookup({ txid: stableTxid, gidx: stableGidx });
+    require(stableGroup.delta == 0, "stable supply");
+    carry(lenderLedgTxid, lenderLedgGidx);
+  }
+
+  // Sweep lender staging outputs. Burn the shares and pay each its fraction of
+  // cash plus outstanding debt. The payment has to fit in the cash on hand.
+  @allow(unsigned-spend-path, "each staged share input is burned, and its output pays that lender's stablecoin")
+  function withdrawLender() {
+    batch();
+    int supply = tx.inputs[0].assets.lookup({ txid: lenderLedgTxid, gidx: lenderLedgGidx });
+    int prev = tx.inputs[0].assets.lookup({ txid: stableTxid, gidx: stableGidx });
+    int debt = held(debtLedgTxid, debtLedgGidx);
+    require(supply > 0, "supply");
+    int burned = 0;
+    int paid = 0;
+    int[4] slots = [1, 2, 3, 4];
+    for (i, slot) in slots {
+      if (tx.numInputs > slot) {
+        int part = tx.inputs[slot].assets.lookup({ txid: lenderTxid, gidx: lenderGidx });
+        int partPay = (part * (prev + debt)) / supply;
+        require(partPay > 0, "payout");
+        require(tx.outputs[slot].assets.lookup({ txid: stableTxid, gidx: stableGidx }) == partPay, "stable out");
+        burned = burned + part;
+        paid = paid + partPay;
+      }
+    }
+    require(burned <= supply, "supply");
+    require(prev >= paid, "liquidity");
+    require(tx.outputs[0].value == tx.inputs[0].value, "btc");
+    keepCtrl();
+    keepColl();
+    if (prev == paid) {
+      require(!tx.outputs[0].assets.has({ txid: stableTxid, gidx: stableGidx }), "drained");
+    } else {
+      require(tx.outputs[0].assets.lookup({ txid: stableTxid, gidx: stableGidx }) == prev - paid, "stable");
+    }
+    if (supply == burned) {
+      require(!tx.outputs[0].assets.has({ txid: lenderLedgTxid, gidx: lenderLedgGidx }), "ledger cleared");
+    } else {
+      require(tx.outputs[0].assets.lookup({ txid: lenderLedgTxid, gidx: lenderLedgGidx }) == supply - burned, "ledger");
+    }
+    let shareGroup = tx.assetGroups.lookup({ txid: lenderTxid, gidx: lenderGidx });
+    require(shareGroup.sumInputs == burned, "shares in");
+    require(shareGroup.sumOutputs == 0, "burned");
+    let ledgGroup = tx.assetGroups.lookup({ txid: lenderLedgTxid, gidx: lenderLedgGidx });
+    require(ledgGroup.delta == 0 - burned, "ledger");
+    let stableGroup = tx.assetGroups.lookup({ txid: stableTxid, gidx: stableGidx });
+    require(stableGroup.delta == 0, "stable supply");
+    carry(debtLedgTxid, debtLedgGidx);
+  }
+
+  // Sweep borrower staging outputs. Burn the collateral tokens and pay that many sats.
+  @allow(unsigned-spend-path, "each staged collateral input is burned, and its output pays that many sats")
+  function withdrawColl() {
+    batch();
+    int burned = 0;
+    int[4] slots = [1, 2, 3, 4];
+    for (i, slot) in slots {
+      if (tx.numInputs > slot) {
+        int part = tx.inputs[slot].assets.lookup({ txid: collTxid, gidx: collGidx });
+        require(tx.outputs[slot].value == part + DUST, "btc out");
+        burned = burned + part;
+      }
+    }
+    require(burned > 0, "burned");
+    require(tx.inputs[0].value >= burned + DUST, "btc");
+    int debt = held(debtLedgTxid, debtLedgGidx);
+    int left = tx.inputs[0].value - DUST - burned;
+    require(left >= debt * satsPerUnit, "ratio");
+    int prev = held(stableTxid, stableGidx);
+    require(tx.outputs[0].value == tx.inputs[0].value - burned, "btc");
+    keepCtrl();
+    if (prev == 0) {
+      require(!tx.outputs[0].assets.has({ txid: stableTxid, gidx: stableGidx }), "no stable");
+    } else {
+      require(tx.outputs[0].assets.lookup({ txid: stableTxid, gidx: stableGidx }) == prev, "stable");
+    }
+    let collGroup = tx.assetGroups.lookup({ txid: collTxid, gidx: collGidx });
+    require(collGroup.sumInputs == burned, "coll in");
+    require(collGroup.sumOutputs == 0, "burned");
+    carry(lenderLedgTxid, lenderLedgGidx);
+    carry(debtLedgTxid, debtLedgGidx);
+  }
+}

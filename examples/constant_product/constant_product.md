@@ -7,7 +7,7 @@ Base reserve is the pool output's value minus the 330-sat carrier. Quote, the LP
 ```
 dy     = reserveOut * dxFee / (reserveIn + dxFee)
 dxFee  = sold * (10000 - feeBps) / 10000
-share  = supply * dx / base          when dy = dx * quote / base
+share  = min(supply * dx / base, supply * dy / quote)    when dy = dx * quote / base
 ```
 
 Division rounds down. A sell that would pay 0, or the whole reserve, fails. A deposit into a live pool must bring a positive floored quote, and the shares it mints must withdraw at least one unit of each reserve at the reserves after the deposit. An exit pays `reserve * burned / supply` of each side. At least one side must be greater than 0. A side that rounds to 0 is left off the payout. Burning the whole supply pays both reserves exactly.
@@ -26,7 +26,7 @@ Every settlement has the pool at input 0 and one standing order at input 1. Outp
 
 `refund` on an unfilled order is one input and pays `payScript` (`numOutputs == 3`). Each order has a CSV leaf for `ownerPk`, so the trader or LP can take that order back on L1 after `operatorExitDelay`.
 
-The pool has no tapscript leaf. `swap`, `deposit`, and `withdraw` are emulated spending paths, and each one asks for the operator's signature. If the operator is unavailable, a funded order can still be recovered by its owner, and the pool reserves cannot move.
+The pool has no tapscript leaf. `swap`, `deposit`, and `withdraw` are operator-enforced paths, and each one asks for the operator's signature. `renew` continues the same pool into the next batch and changes no reserve. If the operator is unavailable, a funded order can still be recovered by its owner, and the pool reserves cannot move.
 
 The pool prices the step and keeps its own output. The order checks the same numbers and pins `payScript`. A swap spends no LP tokens. A deposit mints LP and ledger by the same amount, and both groups must be controlled by the pool's control unit. A withdrawal burns the LP tokens and the same amount of ledger.
 

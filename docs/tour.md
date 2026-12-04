@@ -174,15 +174,15 @@ contract StructVault(Policy policy) {
 
 | Directory | Shows |
 |---|---|
-| [`single_sig`](../examples/single_sig), [`htlc`](../examples/htlc) | Minimum viable contract and hash/time locks |
-| [`escrow`](../examples/escrow) | Oracle release to a committed script, timeout refund, joint CSV exit signed by both parties; `escrow.md` |
-| [`non_interactive_swap`](../examples/non_interactive_swap) | Atomic asset swap with `new SingleSig(...)` payout and locktime-gated cancel |
+| [`single_sig`](../examples/single_sig) | Minimum viable contract |
+| [`vaults/escrow`](../examples/vaults/escrow) | Oracle release to the seller, or a timeout refund to the buyer. The seller is a fixed key or a claim token; `escrow.md` |
 | [`constant_product`](../examples/constant_product) | Shared constant-product pool: one standing swap, deposit, or exit per virtual transaction; `constant_product.md` |
 | [`payment_auth`](../examples/payment_auth) | Introspection-driven payout splits with `if`/`else` and `tx.input.current.value` |
 | [`controlled_mint`](../examples/controlled_mint), [`nft_mint`](../examples/nft_mint) | Asset lookups, asset groups, control assets |
 | [`threshold_oracle`](../examples/threshold_oracle) | Arrays, loops, oracle quorum |
-| [`bonds`](../examples/bonds) | Per-issuance collateral vault for a fixed-maturity bond, with repay, liquidate, auction and roll paths |
-| [`option`](../examples/option) | Cash-settled covered call and limited put with an on-stack oracle TWAP |
-| [`layerzero`](../examples/layerzero) | Packet introspection, `substr`/`cat`/`bytes2uint`, cross-input binding via `arkadeScriptHash` |
+| [`vaults/options`](../examples/vaults/options) | Covered call and limited put, fixed-party and tokenized, reading the expiry oracle |
+| [`oracles`](../examples/oracles) | DIA BTC/USD live and expiry oracles, and a 3-signer median |
+| [`vaults/savings`](../examples/vaults/savings), [`vaults/loans`](../examples/vaults/loans), [`vaults/lending_pool`](../examples/vaults/lending_pool) | Savings, loans, and the lending pool |
+| [`lock_and_mint`](../examples/lock_and_mint) | Lock-and-mint bridge with a 3-of-3 verifier set: packet introspection, `substr`/`bytes2uint`, cross-input binding via `arkadeScriptHash` |
 
 The `.md` files next to those contracts explain the economics and transaction layouts.

@@ -1,0 +1,86 @@
+pragma arkade ^0.2.0;
+
+import "./dia_btc_usd_cents.ark";
+
+// Rolling expiry oracle output holding 1 unit of oracleId.
+// Stores the 8 most recent DIA BTC/USD expiry fixings in extension packet 32
+// (329 bytes: 0x01 || round(8) || 8 x [expiry(8) || cents(8) || time(8) || zero(16)]).
+// Anyone can publish a fixing with attest once its window closes, or co-spend
+// the output on input 1 with read to settle a consumer contract.
+contract DiaBtcUsdExpiryOracle(
+  AssetId oracleId,
+  bytes oraclePk,
+  int expiryLag,
+  int readFee,
+  pubkey adminPk
+) {
+  const int STATE = 32;
+  const int SIZE = 329;
+  const int SLOTS = 9;
+  const int VALUE_AT = 17;
+  const int HISTORY_AT = 49;
+  const int HISTORY = 280;
+
+  private function continues() {
+    require(tx.outputs[0].script == tx.input.current.script, "script");
+    require(tx.outputs[0].assets.lookup(oracleId) == 1, "identity");
+  }
+
+  private function absent(bytes prev, int expiry) {
+    int[8] slots = [9, 49, 89, 129, 169, 209, 249, 289];
+    for (i, offset) in slots {
+      require(substr(prev, offset, 8) != int2bytes(expiry, 8), "expiry already stored");
+    }
+  }
+
+  @allow(unsigned-spend-path, "a DIA signature publishes the fixing, and the output continues the oracle")
+  function attest(
+    int expiry,
+    int rawPrice,
+    int time,
+    int nonce,
+    int intentExpiry,
+    signature oracleSig
+  ) {
+    require(this.activeInputIndex == 0, "oracle is input 0");
+    require(checkTime(expiry + expiryLag), "window still open");
+    require(time >= expiry && time <= expiry + expiryLag, "sample outside window");
+
+    int cents = DiaBtcUsdCents.verifyPrice(oraclePk, rawPrice, time, nonce, intentExpiry, oracleSig);
+
+    bytes prev = tx.inputs[0].packet(STATE);
+    bytes next = tx.packet(STATE);
+    require(size(next) == SIZE && substr(next, 0, 1) == 0x01, "next state");
+    absent(prev, expiry);
+    // Slot 0 is the newest fixing. An older expiry must not shift it out.
+    require(expiry > bytes2int(substr(prev, SLOTS, 8)), "stale expiry");
+    require(bytes2int(substr(next, 1, 8)) == bytes2int(substr(prev, 1, 8)) + 1, "round");
+    require(substr(next, SLOTS, 8) == int2bytes(expiry, 8), "slot expiry");
+    bytes slotValue = int2bytes(cents, 8) + int2bytes(time, 8) + int2bytes(0, 16);
+    require(substr(next, VALUE_AT, 32) == slotValue, "slot value");
+    require(substr(next, HISTORY_AT, HISTORY) == substr(prev, SLOTS, HISTORY), "history");
+    require(tx.outputs[0].value >= tx.input.current.value, "value");
+    continues();
+  }
+
+  @allow(unsigned-spend-path, "anyone may read a stored fixing, and the output continues the oracle with the read fee")
+  function read() {
+    require(this.activeInputIndex == 1, "oracle is input 1");
+    require(tx.packet(STATE) == tx.inputs[1].packet(STATE), "state carried");
+    require(tx.outputs[0].value >= tx.input.current.value + readFee, "read fee");
+    continues();
+  }
+
+  function migrate(signature adminSig) {
+    require(tx.numInputs == 1, "single input");
+    require(checkSig(adminSig, adminPk), "admin");
+    require(tx.packet(STATE) == tx.inputs[0].packet(STATE), "state carried");
+    require(tx.outputs[0].value >= tx.input.current.value, "value");
+    require(tx.outputs[0].assets.lookup(oracleId) == 1, "identity");
+  }
+
+  function unilateral(signature adminSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(adminSig, adminPk));
+  }
+}
