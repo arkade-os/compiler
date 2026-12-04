@@ -36,6 +36,16 @@ const PRELUDE: &str = "\
 (declare-fun bxor (Item Item) Item)
 (declare-fun b2n (Item) Int)
 (declare-fun n2b (Int Int) Item)
+(declare-fun checksig_ok (Item Item) Bool)
+(declare-fun checksig (Item Item) Bool)
+(declare-fun checksigfromstack_ok (Item Item Item) Bool)
+(declare-fun checksigfromstack (Item Item Item) Bool)
+(declare-fun packet_ok (Item) Bool)
+(declare-fun packet (Item) Item)
+(declare-fun packet_found (Item) Bool)
+(declare-fun inputpacket_ok (Item Item) Bool)
+(declare-fun inputpacket (Item Item) Item)
+(declare-fun inputpacket_found (Item Item) Bool)
 (declare-fun sha256 (Item) Item)
 (declare-fun ripemd160 (Item) Item)
 (declare-fun sha1 (Item) Item)
@@ -516,6 +526,38 @@ impl Machine<'_> {
         Ok(true)
     }
 
+    /// Opcodes the interpreter does not run, so rewrites over them are proven and never
+    /// learned. Each is an unknown function of the items it pops and of the transaction,
+    /// which holds for a signature check as long as the signature budget is not counted.
+    fn opaque(&mut self, op: Opcode) -> Result<bool, Stop> {
+        let (name, pops, pushes_item) = match op {
+            Opcode::CheckSig | Opcode::CheckSigVerify => ("checksig", 2, false),
+            Opcode::CheckSigFromStack => ("checksigfromstack", 3, false),
+            Opcode::InspectPacket => ("packet", 1, true),
+            Opcode::InspectInputPacket => ("inputpacket", 2, true),
+            _ => return Ok(false),
+        };
+        let mut arguments = Vec::new();
+        for _ in 0..pops {
+            let slot = self.pop()?;
+            arguments.push(self.item(&slot));
+        }
+        let ok = Bool::over(&format!("{name}_ok"), &arguments);
+        self.ok.push(ok.clone());
+        if pushes_item {
+            let item = Item::over(name, &arguments);
+            self.know(&item, &ok);
+            self.stack.push(Slot::Raw(item));
+            self.push_bool(&Bool::over(&format!("{name}_found"), &arguments));
+        } else {
+            self.push_bool(&Bool::over(name, &arguments));
+        }
+        if op == Opcode::CheckSigVerify {
+            self.verify()?;
+        }
+        Ok(true)
+    }
+
     /// The hashes, as unknown functions of known size.
     fn hash(&mut self, op: Opcode) -> Result<bool, Stop> {
         if !crate::vm::HASHES.contains(&op) {
@@ -652,6 +694,7 @@ impl Machine<'_> {
             || self.shuffle(op)?
             || self.bytes(op)?
             || self.slices(op)?
+            || self.opaque(op)?
             || self.hash(op)?
             || self.inspect(op)?
             || self.unary(op)?
@@ -984,6 +1027,33 @@ mod tests {
     }
 
     #[test]
+    fn opaque_opcodes_are_functions_of_what_they_pop() {
+        if !solver() {
+            return;
+        }
+        for (lhs, rhs, holds) in [
+            (
+                &[Dup2, CheckSig, Rot, Rot, CheckSig][..],
+                &[CheckSig, Dup][..],
+                true,
+            ),
+            (&[CheckSig, Drop], &[Drop2], false),
+            (&[Swap, CheckSig], &[CheckSig], false),
+            (&[CheckSigFromStack, Verify], &[CheckSig, Verify], false),
+            (&[InspectPacket, Drop2], &[Drop], false),
+            (&[InspectPacket, NotEqual0], &[InspectPacket], true),
+            (
+                &[Int0, InspectPacket, Int0, InspectInputPacket],
+                &[Int0, InspectPacket, Dup2],
+                false,
+            ),
+        ] {
+            let proof = prove(lhs, rhs, Domain::Bytes);
+            assert_eq!(proof.is_ok(), holds, "{lhs:?} => {rhs:?}: {proof:?}");
+        }
+    }
+
+    #[test]
     fn a_proof_assumes_no_more_than_it_needs() {
         if !solver() {
             return;
@@ -1050,24 +1120,14 @@ mod tests {
         let table = arkade_compiler::REWRITES
             .iter()
             .map(|(from, to)| (from.to_vec(), to.to_vec()));
-        let mut unmodelled = Vec::new();
         for (from, to) in table.chain(dropped) {
-            match prove(&from, &to, Domain::Bytes) {
-                Ok(assumed) => assert_eq!(assumed.to_string(), "", "{from:?}"),
-                Err(reason) if reason.ends_with("is not modelled") => unmodelled.push(from),
-                Err(reason) => panic!("{from:?} => {to:?}: {reason}"),
-            }
+            let assumed = prove(&from, &to, Domain::Bytes);
+            assert_eq!(
+                assumed.map(|assumed| assumed.to_string()),
+                Ok(String::new()),
+                "{from:?}"
+            );
         }
-        assert_eq!(
-            unmodelled,
-            [
-                vec![InspectPacket, Int1, EqualVerify],
-                vec![InspectInputPacket, Int1, EqualVerify],
-                vec![CheckSig, Verify],
-                vec![CheckSig, NotEqual0],
-                vec![CheckSigFromStack, NotEqual0],
-            ]
-        );
     }
 
     /// What the VM knows about an item of these bytes.

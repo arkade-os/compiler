@@ -88,7 +88,13 @@ emits, so a rewrite that needs one item to be a number can be applied where that
 The solver sees items as opaque values with a numeric reading, a size and a truth value, and
 only the facts about them that `prove.rs` asserts. Every such fact must hold in the VM. Hashes
 and reads of the transaction are unknown functions with known sizes and ranges. The tests also
-prove the compiler's own rewrite table, apart from the entries with opcodes outside the model. It does
+prove every entry of the compiler's own rewrite table.
+
+`OP_CHECKSIG`, `OP_CHECKSIGVERIFY`, `OP_CHECKSIGFROMSTACK`, `OP_INSPECTPACKET` and
+`OP_INSPECTINPUTPACKET` exist only in the solver's model, as unknown functions of the items they
+pop and of the transaction. The interpreter does not run them, so `learn` never proposes a
+rewrite over them and nothing checks their model against the VM. The model does not count the
+signature budget, so a proof may remove a signature check but says nothing about adding one. It does
 not model `OP_IFDUP` or a computed `OP_PICK`, `OP_ROLL` or `OP_PUT` depth, and it may give up on
 products and quotients of two unknowns.
 
