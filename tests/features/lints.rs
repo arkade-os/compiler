@@ -249,6 +249,20 @@ fn security_lints_report_unauthorized_and_half_constrained_spends() {
     ] {
         assert_eq!(lints(function), expected, "{function}");
     }
+
+    let source = "contract C(pubkey owner, bytes32 hash) { function f(signature s, pubkey a, signature b) { require(checkSig(s, owner)); require(sha256(a + b) == hash); } }";
+    let messages: Vec<String> = diagnostics_with(source, &Levels::default())
+        .into_iter()
+        .map(|d| d.message)
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "sha256 hashes a + b joined together, which vary in length, so other values \
+             joined the same way can give the same bytes; hash each part separately \
+             before joining them"
+        ]
+    );
 }
 
 #[test]
