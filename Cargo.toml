@@ -1,5 +1,5 @@
 [workspace]
-members = ["."]
+members = [".", "tools/superopt"]
 resolver = "2"
 
 [workspace.package]

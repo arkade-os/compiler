@@ -1,0 +1,61 @@
+# Superopt
+
+`superopt` learns peephole rewrites for Arkade Script by exhaustive search. It is an offline
+tool in `tools/superopt`: the compiler never runs it, and a rewrite it finds reaches the
+compiler only when someone adds it to the rewrite table in `src/compiler/optimization.rs`.
+
+```bash
+cargo run --release -p arkade-superopt -- learn --max-len 3
+cargo run --release -p arkade-superopt -- check "OP_0 OP_ADD" ""
+cargo run --release -p arkade-superopt -- optimize "OP_2 OP_PICK OP_2 OP_PICK"
+```
+
+- `learn` lists every rewrite from a script of at most `--max-len` opcodes to a shorter one, and
+  the shortest scripts that always fail. `--rust` prints the rewrites as rewrite table entries.
+- `check` reports the weakest domain in which the second script can replace the first, and a
+  stack that tells them apart in each domain where it cannot.
+- `optimize` searches for the shortest replacement of one script in each domain.
+
+## What it models
+
+Stack shuffles, BigNum arithmetic, comparisons, `OP_CAT`, `OP_SIZE` and verification: the
+opcodes in `tools/superopt/src/vm.rs`. It does not model `OP_IF`, the alt stack, hashes,
+signatures, introspection or `OP_DEPTH`, and it only considers scripts that read at most six
+stack items at depths that do not depend on the items.
+
+The interpreter is checked against the Arkade VM: `scripts/e2e.sh` replays every modelled
+opcode and random scripts on boundary stacks and requires the same result.
+
+## When two scripts are equivalent
+
+A script can replace another when, on every stack that holds the items the original reads:
+
+- both fail or both succeed;
+- when they succeed, they leave the same stack;
+- the replacement reads no deeper than the original.
+
+Every failure counts as the same result, so a rewrite may change which opcode fails. A rewrite
+assumes the original does not underflow: on a shallower stack the original fails and the
+replacement may not. The number of items a replacement adds to the stack peak is reported, since
+the VM limits the stack to 1000 items.
+
+## Domains
+
+A rewrite is listed under the weakest assumption about the items it reads:
+
+| Domain | The items are | Example |
+| --- | --- | --- |
+| `bytes` | anything | `OP_SWAP OP_SWAP` is nothing |
+| `num` | minimally encoded numbers | `OP_0 OP_ADD` is nothing; an addition rejects other items |
+| `int` | numbers whose results stay under 520 bytes | `OP_1ADD OP_1SUB` is nothing |
+| `bool` | 0 or 1 | `OP_0NOTEQUAL` is nothing |
+
+Only `bytes` rewrites are safe wherever the window appears. The others need the compiler to know
+what the items are.
+
+## Proven and tested
+
+A rewrite whose sides only move items is proven: such scripts never inspect an item, so
+agreement on one stack of different items holds for all stacks. Every other rewrite is tested on
+2048 stacks per domain, including the largest numbers, non-minimal encodings and equal operands.
+A tested rewrite is a candidate; prove it before adding it to the compiler.

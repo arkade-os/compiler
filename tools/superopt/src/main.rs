@@ -1,0 +1,243 @@
+//! Learns peephole rewrites for Arkade Script: `learn` lists every rewrite up to a length,
+//! `check` compares two scripts, `optimize` searches for a shorter equivalent of one.
+
+mod search;
+mod vm;
+
+use std::process::ExitCode;
+use std::time::Instant;
+
+use arkade_compiler::opcodes::Opcode;
+use clap::Parser;
+
+use search::{Domain, Outcome, Verdict, DEPTH};
+use vm::{Item, OPCODES, SMALL_INTS};
+
+#[derive(Parser)]
+#[command(name = "superopt", about = "Learn peephole rewrites for Arkade Script")]
+enum Command {
+    /// List the rewrites from every script of at most MAX_LEN opcodes to a shorter one.
+    Learn {
+        #[arg(long, default_value_t = 3)]
+        max_len: usize,
+        /// Constants the scripts may push, from -1 to 16.
+        #[arg(
+            long,
+            value_delimiter = ',',
+            default_value = "-1,0,1,2,3",
+            allow_negative_numbers = true
+        )]
+        consts: Vec<i8>,
+        /// Print the rewrites as entries of the compiler's rewrite table.
+        #[arg(long)]
+        rust: bool,
+    },
+    /// Report the weakest domain in which RHS can replace LHS, with a stack for each
+    /// domain where it cannot.
+    Check { lhs: String, rhs: String },
+    /// Search for the shortest script that can replace SCRIPT, in each domain.
+    Optimize { script: String },
+    /// Print scripts with their results as JSON lines, to compare against the VM.
+    #[command(hide = true)]
+    Vectors,
+}
+
+fn constant(value: i8) -> Result<Opcode, String> {
+    match usize::try_from(value) {
+        Ok(value) => SMALL_INTS.get(value).copied(),
+        Err(_) => (value == -1).then_some(Opcode::Negate1),
+    }
+    .ok_or_else(|| format!("no opcode pushes {value}"))
+}
+
+fn supported() -> impl Iterator<Item = Opcode> {
+    [Opcode::Negate1]
+        .into_iter()
+        .chain(SMALL_INTS)
+        .chain(OPCODES)
+}
+
+fn parse(asm: &str) -> Result<Vec<Opcode>, String> {
+    asm.split_whitespace()
+        .map(|token| {
+            supported()
+                .find(|op| op.name() == token || op.name().strip_prefix("OP_") == Some(token))
+                .ok_or_else(|| format!("{token} is not an opcode superopt models"))
+        })
+        .collect()
+}
+
+fn asm(script: &[Opcode]) -> String {
+    if script.is_empty() {
+        return "(nothing)".to_string();
+    }
+    let names: Vec<&str> = script.iter().map(|op| op.name()).collect();
+    names.join(" ")
+}
+
+fn hex(item: &Item) -> String {
+    item.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn show(outcome: &Outcome) -> String {
+    match outcome {
+        None => "fails".to_string(),
+        Some(stack) => {
+            let items: Vec<String> = stack
+                .iter()
+                .map(|item| format!("0x{}", hex(item)))
+                .collect();
+            format!("[{}]", items.join(" "))
+        }
+    }
+}
+
+fn describe(verdict: &Verdict) -> String {
+    match verdict {
+        Verdict::Equivalent {
+            depth,
+            raise,
+            proven,
+        } => {
+            let mut notes = vec![
+                format!("reads {depth}"),
+                (if *proven { "proven" } else { "tested" }).to_string(),
+            ];
+            if *raise > 0 {
+                notes.push(format!("raises the stack peak by {raise}"));
+            }
+            notes.join(", ")
+        }
+        Verdict::Differs { stack, lhs, rhs } => format!(
+            "differs on {}: left gives {}, right gives {}",
+            show(&Some(stack.clone())),
+            show(lhs),
+            show(rhs)
+        ),
+        Verdict::Deep => "the right side reads deeper than the left".to_string(),
+    }
+}
+
+fn learn(max_len: usize, consts: &[i8], rust: bool) -> Result<(), String> {
+    let mut alphabet = consts
+        .iter()
+        .map(|&value| constant(value))
+        .collect::<Result<Vec<_>, _>>()?;
+    alphabet.extend(OPCODES);
+    let started = Instant::now();
+    let learned = search::learn(&alphabet, max_len);
+    for domain in Domain::ALL {
+        println!("// {}", domain.name());
+        for rule in learned.rules.iter().filter(|rule| rule.domain == domain) {
+            if rust {
+                println!("(&{:?}, &{:?}),", rule.lhs, rule.rhs);
+            } else {
+                println!(
+                    "{} => {}  // {}",
+                    asm(&rule.lhs),
+                    asm(&rule.rhs),
+                    describe(&rule.verdict)
+                );
+            }
+        }
+    }
+    if !rust {
+        println!("// always fails");
+        for (domain, script) in &learned.dead {
+            println!("{}  // {}", asm(script), domain.name());
+        }
+    }
+    eprintln!(
+        "{} rewrites, {} failing scripts, {} refuted candidates in {:.1?}",
+        learned.rules.len(),
+        learned.dead.len(),
+        learned.refuted,
+        started.elapsed()
+    );
+    Ok(())
+}
+
+fn check(lhs: &str, rhs: &str) -> Result<(), String> {
+    let (lhs, rhs) = (parse(lhs)?, parse(rhs)?);
+    for domain in Domain::ALL {
+        let verdict = search::check(&lhs, &rhs, domain);
+        println!("{}: {}", domain.name(), describe(&verdict));
+        if matches!(verdict, Verdict::Equivalent { .. }) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn optimize(script: &str) -> Result<(), String> {
+    let script = parse(script)?;
+    let mut alphabet: Vec<Opcode> = ["-1", "0", "1", "2", "3"]
+        .iter()
+        .filter_map(|value| value.parse().ok().and_then(|value| constant(value).ok()))
+        .collect();
+    alphabet.extend(OPCODES);
+    alphabet.extend(script.iter().filter(|op| SMALL_INTS.contains(op)));
+    alphabet.dedup();
+    let mut below = script.len();
+    for domain in Domain::ALL {
+        let found = search::optimize(&script, domain, &alphabet, below)
+            .map_err(|_| format!("the script reads more than {DEPTH} items"))?;
+        if let Some((shorter, verdict)) = found {
+            println!(
+                "{}: {}  // {}",
+                domain.name(),
+                asm(&shorter),
+                describe(&verdict)
+            );
+            below = shorter.len();
+        }
+    }
+    if below == script.len() {
+        println!("no shorter script found");
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let result = match Command::parse() {
+        Command::Learn {
+            max_len,
+            consts,
+            rust,
+        } => learn(max_len, &consts, rust),
+        Command::Check { lhs, rhs } => check(&lhs, &rhs),
+        Command::Optimize { script } => optimize(&script),
+        Command::Vectors => {
+            search::vectors(
+                &supported().collect::<Vec<_>>(),
+                |script, stack, outcome| {
+                    let quote = |items: &[Item]| {
+                        let items: Vec<String> = items
+                            .iter()
+                            .map(|item| format!("\"{}\"", hex(item)))
+                            .collect();
+                        format!("[{}]", items.join(","))
+                    };
+                    let names: Vec<String> = script
+                        .iter()
+                        .map(|op| format!("\"{}\"", op.name()))
+                        .collect();
+                    println!(
+                        "{{\"script\":[{}],\"stack\":{},\"result\":{}}}",
+                        names.join(","),
+                        quote(stack),
+                        outcome.as_deref().map_or("null".to_string(), quote)
+                    );
+                },
+            );
+            Ok(())
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
