@@ -3,7 +3,10 @@ use super::ty::Ty;
 use super::*;
 use crate::parser;
 
-fn program(files: &[(&str, &str, Vec<(String, Selection)>)]) -> Program {
+/// A file's path, its source and the imports it lists.
+type Source<'a> = (&'a str, &'a str, Vec<(String, Selection)>);
+
+fn program(files: &[Source]) -> Program {
     let mut program = Program::default();
     for (path, source, imports) in files {
         program.add(&SourceFile {
