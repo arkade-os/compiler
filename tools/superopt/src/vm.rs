@@ -138,7 +138,7 @@ pub const HASHES: [Opcode; 5] = [
     Opcode::Hash256,
 ];
 
-fn hash(op: Opcode, bytes: &[u8]) -> Vec<u8> {
+pub fn hash(op: Opcode, bytes: &[u8]) -> Vec<u8> {
     match op {
         Opcode::Sha256 => sha256(bytes),
         Opcode::Ripemd160 => ripemd160(bytes),

@@ -313,14 +313,19 @@ impl Machine<'_> {
         self.read(format!("({side}_version {index})"), -1, 16);
     }
 
-    fn step(&mut self, op: Opcode) -> Result<(), Stop> {
-        if let Some(value) = SMALL_INTS.iter().position(|&small| small == op) {
-            let value = i64::try_from(value).expect("small integers fit in i64");
-            self.stack.push(Slot::Const(value));
-            return Ok(());
-        }
+    fn constant(&mut self, op: Opcode) -> bool {
+        let value = match SMALL_INTS.iter().position(|&small| small == op) {
+            Some(value) => i64::try_from(value).expect("small integers fit in i64"),
+            None if op == Opcode::Negate1 => -1,
+            None => return false,
+        };
+        self.stack.push(Slot::Const(value));
+        true
+    }
+
+    /// Opcodes that move items without reading them. Each group returns whether `op` is its own.
+    fn shuffle(&mut self, op: Opcode) -> Result<bool, Stop> {
         match op {
-            Opcode::Negate1 => self.stack.push(Slot::Const(-1)),
             Opcode::Drop => drop(self.pop()?),
             Opcode::Drop2 => {
                 self.peek(1)?;
@@ -359,6 +364,14 @@ impl Machine<'_> {
                 let index = self.stack.len().checked_sub(depth + 1).ok_or(Stop::Deep)?;
                 self.stack[index] = slot;
             }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// Sizes, concatenation, equality and verification.
+    fn bytes(&mut self, op: Opcode) -> Result<bool, Stop> {
+        match op {
             Opcode::Size => {
                 let size = self.size(&self.peek(0)?);
                 self.stack.push(Slot::Num(size));
@@ -391,6 +404,14 @@ impl Machine<'_> {
                 }
             }
             Opcode::Verify => self.verify()?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// The hashes, as unknown functions of known size.
+    fn hash(&mut self, op: Opcode) -> Result<bool, Stop> {
+        match op {
             Opcode::Sha256
             | Opcode::Ripemd160
             | Opcode::Sha1
@@ -407,6 +428,14 @@ impl Machine<'_> {
                     _ => self.derive(format!("(sha256 {inner})"), 32),
                 }
             }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// Reads of the transaction.
+    fn inspect(&mut self, op: Opcode) -> Result<bool, Stop> {
+        match op {
             Opcode::Txid => self.derive("txid".to_string(), 32),
             Opcode::TxWeight => self.read("weight".to_string(), 0, u64::MAX >> 1),
             Opcode::InspectVersion => self.read("version".to_string(), 0, u32::MAX.into()),
@@ -440,6 +469,14 @@ impl Machine<'_> {
                 let index = self.position("outputs")?;
                 self.script("out", &index);
             }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// Numeric opcodes, which fail on an operand that is not a number.
+    fn arithmetic(&mut self, op: Opcode) -> Result<bool, Stop> {
+        match op {
             Opcode::Add1
             | Opcode::Sub1
             | Opcode::Mul2
@@ -510,10 +547,20 @@ impl Machine<'_> {
                     self.verify()?;
                 }
             }
-            // OP_IFDUP leaves a stack whose height depends on an item.
-            _ => return Err(Stop::Unsupported(op)),
+            _ => return Ok(false),
         }
-        Ok(())
+        Ok(true)
+    }
+
+    fn step(&mut self, op: Opcode) -> Result<(), Stop> {
+        let modelled = self.constant(op)
+            || self.shuffle(op)?
+            || self.bytes(op)?
+            || self.hash(op)?
+            || self.inspect(op)?
+            || self.arithmetic(op)?;
+        // OP_IFDUP leaves a stack whose height depends on an item.
+        modelled.then_some(()).ok_or(Stop::Unsupported(op))
     }
 
     /// Whether two slots hold the same bytes. A number has one encoding, so an item equals

@@ -131,10 +131,39 @@ impl Rng {
     }
 }
 
+/// An item from the pool, or when `fresh` sometimes a number that is not in it.
+fn any(pool: &[Item], fresh: bool, rng: &mut Rng) -> Item {
+    if !fresh || rng.below(5) >= 2 {
+        return Item::clone(&pool[rng.below(pool.len())]);
+    }
+    let magnitude = BigInt::from(rng.0) >> rng.below(64);
+    number(if rng.below(2) == 0 {
+        magnitude
+    } else {
+        -magnitude
+    })
+}
+
+/// The items a script can read from `env` that belong to the domain.
+fn readable(env: &vm::Env, domain: Domain, pool: &[Item]) -> Vec<Item> {
+    let belongs = |item: &Item| match domain {
+        Domain::Bytes => true,
+        Domain::Bool => pool.contains(item),
+        Domain::Num | Domain::Int => vm::decode(item).is_ok(),
+    };
+    env.items().into_iter().filter(belongs).collect()
+}
+
 /// `count` stacks of `DEPTH` items from the domain, top last. `fresh` mixes in numbers that
 /// are not in the pool.
+///
+/// Chance rarely makes the two top items equal and never makes one an item of the
+/// transaction or the other's hash, and each of those decides a comparison. So a third of
+/// the stacks get equal tops, a sixth an item of their transaction, and in `bytes` a sixth
+/// a hash.
 fn stacks(domain: Domain, count: usize, fresh: bool) -> Vec<Vec<Item>> {
     let pool = pool(domain);
+    let (top, below) = (DEPTH - 1, DEPTH - 2);
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let mut stacks = Vec::with_capacity(count);
     if domain == Domain::Bytes {
@@ -142,43 +171,20 @@ fn stacks(domain: Domain, count: usize, fresh: bool) -> Vec<Vec<Item>> {
     }
     stacks.extend(pool.iter().map(|item| vec![Item::clone(item); DEPTH]));
     while stacks.len() < count {
-        let mut stack: Vec<Item> = (0..DEPTH)
-            .map(|_| {
-                if fresh && domain != Domain::Bool && rng.below(5) < 2 {
-                    let magnitude = BigInt::from(rng.0) >> rng.below(64);
-                    number(if rng.below(2) == 0 {
-                        magnitude
-                    } else {
-                        -magnitude
-                    })
-                } else {
-                    Item::clone(&pool[rng.below(pool.len())])
-                }
-            })
-            .collect();
-        // Equal operands are rare by chance and decide every comparison. So are an item of
-        // the transaction and an item's hash, which chance never produces.
+        let fresh = fresh && domain != Domain::Bool;
+        let mut stack: Vec<Item> = (0..DEPTH).map(|_| any(&pool, fresh, &mut rng)).collect();
         match rng.below(6) {
-            0 | 1 => stack[DEPTH - 2] = Item::clone(&stack[DEPTH - 1]),
+            0 | 1 => stack[below] = Item::clone(&stack[top]),
             2 => {
-                let read: Vec<Item> = vm::env(stacks.len())
-                    .items()
-                    .into_iter()
-                    .filter(|item| match domain {
-                        Domain::Bytes => true,
-                        Domain::Bool => pool.contains(item),
-                        _ => vm::decode(item).is_ok(),
-                    })
-                    .collect();
+                let read = readable(vm::env(stacks.len()), domain, &pool);
                 if !read.is_empty() {
-                    stack[DEPTH - 1 - rng.below(2)] = Item::clone(&read[rng.below(read.len())]);
+                    stack[top - rng.below(2)] = Item::clone(&read[rng.below(read.len())]);
                 }
             }
             3 if domain == Domain::Bytes => {
                 let hash = vm::HASHES[rng.below(vm::HASHES.len())];
-                let (from, to) = [(1, 2), (2, 1)][rng.below(2)];
-                let hashed = vm::run(&[hash], &stack[DEPTH - from..=DEPTH - from], vm::env(0));
-                stack[DEPTH - to] = hashed.unwrap().0.unwrap().remove(0);
+                let (from, to) = [(top, below), (below, top)][rng.below(2)];
+                stack[to] = vm::hash(hash, &stack[from]).into();
             }
             _ => {}
         }
