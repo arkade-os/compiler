@@ -58,8 +58,7 @@ pub(crate) fn parse_tx_chain(
     let start = tx.span.start;
     let (kind, end, rest) = match suffixes {
         [] | [Index(..), ..] => return expr::apply_suffixes(tx, false, suffixes),
-        // LIMITATION: accepts `tx.intent`, the deprecated spelling of `tx.proof`; remove it in 0.2.
-        [Field("proof" | "intent", _), Call(member @ ("field" | "has"), args, end), rest @ ..]
+        [Field("proof", _), Call(member @ ("field" | "has"), args, end), rest @ ..]
             if args.len() == 1 =>
         {
             let path = Box::new(parse_proof_path(&args[0])?);
