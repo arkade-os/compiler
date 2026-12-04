@@ -153,10 +153,9 @@ impl fmt::Display for ConstantError {
 
 impl error::Error for ConstantError {}
 
-/// Returns the path and span of each reference folded inside an expression.
-pub(crate) fn fold(contract: &mut Contract) -> Result<Vec<(Path, Span)>, CompileError> {
+/// Fold every constant reference in `contract`'s types and function bodies into its value.
+pub(crate) fn fold(contract: &mut Contract) -> Result<(), CompileError> {
     let values = collect(contract)?;
-    let mut uses = Vec::new();
     for parameter in contract
         .parameters
         .iter_mut()
@@ -171,14 +170,14 @@ pub(crate) fn fold(contract: &mut Contract) -> Result<Vec<(Path, Span)>, Compile
         if let Some(return_type) = &mut function.return_type {
             fold_type(return_type, &values).map_err(at(function.span))?;
         }
-        fold_statements(&mut function.statements, &values, &mut uses)?;
+        fold_statements(&mut function.statements, &values)?;
     }
     for tapscript in &mut contract.tapscripts {
         for input in &mut tapscript.inputs {
             fold_type(&mut input.param_type, &values).map_err(at(input.span))?;
         }
     }
-    Ok(uses)
+    Ok(())
 }
 
 fn at(span: Span) -> impl Fn(ConstantError) -> CompileError {
@@ -287,14 +286,7 @@ fn resolve_value(
             },
         })?;
     active.pop();
-    let width = value.strip_prefix("0x").map(|hex| hex.len() / 2);
-    let valid = match constant.const_type.name() {
-        Some("bytes20") => width == Some(20),
-        Some("bytes32") => width == Some(32),
-        Some("pubkey") => width.is_some_and(|width| width > 0),
-        declared => declared == Some(kind(&value)),
-    };
-    if !valid {
+    if !fits(constant.const_type.name(), &value) {
         return Err(ConstantError::InvalidLiteral {
             name: name.clone(),
             ty: constant.const_type.clone(),
@@ -304,8 +296,19 @@ fn resolve_value(
     Ok(value)
 }
 
+/// Whether `value` is a literal of the type a constant declares as `declared`.
+pub(crate) fn fits(declared: Option<&str>, value: &str) -> bool {
+    let width = value.strip_prefix("0x").map(|hex| hex.len() / 2);
+    match declared {
+        Some("bytes20") => width == Some(20),
+        Some("bytes32") => width == Some(32),
+        Some("pubkey") => width.is_some_and(|width| width > 0),
+        declared => declared == Some(kind(value)),
+    }
+}
+
 /// The declared type a folded value belongs to.
-fn kind(value: &str) -> &'static str {
+pub(crate) fn kind(value: &str) -> &'static str {
     match value {
         "true" | "false" => "bool",
         _ if value.starts_with("0x") => "bytes",
@@ -334,53 +337,60 @@ fn validate_expression(
     match &expression.kind {
         ExprKind::Literal(text) => Ok(kind(text)),
         ExprKind::Name(path) => Ok(kind(&resolve(path)?)),
-        ExprKind::Unary { op, value } => {
-            let expected = match op {
-                UnaryOperator::Invert => {
-                    return Err(ConstantError::UnsupportedOperator { op: op.symbol() })
-                }
-                UnaryOperator::Not => "bool",
-                UnaryOperator::Neg => "int",
-            };
-            if validate_expression(value, resolve)? != expected {
-                return Err(if expected == "bool" {
-                    ConstantError::NotRequiresBool
-                } else {
-                    ConstantError::ExpectedInteger
-                });
-            }
-            Ok(expected)
-        }
+        ExprKind::Unary { op, value } => unary_kind(*op, validate_expression(value, resolve)?),
         ExprKind::BinaryOp { left, op, right } => {
             let left = validate_expression(left, resolve)?;
-            let right = validate_expression(right, resolve)?;
-            let valid = match op.class() {
-                OperatorClass::Logical => left == "bool" && right == "bool",
-                OperatorClass::Equality => left == right,
-                OperatorClass::Bytewise => {
-                    return Err(ConstantError::UnsupportedOperator { op: op.symbol() })
-                }
-                OperatorClass::Arithmetic | OperatorClass::Shift | OperatorClass::Ordering => {
-                    left == "int" && right == "int"
-                }
-            };
-            if !valid {
-                return Err(match op.class() {
-                    OperatorClass::Logical => ConstantError::RequiresBool { op: *op },
-                    OperatorClass::Equality => ConstantError::RequiresSameType { op: *op },
-                    _ => ConstantError::ExpectedInteger,
-                });
-            }
-            Ok(
-                if matches!(op.class(), OperatorClass::Arithmetic | OperatorClass::Shift) {
-                    "int"
-                } else {
-                    "bool"
-                },
-            )
+            binary_kind(left, *op, validate_expression(right, resolve)?)
         }
         _ => Err(ConstantError::NotConstantExpression),
     }
+}
+
+/// The kind of `op` applied to a constant of kind `value`.
+pub(crate) fn unary_kind(op: UnaryOperator, value: &str) -> Result<&'static str> {
+    let expected = match op {
+        UnaryOperator::Invert => {
+            return Err(ConstantError::UnsupportedOperator { op: op.symbol() })
+        }
+        UnaryOperator::Not => "bool",
+        UnaryOperator::Neg => "int",
+    };
+    if value != expected {
+        return Err(if expected == "bool" {
+            ConstantError::NotRequiresBool
+        } else {
+            ConstantError::ExpectedInteger
+        });
+    }
+    Ok(expected)
+}
+
+/// The kind of `left op right`, constants of kinds `left` and `right`.
+pub(crate) fn binary_kind(left: &str, op: BinaryOperator, right: &str) -> Result<&'static str> {
+    let valid = match op.class() {
+        OperatorClass::Logical => left == "bool" && right == "bool",
+        OperatorClass::Equality => left == right,
+        OperatorClass::Bytewise => {
+            return Err(ConstantError::UnsupportedOperator { op: op.symbol() })
+        }
+        OperatorClass::Arithmetic | OperatorClass::Shift | OperatorClass::Ordering => {
+            left == "int" && right == "int"
+        }
+    };
+    if !valid {
+        return Err(match op.class() {
+            OperatorClass::Logical => ConstantError::RequiresBool { op },
+            OperatorClass::Equality => ConstantError::RequiresSameType { op },
+            _ => ConstantError::ExpectedInteger,
+        });
+    }
+    Ok(
+        if matches!(op.class(), OperatorClass::Arithmetic | OperatorClass::Shift) {
+            "int"
+        } else {
+            "bool"
+        },
+    )
 }
 
 pub(crate) fn evaluate(
@@ -390,11 +400,22 @@ pub(crate) fn evaluate(
     match &expression.kind {
         ExprKind::Literal(text) => Ok(text.clone()),
         ExprKind::Name(path) => resolve(path),
-        ExprKind::Unary {
-            op: UnaryOperator::Neg,
-            value,
-        } => {
-            let value = evaluate(value, resolve)?;
+        ExprKind::Unary { op, value } => unary(*op, evaluate(value, resolve)?),
+        ExprKind::BinaryOp { left, op, right } => {
+            let left = evaluate(left, resolve)?;
+            match short_circuit(&left, *op) {
+                Some(value) => value,
+                None => binary(left, *op, evaluate(right, resolve)?),
+            }
+        }
+        _ => Err(ConstantError::NotConstantExpression),
+    }
+}
+
+/// `op` applied to the constant `value`.
+pub(crate) fn unary(op: UnaryOperator, value: String) -> Result<String> {
+    match op {
+        UnaryOperator::Neg => {
             if kind(&value) != "int" {
                 return Err(ConstantError::ExpectedIntegerGot { value });
             }
@@ -404,69 +425,65 @@ pub(crate) fn evaluate(
                 None => format!("-{value}"),
             })
         }
-        ExprKind::Unary {
-            op: UnaryOperator::Not,
-            value,
-        } => {
-            let value = evaluate(value, resolve)?;
-            match value.as_str() {
-                "true" => Ok("false".to_string()),
-                "false" => Ok("true".to_string()),
-                _ => Err(ConstantError::NotRequiresBool),
-            }
-        }
-        ExprKind::BinaryOp { left, op, right } => {
-            let left = evaluate(left, resolve)?;
-            if op.class() == OperatorClass::Logical {
-                if (*op == BinaryOperator::And && left == "false")
-                    || (*op == BinaryOperator::Or && left == "true")
-                {
-                    return Ok(left);
-                }
-                return evaluate(right, resolve);
-            }
-            let right = evaluate(right, resolve)?;
-            if op.class() == OperatorClass::Equality {
-                if kind(&left) != kind(&right) {
-                    return Err(ConstantError::RequiresSameType { op: *op });
-                }
-                return Ok(((left == right) == (*op == BinaryOperator::Eq)).to_string());
-            }
-            let (left, right) = (integer(&left)?, integer(&right)?);
-            let value = match op {
-                BinaryOperator::Add => left.checked_add(right),
-                BinaryOperator::Sub => left.checked_sub(right),
-                BinaryOperator::Mul => left.checked_mul(right),
-                BinaryOperator::Div if right == 0 => return Err(ConstantError::DivisionByZero),
-                BinaryOperator::Div => left.checked_div(right),
-                BinaryOperator::Rem if right == 0 => return Err(ConstantError::ModuloByZero),
-                BinaryOperator::Rem => Some(left.wrapping_rem(right)),
-                BinaryOperator::Shl | BinaryOperator::Shr if right < 0 => {
-                    return Err(ConstantError::NegativeShift)
-                }
-                // OP_LSHIFT and OP_RSHIFT read the count as a 4-byte script number.
-                BinaryOperator::Shl | BinaryOperator::Shr if right > i128::from(i32::MAX) => {
-                    return Err(ConstantError::ShiftTooWide)
-                }
-                // OP_LSHIFT leaves zero as zero for any count.
-                BinaryOperator::Shl if left == 0 => Some(0),
-                // The shift overflowed if shifting back does not restore the operand.
-                BinaryOperator::Shl => u32::try_from(right).ok().and_then(|count| {
-                    left.checked_shl(count)
-                        .filter(|value| value >> count == left)
-                }),
-                // Arithmetic shift rounds toward negative infinity, as OP_RSHIFT does.
-                BinaryOperator::Shr => Some(left >> right.min(127)),
-                BinaryOperator::Lt => return Ok((left < right).to_string()),
-                BinaryOperator::Le => return Ok((left <= right).to_string()),
-                BinaryOperator::Gt => return Ok((left > right).to_string()),
-                BinaryOperator::Ge => return Ok((left >= right).to_string()),
-                _ => return Err(ConstantError::UnsupportedConstantOperator { op: *op }),
-            };
-            Ok(value.ok_or(ConstantError::Overflow)?.to_string())
-        }
-        _ => Err(ConstantError::NotConstantExpression),
+        UnaryOperator::Not => match value.as_str() {
+            "true" => Ok("false".to_string()),
+            "false" => Ok("true".to_string()),
+            _ => Err(ConstantError::NotRequiresBool),
+        },
+        UnaryOperator::Invert => Err(ConstantError::NotConstantExpression),
     }
+}
+
+/// The value of a logical `left op right` when `left` decides it alone.
+pub(crate) fn short_circuit(left: &str, op: BinaryOperator) -> Option<Result<String>> {
+    let decided = (op == BinaryOperator::And && left == "false")
+        || (op == BinaryOperator::Or && left == "true");
+    decided.then(|| Ok(left.to_string()))
+}
+
+/// `left op right`, two constants; a logical `op` gives the right operand.
+pub(crate) fn binary(left: String, op: BinaryOperator, right: String) -> Result<String> {
+    if op.class() == OperatorClass::Logical {
+        return Ok(right);
+    }
+    if op.class() == OperatorClass::Equality {
+        if kind(&left) != kind(&right) {
+            return Err(ConstantError::RequiresSameType { op });
+        }
+        return Ok(((left == right) == (op == BinaryOperator::Eq)).to_string());
+    }
+    let (left, right) = (integer(&left)?, integer(&right)?);
+    let value = match op {
+        BinaryOperator::Add => left.checked_add(right),
+        BinaryOperator::Sub => left.checked_sub(right),
+        BinaryOperator::Mul => left.checked_mul(right),
+        BinaryOperator::Div if right == 0 => return Err(ConstantError::DivisionByZero),
+        BinaryOperator::Div => left.checked_div(right),
+        BinaryOperator::Rem if right == 0 => return Err(ConstantError::ModuloByZero),
+        BinaryOperator::Rem => Some(left.wrapping_rem(right)),
+        BinaryOperator::Shl | BinaryOperator::Shr if right < 0 => {
+            return Err(ConstantError::NegativeShift)
+        }
+        // OP_LSHIFT and OP_RSHIFT read the count as a 4-byte script number.
+        BinaryOperator::Shl | BinaryOperator::Shr if right > i128::from(i32::MAX) => {
+            return Err(ConstantError::ShiftTooWide)
+        }
+        // OP_LSHIFT leaves zero as zero for any count.
+        BinaryOperator::Shl if left == 0 => Some(0),
+        // The shift overflowed if shifting back does not restore the operand.
+        BinaryOperator::Shl => u32::try_from(right).ok().and_then(|count| {
+            left.checked_shl(count)
+                .filter(|value| value >> count == left)
+        }),
+        // Arithmetic shift rounds toward negative infinity, as OP_RSHIFT does.
+        BinaryOperator::Shr => Some(left >> right.min(127)),
+        BinaryOperator::Lt => return Ok((left < right).to_string()),
+        BinaryOperator::Le => return Ok((left <= right).to_string()),
+        BinaryOperator::Gt => return Ok((left > right).to_string()),
+        BinaryOperator::Ge => return Ok((left >= right).to_string()),
+        _ => return Err(ConstantError::UnsupportedConstantOperator { op }),
+    };
+    Ok(value.ok_or(ConstantError::Overflow)?.to_string())
 }
 
 fn fold_type(declared_type: &mut TypeName, values: &HashMap<String, String>) -> Result<()> {
@@ -492,14 +509,13 @@ fn fold_type(declared_type: &mut TypeName, values: &HashMap<String, String>) -> 
 fn fold_statements(
     statements: &mut [LocatedStatement],
     values: &HashMap<String, String>,
-    uses: &mut Vec<(Path, Span)>,
 ) -> Result<(), CompileError> {
     for statement in statements {
         let at = at(statement.span);
         match &mut statement.statement {
             Statement::Call(expression)
             | Statement::Return(Some(expression))
-            | Statement::Require(expression) => fold_expression(expression, values, uses),
+            | Statement::Require(expression) => fold_expression(expression, values),
             Statement::Declaration { declared_type, .. } => {
                 fold_type(declared_type, values).map_err(at)?
             }
@@ -511,41 +527,41 @@ fn fold_statements(
                 if let Some(declared_type) = declared_type {
                     fold_type(declared_type, values).map_err(at)?;
                 }
-                fold_expression(value, values, uses);
+                fold_expression(value, values);
             }
             Statement::VarAssign { target, value } => {
                 if let AssignmentTarget::ArrayIndex { index, .. }
                 | AssignmentTarget::Access(index) = target
                 {
-                    fold_expression(index, values, uses);
+                    fold_expression(index, values);
                 }
-                fold_expression(value, values, uses);
+                fold_expression(value, values);
             }
             Statement::IfElse {
                 condition,
                 then_body,
                 else_body,
             } => {
-                fold_expression(condition, values, uses);
-                fold_statements(then_body, values, uses)?;
+                fold_expression(condition, values);
+                fold_statements(then_body, values)?;
                 if let Some(body) = else_body {
-                    fold_statements(body, values, uses)?;
+                    fold_statements(body, values)?;
                 }
             }
             Statement::ForIn { iterable, body, .. } => {
-                fold_expression(iterable, values, uses);
-                fold_statements(body, values, uses)?;
+                fold_expression(iterable, values);
+                fold_statements(body, values)?;
             }
             Statement::ForCount { count, body } => {
-                fold_count(count, values, uses);
-                fold_statements(body, values, uses)?;
+                fold_count(count, values);
+                fold_statements(body, values)?;
             }
             Statement::ForRange {
                 start, end, body, ..
             } => {
-                fold_count(start, values, uses);
-                fold_count(end, values, uses);
-                fold_statements(body, values, uses)?;
+                fold_count(start, values);
+                fold_count(end, values);
+                fold_statements(body, values)?;
             }
             Statement::Return(None) => {}
         }
@@ -553,31 +569,21 @@ fn fold_statements(
     Ok(())
 }
 
-fn fold_count(
-    count: &mut Expression,
-    values: &HashMap<String, String>,
-    uses: &mut Vec<(Path, Span)>,
-) {
-    fold_expression(count, values, uses);
+fn fold_count(count: &mut Expression, values: &HashMap<String, String>) {
+    fold_expression(count, values);
     if let Ok(value) = evaluate(count, &mut no_names) {
         count.kind = ExprKind::Literal(value);
     }
 }
 
-fn fold_expression(
-    expression: &mut Expression,
-    values: &HashMap<String, String>,
-    uses: &mut Vec<(Path, Span)>,
-) {
+fn fold_expression(expression: &mut Expression, values: &HashMap<String, String>) {
     if let ExprKind::Name(path) = &expression.kind {
         if let Some(value) = values.get(&path.key()) {
-            uses.push((path.clone(), expression.span));
             expression.kind = ExprKind::Literal(value.clone());
             return;
         }
         if let Some((constant, "length")) = path.split_last() {
             if let Some(value) = values.get(&constant.key()) {
-                uses.push((constant, expression.span));
                 let value = Box::new(expression.with_kind(ExprKind::Literal(value.clone())));
                 let field = "length".to_string();
                 expression.kind = ExprKind::FieldAccess { value, field };
@@ -598,6 +604,38 @@ fn fold_expression(
         }
     }
     for child in models::child_exprs_mut(expression) {
-        fold_expression(child, values, uses);
+        fold_expression(child, values);
+    }
+}
+
+/// The value of the constant `path` names among `constants`, evaluating its initializer and the
+/// constants that reads, or `None` when it does not evaluate.
+// TODO(ir): for `requireRenewal`'s window, which the parser checks until lowering expands it.
+pub(crate) fn value_of(path: &Path, constants: &[Constant]) -> Option<String> {
+    fn value(key: &str, constants: &[Constant], depth: usize) -> Result<String> {
+        let constant = constants.iter().find(|c| c.name == key);
+        let constant = constant.ok_or_else(|| ConstantError::UnknownConstant {
+            name: key.to_string(),
+        })?;
+        if depth >= 128 {
+            return Err(ConstantError::TooDeep);
+        }
+        evaluate(&constant.value, &mut |path| {
+            value(&path.key(), constants, depth + 1)
+        })
+    }
+    value(&path.key(), constants, 0).ok()
+}
+
+/// The literal value of the constant `path` names among `constants`.
+pub(crate) fn constant_value(path: &Path, constants: &[Constant]) -> Option<String> {
+    let key = path.key();
+    match constants
+        .iter()
+        .find(|c| c.name == key)
+        .map(|c| &c.value.kind)
+    {
+        Some(ExprKind::Literal(value)) => Some(value.clone()),
+        _ => None,
     }
 }

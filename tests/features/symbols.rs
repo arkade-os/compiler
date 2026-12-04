@@ -118,12 +118,8 @@ fn symbols_resolve_bindings_calls_and_constants_across_files() {
         references(&files, symbols),
         [
             "fees.ark:3:49 amount -> Parameter amount int fees.ark:3:28",
-            "main.ark:6:29 LIMIT -> Constant LIMIT int main.ark:4:15",
-            "main.ark:9:56 Fees -> Library Fees fees.ark:1:9",
-            "main.ark:9:61 DELAY -> Constant DELAY int fees.ark:2:15",
-            "main.ark:15:63 Vault -> Contract Vault main.ark:3:10",
-            "main.ark:15:69 LIMIT -> Constant LIMIT int main.ark:4:15",
             "main.ark:6:21 xs -> Parameter xs int[2] main.ark:5:42",
+            "main.ark:6:29 LIMIT -> Constant LIMIT int main.ark:4:15",
             "main.ark:7:23 xs -> Parameter xs int[2] main.ark:5:42",
             "main.ark:8:27 x -> Variable x int main.ark:7:17",
             "main.ark:8:34 doubled -> Variable doubled int main.ark:8:17",
@@ -134,12 +130,18 @@ fn symbols_resolve_bindings_calls_and_constants_across_files() {
             "main.ark:9:36 Fees -> Library Fees fees.ark:1:9",
             "main.ark:9:41 calculate -> Function calculate int fees.ark:3:14",
             "main.ark:9:51 x -> Variable x int main.ark:7:17",
+            "main.ark:9:56 Fees -> Library Fees fees.ark:1:9",
+            "main.ark:9:61 DELAY -> Constant DELAY int fees.ark:2:15",
             "main.ark:11:26 sig -> Parameter sig signature main.ark:5:30",
             "main.ark:11:31 owner -> Parameter owner pubkey main.ark:3:32",
             "main.ark:12:17 helper -> Function helper int main.ark:15:22",
             "main.ark:12:24 total -> Variable total int main.ark:6:13",
             "main.ark:12:34 p -> Parameter p Point main.ark:3:22",
             "main.ark:15:54 amount -> Parameter amount int main.ark:15:33",
+            "main.ark:15:63 Vault -> Contract Vault main.ark:3:10",
+            "main.ark:15:69 LIMIT -> Constant LIMIT int main.ark:4:15",
+            "main.ark:18:26 ownerSig -> Parameter ownerSig signature main.ark:16:35",
+            "main.ark:18:36 owner -> Parameter owner pubkey main.ark:3:32",
         ]
     );
 }
@@ -206,6 +208,19 @@ fn symbols_survive_constant_and_scope_errors() {
             .definition_at("main.ark", source.find("n > 0").unwrap());
         assert_eq!(n.map(|n| n.kind), Some(SymbolKind::Parameter), "{source}");
     }
+}
+
+#[test]
+fn an_inferred_local_is_typed_in_a_file_that_fails_a_scope_check() {
+    let source = "contract C() { function spend(int n, Missing m) { let total = n + 1; require(total > 0); } }";
+    let files = BTreeMap::from([("main.ark".to_string(), source.to_string())]);
+    let analysis = analyze("main.ark", &files);
+    assert!(analysis.contract().is_none());
+    let total = analysis
+        .symbols()
+        .definition_at("main.ark", source.find("total > 0").unwrap())
+        .unwrap();
+    assert_eq!(describe(&files, total), "Variable total int main.ark:1:55");
 }
 
 #[test]
@@ -494,5 +509,20 @@ contract C(Limits l, Policy own, pubkey k) {
         let found = symbols.definition_at("main.ark", main.find(at).unwrap());
         let found = found.map(|definition| describe(&files, definition));
         assert_eq!(found.as_deref(), Some(definition), "{at}");
+    }
+}
+
+#[test]
+fn members_spaced_around_the_dot_resolve_to_their_definitions() {
+    let main = MAIN.replace(
+        "Fees.calculate(x) + Fees.DELAY",
+        "Fees . calculate(x) + Fees /* fee */ . DELAY",
+    );
+    let files = project(&main);
+    let analysis = analyze("main.ark", &files);
+    for (spelled, name) in [("calculate(x)", "calculate"), ("DELAY);", "DELAY")] {
+        let offset = main.find(spelled).expect("spelled in main");
+        let definition = analysis.symbols().definition_at("main.ark", offset);
+        assert_eq!(definition.map(|d| d.name.as_str()), Some(name), "{spelled}");
     }
 }

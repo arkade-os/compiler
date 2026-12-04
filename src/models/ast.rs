@@ -237,7 +237,8 @@ impl Function {
 #[non_exhaustive]
 pub struct LocatedStatement {
     pub span: Span,
-    /// Byte ranges of the names the statement binds, in binding order.
+    /// Byte ranges of the names the statement binds, in binding order, or of the identifiers
+    /// in its assignment target's path.
     pub names: Vec<Span>,
     /// Byte ranges of an `if`'s then and else blocks.
     pub branches: Vec<Span>,
@@ -395,23 +396,6 @@ pub(crate) fn loop_range(
     Ok(start..end)
 }
 
-/// The indexes loop `statement` visits, if its count and range bounds are non-negative integer
-/// literals and its iterable is an array.
-pub(crate) fn loop_indexes(statement: &Statement) -> Option<Range<usize>> {
-    match statement {
-        Statement::ForIn { iterable, .. } => match iterable.ty {
-            ArkType::Array(_, length) => Some(0..length),
-            _ => None,
-        },
-        Statement::ForCount { count, .. } => match &count.kind {
-            ExprKind::Literal(count) => count.parse().ok().map(|count| 0..count),
-            _ => None,
-        },
-        Statement::ForRange { start, end, .. } => loop_range(start, end).ok(),
-        _ => None,
-    }
-}
-
 /// Hash function used in a tapscript condition prefix (`hashFn(x) == h`).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -557,6 +541,52 @@ pub enum TimeUnit {
     Seconds,
 }
 
+/// A tapscript `require` as written: its check, its message, and the check's byte range.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct TapRequire {
+    pub check: TapCheck,
+    pub message: Option<String>,
+    pub span: Span,
+}
+
+/// The check a tapscript `require` states, before constants and bindings are resolved.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum TapCheck {
+    /// `hashFn(preimage) == hash`, the hash a byte literal or a binding.
+    Hash {
+        hash_fn: HashFn,
+        preimage: Expression,
+        hash: Expression,
+    },
+    /// `older(value)` when `relative`, else `after(value)`, the value optionally wrapped in
+    /// `blocks(...)` or `seconds(...)`.
+    Timelock {
+        relative: bool,
+        value: Expression,
+        unit: Option<TimeUnit>,
+    },
+    /// `checkSig(sig, key)` or `checkMultisig([keys], [sigs])`.
+    Sig {
+        keys: Vec<TapKey>,
+        sigs: Vec<Expression>,
+    },
+}
+
+/// A key in a tapscript signature check, as written.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum TapKey {
+    Binding(Expression),
+    /// `tweak(base, func)`, with the spans of `base` and `func`.
+    Tweak {
+        base: String,
+        func: String,
+        names: Vec<Span>,
+    },
+}
+
 /// A `tapscript`-modified function declaration: an L1 tapleaf source member.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -569,7 +599,8 @@ pub struct NamedTapscript {
     pub attributes: Vec<Attribute>,
     /// Declared witness inputs (signatures, preimages, …), in source order.
     pub inputs: Vec<Parameter>,
-    /// Ordered closure components.
+    pub requires: Vec<TapRequire>,
+    /// Ordered closure components, built from `requires` once constants are known.
     pub items: Vec<TapItem>,
 }
 
@@ -609,6 +640,10 @@ impl GroupIOSource {
 pub struct Expression {
     pub kind: ExprKind,
     pub span: Span,
+    /// Byte ranges of the identifiers the node spells itself, in order: a name's root and
+    /// fields, a callee and its owner, an instantiated contract or a struct literal's type.
+    /// Empty for nodes the compiler builds.
+    pub(crate) names: Vec<Span>,
     /// Set by `types::annotate`; `Unknown` until then.
     pub(crate) ty: ArkType,
 }
@@ -618,16 +653,18 @@ impl Expression {
         Self {
             kind,
             span,
+            names: Vec::new(),
             ty: ArkType::Unknown,
         }
     }
 
-    pub(crate) fn with_kind(&self, kind: ExprKind) -> Self {
-        Self::new(kind, self.span)
+    pub(crate) fn named(mut self, names: Vec<Span>) -> Self {
+        self.names = names;
+        self
     }
 
-    pub(crate) fn is_active_input(&self) -> bool {
-        matches!(self.kind, ExprKind::This(ThisProperty::ActiveInputIndex))
+    pub(crate) fn with_kind(&self, kind: ExprKind) -> Self {
+        Self::new(kind, self.span)
     }
 
     /// The type analysis gave this expression; `Unknown` before analysis.

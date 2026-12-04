@@ -1115,6 +1115,7 @@ mod tests {
             attributes: vec![],
             name: "t".into(),
             inputs: vec![],
+            requires: vec![],
             items,
         }
     }
@@ -1317,6 +1318,7 @@ mod tests {
             attributes: vec![],
             name: name.into(),
             inputs: sig_params(keys.len()),
+            requires: vec![],
             items: vec![sig(keys)],
         }
     }
@@ -1433,6 +1435,7 @@ mod tests {
             attributes: vec![],
             name: "unilateral".into(),
             inputs: vec![],
+            requires: vec![],
             items: vec![sig(vec![ident("owner")])],
         };
         let c = contract_with(&["claim"], vec![leaf.clone()]);
@@ -1465,6 +1468,7 @@ mod tests {
             attributes: vec![],
             name: "liquidate".into(),
             inputs: sig_params(2),
+            requires: vec![],
             items: vec![sig(vec![ident("owner"), ident("backup")])],
         };
         let c = contract_with(&[], vec![leaf.clone()]);
@@ -1495,6 +1499,7 @@ mod tests {
             attributes: vec![],
             name: "unilateral".into(),
             inputs: sig_params(1),
+            requires: vec![],
             items: vec![
                 TapItem::Older {
                     value: TapOperand::Literal("512".into()),
@@ -1517,6 +1522,7 @@ mod tests {
             attributes: vec![],
             name: "x".into(),
             inputs: vec![],
+            requires: vec![],
             items: vec![sig(vec![ident("operator"), ident("ghost")])],
         };
         let c = contract_with(&[], vec![leaf.clone()]);
@@ -1636,6 +1642,7 @@ mod tests {
                 attributes: vec![],
                 name: "exit".into(),
                 inputs: sig_params(2),
+                requires: vec![],
                 items: vec![timelock, sig(vec![ident("operator"), ident("owner")])],
             };
             let c = contract_with(&[], vec![leaf.clone()]);
@@ -1680,6 +1687,7 @@ mod tests {
                 name: "operatorSig".into(),
                 param_type: "signature".into(),
             }],
+            requires: vec![],
             items: vec![TapItem::Sig {
                 keys: vec![ident("operator"), tweak("operator", "x")],
                 sigs: vec!["operatorSig".into()],
@@ -1703,6 +1711,7 @@ mod tests {
             attributes: vec![],
             name: "x".into(),
             inputs: vec![],
+            requires: vec![],
             items: vec![TapItem::Sig {
                 keys: vec![ident("operator")],
                 sigs: vec!["ghostSig".into()],
@@ -1726,6 +1735,7 @@ mod tests {
             attributes: vec![],
             name: "exit".into(),
             inputs: sig_params(1),
+            requires: vec![],
             items: vec![
                 TapItem::After {
                     value: TapOperand::Name("typoDelay".into()),
@@ -1763,6 +1773,7 @@ mod tests {
                     param_type: "signature".into(),
                 },
             ],
+            requires: vec![],
             items: vec![
                 TapItem::Hash {
                     hash_fn: HashFn::Hash160,
@@ -1810,6 +1821,7 @@ mod tests {
                     param_type: "signature".into(),
                 },
             ],
+            requires: vec![],
             items: vec![
                 TapItem::Hash {
                     hash_fn: HashFn::Hash160,
@@ -1852,6 +1864,7 @@ mod tests {
             attributes: vec![],
             name: "refund".into(),
             inputs: sig_params(1),
+            requires: vec![],
             items: vec![
                 TapItem::After {
                     value: TapOperand::Name("refundTime".into()),
@@ -1885,6 +1898,7 @@ mod tests {
                 name: "senderSig".into(),
                 param_type: "signature".into(),
             }],
+            requires: vec![],
             items: vec![
                 TapItem::Older {
                     value: TapOperand::Literal("512".into()),

@@ -715,3 +715,13 @@ fn group_members_resolve_only_on_asset_groups() {
         assert_eq!(error.matches("error").count(), 1, "{statement}: {error}");
     }
 }
+
+#[test]
+fn a_group_parameter_reads_an_input_record_txid() {
+    for index in ["0", "j"] {
+        let source = format!(
+            "contract C() {{ function spend(AssetGroup g, int j, bytes32 t) {{ require(j >= 0); require(g.inputs[{index}].txid == t); }} }}"
+        );
+        compile(&source).unwrap_or_else(|error| panic!("g.inputs[{index}].txid: {error}"));
+    }
+}

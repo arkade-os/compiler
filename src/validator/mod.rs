@@ -1,36 +1,28 @@
-//! Semantic validation. [`validate_ast`] takes a typed [`Contract`] and reports the errors the
-//! grammar cannot express; [`validate_output`] self-checks the emitted `ContractJson`. Code that
+//! Semantic validation. [`validate`] reads a file's HIR and reports the errors the grammar cannot
+//! express; [`validate_output`] self-checks the emitted `ContractJson`. Code that
 //! compiles but is likely wrong is a [`crate::lint`] warning instead.
 
-use std::collections::{HashMap, HashSet};
-use std::{fmt, iter};
+use std::fmt;
 
 use crate::diagnostics::Span;
+use crate::hir;
 use crate::lint::attributes;
-use crate::models::{
-    self, child_exprs, Contract, Expression, KeyExpr, LocatedStatement, NamedTapscript, Statement,
-    StructDefinition, TapItem, TypeName, RESERVED_NAMES, RESERVED_PLACEHOLDERS,
-};
-use crate::parser;
-use crate::types::ArkType;
+use crate::models::RESERVED_PLACEHOLDERS;
+use crate::types::{self, ArkType};
 
 mod assets;
-mod bindings;
+pub(crate) mod body;
+mod declarations;
 pub(crate) mod error;
-mod expressions;
 mod functions;
+pub(crate) mod liveness;
 mod operands;
 mod output;
-pub(crate) mod references;
 mod shadowing;
 
-use assets::check_asset_id_operands;
-use bindings::check_binding_semantics;
 use error::Declared;
 pub(crate) use error::ValidationError;
-use shadowing::check_shadowing;
 
-pub(crate) use functions::falls_through;
 pub(crate) use operands::constant_domain_error;
 pub(crate) use output::validate_output;
 
@@ -87,166 +79,25 @@ fn locate(issues: &mut [ValidationIssue], span: Span) {
     }
 }
 
-/// Reads `Expression::ty`, so `types::annotate` must run first; an expression it
-/// leaves `Unknown` is an error.
-pub(crate) fn validate_ast(contract: &Contract, require_entrypoint: bool) -> Vec<ValidationIssue> {
+/// The errors in `file`.
+pub(crate) fn validate(
+    (program, file): (&hir::Program, hir::FileId),
+    require_entrypoint: bool,
+) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
+    let declarations = declarations::Declarations::new(program, file);
+    declarations.structs(&mut issues);
+    declarations.entrypoint(require_entrypoint, &mut issues);
+    declarations.names(&mut issues);
 
-    check_struct_definitions(contract, &mut issues);
+    functions::check(program, file, &mut issues);
+    declarations.tapscript_names(&mut issues);
 
-    if require_entrypoint && contract.name.is_empty() {
-        issues.push(ValidationError::EmptyContractName.into());
-    }
-
-    let public_count = contract.functions.iter().filter(|f| !f.is_private).count();
-    if require_entrypoint && public_count == 0 && contract.tapscripts.is_empty() {
-        // A file with no contract has no name to locate this at.
-        issues.push(ValidationIssue {
-            span: (!contract.name.is_empty()).then_some(contract.span),
-            ..ValidationError::NoEntrypoint.into()
-        });
-    }
-
-    // Structs, parameters, inputs and locals are checked where they are walked.
-    let kind = if contract.is_library {
-        Declared::Library
-    } else {
-        Declared::Contract
-    };
-    let constants = contract.constants.iter().filter(|c| !c.name.contains('.'));
-    let functions = contract.functions.iter().filter(|f| !f.is_imported());
-    let tapscripts = contract.tapscripts.iter();
-    let declarations = iter::once((kind, &contract.name, contract.span))
-        .chain(constants.map(|c| (Declared::Constant, &c.name, c.span)))
-        .chain(functions.map(|f| (Declared::Function, &f.name, f.span)))
-        .chain(tapscripts.map(|t| (Declared::Tapscript, &t.name, t.span)));
-    for (context, name, span) in declarations {
-        let first = issues.len();
-        let callable = matches!(context, Declared::Function | Declared::Tapscript);
-        validate_source_identifier(name, context, &mut issues);
-        if callable && parser::reserved_function_signature(name).is_some() {
-            let name = name.clone();
-            issues.push(ValidationError::ReservedFunctionName { name }.into());
-        }
-        locate(&mut issues[first..], span);
-    }
-
-    {
-        let mut seen: HashSet<&str> = HashSet::new();
-        for func in contract.functions.iter().filter(|f| !f.is_imported()) {
-            if !seen.insert(func.name.as_str()) {
-                let name = func.name.clone();
-                issues.push(ValidationError::DuplicateFunction { name }.at(func.span));
-            }
-        }
-    }
-
-    {
-        let mut seen: HashSet<&str> = HashSet::new();
-        for param in &contract.parameters {
-            let first = issues.len();
-            validate_source_identifier(&param.name, Declared::ConstructorParameter, &mut issues);
-            if !seen.insert(param.name.as_str()) {
-                let name = param.name.clone();
-                issues.push(ValidationError::DuplicateConstructorParameter { name }.into());
-            }
-            locate(&mut issues[first..], param.span);
-        }
-    }
-
-    for func in contract.functions.iter().filter(|f| !f.is_imported()) {
-        let first = issues.len();
-        let mut seen: HashSet<&str> = HashSet::new();
-        for param in &func.parameters {
-            let function = func.name.clone();
-            let context = Declared::FunctionParameter { function };
-            validate_source_identifier(&param.name, context, &mut issues);
-            if !seen.insert(param.name.as_str()) {
-                issues.push(
-                    ValidationError::DuplicateParameter {
-                        name: param.name.clone(),
-                        function: func.name.clone(),
-                    }
-                    .into(),
-                );
-            }
-        }
-        locate(&mut issues[first..], func.span);
-    }
-
-    functions::validate_functions(contract, &mut issues);
-
-    {
-        let mut seen: HashSet<&str> = HashSet::new();
-        for ts in &contract.tapscripts {
-            if !seen.insert(ts.name.as_str()) {
-                let name = ts.name.clone();
-                issues.push(ValidationError::DuplicateTapscript { name }.at(ts.span));
-            }
-        }
-    }
-
-    // The operator supplies the reserved names, so no constructor parameter may.
-    for p in &contract.parameters {
-        if RESERVED_NAMES.contains(&p.name.as_str()) {
-            let name = p.name.clone();
-            issues.push(ValidationError::ReservedConstructorParameter { name }.at(p.span));
-        }
-    }
-
-    for ts in &contract.tapscripts {
-        for p in &ts.inputs {
-            let first = issues.len();
-            let tapscript = ts.name.clone();
-            validate_source_identifier(
-                &p.name,
-                Declared::TapscriptInput { tapscript },
-                &mut issues,
-            );
-            let (tapscript, input, ty) = (ts.name.clone(), p.name.clone(), p.param_type.clone());
-            if RESERVED_NAMES.contains(&p.name.as_str()) {
-                let (tapscript, input) = (tapscript.clone(), input.clone());
-                issues.push(ValidationError::ReservedTapscriptInput { tapscript, input }.into());
-            }
-            if p.param_type.array_parts().is_some() {
-                let (tapscript, input, ty) = (tapscript.clone(), input.clone(), ty.clone());
-                let error = ValidationError::ArrayTapscriptInput {
-                    tapscript,
-                    input,
-                    ty,
-                };
-                issues.push(error.into());
-            }
-            if p.param_type.is_builtin_struct()
-                || contract
-                    .structs
-                    .iter()
-                    .any(|definition| p.param_type.name() == Some(&definition.name))
-            {
-                let error = ValidationError::StructTapscriptInput {
-                    tapscript,
-                    input,
-                    ty,
-                };
-                issues.push(error.into());
-            }
-            locate(&mut issues[first..], p.span);
-        }
-        let mut seen = HashSet::new();
-        for p in &ts.inputs {
-            if !seen.insert(p.name.as_str()) {
-                let (input, tapscript) = (p.name.clone(), ts.name.clone());
-                issues
-                    .push(ValidationError::DuplicateTapscriptInput { input, tapscript }.at(p.span));
-            }
-        }
-    }
-
-    check_shadowing(contract, &mut issues);
-    check_unused(contract, &mut issues);
-    check_binding_semantics(contract, &mut issues);
-    check_asset_id_operands(contract, &mut issues);
-    for (_, attributes) in contract.attributed() {
+    shadowing::check(program, file, &mut issues);
+    check_unused(program, file, &mut issues);
+    body::check(program, file, &mut issues);
+    assets::check(program, file, &mut issues);
+    for (_, attributes) in &program.files[file].attributes {
         for attribute in attributes {
             if let Some((error, span)) = attributes::error(attribute) {
                 issues.push(error.at(span));
@@ -256,215 +107,49 @@ pub(crate) fn validate_ast(contract: &Contract, require_entrypoint: bool) -> Vec
     // Errors leave their expressions `Unknown`, so this backstop runs only on a clean contract.
     issues.retain(|issue| issue.kind != ValidationError::Reported);
     if issues.is_empty() {
-        for function in contract.functions.iter().filter(|f| !f.is_imported()) {
-            check_typed(&function.statements, &mut issues);
+        for (checker, statements) in body::checkers(program, file) {
+            checker.typed(statements, &mut issues);
         }
     }
 
     issues
 }
 
-/// Reports each innermost expression `types::annotate` left `Unknown`; every type
-/// check reads `Expression::ty`, so none of them may have passed over it.
-fn check_typed(statements: &[LocatedStatement], issues: &mut Vec<ValidationIssue>) {
-    fn visit(expression: &Expression, issues: &mut Vec<ValidationIssue>) {
-        let children = child_exprs(expression);
-        if expression.ty == ArkType::Unknown && children.iter().all(|c| c.ty != ArkType::Unknown) {
-            let text = expression.source_text();
-            issues.push(ValidationError::CannotInferType { text }.at(expression.span));
-        }
-        children.into_iter().for_each(|child| visit(child, issues));
-    }
-    for statement in statements {
-        statement
-            .statement
-            .expressions()
-            .into_iter()
-            .for_each(|value| visit(value, issues));
-        match &statement.statement {
-            Statement::IfElse {
-                then_body,
-                else_body,
-                ..
-            } => {
-                check_typed(then_body, issues);
-                check_typed(else_body.as_deref().unwrap_or_default(), issues);
-            }
-            Statement::ForIn { body, .. }
-            | Statement::ForCount { body, .. }
-            | Statement::ForRange { body, .. } => check_typed(body, issues),
-            _ => {}
-        }
-    }
-}
-
-fn check_struct_definitions(contract: &Contract, issues: &mut Vec<ValidationIssue>) {
-    let mut names = HashSet::new();
-    for definition in &contract.structs {
-        if models::is_builtin_type(&definition.name) || models::is_builtin_struct(&definition.name)
-        {
-            let name = definition.name.clone();
-            issues.push(ValidationError::StructCollidesWithBuiltin { name }.at(definition.span));
-        } else {
-            let first = issues.len();
-            validate_source_identifier(&definition.name, Declared::Struct, issues);
-            locate(&mut issues[first..], definition.span);
-        }
-        if !names.insert(definition.name.as_str()) {
-            let name = definition.name.clone();
-            issues.push(ValidationError::DuplicateStruct { name }.into());
-        }
-        let mut fields = HashSet::new();
-        for field in &definition.fields {
-            let first = issues.len();
-            let name = definition.name.clone();
-            validate_source_identifier(&field.name, Declared::StructField { name }, issues);
-            locate(&mut issues[first..], field.span);
-            if !fields.insert(field.name.as_str()) {
-                let error = ValidationError::DuplicateStructField {
-                    field: field.name.clone(),
-                    name: definition.name.clone(),
-                };
-                issues.push(error.at(field.span));
-            }
-        }
-    }
-
-    let definitions = contract
-        .structs
-        .iter()
-        .map(|definition| (definition.name.as_str(), definition))
-        .collect::<HashMap<_, _>>();
-    let mut validated = HashSet::new();
-    for definition in &contract.structs {
-        validate_struct_fields(
-            definition,
-            &definitions,
-            &mut Vec::new(),
-            &mut validated,
-            issues,
-        );
-    }
-    for parameter in contract.parameters.iter().chain(
-        contract
-            .tapscripts
-            .iter()
-            .flat_map(|tapscript| &tapscript.inputs),
-    ) {
-        validate_declared_type(
-            &parameter.param_type,
-            Declared::Parameter,
-            &definitions,
-            issues,
-        );
-    }
-    for function in &contract.functions {
-        let first = issues.len();
-        for parameter in &function.parameters {
-            validate_declared_type(
-                &parameter.param_type,
-                Declared::Parameter,
-                &definitions,
-                issues,
-            );
-        }
-        // Imported helpers are positioned in their defining file.
-        if !function.is_imported() {
-            validate_local_types(&function.statements, &function.name, &definitions, issues);
-            locate(&mut issues[first..], function.span);
-        }
-    }
-}
-
-fn validate_local_types(
-    statements: &[LocatedStatement],
-    function_name: &str,
-    definitions: &HashMap<&str, &StructDefinition>,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    for statement in statements {
-        let first = issues.len();
-        match &statement.statement {
-            Statement::Declaration { declared_type, .. }
-            | Statement::LetBinding {
-                declared_type: Some(declared_type),
-                ..
-            } => {
-                if !declared_type.is_builtin_struct() {
-                    let function = function_name.to_string();
-                    let context = Declared::LocalDeclaration { function };
-                    validate_declared_type(declared_type, context, definitions, issues);
+impl body::Checker<'_> {
+    /// Reports each innermost expression typing left `Unknown`; every type check reads the
+    /// types, so none of them may have passed over it.
+    fn typed(&self, statements: &[hir::body::StmtId], issues: &mut Vec<ValidationIssue>) {
+        fn visit(
+            checker: &body::Checker,
+            expr: hir::body::ExprId,
+            issues: &mut Vec<ValidationIssue>,
+        ) {
+            let children = checker.node(expr).children();
+            // `g.inputs` is no value; typing types the `.length` or element read of it.
+            let io = |expr| match checker.node(expr) {
+                hir::body::Expr::FieldAccess { value, field } => {
+                    checker.ty(*value) == ArkType::AssetGroup
+                        && types::group_io_source(field).is_some()
                 }
+                _ => false,
+            };
+            let known = |expr| checker.ty(expr) != ArkType::Unknown || io(expr);
+            if !known(expr) && children.iter().all(|&child| known(child)) {
+                let text = checker.text(expr);
+                issues.push(ValidationError::CannotInferType { text }.at(checker.span(expr)));
             }
-            Statement::IfElse {
-                then_body,
-                else_body,
-                ..
-            } => {
-                validate_local_types(then_body, function_name, definitions, issues);
-                if let Some(else_body) = else_body {
-                    validate_local_types(else_body, function_name, definitions, issues);
-                }
+            children
+                .into_iter()
+                .for_each(|child| visit(checker, child, issues));
+        }
+        for &statement in statements {
+            for expr in self.body.statement_exprs(statement) {
+                visit(self, expr, issues);
             }
-            Statement::ForIn { body, .. }
-            | Statement::ForCount { body, .. }
-            | Statement::ForRange { body, .. } => {
-                validate_local_types(body, function_name, definitions, issues);
+            for block in self.body.blocks(statement) {
+                self.typed(block, issues);
             }
-            _ => {}
         }
-        locate(&mut issues[first..], statement.span);
-    }
-}
-
-fn validate_struct_fields<'a>(
-    definition: &'a StructDefinition,
-    definitions: &HashMap<&'a str, &'a StructDefinition>,
-    stack: &mut Vec<&'a str>,
-    validated: &mut HashSet<&'a str>,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    if stack.contains(&definition.name.as_str()) {
-        let cycle = stack.iter().copied().chain([definition.name.as_str()]);
-        let cycle = cycle.map(str::to_string).collect();
-        issues.push(ValidationError::RecursiveStruct { cycle }.at(definition.span));
-        return;
-    }
-    if !validated.insert(definition.name.as_str()) {
-        return;
-    }
-    stack.push(&definition.name);
-    for field in &definition.fields {
-        let base = field.param_type.base_name();
-        // A built-in name keeps its built-in layout even where a struct reuses it.
-        if models::is_builtin_type(base) || models::is_builtin_struct(base) {
-            continue;
-        }
-        let context = Declared::Field {
-            name: definition.name.clone(),
-            field: field.name.clone(),
-        };
-        validate_declared_type(&field.param_type, context, definitions, issues);
-        if let Some(nested) = definitions.get(base) {
-            validate_struct_fields(nested, definitions, stack, validated, issues);
-        }
-    }
-    stack.pop();
-}
-
-fn validate_declared_type(
-    declared_type: &TypeName,
-    context: Declared,
-    definitions: &HashMap<&str, &StructDefinition>,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    let base = declared_type.base_name();
-    if !models::is_builtin_type(base)
-        && !models::is_builtin_struct(base)
-        && !definitions.contains_key(base)
-    {
-        let base = base.to_string();
-        issues.push(ValidationError::UnknownType { context, base }.into());
     }
 }
 
@@ -520,60 +205,39 @@ pub(crate) fn is_reserved_word(name: &str) -> bool {
 /// local or assignment nothing later reads does not count, since the script drops the
 /// value. An unread constructor parameter or local is itself only a lint, since neither
 /// can be malleated.
-fn check_unused(contract: &Contract, issues: &mut Vec<ValidationIssue>) {
-    for tapscript in &contract.tapscripts {
-        let used = tapscript_reads(tapscript);
-        for input in tapscript
-            .inputs
-            .iter()
-            .filter(|i| !used.contains(i.name.as_str()))
-        {
-            let error = ValidationError::UnusedTapscriptInput {
-                input: input.name.clone(),
-                tapscript: tapscript.name.clone(),
-            };
-            issues.push(error.at(input.span));
-        }
-    }
-    for function in contract.functions.iter().filter(|f| !f.is_imported()) {
-        let (used, _) = references::live_reads(&function.statements);
-        for parameter in function
-            .parameters
-            .iter()
-            .filter(|p| !used.contains(p.name.as_str()))
-        {
-            let error = ValidationError::UnusedParameter {
-                parameter: parameter.name.clone(),
-                function: function.name.clone(),
-            };
-            issues.push(error.at(parameter.span));
-        }
-    }
-}
-
-/// The bindings a tapscript's items read: `guardians` for `guardians[0]`, `policy` for
-/// `policy.owner`.
-pub(crate) fn tapscript_reads(tapscript: &NamedTapscript) -> HashSet<&str> {
-    let mut used = HashSet::new();
-    for item in &tapscript.items {
-        match item {
-            TapItem::Hash { preimage, hash, .. } => {
-                used.extend(iter::once(preimage).chain(hash.path()).map(|p| &*p.root));
-            }
-            TapItem::Older { value, .. } | TapItem::After { value, .. } => {
-                used.extend(value.path().map(|p| &*p.root));
-            }
-            TapItem::Sig { keys, sigs, .. } => {
-                used.extend(keys.iter().filter_map(|key| match key {
-                    KeyExpr::Ident(path) => Some(&*path.root),
-                    KeyExpr::Literal(_) => None,
-                    KeyExpr::Tweak { base, .. } => Some(base.as_str()),
-                }));
-                used.extend(sigs.iter().map(|p| &*p.root));
+fn check_unused(program: &hir::Program, file: hir::FileId, issues: &mut Vec<ValidationIssue>) {
+    let Some(owner) = program.files[file].contract else {
+        return;
+    };
+    for tapscript in program.children(owner, hir::DefKind::Tapscript) {
+        let Some((body, map)) = program.tapscripts.get(&tapscript) else {
+            continue;
+        };
+        let used = liveness::tapscript_reads(program, body);
+        for &input in &body.inputs {
+            let name = &body.locals[input].name;
+            if !used.contains(name.as_str()) {
+                let error = ValidationError::UnusedTapscriptInput {
+                    input: name.clone(),
+                    tapscript: program.defs[tapscript].name.clone(),
+                };
+                issues.push(error.at(map.locals[&input]));
             }
         }
     }
-    used
+    for (checker, statements) in body::checkers(program, file) {
+        let (used, _) = liveness::live_reads(checker.body, statements);
+        for &parameter in &checker.body.params {
+            let name = &checker.body.locals[parameter].name;
+            if !used.contains(name.as_str()) {
+                let error = ValidationError::UnusedParameter {
+                    parameter: name.clone(),
+                    function: checker.function_name(),
+                };
+                issues.push(error.at(checker.map.locals[&parameter]));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -587,7 +251,8 @@ mod tests {
     use crate::models::ExprKind;
     use crate::models::{self, ARTIFACT_FORMAT_VERSION};
     use crate::models::{AbiFunctionGroup, AbiLeaf, Contract, Function, Parameter, WitnessElement};
-    use crate::{builtins, parser, types};
+    use crate::models::{LocatedStatement, Statement};
+    use crate::{builtins, parser};
 
     #[test]
     fn output_validation_checks_constructor_placeholders() {
@@ -617,9 +282,13 @@ mod tests {
     }
 
     fn validate(contract: &Contract) -> Vec<ValidationIssue> {
-        let mut contract = contract.clone();
-        types::annotate(&mut contract);
-        validate_ast(&contract, true)
+        let mut program = hir::Program::default();
+        let file = program.add(&hir::SourceFile {
+            path: "main.ark".to_string(),
+            ast: contract.clone(),
+            imports: Vec::new(),
+        });
+        super::validate((&program, file), true)
     }
 
     #[test]
@@ -998,15 +667,13 @@ contract Demo() {
         );
         assert!(!paths.is_empty());
         for path in paths {
+            // Validation reports what typing left unknown, so compiling is being fully typed.
             let analysis = crate::analyze_file(&path);
-            let contract = analysis
-                .contract()
-                .unwrap_or_else(|| panic!("{} does not compile", path.display()));
-            let mut issues = Vec::new();
-            for function in contract.functions.iter().filter(|f| !f.is_imported()) {
-                check_typed(&function.statements, &mut issues);
-            }
-            assert!(issues.is_empty(), "{}: {issues:?}", path.display());
+            assert!(
+                analysis.contract().is_some(),
+                "{} does not compile",
+                path.display()
+            );
         }
 
         let group = "let g = tx.assetGroups.lookup(aid);";

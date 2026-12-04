@@ -184,7 +184,8 @@ pub(crate) fn parse_primary_expr(pair: Pair<Rule>) -> Result<Expression> {
         Rule::identifier => Ok(Expression::new(
             ExprKind::Name(Path::from_key(pair.as_str())),
             span,
-        )),
+        )
+        .named(vec![span])),
         // A number's `_` digit separators carry no value.
         Rule::bool_literal | Rule::number_literal => Ok(Expression::new(
             ExprKind::Literal(pair.as_str().replace('_', "")),
@@ -204,13 +205,11 @@ pub(crate) fn parse_primary_expr(pair: Pair<Rule>) -> Result<Expression> {
         )),
         Rule::typed_struct_literal => {
             let mut inner = pair.into_inner();
-            let name = inner
-                .next()
-                .ok_or(ParseError::Missing {
-                    part: "struct type",
-                })?
-                .as_str()
-                .to_string();
+            let name = inner.next().ok_or(ParseError::Missing {
+                part: "struct type",
+            })?;
+            let name_span = name.as_span().into();
+            let name = name.as_str().to_string();
             let mut literal = parse_primary_expr(inner.next().ok_or(ParseError::Missing {
                 part: "struct literal",
             })?)?;
@@ -218,7 +217,7 @@ pub(crate) fn parse_primary_expr(pair: Pair<Rule>) -> Result<Expression> {
                 *ty = Some(name);
             }
             literal.span = span;
-            Ok(literal)
+            Ok(literal.named(vec![name_span]))
         }
         Rule::struct_literal => Ok(Expression::new(
             ExprKind::StructLiteral {
@@ -261,18 +260,31 @@ pub(crate) fn parse_property_access(pair: Pair<Rule>) -> Result<Expression> {
     let name = inner.next().ok_or(ParseError::Missing {
         part: "binding name",
     })?;
-    let value = Expression::new(
-        ExprKind::Name(Path::new(name.as_str())),
-        name.as_span().into(),
-    );
+    let span: Span = name.as_span().into();
+    let value = Expression::new(ExprKind::Name(Path::new(name.as_str())), span).named(vec![span]);
     apply_suffixes(value, false, &suffixes(inner)?)
 }
 
-/// A field, member-call or index suffix, and the offset where it ends.
+/// A field, member-call or index suffix, and the offset where it ends; a call also has its
+/// name's span.
 pub(crate) enum Suffix<'a> {
     Field(&'a str, usize),
-    Call(&'a str, Vec<Pair<'a, Rule>>, usize),
+    Call(&'a str, Vec<Pair<'a, Rule>>, usize, Span),
     Index(Pair<'a, Rule>, usize),
+}
+
+impl Suffix<'_> {
+    /// The span of the field or member a suffix names.
+    fn name(&self) -> Option<Span> {
+        match self {
+            Suffix::Field(name, end) => Some(Span {
+                start: end - name.len(),
+                end: *end,
+            }),
+            Suffix::Call(.., span) => Some(*span),
+            Suffix::Index(..) => None,
+        }
+    }
 }
 
 fn suffixes<'a>(pairs: impl Iterator<Item = Pair<'a, Rule>>) -> Result<Vec<Suffix<'a>>> {
@@ -286,7 +298,8 @@ fn suffixes<'a>(pairs: impl Iterator<Item = Pair<'a, Rule>>) -> Result<Vec<Suffi
                 (Rule::identifier, None) => Suffix::Field(part.as_str(), part.as_span().end()),
                 (Rule::identifier, Some(args)) => {
                     let end = args.as_span().end();
-                    Suffix::Call(part.as_str(), args.into_inner().collect(), end)
+                    let name = part.as_span().into();
+                    Suffix::Call(part.as_str(), args.into_inner().collect(), end, name)
                 }
                 _ => Suffix::Index(part, end),
             })
@@ -302,22 +315,21 @@ fn parse_chain(head: Pair<Rule>, suffixes: Vec<Suffix>, text: &str) -> Result<Ex
         Rule::identifier => head.as_str(),
         Rule::function_call => {
             let mut inner = head.into_inner();
-            let name = inner
-                .next()
-                .ok_or(ParseError::Missing {
-                    part: "function name",
-                })?
-                .as_str();
+            let name = inner.next().ok_or(ParseError::Missing {
+                part: "function name",
+            })?;
+            let callee = name.as_span().into();
+            let name = name.as_str();
             let args: Vec<_> = inner.collect();
             let value = match args.as_slice() {
                 [data] if casts::is_cast(name) => casts::parse_cast(name, data.clone(), span)?,
-                _ => parse_call(name.to_string(), args, span)?,
+                _ => parse_call(name.to_string(), args, span)?.named(vec![callee]),
             };
             return apply_suffixes(value, false, &suffixes);
         }
         _ => return apply_suffixes(parse_primary_expr(head)?, false, &suffixes),
     };
-    let name = Expression::new(ExprKind::Name(Path::new(root)), span);
+    let name = Expression::new(ExprKind::Name(Path::new(root)), span).named(vec![span]);
     match root {
         "tx" => introspection::parse_tx_chain(name, &suffixes, text),
         "this" => introspection::parse_this_chain(name, &suffixes, text),
@@ -351,25 +363,29 @@ pub(crate) fn apply_suffixes(
 ) -> Result<Expression> {
     let start = value.span.start;
     for suffix in suffixes {
-        let (kind, end) = match (suffix, value.kind) {
+        let member = suffix.name().into_iter();
+        let (kind, end, names) = match (suffix, value.kind) {
             (Suffix::Field(field, end), ExprKind::Name(path)) => {
-                (ExprKind::Name(path.field(*field)), end)
+                let names = value.names.into_iter().chain(member).collect();
+                (ExprKind::Name(path.field(*field)), end, names)
             }
             (Suffix::Index(index, end), ExprKind::Name(array)) => {
                 let index = Box::new(parse_general_expression(index.clone())?);
-                (ExprKind::ArrayIndex { array, index }, end)
+                (ExprKind::ArrayIndex { array, index }, end, value.names)
             }
-            (Suffix::Call("controlIs", args, end), kind) if plain && args.len() == 1 => {
+            (Suffix::Call("controlIs", args, end, _), kind) if plain && args.len() == 1 => {
                 let group = Box::new(Expression { kind, ..value });
                 let asset_id = Box::new(parse_general_expression(args[0].clone())?);
-                (ExprKind::GroupControlIs { group, asset_id }, end)
+                let kind = ExprKind::GroupControlIs { group, asset_id };
+                (kind, end, member.collect())
             }
-            (Suffix::Call(name, args, end), ExprKind::Name(path))
+            (Suffix::Call(name, args, end, _), ExprKind::Name(path))
                 if plain && path.segments.is_empty() =>
             {
                 let span = Span { start, end: *end };
                 let name = format!("{}.{name}", path.root);
-                (parse_call(name, args.clone(), span)?.kind, end)
+                let names = value.names.into_iter().chain(member).collect();
+                (parse_call(name, args.clone(), span)?.kind, end, names)
             }
             (Suffix::Call(name, ..), _) => {
                 return Err(ParseError::UncallableSuffix {
@@ -379,17 +395,21 @@ pub(crate) fn apply_suffixes(
             (Suffix::Field(field, end), kind) => {
                 let value = Box::new(Expression { kind, ..value });
                 let field = field.to_string();
-                (ExprKind::FieldAccess { value, field }, end)
+                (
+                    ExprKind::FieldAccess { value, field },
+                    end,
+                    member.collect(),
+                )
             }
             (Suffix::Index(index, end), kind) => {
                 let value = Box::new(Expression { kind, ..value });
                 let index = Box::new(parse_general_expression(index.clone())?);
-                (ExprKind::IndexAccess { value, index }, end)
+                (ExprKind::IndexAccess { value, index }, end, Vec::new())
             }
         };
         // Suffixes after a call apply to a computed value, so they no longer extend a binding path.
         plain &= !matches!(suffix, Suffix::Call(..));
-        value = Expression::new(kind, Span { start, end: *end });
+        value = Expression::new(kind, Span { start, end: *end }).named(names);
     }
     Ok(value)
 }
@@ -429,13 +449,11 @@ pub(crate) fn parse_constructor_to_expression(pair: Pair<Rule>) -> Result<Expres
     let span: Span = pair.as_span().into();
     let mut inner = pair.into_inner();
 
-    let contract_name = inner
-        .next()
-        .ok_or(ParseError::MissingInStatement {
-            part: "contract name in constructor",
-        })?
-        .as_str()
-        .to_string();
+    let contract_name = inner.next().ok_or(ParseError::MissingInStatement {
+        part: "contract name in constructor",
+    })?;
+    let name_span = contract_name.as_span().into();
+    let contract_name = contract_name.as_str().to_string();
 
     let args = if let Some(args_pair) = inner.next() {
         parse_constructor_args(args_pair)?
@@ -449,7 +467,8 @@ pub(crate) fn parse_constructor_to_expression(pair: Pair<Rule>) -> Result<Expres
             args,
         },
         span,
-    ))
+    )
+    .named(vec![name_span]))
 }
 
 pub(crate) fn parse_constructor_args(pair: Pair<Rule>) -> Result<Vec<Expression>> {

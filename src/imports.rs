@@ -4,7 +4,6 @@
 //! library by the name its file uses, which is unique in that file; code a module takes from an
 //! import is renamed to those names.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{self, Component, Path, PathBuf};
 use std::{error, fmt, fs, mem};
@@ -17,7 +16,10 @@ use crate::models::{
 };
 use crate::parser::ParseError;
 use crate::symbols::Symbols;
-use crate::{compiler, errors, parser, types, validator};
+use crate::{compiler, errors, hir, parser, types, validator};
+
+mod oracle;
+mod scope;
 
 const MAX_IMPORT_DEPTH: usize = 128;
 
@@ -399,12 +401,21 @@ impl Analysis {
             sources.insert(path.to_string(), source.clone());
             Ok(source)
         };
-        let loaded = Loaded::load(
-            &entry,
-            &mut record,
-            &mut resolve,
-            symbols.then_some(&mut table),
-        );
+        let mut collected = Collected {
+            symbols: symbols.then_some(&mut table),
+            program: hir::Program::default(),
+        };
+        let loaded = Loaded::load(&entry, &mut record, &mut resolve, &mut collected);
+        let program = collected.program;
+        if symbols {
+            table.resolve(&program);
+        }
+        let loaded = loaded.map(|loaded| Loaded { program, ..loaded });
+        // TODO(ir): emission still reads the loader's AST, so debug builds check that the HIR
+        // names and types what it does.
+        if let (true, Ok(loaded)) = (cfg!(debug_assertions), &loaded) {
+            loaded.check_hir(&loaded.program);
+        }
         Analysis {
             entry,
             loaded,
@@ -854,10 +865,18 @@ fn resolve_in(
     Ok(root.filter(|root| files.contains_key(root)).unwrap_or(path))
 }
 
+/// What loading records of each file that parses, whether or not it checks.
+struct Collected<'a> {
+    /// The definitions in each file, when an editor asked for them.
+    symbols: Option<&'a mut Symbols>,
+    program: hir::Program,
+}
+
 struct Loaded {
     modules: BTreeMap<String, Module>,
     /// Each import as its importer, its text and span, and the path it resolved to.
     imports: Vec<(String, String, Span, String)>,
+    program: hir::Program,
 }
 
 enum EmitError {
@@ -867,25 +886,20 @@ enum EmitError {
 }
 
 impl Loaded {
+    /// Load `entry` and its imports, recording each file that parses in `collected`.
     fn load(
         entry: &str,
         read: &mut impl FnMut(&str) -> Result<String, LoadError>,
         resolve: &mut impl FnMut(&str, &str) -> Result<String, LoadError>,
-        symbols: Option<&mut Symbols>,
+        collected: &mut Collected,
     ) -> Result<Self, LoadFailure> {
         let mut loaded = Loaded {
             modules: BTreeMap::new(),
             imports: Vec::new(),
+            program: hir::Program::default(),
         };
-        load(
-            entry,
-            entry,
-            read,
-            resolve,
-            &mut loaded,
-            &mut Vec::new(),
-            symbols,
-        )?;
+        let active = &mut Vec::new();
+        load(entry, entry, read, resolve, &mut loaded, active, collected)?;
         Ok(loaded)
     }
 
@@ -1037,7 +1051,12 @@ impl Loaded {
             }
         };
         // Loading prepared this module as an import, without the checks only an entry gets.
-        let compiled = match validator::validate_ast(&module.contract, true).first() {
+        let file = self
+            .program
+            .file(path)
+            .expect("a loaded file is in the HIR");
+        let checked = (&self.program, file);
+        let compiled = match validator::validate(checked, true).first() {
             Some(issue) => Err(diagnostics::located(&issue.to_string(), issue.span, source)),
             None => self
                 .emit(path, &reached, &paths, options, levels, contracts)
@@ -1152,7 +1171,7 @@ fn load(
     resolve: &mut impl FnMut(&str, &str) -> Result<String, LoadError>,
     loaded: &mut Loaded,
     active: &mut Vec<String>,
-    mut symbols: Option<&mut Symbols>,
+    collected: &mut Collected,
 ) -> Result<(), LoadFailure> {
     if loaded.modules.contains_key(path) {
         return Ok(());
@@ -1202,39 +1221,33 @@ fn load(
                 Ok(dependency) => {
                     let edge = (path.to_string(), import.clone(), span, dependency.clone());
                     loaded.imports.push(edge);
-                    let imported = load(
-                        &dependency,
-                        entry,
-                        read,
-                        resolve,
-                        loaded,
-                        active,
-                        symbols.as_deref_mut(),
-                    )
-                    .and_then(|()| {
-                        let module = &loaded.modules[&dependency];
-                        let declared: Vec<_> = module.declared().map(String::as_str).collect();
-                        for name in selection.iter().flatten() {
-                            if !declared.contains(&name.name.as_str()) {
-                                let error = LoadError::UnknownImport {
-                                    name: name.name.clone(),
-                                    import: import.clone(),
-                                    suggestion: errors::closest(&name.name, declared)
-                                        .map(str::to_string),
-                                };
-                                return Err(CompileError::from(error).at(name.span).into());
-                            }
-                            if let Some((alias, at)) =
-                                name.alias.as_ref().filter(|(a, _)| reserved(a))
-                            {
-                                let error = LoadError::ReservedAlias {
-                                    name: alias.clone(),
-                                };
-                                return Err(CompileError::from(error).at(*at).into());
-                            }
-                        }
-                        Ok(())
-                    });
+                    let imported =
+                        load(&dependency, entry, read, resolve, loaded, active, collected)
+                            .and_then(|()| {
+                                let module = &loaded.modules[&dependency];
+                                let declared: Vec<_> =
+                                    module.declared().map(String::as_str).collect();
+                                for name in selection.iter().flatten() {
+                                    if !declared.contains(&name.name.as_str()) {
+                                        let error = LoadError::UnknownImport {
+                                            name: name.name.clone(),
+                                            import: import.clone(),
+                                            suggestion: errors::closest(&name.name, declared)
+                                                .map(str::to_string),
+                                        };
+                                        return Err(CompileError::from(error).at(name.span).into());
+                                    }
+                                    if let Some((alias, at)) =
+                                        name.alias.as_ref().filter(|(a, _)| reserved(a))
+                                    {
+                                        let error = LoadError::ReservedAlias {
+                                            name: alias.clone(),
+                                        };
+                                        return Err(CompileError::from(error).at(*at).into());
+                                    }
+                                }
+                                Ok(())
+                            });
                     if !dependencies.contains(&dependency) {
                         dependencies.push(dependency.clone());
                         spelled.insert(dependency.clone(), (import.clone(), span));
@@ -1245,7 +1258,7 @@ fn load(
                 Err(error) => Err(error.into()),
             };
             match imported.map_err(at_import) {
-                Err(error) if symbols.is_some() => {
+                Err(error) if collected.symbols.is_some() => {
                     failed = Some(error);
                     break;
                 }
@@ -1281,7 +1294,23 @@ fn load(
                 constants.push(constant);
             }
         }
-        let mut contract = match parser::build_ast(pairs, &constants) {
+        let parsed = parser::build_ast(pairs, &constants);
+        // The HIR evaluates constants itself, so it takes the AST before they are folded.
+        let hir_file = parsed.as_ref().ok().map(|contract| {
+            collected.program.add(&hir::SourceFile {
+                path: path.to_string(),
+                ast: contract.clone(),
+                imports: (selections.iter())
+                    .map(|(dependency, _, selection)| (dependency.clone(), selection.clone()))
+                    .collect(),
+            })
+        });
+        let parsed = parsed.and_then(|mut contract| {
+            compiler::resolve_constants(&mut contract)?;
+            compiler::leaf::fill(&mut contract)?;
+            Ok(contract)
+        });
+        let mut contract = match parsed {
             Ok(contract) => contract,
             Err(error) => return Err(failed.unwrap_or_else(|| error.into())),
         };
@@ -1291,9 +1320,8 @@ fn load(
             None => declare(path, &contract, &mut names, &mut locals).map_err(LoadFailure::from),
         };
         if let Err(error) = declared {
-            // The contract is not typed yet, so an inferred `let` gets no type in its symbol.
-            if let Some(symbols) = &mut symbols {
-                symbols.collect(path, source, &contract, &own_structs, &selections, &[]);
+            if let (Some(symbols), Some(file)) = (&mut collected.symbols, hir_file) {
+                symbols.collect(&collected.program, file, &selections);
             }
             return Err(error);
         }
@@ -1308,20 +1336,15 @@ fn load(
             .iter()
             .map(|dependency| (dependency, renames(&loaded.modules[dependency], &locals)))
             .collect();
-        let mut visible_structs = own_structs.clone();
-        let mut visible_contracts = HashMap::new();
-        for name in &visible {
-            let (file, declared) = &names[name];
-            let Some(module) = loaded.modules.get(file) else {
-                continue;
-            };
-            if module.contract.name == *declared {
-                let target = (&module.contract, &renames[file]);
-                visible_contracts.insert(name.clone(), target);
-            } else {
-                visible_structs.insert(name.clone());
-            }
-        }
+        let visible_contracts: HashSet<_> = (visible.iter())
+            .filter(|name| {
+                let (file, declared) = &names[*name];
+                loaded
+                    .modules
+                    .get(file)
+                    .is_some_and(|m| m.contract.name == *declared)
+            })
+            .collect();
         // Each name a dependency declares that this file does not see, with its import's path
         // and the name the file imports it under instead, if any.
         let mut unlisted = HashMap::new();
@@ -1335,19 +1358,25 @@ fn load(
         }
         for function in &mut contract.functions {
             visit_statements(&mut function.statements, &mut |expression| {
-                if let ExprKind::GroupControlIs { group, asset_id } = &expression.kind {
+                if let ExprKind::GroupControlIs {
+                    group: library,
+                    asset_id,
+                } = &expression.kind
+                {
                     // Only a bare name can be a library; other groups stay asset groups.
                     let ExprKind::Name(models::Path {
                         root: group,
                         segments,
-                    }) = &group.as_ref().kind
+                    }) = &library.as_ref().kind
                     else {
                         return Ok(());
                     };
                     if !segments.is_empty() {
                         return Ok(());
                     }
-                    if group == &contract.name || visible_contracts.contains_key(group) {
+                    if group == &contract.name || visible_contracts.contains(group) {
+                        expression.names =
+                            [library.names.clone(), mem::take(&mut expression.names)].concat();
                         expression.kind = ExprKind::Call {
                             name: format!("{group}.controlIs"),
                             args: vec![*asset_id.clone()],
@@ -1358,22 +1387,15 @@ fn load(
                 Ok(())
             })?;
         }
-        let own = HashMap::new();
-        let checked = compiler::fold_constants(&mut contract).and_then(|uses| {
-            visible_contracts.insert(contract.name.clone(), (&contract, &own));
-            validate_scope(&contract, &visible_structs, &visible_contracts, &unlisted)
-                .map(|()| uses)
-        });
-        let constant_uses = match checked {
-            Ok(uses) => uses,
-            Err(error) => {
-                // The contract is not typed yet, so an inferred `let` gets no type in its symbol.
-                if let Some(symbols) = &mut symbols {
-                    symbols.collect(path, source, &contract, &own_structs, &selections, &[]);
-                }
-                return Err(error.into());
+        let hir_file = hir_file.expect("a file that parsed is in the HIR");
+        let checked = compiler::fold_constants(&mut contract)
+            .and_then(|()| scope::check(&collected.program, hir_file, &unlisted));
+        if let Err(error) = checked {
+            if let Some(symbols) = &mut collected.symbols {
+                symbols.collect(&collected.program, hir_file, &selections);
             }
-        };
+            return Err(error.into());
+        }
         let mut seen: HashSet<_> = contract.structs.iter().map(|s| s.name.clone()).collect();
         let mut helpers = BTreeMap::new();
         for dependency in &dependencies {
@@ -1421,19 +1443,13 @@ fn load(
         }
         contract.functions.extend(helpers.into_values());
         let require_entrypoint = path == entry && !contract.is_library;
-        let prepared = compiler::prepare(&mut contract, require_entrypoint, path);
+        let checked = (&collected.program, hir_file);
+        let prepared = compiler::prepare(&mut contract, checked, require_entrypoint, path);
         // ponytail: a local typed by a stand-in, such as `let made = S.mk(a);`, keeps the stand-in
         // as its symbol's type, so hover shows `Policy#2` and completion offers no fields; give
         // symbols the readable name and its struct's fields if editors need them.
-        if let Some(symbols) = &mut symbols {
-            symbols.collect(
-                path,
-                source,
-                &contract,
-                &own_structs,
-                &selections,
-                &constant_uses,
-            );
+        if let Some(symbols) = &mut collected.symbols {
+            symbols.collect(&collected.program, hir_file, &selections);
         }
         let prepared = prepared
             .map_err(|diagnostics| LoadFailure::Diagnostics(diagnostics, source.clone()))?;
@@ -1757,231 +1773,6 @@ fn rename_declared_types(statements: &mut [LocatedStatement], names: &HashMap<St
             _ => {}
         }
     }
-}
-
-fn validate_scope(
-    contract: &Contract,
-    structs: &HashSet<String>,
-    contracts: &HashMap<String, (&Contract, &HashMap<String, String>)>,
-    unlisted: &HashMap<String, Unlisted>,
-) -> Result<(), CompileError> {
-    let at = |result: Result<(), LoadError>, span| {
-        result.map_err(|error| CompileError::from(error).at(span))
-    };
-    // Every name bound so far, so a binding that takes an unlisted name is not reported as one.
-    // ponytail: locals of other blocks and earlier functions, and every function's parameters,
-    // count too, so their unlisted names keep the undefined-binding error; track scopes here if
-    // that hides a real mistake.
-    let bound = RefCell::new(HashSet::new());
-    let check_binding = |name: &str| {
-        bound.borrow_mut().insert(name.to_string());
-        if contracts.contains_key(name) {
-            Err(LoadError::ShadowsContract {
-                name: name.to_string(),
-            })
-        } else {
-            Ok(())
-        }
-    };
-    for constant in &contract.constants {
-        at(check_binding(&constant.name), constant.span)?;
-    }
-    let check_type = |ty: &models::TypeName| {
-        let base = ty.base_name();
-        if models::is_builtin_type(base)
-            || models::is_builtin_struct(base)
-            || structs.contains(base)
-        {
-            Ok(())
-        } else {
-            Err(LoadError::UnknownType {
-                name: base.to_string(),
-                import: unlisted.get(base).cloned(),
-            })
-        }
-    };
-    for parameter in contract
-        .parameters
-        .iter()
-        .chain(contract.structs.iter().flat_map(|s| &s.fields))
-        .chain(contract.functions.iter().flat_map(|f| &f.parameters))
-        .chain(contract.tapscripts.iter().flat_map(|t| &t.inputs))
-    {
-        at(check_type(&parameter.param_type), parameter.span)?;
-    }
-    for parameter in contract
-        .parameters
-        .iter()
-        .chain(contract.functions.iter().flat_map(|f| &f.parameters))
-        .chain(contract.tapscripts.iter().flat_map(|t| &t.inputs))
-    {
-        at(check_binding(&parameter.name), parameter.span)?;
-    }
-    for function in &contract.functions {
-        if let Some(ty) = &function.return_type {
-            at(check_type(ty), function.span)?;
-        }
-        let mut scope = types::build_scope_with_structs(&contract.parameters, &contract.structs);
-        scope.extend(types::build_scope_with_structs(
-            &function.parameters,
-            &contract.structs,
-        ));
-        let mut body = function.statements.clone();
-        validate_local_types(&body, &check_type, &check_binding)?;
-        visit_statements(&mut body, &mut |expression| {
-            match &expression.kind {
-                ExprKind::Call { name, .. } if name.contains('.') => {
-                    let (owner, member) = name.split_once('.').expect("qualified name");
-                    let (target, _) =
-                        contracts
-                            .get(owner)
-                            .ok_or_else(|| LoadError::UnknownContract {
-                                name: owner.to_string(),
-                                import: unlisted.get(owner).cloned(),
-                            })?;
-                    let function = target
-                        .functions
-                        .iter()
-                        .find(|f| f.name == member)
-                        .ok_or_else(|| LoadError::UnknownFunction { name: name.clone() })?;
-                    if !function.is_static {
-                        return Err(LoadError::NotStaticFunction { name: name.clone() });
-                    }
-                    // Static but unexported is reachable only for a library's private helpers.
-                    if !function.is_exported && owner != contract.name {
-                        return Err(LoadError::PrivateLibraryFunction { name: name.clone() });
-                    }
-                }
-                ExprKind::Name(path)
-                    if !path.segments.is_empty() && contracts.contains_key(&path.root) =>
-                {
-                    return Err(LoadError::UnknownConstant { name: path.key() });
-                }
-                ExprKind::Name(path)
-                    if unlisted.contains_key(&path.root)
-                        && !bound.borrow().contains(&path.root) =>
-                {
-                    return Err(LoadError::UnknownContract {
-                        name: path.root.clone(),
-                        import: unlisted.get(&path.root).cloned(),
-                    });
-                }
-                ExprKind::StructLiteral {
-                    name: Some(name), ..
-                } => {
-                    check_type(&models::TypeName::Named(name.clone()))?;
-                    if models::is_builtin_type(name) {
-                        return Err(LoadError::NotStructType { name: name.clone() });
-                    }
-                }
-                ExprKind::ContractInstance {
-                    contract_name,
-                    args,
-                } => {
-                    let name = contract_name.clone();
-                    let Some((target, renames)) = contracts.get(contract_name) else {
-                        let import = unlisted.get(&name).cloned();
-                        return Err(LoadError::UnknownContract { name, import });
-                    };
-                    if target.is_library {
-                        return Err(LoadError::LibraryInstantiated { name });
-                    }
-                    if contract_name == &contract.name {
-                        return Err(LoadError::SelfInstantiation { name });
-                    }
-                    if args.len() != target.parameters.len() {
-                        return Err(LoadError::ConstructorArgumentCount {
-                            contract: name,
-                            expected: target.parameters.len(),
-                            got: args.len(),
-                        });
-                    }
-                    for (arg, param) in args.iter().zip(&target.parameters) {
-                        let mut arg = arg.clone();
-                        types::annotate_expression(&mut arg, &scope, &contract.structs);
-                        let actual = arg.ty;
-                        let mut expected = param.param_type.clone();
-                        rename_type(&mut expected, renames);
-                        if actual != types::ArkType::Unknown
-                            && !expected.ark_type().accepts(&actual)
-                        {
-                            return Err(LoadError::ConstructorArgumentType {
-                                contract: name,
-                                parameter: param.name.clone(),
-                                expected,
-                                got: actual.as_str(),
-                            });
-                        }
-                    }
-                }
-                _ => {}
-            }
-            Ok(())
-        })?;
-    }
-    Ok(())
-}
-
-fn validate_local_types(
-    statements: &[LocatedStatement],
-    check: &impl Fn(&models::TypeName) -> Result<(), LoadError>,
-    binding: &impl Fn(&str) -> Result<(), LoadError>,
-) -> Result<(), CompileError> {
-    for statement in statements {
-        let at = |result: Result<(), LoadError>| {
-            result.map_err(|error| CompileError::from(error).at(statement.span))
-        };
-        match &statement.statement {
-            Statement::Declaration {
-                name,
-                declared_type,
-            } => {
-                at(binding(name))?;
-                at(check(declared_type))?;
-            }
-            Statement::LetBinding {
-                name,
-                declared_type,
-                ..
-            } => {
-                at(binding(name))?;
-                if let Some(ty) = declared_type {
-                    at(check(ty))?;
-                }
-            }
-            Statement::IfElse {
-                then_body,
-                else_body,
-                ..
-            } => {
-                validate_local_types(then_body, check, binding)?;
-                if let Some(body) = else_body {
-                    validate_local_types(body, check, binding)?;
-                }
-            }
-            Statement::ForIn {
-                index_var,
-                value_var,
-                body,
-                ..
-            } => {
-                at(binding(index_var))?;
-                at(binding(value_var))?;
-                validate_local_types(body, check, binding)?;
-            }
-            Statement::ForRange {
-                index_var, body, ..
-            } => {
-                at(binding(index_var))?;
-                validate_local_types(body, check, binding)?;
-            }
-            Statement::ForCount { body, .. } => {
-                validate_local_types(body, check, binding)?;
-            }
-            _ => {}
-        }
-    }
-    Ok(())
 }
 
 fn visit_statements(
