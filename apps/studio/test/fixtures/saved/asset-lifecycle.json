@@ -1,0 +1,359 @@
+{
+  "version": 2,
+  "structs": [],
+  "definitions": [],
+  "cards": [
+    {
+      "id": "card-1",
+      "definition": {
+        "kind": "source",
+        "entry": "single_sig/single_sig.ark"
+      },
+      "bindings": {
+        "user": "2121212121212121212121212121212121212121212121212121212121212121"
+      },
+      "assumed": {
+        "sats": "10000",
+        "assets": []
+      },
+      "label": "Treasury"
+    },
+    {
+      "id": "card-2",
+      "definition": {
+        "kind": "source",
+        "entry": "single_sig/single_sig.ark"
+      },
+      "bindings": {
+        "user": "2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      "assumed": {
+        "sats": "10000",
+        "assets": []
+      },
+      "label": "Authority"
+    },
+    {
+      "id": "card-3",
+      "definition": {
+        "kind": "source",
+        "entry": "single_sig/single_sig.ark"
+      },
+      "bindings": {
+        "user": "2121212121212121212121212121212121212121212121212121212121212121"
+      },
+      "assumed": {
+        "sats": "10000",
+        "assets": []
+      },
+      "label": "Treasury"
+    },
+    {
+      "id": "card-4",
+      "definition": {
+        "kind": "source",
+        "entry": "single_sig/single_sig.ark"
+      },
+      "bindings": {
+        "user": "2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      "assumed": {
+        "sats": "10000",
+        "assets": []
+      },
+      "label": "Authority"
+    },
+    {
+      "id": "card-5",
+      "definition": {
+        "kind": "source",
+        "entry": "single_sig/single_sig.ark"
+      },
+      "bindings": {
+        "user": "2323232323232323232323232323232323232323232323232323232323232323"
+      },
+      "assumed": {
+        "sats": "10000",
+        "assets": []
+      },
+      "label": "Customer"
+    },
+    {
+      "id": "card-6",
+      "definition": {
+        "kind": "source",
+        "entry": "single_sig/single_sig.ark"
+      },
+      "bindings": {
+        "user": "2121212121212121212121212121212121212121212121212121212121212121"
+      },
+      "assumed": {
+        "sats": "10000",
+        "assets": []
+      },
+      "label": "Treasury"
+    },
+    {
+      "id": "card-7",
+      "definition": {
+        "kind": "source",
+        "entry": "single_sig/single_sig.ark"
+      },
+      "bindings": {
+        "user": "2121212121212121212121212121212121212121212121212121212121212121"
+      },
+      "assumed": {
+        "sats": "10000",
+        "assets": []
+      },
+      "label": "Treasury"
+    }
+  ],
+  "recipients": [],
+  "funding": [
+    {
+      "id": "funding-1",
+      "label": "Issuer's virtual output",
+      "kind": "arkade",
+      "origin": "fixture",
+      "sats": "20000",
+      "assets": [],
+      "packets": []
+    }
+  ],
+  "steps": [
+    {
+      "id": "issue",
+      "name": "issue",
+      "scope": "arkade",
+      "packets": [],
+      "ops": [
+        {
+          "asset": "ctrl",
+          "kind": "issue",
+          "amount": "1"
+        },
+        {
+          "asset": "token",
+          "kind": "issue",
+          "amount": "1000"
+        }
+      ],
+      "inputs": [
+        {
+          "from": {
+            "kind": "funding",
+            "id": "funding-1"
+          },
+          "witness": {}
+        }
+      ],
+      "outputs": [
+        {
+          "target": {
+            "kind": "card",
+            "id": "card-1"
+          },
+          "sats": "10000",
+          "assets": [
+            {
+              "asset": "token",
+              "amount": "1000"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "card",
+            "id": "card-2"
+          },
+          "sats": "10000",
+          "assets": [
+            {
+              "asset": "ctrl",
+              "amount": "1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "reissue",
+      "name": "reissue",
+      "scope": "arkade",
+      "packets": [],
+      "ops": [
+        {
+          "asset": "token",
+          "kind": "reissue",
+          "amount": "500"
+        }
+      ],
+      "inputs": [
+        {
+          "from": {
+            "kind": "card",
+            "id": "card-1"
+          },
+          "path": "spend",
+          "witness": {}
+        },
+        {
+          "from": {
+            "kind": "card",
+            "id": "card-2"
+          },
+          "path": "spend",
+          "witness": {}
+        }
+      ],
+      "outputs": [
+        {
+          "target": {
+            "kind": "card",
+            "id": "card-3"
+          },
+          "sats": "10000",
+          "assets": [
+            {
+              "asset": "token",
+              "amount": "1500"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "card",
+            "id": "card-4"
+          },
+          "sats": "10000",
+          "assets": [
+            {
+              "asset": "ctrl",
+              "amount": "1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "transfer",
+      "name": "transfer",
+      "scope": "arkade",
+      "packets": [],
+      "ops": [],
+      "inputs": [
+        {
+          "from": {
+            "kind": "card",
+            "id": "card-3"
+          },
+          "path": "spend",
+          "witness": {}
+        }
+      ],
+      "outputs": [
+        {
+          "target": {
+            "kind": "card",
+            "id": "card-5"
+          },
+          "sats": "1000",
+          "assets": [
+            {
+              "asset": "token",
+              "amount": "300"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "card",
+            "id": "card-6"
+          },
+          "sats": "9000",
+          "assets": [
+            {
+              "asset": "token",
+              "amount": "1200"
+            }
+          ],
+          "change": true
+        }
+      ]
+    },
+    {
+      "id": "burn",
+      "name": "burn",
+      "scope": "arkade",
+      "packets": [],
+      "ops": [
+        {
+          "asset": "token",
+          "kind": "burn",
+          "amount": "200"
+        }
+      ],
+      "inputs": [
+        {
+          "from": {
+            "kind": "card",
+            "id": "card-6"
+          },
+          "path": "spend",
+          "witness": {}
+        }
+      ],
+      "outputs": [
+        {
+          "target": {
+            "kind": "card",
+            "id": "card-7"
+          },
+          "sats": "9000",
+          "assets": [
+            {
+              "asset": "token",
+              "amount": "1000"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "assets": [
+    {
+      "id": "ctrl",
+      "label": "CTRL",
+      "origin": {
+        "kind": "issued",
+        "step": "issue"
+      }
+    },
+    {
+      "id": "token",
+      "label": "TOKEN",
+      "origin": {
+        "kind": "issued",
+        "step": "issue"
+      },
+      "control": "ctrl",
+      "metadata": {
+        "ticker": "TOKEN",
+        "decimals": "0"
+      }
+    }
+  ],
+  "scenario": {
+    "height": 100,
+    "tipTime": 1800000000,
+    "now": 1800000000,
+    "blockSeconds": 600,
+    "confirmations": 1,
+    "exitDelay": 1024,
+    "operatorAvailable": true,
+    "executed": {},
+    "published": {}
+  },
+  "positions": {}
+}

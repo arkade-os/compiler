@@ -1,0 +1,55 @@
+import "./FilledEscrow.ark";
+
+// Graph actor: escrow
+contract Escrow(pubkey maker, pubkey settlementKey, bytes32 swapDigest) {
+  // Graph transition: atomic-fill (input 0)
+  function fill(signature makerSig, bytes preimage) {
+    require(tx.numInputs == 2);
+    require(this.activeInputIndex == 0);
+    require(tx.numOutputs == 4);
+    require(checkSig(makerSig, maker));
+    require(sha256(preimage) == swapDigest);
+    require(tx.inputs[0].value == 1200);
+    require(tx.inputs[0].assets.length == 1);
+    require(tx.inputs[0].assets.lookup(AssetId { txid: 0xefcdab8967452301efcdab8967452301efcdab8967452301efcdab8967452301, gidx: 0 }) == 12);
+    // Graph peer: order-book (input 1, asset bid-asset)
+    require(tx.inputs[1].value == 4000);
+    require(tx.inputs[1].assets.length == 1);
+    require(tx.inputs[1].assets.lookup(AssetId { txid: 0x1032547698badcfe1032547698badcfe1032547698badcfe1032547698badcfe, gidx: 1 }) == 9);
+    require(tx.outputs[0].script == new FilledEscrow(settlementKey));
+    require(tx.outputs[0].value == 4000);
+    require(tx.outputs[0].assets.length == 1);
+    require(tx.outputs[0].assets.lookup(AssetId { txid: 0x1032547698badcfe1032547698badcfe1032547698badcfe1032547698badcfe, gidx: 1 }) == 9);
+    require(tx.outputs[1].script == ScriptPubKey { program: 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798, version: 1 });
+    require(tx.outputs[1].value == 1200);
+    require(tx.outputs[1].assets.length == 1);
+    require(tx.outputs[1].assets.lookup(AssetId { txid: 0xefcdab8967452301efcdab8967452301efcdab8967452301efcdab8967452301, gidx: 0 }) == 12);
+    require(tx.outputs[2].witnessVersion == -1);
+    require(tx.outputs[2].value == 0);
+    require(tx.outputs[3].script == ScriptPubKey { program: 0x4e73, version: 1 });
+    require(tx.outputs[3].value == 0);
+    require(tx.outputs[2].assets.length == 0);
+    require(tx.outputs[3].assets.length == 0);
+    require(tx.assetGroups.length == 2);
+    let studioGroup0 = tx.assetGroups.lookup(AssetId { txid: 0x1032547698badcfe1032547698badcfe1032547698badcfe1032547698badcfe, gidx: 1 });
+    require(!studioGroup0.isFresh);
+    require(studioGroup0.inputs.length == 1);
+    require(studioGroup0.outputs.length == 1);
+    require(studioGroup0.sumInputs == 9);
+    require(studioGroup0.sumOutputs == 9);
+    require(studioGroup0.inputs[0].type == 1);
+    let studioGroup1 = tx.assetGroups.lookup(AssetId { txid: 0xefcdab8967452301efcdab8967452301efcdab8967452301efcdab8967452301, gidx: 0 });
+    require(!studioGroup1.isFresh);
+    require(studioGroup1.inputs.length == 1);
+    require(studioGroup1.outputs.length == 1);
+    require(studioGroup1.sumInputs == 12);
+    require(studioGroup1.sumOutputs == 12);
+    require(studioGroup1.inputs[0].type == 1);
+  }
+
+  // Graph exit: escrow-refund
+  function unilateralExit(signature exitSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(exitSig, maker));
+  }
+}

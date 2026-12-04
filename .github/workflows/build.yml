@@ -95,6 +95,42 @@ jobs:
           name: npm-compiler
           path: npm/*.tgz
 
+  studio:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: wasm-pack@0.15.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            npm/package-lock.json
+            packages/compiler-ir/package-lock.json
+            apps/studio/package-lock.json
+      - name: Build the Playground with Studio
+        run: ./playground/build.sh
+      - name: Build arkadec for the generated-source tests
+        run: cargo build --bin arkadec
+      - name: Graph IR tests
+        run: npm --prefix packages/compiler-ir test
+        env:
+          ARKADEC_BIN: ${{ github.workspace }}/target/debug/arkadec
+      - name: Studio engine tests
+        run: npm --prefix apps/studio test
+      - name: Install Chromium
+        run: npm --prefix apps/studio exec -- playwright install --with-deps chromium
+      - name: Studio browser journeys
+        run: npm --prefix apps/studio run test:playground
+
   check-format:
 
     runs-on: ubuntu-latest
