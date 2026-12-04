@@ -16,7 +16,7 @@ use crate::compiler::Op;
 use crate::diagnostics::Span;
 use crate::errors;
 use crate::hir::body::{
-    Body, BodySourceMap, Expr, ExprId, LocalId, Place, Res, Root, Stmt, StmtId, Target,
+    access_root, Body, BodySourceMap, Expr, ExprId, LocalId, Place, Res, Root, Stmt, StmtId, Target,
 };
 use crate::hir::consts;
 use crate::hir::ty::Ty;
@@ -76,52 +76,12 @@ pub(crate) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
 /// A checker for each function `file` declares, with its statements.
 pub(crate) fn checkers(program: &Program, file: FileId) -> Vec<(Checker<'_>, &[StmtId])> {
     let owner = program.files[file].contract;
-    let functions = owner.into_iter().flat_map(|owner| {
-        program
-            .children(owner, DefKind::Function)
-            .map(move |function| (owner, function))
-    });
-    let checkers = functions.filter_map(|(owner, function)| {
-        let (body, map) = program.bodies.get(&function)?;
-        let types = program.typeck.get(&function)?;
-        let Root::Statements(statements) = &body.root else {
-            return None;
-        };
-        let checker = Checker::new(program, file, owner, function, (body, map), types);
-        Some((checker, statements.as_slice()))
-    });
-    checkers.collect()
-}
-
-/// The expressions `statement` evaluates itself, in source order.
-pub(crate) fn statement_exprs(body: &Body, statement: StmtId) -> Vec<ExprId> {
-    match &body.stmts[statement] {
-        Stmt::Call(expr) | Stmt::Return(Some(expr)) => vec![*expr],
-        Stmt::Require { condition, .. } => vec![*condition],
-        Stmt::Let { value, .. } => vec![*value],
-        Stmt::Assign { target, value } => match target {
-            Target::ArrayIndex { index, .. } | Target::Access(index) => vec![*index, *value],
-            Target::Place(_) => vec![*value],
-        },
-        Stmt::If { condition, .. } => vec![*condition],
-        Stmt::ForIn { iterable, .. } => vec![*iterable],
-        Stmt::ForCount { count, .. } => vec![*count],
-        Stmt::ForRange { start, end, .. } => vec![*start, *end],
-        Stmt::Return(None) | Stmt::Declare { .. } => Vec::new(),
-    }
-}
-
-/// The blocks nested in `statement`: an `if`'s arms or a loop's body.
-pub(crate) fn blocks(body: &Body, statement: StmtId) -> Vec<&[StmtId]> {
-    match &body.stmts[statement] {
-        Stmt::If {
-            then, otherwise, ..
-        } => vec![then, otherwise.as_deref().unwrap_or_default()],
-        Stmt::ForIn { body, .. } | Stmt::ForCount { body, .. } | Stmt::ForRange { body, .. } => {
-            vec![body]
-        }
-        _ => Vec::new(),
-    }
+    let functions = owner
+        .into_iter()
+        .flat_map(|owner| program.children(owner, DefKind::Function));
+    functions
+        .filter_map(|function| Checker::of(program, function))
+        .collect()
 }
 
 pub(crate) struct Checker<'a> {
@@ -141,7 +101,20 @@ pub(crate) struct Checker<'a> {
 }
 
 impl<'a> Checker<'a> {
-    pub(crate) fn new(
+    /// A checker for `function`, wherever it is declared, with its statements.
+    pub(crate) fn of(program: &'a Program, function: DefId) -> Option<(Self, &'a [StmtId])> {
+        let file = program.defs[function].file;
+        let owner = program.files[file].contract?;
+        let (body, map) = program.bodies.get(&function)?;
+        let types = program.typeck.get(&function)?;
+        let Root::Statements(statements) = &body.root else {
+            return None;
+        };
+        let checker = Checker::new(program, file, owner, function, (body, map), types);
+        Some((checker, statements))
+    }
+
+    fn new(
         program: &'a Program,
         file: FileId,
         owner: DefId,
@@ -1280,9 +1253,11 @@ impl<'a> Checker<'a> {
 
     /// The place at the root of an access, such as `ps` in `ps[0].x`.
     fn access_root(&self, expr: ExprId) -> Option<Place> {
-        let mut place = self.access_path(expr)?;
-        place.segments.clear();
-        Some(place)
+        let place = access_root(&self.body.exprs, expr)?;
+        Some(Place {
+            segments: Vec::new(),
+            ..place.clone()
+        })
     }
 
     fn operands(&mut self, expr: ExprId, issues: &mut Vec<ValidationIssue>) {

@@ -1,7 +1,7 @@
 //! Checks that every Asset ID operand (`lookup`, `has`, `tryLookup`, `controlIs`) is an `AssetId`
 //! and that a literal's constant `gidx` fits in a u16.
 
-use super::body::{blocks, checkers, statement_exprs, Checker};
+use super::body::{checkers, Checker};
 use super::error::ValueContext;
 use super::{locate, ValidationIssue};
 use crate::hir::body::{Expr, ExprId, StmtId};
@@ -20,10 +20,10 @@ impl Checker<'_> {
     fn asset_ids_in(&self, statements: &[StmtId], issues: &mut Vec<ValidationIssue>) {
         for &statement in statements {
             let first = issues.len();
-            for expr in statement_exprs(self.body, statement) {
+            for expr in self.body.statement_exprs(statement) {
                 self.asset_ids(expr, issues);
             }
-            for block in blocks(self.body, statement) {
+            for block in self.body.blocks(statement) {
                 self.asset_ids_in(block, issues);
             }
             locate(&mut issues[first..], self.map.stmts[&statement]);

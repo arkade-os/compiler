@@ -320,6 +320,52 @@ pub(crate) enum Key {
     },
 }
 
+impl Body {
+    /// The expressions `statement` evaluates itself, in source order.
+    pub(crate) fn statement_exprs(&self, statement: StmtId) -> Vec<ExprId> {
+        match &self.stmts[statement] {
+            Stmt::Call(expr) | Stmt::Return(Some(expr)) => vec![*expr],
+            Stmt::Require { condition, .. } => vec![*condition],
+            Stmt::Let { value, .. } => vec![*value],
+            Stmt::Assign { target, value } => match target {
+                Target::ArrayIndex { index, .. } | Target::Access(index) => vec![*index, *value],
+                Target::Place(_) => vec![*value],
+            },
+            Stmt::If { condition, .. } => vec![*condition],
+            Stmt::ForIn { iterable, .. } => vec![*iterable],
+            Stmt::ForCount { count, .. } => vec![*count],
+            Stmt::ForRange { start, end, .. } => vec![*start, *end],
+            Stmt::Return(None) | Stmt::Declare { .. } => Vec::new(),
+        }
+    }
+
+    /// The blocks nested in `statement`: an `if`'s arms or a loop's body.
+    pub(crate) fn blocks(&self, statement: StmtId) -> Vec<&[StmtId]> {
+        match &self.stmts[statement] {
+            Stmt::If {
+                then, otherwise, ..
+            } => vec![then, otherwise.as_deref().unwrap_or_default()],
+            Stmt::ForIn { body, .. }
+            | Stmt::ForCount { body, .. }
+            | Stmt::ForRange { body, .. } => {
+                vec![body]
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The place an access such as `ps[0].x` starts from, `ps`.
+pub(crate) fn access_root(exprs: &Arena<Expr>, expr: ExprId) -> Option<&Place> {
+    match &exprs[expr] {
+        Expr::Path(place) | Expr::ArrayIndex { array: place, .. } => Some(place),
+        Expr::IndexAccess { value, .. } | Expr::FieldAccess { value, .. } => {
+            access_root(exprs, *value)
+        }
+        _ => None,
+    }
+}
+
 impl Expr {
     /// The expressions this one evaluates directly, in source order.
     pub(crate) fn children(&self) -> Vec<ExprId> {

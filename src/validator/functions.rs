@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::body::{statement_exprs, Checker};
+use super::body::Checker;
 use super::declarations::Declarations;
 use super::error::{Declared, ValueContext};
 use super::{locate, ValidationError, ValidationIssue};
@@ -12,9 +12,8 @@ use crate::builtins::BUILTINS;
 use crate::compiler::MAX_LOOP_ITERATIONS;
 use crate::diagnostics::Span;
 use crate::errors;
-use crate::hir::body::{Body, BodySourceMap, Expr, ExprId, LocalId, Res, Root, Stmt, StmtId};
+use crate::hir::body::{access_root, Body, Expr, ExprId, LocalId, Res, Root, Stmt, StmtId};
 use crate::hir::ty::Ty;
-use crate::hir::typeck::Types;
 use crate::hir::{consts, DefId, DefKind, FileId, Program};
 use crate::models::TypeName;
 use crate::operators::OperatorClass;
@@ -25,18 +24,6 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
         return;
     };
     let functions: Vec<_> = program.children(owner, DefKind::Function).collect();
-    let checker = |function: DefId| {
-        let (body, map) = program.bodies.get(&function)?;
-        let types = program.typeck.get(&function)?;
-        Some(Checker::new(
-            program,
-            file,
-            owner,
-            function,
-            (body, map),
-            types,
-        ))
-    };
     let declarations = Declarations::new(program, file);
     for &function in &functions {
         let first = issues.len();
@@ -49,7 +36,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
             let ty = program.types.get(&function);
             declarations.declared_type(Some(result), ty, Declared::ReturnType, issues);
         }
-        if let Some(checker) = checker(function) {
+        if let Some((checker, statements)) = Checker::of(program, function) {
             if program.statics.contains(&function) {
                 let read = checker.read_names();
                 for parameter in program.children(owner, DefKind::Parameter) {
@@ -63,9 +50,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
                     }
                 }
             }
-            if let Root::Statements(statements) = &checker.body.root {
-                checker.calls_in(statements, issues);
-            }
+            checker.calls_in(statements, issues);
         }
         locate(&mut issues[first..], program.defs[function].span);
     }
@@ -124,7 +109,7 @@ impl Checker<'_> {
         for &statement in statements {
             let first = issues.len();
             let call = matches!(self.body.stmts[statement], Stmt::Call(_));
-            for expr in statement_exprs(self.body, statement) {
+            for expr in self.body.statement_exprs(statement) {
                 self.calls(expr, !call, issues);
             }
             let function = self.function_name();
@@ -164,19 +149,10 @@ impl Checker<'_> {
                         self.literal(&expected, *value, context, issues);
                     }
                 }
-                Stmt::If {
-                    then, otherwise, ..
-                } => {
-                    self.calls_in(then, issues);
-                    self.calls_in(otherwise.as_deref().unwrap_or_default(), issues);
-                }
-                Stmt::ForIn { body, .. }
-                | Stmt::ForCount { body, .. }
-                | Stmt::ForRange { body, .. } => self.calls_in(body, issues),
-                Stmt::Declare { .. }
-                | Stmt::Call(_)
-                | Stmt::Require { .. }
-                | Stmt::Assign { .. } => {}
+                _ => {}
+            }
+            for block in self.body.blocks(statement) {
+                self.calls_in(block, issues);
             }
             locate(&mut issues[first..], self.map.stmts[&statement]);
         }
@@ -439,7 +415,7 @@ impl<'a> Flows<'a> {
             if !flow.fallthrough.any() {
                 break;
             }
-            let exprs = statement_exprs(body, statement);
+            let exprs = body.statement_exprs(statement);
             if exprs.into_iter().any(|expr| self.enforces(body, expr)) {
                 flow.fallthrough = Paths::ENFORCED;
             }
@@ -478,15 +454,8 @@ impl<'a> Flows<'a> {
         if let Some(&iterations) = self.unrolled.get(&function) {
             return iterations;
         }
-        let iterations = match self.program.bodies.get(&function) {
-            Some((body, map)) => match &body.root {
-                Root::Statements(statements) => {
-                    let types = self.program.typeck.get(&function);
-                    let at = Unroll { body, map, types };
-                    self.unrolled_body(&at, statements, &HashMap::new(), issues)
-                }
-                Root::Value(_) => 1,
-            },
+        let iterations = match Checker::of(self.program, function) {
+            Some((at, statements)) => self.unrolled_body(&at, statements, &HashMap::new(), issues),
             None => 1,
         };
         self.unrolled.insert(function, iterations);
@@ -498,14 +467,14 @@ impl<'a> Flows<'a> {
     /// use of a loop item unrolls when its iterable is read again at every use.
     fn unrolled_body(
         &mut self,
-        at: &Unroll,
+        at: &Checker,
         statements: &[StmtId],
         rereads: &HashMap<LocalId, usize>,
         issues: &mut Vec<ValidationIssue>,
     ) -> usize {
         let mut most = 1;
         for &statement in statements {
-            for expr in statement_exprs(at.body, statement) {
+            for expr in at.body.statement_exprs(statement) {
                 most = most.max(self.unrolled_calls(at, expr, rereads, issues));
             }
             most = most.max(match &at.body.stmts[statement] {
@@ -529,7 +498,7 @@ impl<'a> Flows<'a> {
                         value, iterable, ..
                     } = &at.body.stmts[statement]
                     {
-                        if is_access(at.body, *iterable) {
+                        if access_root(&at.body.exprs, *iterable).is_some() {
                             let calls = self.unrolled_calls(at, *iterable, &rereads, issues);
                             rereads.insert(*value, calls);
                         }
@@ -554,7 +523,7 @@ impl<'a> Flows<'a> {
     }
 
     /// The iterations loop `statement` runs, when its count, range or iterable length is known.
-    fn loop_count(&self, at: &Unroll, statement: StmtId) -> Option<usize> {
+    fn loop_count(&self, at: &Checker, statement: StmtId) -> Option<usize> {
         let value = |expr| {
             consts::evaluate_expr(self.program, at.body, expr)
                 .ok()?
@@ -562,8 +531,8 @@ impl<'a> Flows<'a> {
                 .ok()
         };
         match &at.body.stmts[statement] {
-            Stmt::ForIn { iterable, .. } => match at.types?.exprs.get(iterable)? {
-                Ty::Array(_, len) => Some(*len),
+            Stmt::ForIn { iterable, .. } => match at.ty(*iterable) {
+                ArkType::Array(_, len) => Some(len),
                 _ => None,
             },
             Stmt::ForCount { count, .. } => value(*count),
@@ -577,7 +546,7 @@ impl<'a> Flows<'a> {
 
     fn unrolled_calls(
         &mut self,
-        at: &Unroll,
+        at: &Checker,
         expr: ExprId,
         rereads: &HashMap<LocalId, usize>,
         issues: &mut Vec<ValidationIssue>,
@@ -601,24 +570,6 @@ impl<'a> Flows<'a> {
             most = most.max(self.unrolled_calls(at, child, rereads, issues));
         }
         most
-    }
-}
-
-/// A body whose loops are being counted, with its spans and types.
-struct Unroll<'a> {
-    body: &'a Body,
-    map: &'a BodySourceMap,
-    types: Option<&'a Types>,
-}
-
-/// Whether `expr` reads a binding path, as the AST's `binding_path` finds one.
-fn is_access(body: &Body, expr: ExprId) -> bool {
-    match &body.exprs[expr] {
-        Expr::Path(_) | Expr::ArrayIndex { .. } => true,
-        Expr::IndexAccess { value, .. } | Expr::FieldAccess { value, .. } => {
-            is_access(body, *value)
-        }
-        _ => false,
     }
 }
 

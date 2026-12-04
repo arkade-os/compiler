@@ -2,9 +2,9 @@
 //! parent before its children), optionally into the helpers a function calls.
 
 use crate::diagnostics::Span;
-use crate::hir::body::{Expr, ExprId, Res, Root, StmtId};
+use crate::hir::body::{Expr, ExprId, Res, StmtId};
 use crate::hir::DefKind;
-use crate::validator::body::{blocks, statement_exprs, Checker};
+use crate::validator::body::Checker;
 
 /// What a lint sees during a [`Walk`]; `at` is the body being walked, a helper's inside one.
 pub(super) trait Visitor {
@@ -46,10 +46,10 @@ impl Walk {
     ) {
         for &statement in statements {
             visitor.statement(at, statement);
-            for expr in statement_exprs(at.body, statement) {
+            for expr in at.body.statement_exprs(statement) {
                 self.expression(at, expr, visitor);
             }
-            let blocks = blocks(at.body, statement);
+            let blocks = at.body.blocks(statement);
             if let [then, otherwise] = blocks[..] {
                 let id = self.ifs;
                 self.ifs += 1;
@@ -98,14 +98,6 @@ impl Walk {
         if !self.helpers || program.defs[*function].kind != DefKind::Function {
             return None;
         }
-        let file = program.defs[*function].file;
-        let owner = program.files[file].contract?;
-        let (body, map) = program.bodies.get(function)?;
-        let types = program.typeck.get(function)?;
-        let Root::Statements(statements) = &body.root else {
-            return None;
-        };
-        let checker = Checker::new(program, file, owner, *function, (body, map), types);
-        Some((checker, statements))
+        Checker::of(program, *function)
     }
 }

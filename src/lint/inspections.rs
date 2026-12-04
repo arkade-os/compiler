@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use super::walk::{Visitor, Walk};
 use super::{Finding, FindingKind};
 use crate::diagnostics::Span;
-use crate::hir::body::{Expr, ExprId, Stmt, StmtId, Target};
+use crate::hir::body::{access_root, Expr, ExprId, Stmt, StmtId, Target};
 use crate::hir::{FileId, Program};
 use crate::models::AssetLookupSource;
 use crate::properties::{InputProperty, OutputProperty, ThisProperty};
@@ -71,7 +71,9 @@ impl Visitor for Assigned {
                 Target::Place(place) | Target::ArrayIndex { array: place, .. } => {
                     Some(place.written.root.clone())
                 }
-                Target::Access(value) => at.access_path(*value).map(|place| place.written.root),
+                Target::Access(value) => {
+                    access_root(&at.body.exprs, *value).map(|place| place.written.root.clone())
+                }
             };
             self.0.extend(root);
         }

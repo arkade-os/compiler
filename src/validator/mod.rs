@@ -146,10 +146,10 @@ impl body::Checker<'_> {
                 .for_each(|child| visit(checker, child, issues));
         }
         for &statement in statements {
-            for expr in body::statement_exprs(self.body, statement) {
+            for expr in self.body.statement_exprs(statement) {
                 visit(self, expr, issues);
             }
-            for block in body::blocks(self.body, statement) {
+            for block in self.body.blocks(statement) {
                 self.typed(block, issues);
             }
         }

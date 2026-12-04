@@ -3,9 +3,10 @@
 
 use std::collections::HashSet;
 
-use super::body::{blocks, statement_exprs};
-use crate::hir::body::{Body, Expr, ExprId, Key, Res, Stmt, StmtId, TapBody, TapCheck, Target};
-use crate::hir::{Arena, Program};
+use crate::hir::body::{
+    access_root, Body, Expr, ExprId, Key, Res, Stmt, StmtId, TapBody, TapCheck, Target,
+};
+use crate::hir::Program;
 
 /// The names `statements` read, and the locals nothing reads (calling a helper or not). Reads of
 /// a statement without effect are left out: a local or assignment nothing later reads that calls
@@ -29,7 +30,7 @@ fn collect<'a>(
 ) -> bool {
     let mut effect = false;
     for &statement in statements.iter().rev() {
-        let exprs = statement_exprs(body, statement);
+        let exprs = body.statement_exprs(statement);
         let calls = exprs.iter().any(|&expr| calls_helper(body, expr));
         match &body.stmts[statement] {
             Stmt::Declare { local, .. } | Stmt::Let { local, .. } => {
@@ -45,14 +46,16 @@ fn collect<'a>(
                     Target::Place(place) | Target::ArrayIndex { array: place, .. } => {
                         Some(place.written.root.as_str())
                     }
-                    Target::Access(value) => access_root(&body.exprs, *value),
+                    Target::Access(value) => {
+                        access_root(&body.exprs, *value).map(|place| place.written.root.as_str())
+                    }
                 };
                 if root.is_some_and(|root| !live.contains(root)) && !calls {
                     continue;
                 }
             }
             Stmt::If { .. } => {
-                let [then, otherwise] = blocks(body, statement)[..] else {
+                let [then, otherwise] = body.blocks(statement)[..] else {
                     unreachable!("an `if` has two arms");
                 };
                 let mut other = live.clone();
@@ -103,17 +106,6 @@ fn collect<'a>(
     effect
 }
 
-/// The root an assignment through `expr` writes, as `ps` in `ps[0].x`.
-fn access_root(exprs: &Arena<Expr>, expr: ExprId) -> Option<&str> {
-    match &exprs[expr] {
-        Expr::Path(place) | Expr::ArrayIndex { array: place, .. } => Some(&place.written.root),
-        Expr::IndexAccess { value, .. } | Expr::FieldAccess { value, .. } => {
-            access_root(exprs, *value)
-        }
-        _ => None,
-    }
-}
-
 fn calls_helper(body: &Body, expr: ExprId) -> bool {
     matches!(body.exprs[expr], Expr::Call { .. })
         || body.exprs[expr]
@@ -156,7 +148,7 @@ pub(crate) fn tapscript_reads<'a>(program: &'a Program, body: &'a TapBody) -> Ha
     }
     let roots = exprs
         .into_iter()
-        .filter_map(|expr| access_root(&body.exprs, expr));
+        .filter_map(|expr| access_root(&body.exprs, expr).map(|place| place.written.root.as_str()));
     used.extend(roots);
     used
 }

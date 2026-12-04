@@ -11,7 +11,6 @@ use crate::hir::typeck::Types;
 use crate::hir::{DefId, DefKind, FileId, Program};
 use crate::models::{self, TypeName};
 use crate::types::ArkType;
-use crate::validator::body::{blocks, statement_exprs};
 
 type Result<T = (), E = CompileError> = result::Result<T, E>;
 
@@ -188,7 +187,7 @@ impl Scope<'_> {
                 Stmt::ForRange { index, .. } => self.binding(name(*index), span)?,
                 _ => {}
             }
-            for block in blocks(body, statement) {
+            for block in body.blocks(statement) {
                 self.locals(body, map, block)?;
             }
         }
@@ -197,10 +196,10 @@ impl Scope<'_> {
 
     fn statements(&self, at: &At, statements: &[StmtId]) -> Result {
         for &statement in statements {
-            for expr in statement_exprs(at.body, statement) {
+            for expr in at.body.statement_exprs(statement) {
                 self.expr(at, expr)?;
             }
-            for block in blocks(at.body, statement) {
+            for block in at.body.blocks(statement) {
                 self.statements(at, block)?;
             }
         }

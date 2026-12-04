@@ -106,39 +106,26 @@ impl Walk<'_> {
     fn assignments(&self, statements: &[StmtId], issues: &mut Vec<ValidationIssue>) {
         for &statement in statements {
             let first = issues.len();
-            match &self.body.stmts[statement] {
-                Stmt::Assign { target, .. } => {
-                    let name = match target {
-                        Target::Access(value) => self.access(*value).unwrap_or(Path::new("")),
-                        Target::Place(place) => place.written.clone(),
-                        Target::ArrayIndex { array, .. } => array.written.clone(),
-                    };
-                    let root = name.root.as_str();
-                    let function = self.function.clone();
-                    if self.parameters.contains(root) {
-                        let (name, function) = (name.clone(), function.clone());
-                        issues.push(
-                            ValidationError::ConstructorParameterAssigned { name, function }.into(),
-                        );
-                    }
-                    if self.constants.contains(root) {
-                        issues.push(ValidationError::ConstantAssigned { name, function }.into());
-                    }
+            if let Stmt::Assign { target, .. } = &self.body.stmts[statement] {
+                let name = match target {
+                    Target::Access(value) => self.access(*value).unwrap_or(Path::new("")),
+                    Target::Place(place) => place.written.clone(),
+                    Target::ArrayIndex { array, .. } => array.written.clone(),
+                };
+                let root = name.root.as_str();
+                let function = self.function.clone();
+                if self.parameters.contains(root) {
+                    let (name, function) = (name.clone(), function.clone());
+                    issues.push(
+                        ValidationError::ConstructorParameterAssigned { name, function }.into(),
+                    );
                 }
-                Stmt::If {
-                    then, otherwise, ..
-                } => {
-                    self.assignments(then, issues);
-                    self.assignments(otherwise.as_deref().unwrap_or_default(), issues);
+                if self.constants.contains(root) {
+                    issues.push(ValidationError::ConstantAssigned { name, function }.into());
                 }
-                Stmt::ForIn { body, .. }
-                | Stmt::ForCount { body, .. }
-                | Stmt::ForRange { body, .. } => self.assignments(body, issues),
-                Stmt::Declare { .. }
-                | Stmt::Let { .. }
-                | Stmt::Require { .. }
-                | Stmt::Call(_)
-                | Stmt::Return(_) => {}
+            }
+            for block in self.body.blocks(statement) {
+                self.assignments(block, issues);
             }
             locate(&mut issues[first..], self.map.stmts[&statement]);
         }
