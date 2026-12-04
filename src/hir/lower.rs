@@ -7,7 +7,8 @@ use super::body::{
     ArrayLen, Body, BodySourceMap, Expr, ExprId, Key, Local, LocalId, Operator, Place, Res, Root,
     Stmt, StmtId, TapBody, TapCheck, TapRequire, Target, Type,
 };
-use super::{Arena, DefId, DefKind, FileId, Program};
+use super::{DefId, DefKind, FileId, Program};
+use crate::arena::Arena;
 use crate::diagnostics::Span;
 use crate::models::{
     self, ArraySize, AssignmentTarget, ExprKind, Expression, Function, LocatedStatement,

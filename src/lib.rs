@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{error, fmt};
+mod arena;
 mod builtins;
 mod compiler;
 pub mod diagnostics;

@@ -3,7 +3,8 @@
 
 use std::collections::HashMap;
 
-use super::{Arena, DefId, Idx};
+use super::DefId;
+use crate::arena::{Arena, Idx};
 use crate::builtins::Builtin;
 use crate::diagnostics::Span;
 use crate::models::{AssetLookupSource, GroupIOSource, HashFn, Path, Segment, TimeUnit, TypeName};
