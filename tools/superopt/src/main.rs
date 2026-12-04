@@ -109,21 +109,28 @@ fn show(outcome: &Outcome) -> String {
 }
 
 /// `solver` is Z3's answer for a rewrite that is not proven by moves alone, when it was asked.
-fn describe(verdict: &Verdict, solver: Option<Result<prove::Assumption, String>>) -> String {
+/// `solver` runs only for a rewrite that moves alone do not prove.
+fn describe(
+    verdict: &Verdict,
+    solver: impl FnOnce() -> Option<Result<prove::Assumption, String>>,
+) -> String {
     match verdict {
         Verdict::Equivalent {
             depth,
             raise,
             proven,
         } => {
-            let status = match solver {
-                _ if *proven => "proven by moves".to_string(),
-                Some(Ok(assumed)) => match assumed.to_string().as_str() {
-                    "" => "proven by z3".to_string(),
-                    needs => format!("proven by z3 when {needs}"),
-                },
-                Some(Err(reason)) => format!("tested, {reason}"),
-                None => "tested".to_string(),
+            let status = if *proven {
+                "proven by moves".to_string()
+            } else {
+                match solver() {
+                    Some(Ok(assumed)) => match assumed.to_string().as_str() {
+                        "" => "proven by z3".to_string(),
+                        needs => format!("proven by z3 when {needs}"),
+                    },
+                    Some(Err(reason)) => format!("tested, {reason}"),
+                    None => "tested".to_string(),
+                }
             };
             let mut notes = vec![format!("reads {depth}"), status];
             if *raise > 0 {
@@ -155,7 +162,7 @@ fn learn(max_len: usize, consts: &[i8], rust: bool, prove: bool) -> Result<(), S
             if rust {
                 println!("(&{:?}, &{:?}),", rule.lhs, rule.rhs);
             } else {
-                let solver = prove.then(|| prove::prove(&rule.lhs, &rule.rhs, domain));
+                let solver = || prove.then(|| prove::prove(&rule.lhs, &rule.rhs, domain));
                 println!(
                     "{} => {}  // {}",
                     asm(&rule.lhs),
@@ -185,8 +192,8 @@ fn check(lhs: &str, rhs: &str) -> Result<(), String> {
     let (lhs, rhs) = (parse(lhs)?, parse(rhs)?);
     for domain in Domain::ALL {
         let verdict = search::check(&lhs, &rhs, domain);
-        let solver = prove::prove(&lhs, &rhs, domain);
-        println!("{}: {}", domain.name(), describe(&verdict, Some(solver)));
+        let solver = || Some(prove::prove(&lhs, &rhs, domain));
+        println!("{}: {}", domain.name(), describe(&verdict, solver));
         if matches!(verdict, Verdict::Equivalent { .. }) {
             break;
         }
@@ -208,12 +215,12 @@ fn optimize(script: &str) -> Result<(), String> {
         let found = search::optimize(&script, domain, &alphabet, below)
             .map_err(|_| format!("the script reads more than {DEPTH} items"))?;
         if let Some((shorter, verdict)) = found {
-            let solver = prove::prove(&script, &shorter, domain);
+            let solver = || Some(prove::prove(&script, &shorter, domain));
             println!(
                 "{}: {}  // {}",
                 domain.name(),
                 asm(&shorter),
-                describe(&verdict, Some(solver))
+                describe(&verdict, solver)
             );
             below = shorter.len();
         }
@@ -282,12 +289,12 @@ fn harvest(contracts: &[PathBuf], max_len: usize) -> Result<(), String> {
             std::cmp::Reverse(total * (rule.lhs.len() - rule.rhs.len()))
         });
         for (total, rule, first) in matched {
-            let solver = prove::prove(&rule.lhs, &rule.rhs, domain);
+            let solver = || Some(prove::prove(&rule.lhs, &rule.rhs, domain));
             println!(
                 "{total:4}x  {} => {}  // {}, first in {first}",
                 asm(&rule.lhs),
                 asm(&rule.rhs),
-                describe(&rule.verdict, Some(solver))
+                describe(&rule.verdict, solver)
             );
         }
         let rules = learned.rules.iter().filter(|rule| rule.domain == domain);
