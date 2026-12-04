@@ -561,20 +561,6 @@ pub(crate) fn emit(
         let hash = code_hash(&name)?;
         json.contracts.insert(name, hash);
     }
-    // Serialized field order is part of both hashes; reordering artifact fields changes them.
-    let sha256 = |json: &ContractJson| -> Result<String> {
-        let bytes = serde_json::to_vec(json).map_err(|error| CompileErrorKind::Serialize {
-            message: error.to_string(),
-        })?;
-        let digest = Sha256::digest(bytes);
-        Ok(format!(
-            "sha256:{}",
-            digest
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
-        ))
-    };
     let (source, compiler) = (json.source.take(), json.compiler.take());
     json.code_hash = Some(sha256(&canonical(&json)?)?);
     (json.source, json.compiler) = (source, compiler);
@@ -582,6 +568,22 @@ pub(crate) fn emit(
     json.updated_at = Some(Utc::now().to_rfc3339());
 
     Ok(json)
+}
+
+/// The SHA-256 of `json`'s compact serialization, as `codeHash` and `fingerprint` spell it.
+/// Serialized field order is part of both hashes; reordering artifact fields changes them.
+pub(crate) fn sha256(json: &ContractJson) -> Result<String> {
+    let bytes = serde_json::to_vec(json).map_err(|error| CompileErrorKind::Serialize {
+        message: error.to_string(),
+    })?;
+    let digest = Sha256::digest(bytes);
+    Ok(format!(
+        "sha256:{}",
+        digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    ))
 }
 
 /// The structs `json`'s types name, each after the structs its fields name, in order of first use,

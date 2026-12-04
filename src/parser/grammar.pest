@@ -2,7 +2,12 @@
 WHITESPACE = _{ " " | "\t" | "\r" | "\n" }
 COMMENT = _{ "//" ~ (!"\n" ~ ANY)* ~ ("\n" | EOI) | "/*" ~ (!"*/" ~ ANY)* ~ "*/" }
 
-import_stmt = { "import" ~ string_literal ~ ";" }
+// `import "path";` brings in every name the file declares; `import { A, B as C } from "path";` only
+// those listed, `B` under the name `C`.
+import_stmt = { "import" ~ (import_names ~ "from")? ~ string_literal ~ ";" }
+import_names = { "{" ~ import_name ~ ("," ~ import_name)* ~ ","? ~ "}" }
+import_name = { identifier ~ (as_keyword ~ identifier)? }
+as_keyword = @{ "as" ~ !(ASCII_ALPHANUMERIC | "_") }
 
 // Version constraints are checked against the compiler version when a file is loaded.
 pragma_keyword = @{ "pragma" ~ !(ASCII_ALPHANUMERIC | "_") }
@@ -65,7 +70,8 @@ function = {
 function_visibility = @{ ("private" | "static") ~ !(ASCII_ALPHANUMERIC | "_") }
 function_keyword = @{ "function" ~ !(ASCII_ALPHANUMERIC | "_") }
 tapscript_keyword = @{ "tapscript" ~ !(ASCII_ALPHANUMERIC | "_") }
-tapscript_block = { "{" ~ tap_require_stmt* ~ "}" }
+// Any statement parses, so that the parser can refuse the ones a tapscript function cannot hold.
+tapscript_block = { "{" ~ (tap_require_stmt | statement)* ~ "}" }
 tap_require_stmt = { "require" ~ "(" ~ tap_require_expression ~ ("," ~ string_literal)? ~ ","? ~ ")" ~ ";" }
 tap_require_expression = _{
     ((check_sig | check_multisig | time_comparison | hash_comparison) ~ &("," | ")")) |

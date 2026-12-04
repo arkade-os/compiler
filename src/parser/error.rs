@@ -95,6 +95,8 @@ pub(crate) enum ParseError {
     TapscriptVisibility {
         visibility: String,
     },
+    TapscriptStatement,
+    TapscriptStatementAttribute,
     HashOutsideComparison {
         callee: String,
     },
@@ -145,6 +147,9 @@ pub(crate) enum ParseError {
     TapscriptKeyWidth {
         key: Path,
         width: usize,
+    },
+    DuplicateImport {
+        name: String,
     },
 }
 
@@ -256,6 +261,14 @@ impl fmt::Display for ParseError {
             ParseError::TapscriptVisibility { visibility } => {
                 write!(f, "tapscript functions cannot be {visibility}")
             }
+            ParseError::TapscriptStatement => f.write_str(
+                "a tapscript function can hold only `require(condition)` or \
+                 `require(condition, \"message\")` statements",
+            ),
+            ParseError::TapscriptStatementAttribute => f.write_str(
+                "a statement in a tapscript function cannot have an attribute; put it before the \
+                 function",
+            ),
             ParseError::HashOutsideComparison { callee } => write!(
                 f,
                 "a tapscript function can use `{callee}` only as \
@@ -322,6 +335,7 @@ impl fmt::Display for ParseError {
                 "tapscript key '{key}' is {width} bytes; tapscript keys are 32-byte x-only public \
                  keys"
             ),
+            ParseError::DuplicateImport { name } => write!(f, "duplicate import '{name}'"),
         }
     }
 }

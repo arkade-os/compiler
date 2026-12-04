@@ -1,7 +1,7 @@
 //! Arkade compiler library: compiles, analyzes and checks Arkade contracts into JSON artifacts.
 #![deny(clippy::exit, clippy::print_stderr, clippy::print_stdout)]
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::{error, fmt};
 mod builtins;
 mod compiler;
@@ -97,12 +97,12 @@ pub fn compile(source_code: &str) -> Result<ContractJson, Error> {
     compiler::compile(source_code).map_err(Error)
 }
 
-/// Compile an entry file and its relative imports from the filesystem.
+/// Compile an entry file and its imports from the filesystem.
 pub fn compile_file(path: impl AsRef<Path>) -> Result<ContractJson, Error> {
     compile_file_with_options(path, CompileOptions::default())
 }
 
-/// Compile an entry file and its relative imports with per-call options.
+/// Compile an entry file and its imports with per-call options.
 pub fn compile_file_with_options(
     path: impl AsRef<Path>,
     options: CompileOptions,
@@ -147,10 +147,20 @@ pub fn analyze(entry: &str, files: &BTreeMap<String, String>) -> Analysis {
     imports::analyze(entry, files, true)
 }
 
-/// [`analyze`] for an entry file and its relative imports on the filesystem; diagnostics name
-/// files by absolute path.
+/// [`analyze`] for an entry file and its imports on the filesystem; diagnostics name files by
+/// absolute path.
 pub fn analyze_file(path: impl AsRef<Path>) -> Analysis {
-    imports::analyze_file(path.as_ref(), true)
+    imports::analyze_file(path.as_ref(), &[], true)
+}
+
+/// [`analyze_file`], looking an import that does not start with `./` or `../`, and names no
+/// file next to its importing file, up under each of `include_paths` in order, as
+/// `arkadec --include-path` does. Compile the artifact with [`Analysis::compile`].
+pub fn analyze_file_with_include_paths(
+    path: impl AsRef<Path>,
+    include_paths: &[PathBuf],
+) -> Analysis {
+    imports::analyze_file(path.as_ref(), include_paths, true)
 }
 
 /// Every parse, validation and type diagnostic for `entry`, without writing

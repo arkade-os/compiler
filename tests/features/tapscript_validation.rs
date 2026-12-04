@@ -198,3 +198,27 @@ fn a_tapscript_input_is_consumed_at_most_once() {
         );
     }
 }
+
+#[test]
+fn a_constructor_key_named_like_a_signature_may_appear_in_a_leaf() {
+    let src = r#"
+contract Admin(pubkey adminSig) {
+    function exit(signature s) tapscript {
+        require(older(operatorExitDelay));
+        require(checkSig(s, adminSig));
+    }
+}
+"#;
+    let out = compile(src).expect("a pubkey parameter is not a leaked signature");
+    let exit = common::group(&out, "exit");
+    assert_eq!(
+        exit.leaves[0].asm,
+        [
+            "<OPERATOR_EXIT_DELAY>",
+            "OP_CHECKSEQUENCEVERIFY",
+            "OP_DROP",
+            "<adminSig>",
+            "OP_CHECKSIG"
+        ]
+    );
+}

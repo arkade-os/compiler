@@ -473,6 +473,14 @@ fn validate_source_identifier(name: &str, context: Declared, issues: &mut Vec<Va
         let (context, name) = (context.clone(), name.to_string());
         issues.push(ValidationError::PlaceholderName { context, name }.into());
     }
+    if is_reserved_word(name) {
+        let name = name.to_string();
+        issues.push(ValidationError::ReservedName { context, name }.into());
+    }
+}
+
+/// Whether `name` is a keyword or a builtin type name, reserved as a source identifier.
+pub(crate) fn is_reserved_word(name: &str) -> bool {
     const RESERVED: &[&str] = &[
         "int",
         "bool",
@@ -504,10 +512,7 @@ fn validate_source_identifier(name: &str, context: Declared, issues: &mut Vec<Va
         "tx",
         "this",
     ];
-    if RESERVED.contains(&name) {
-        let name = name.to_string();
-        issues.push(ValidationError::ReservedName { context, name }.into());
-    }
+    RESERVED.contains(&name)
 }
 
 /// Reject parameters and tapscript inputs that are never read: an unread witness
@@ -1056,6 +1061,12 @@ contract Demo() {
         for leaked in ["<operatorSig>", "<ownersig>", "<sig>"] {
             let mut output = make_output("Leak");
             output.functions[0].leaves[0].asm = vec![leaked.to_string()];
+            // A constructor key named like the leaf's witness signature does not hide its leak.
+            output.parameters = vec![Parameter {
+                span: Default::default(),
+                name: "sig".to_string(),
+                param_type: "pubkey".into(),
+            }];
             let issues = validate_output(&output);
             assert!(
                 !issues.is_empty(),
