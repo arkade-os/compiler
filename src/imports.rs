@@ -410,8 +410,8 @@ impl Analysis {
             table.resolve(&program);
         }
         let loaded = loaded.map(|loaded| Loaded { program, ..loaded });
-        // TODO(hir): passes move onto the HIR one by one; until then debug builds check that it
-        // names what the loader does.
+        // TODO(ir): emission still reads the loader's AST, so debug builds check that the HIR
+        // names and types what it does.
         if let (true, Ok(loaded)) = (cfg!(debug_assertions), &loaded) {
             loaded.check_hir(&loaded.program);
         }
@@ -919,7 +919,7 @@ impl Loaded {
 
     /// Panics unless the HIR types each function's expressions as `types::annotate` does, where
     /// the typed AST still has a node of the same kind at the expression's span.
-    // TODO(hir): goes once the validator, lints and emission read the HIR's types.
+    // TODO(ir): goes once emission reads the HIR's types.
     fn check_hir_types(&self, program: &hir::Program) {
         for (&def, types) in &program.typeck {
             let file = &program.files[program.defs[def].file].path;
@@ -1176,7 +1176,7 @@ impl Loaded {
             .file(path)
             .expect("a loaded file is in the HIR");
         let checked = (&self.program, file);
-        let compiled = match validator::validate_ast(&module.contract, checked, true).first() {
+        let compiled = match validator::validate(&module.contract, checked, true).first() {
             Some(issue) => Err(diagnostics::located(&issue.to_string(), issue.span, source)),
             None => self
                 .emit(path, &reached, &paths, options, levels, contracts)
@@ -1457,20 +1457,15 @@ fn load(
             .iter()
             .map(|dependency| (dependency, renames(&loaded.modules[dependency], &locals)))
             .collect();
-        let mut visible_structs = own_structs.clone();
-        let mut visible_contracts = HashMap::new();
-        for name in &visible {
-            let (file, declared) = &names[name];
-            let Some(module) = loaded.modules.get(file) else {
-                continue;
-            };
-            if module.contract.name == *declared {
-                let target = (&module.contract, &renames[file]);
-                visible_contracts.insert(name.clone(), target);
-            } else {
-                visible_structs.insert(name.clone());
-            }
-        }
+        let visible_contracts: HashSet<_> = (visible.iter())
+            .filter(|name| {
+                let (file, declared) = &names[*name];
+                loaded
+                    .modules
+                    .get(file)
+                    .is_some_and(|m| m.contract.name == *declared)
+            })
+            .collect();
         // Each name a dependency declares that this file does not see, with its import's path
         // and the name the file imports it under instead, if any.
         let mut unlisted = HashMap::new();
@@ -1500,7 +1495,7 @@ fn load(
                     if !segments.is_empty() {
                         return Ok(());
                     }
-                    if group == &contract.name || visible_contracts.contains_key(group) {
+                    if group == &contract.name || visible_contracts.contains(group) {
                         expression.names =
                             [library.names.clone(), mem::take(&mut expression.names)].concat();
                         expression.kind = ExprKind::Call {

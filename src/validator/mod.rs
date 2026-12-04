@@ -1,5 +1,5 @@
-//! Semantic validation. [`validate_ast`] takes a typed [`Contract`] and reports the errors the
-//! grammar cannot express; [`validate_output`] self-checks the emitted `ContractJson`. Code that
+//! Semantic validation. [`validate`] reads a file's HIR and reports the errors the grammar cannot
+//! express; [`validate_output`] self-checks the emitted `ContractJson`. Code that
 //! compiles but is likely wrong is a [`crate::lint`] warning instead.
 
 use std::fmt;
@@ -80,9 +80,9 @@ fn locate(issues: &mut [ValidationIssue], span: Span) {
     }
 }
 
-/// Reads `Expression::ty`, so `types::annotate` must run first; an expression it
-/// leaves `Unknown` is an error.
-pub(crate) fn validate_ast(
+/// The errors in `file`; `contract`, its AST, gives only the attributes, which the HIR does not
+/// keep.
+pub(crate) fn validate(
     contract: &Contract,
     (program, file): (&hir::Program, hir::FileId),
     require_entrypoint: bool,
@@ -293,7 +293,7 @@ mod tests {
         });
         let mut contract = contract.clone();
         types::annotate(&mut contract);
-        validate_ast(&contract, (&program, file), true)
+        super::validate(&contract, (&program, file), true)
     }
 
     #[test]

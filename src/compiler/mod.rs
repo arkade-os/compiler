@@ -447,7 +447,7 @@ pub(crate) fn prepare(
     file: &str,
 ) -> Result<Prepared, Vec<Diagnostic>> {
     types::annotate(contract);
-    let ast_issues = validator::validate_ast(contract, checked, require_entrypoint);
+    let ast_issues = validator::validate(contract, checked, require_entrypoint);
     if !ast_issues.is_empty() {
         return Err(ast_issues
             .iter()

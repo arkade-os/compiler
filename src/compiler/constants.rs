@@ -610,7 +610,7 @@ fn fold_expression(expression: &mut Expression, values: &HashMap<String, String>
 
 /// The value of the constant `path` names among `constants`, evaluating its initializer and the
 /// constants that reads, or `None` when it does not evaluate.
-// TODO(hir): for `requireRenewal`'s window, which the parser checks until the HIR expands it.
+// TODO(ir): for `requireRenewal`'s window, which the parser checks until lowering expands it.
 pub(crate) fn value_of(path: &Path, constants: &[Constant]) -> Option<String> {
     fn value(key: &str, constants: &[Constant], depth: usize) -> Result<String> {
         let constant = constants.iter().find(|c| c.name == key);
