@@ -10,6 +10,11 @@ pub mod diagnostics;
 pub mod errors;
 mod hir;
 mod imports;
+#[expect(
+    dead_code,
+    reason = "lowering from the HIR uses the IR in the next commits"
+)]
+mod ir;
 pub mod lint;
 pub mod models;
 pub mod opcodes;

@@ -1,0 +1,191 @@
+use super::*;
+
+fn int(function: &mut Function, region: RegionId, number: &str) -> ValueId {
+    let literal = InstKind::Const(Literal::Int(number.to_string()));
+    function.push_value(region, literal, Vec::new(), Ty::Int)
+}
+
+fn op(function: &mut Function, region: RegionId, opcode: Opcode, args: &[ValueId]) -> ValueId {
+    function.push_value(region, InstKind::Op(opcode), args.to_vec(), Ty::Int)
+}
+
+/// `fee = amount < 1000 ? 0 : amount * 30 / 10000; require(fee < 50)`, and the `if`'s parts.
+fn fee() -> (Function, InstId, RegionId) {
+    let mut f = Function::new("spend", &[Ty::Int], Vec::new());
+    let (body, amount) = (f.body, f.params()[0]);
+    let limit = int(&mut f, body, "1000");
+    let small = f.push_value(
+        body,
+        InstKind::Op(Opcode::LessThan),
+        vec![amount, limit],
+        Ty::Bool,
+    );
+    let (branch, then, otherwise) = f.push_if(body, small, &[Ty::Int]);
+    let zero = int(&mut f, then, "0");
+    f.regions[then].yields = vec![zero];
+    let rate = int(&mut f, otherwise, "30");
+    let scaled = op(&mut f, otherwise, Opcode::Mul, &[amount, rate]);
+    let base = int(&mut f, otherwise, "10000");
+    let fee = op(&mut f, otherwise, Opcode::Div, &[scaled, base]);
+    f.regions[otherwise].yields = vec![fee];
+    let fee = f.insts[branch].results[0];
+    let cap = int(&mut f, body, "50");
+    let ok = f.push_value(
+        body,
+        InstKind::Op(Opcode::LessThan),
+        vec![fee, cap],
+        Ty::Bool,
+    );
+    f.push(body, InstKind::Op(Opcode::Verify), vec![ok], &[]);
+    (f, branch, otherwise)
+}
+
+fn module(functions: Vec<Function>) -> Module {
+    let mut module = Module::default();
+    for function in functions {
+        module.functions.alloc(function);
+    }
+    module
+}
+
+#[test]
+fn an_if_prints_its_arms_and_yields() {
+    let module = module(vec![fee().0]);
+    let expected = "\
+fn spend(v0: int) -> () {
+  v1: int = const 1000
+  v2: bool = OP_LESSTHAN v0, v1
+  v3: int = if v2 {
+    v4: int = const 0
+    yield v4
+  } else {
+    v5: int = const 30
+    v6: int = OP_MUL v0, v5
+    v7: int = const 10000
+    v8: int = OP_DIV v6, v7
+    yield v8
+  }
+  v9: int = const 50
+  v10: bool = OP_LESSTHAN v3, v9
+  OP_VERIFY v10
+  yield
+}
+";
+    assert_eq!(module.print(), expected);
+    assert_eq!(module.verify(true), Ok(()));
+}
+
+#[test]
+fn the_verifier_rejects_each_broken_invariant() {
+    let problem = |change: &dyn Fn(&mut Function, InstId, RegionId)| {
+        let (mut function, branch, otherwise) = fee();
+        change(&mut function, branch, otherwise);
+        module(vec![function]).verify(true).unwrap_err()
+    };
+
+    let escaped = problem(&|f, _, arm| {
+        let inner = f.regions[arm].yields[0];
+        f.regions[f.body].yields.push(inner);
+        f.results.push(Ty::Int);
+    });
+    assert!(escaped.contains("yielded out of its scope"), "{escaped}");
+
+    let early = problem(&|f, branch, arm| {
+        let later = f.insts[branch].results[0];
+        let first = f.regions[arm].insts[1];
+        f.insts[first].args[1] = later;
+    });
+    assert!(early.contains("used out of its scope"), "{early}");
+
+    let mismatched = problem(&|f, _, arm| f.regions[arm].yields.clear());
+    assert!(mismatched.contains("an arm of instruction"), "{mismatched}");
+
+    let shuffled = problem(&|f, _, arm| {
+        let first = f.regions[arm].insts[1];
+        f.insts[first].kind = InstKind::Op(Opcode::Nip);
+    });
+    assert!(shuffled.contains("takes"), "{shuffled}");
+
+    let unbalanced = problem(&|f, _, arm| {
+        let first = f.regions[arm].insts[1];
+        f.insts[first].args.pop();
+    });
+    assert!(unbalanced.contains("takes"), "{unbalanced}");
+
+    let numeric = problem(&|f, branch, _| {
+        let amount = f.params()[0];
+        f.insts[branch].args[0] = amount;
+    });
+    assert!(numeric.contains("takes [Int]"), "{numeric}");
+
+    let unreturned = problem(&|f, _, _| f.results.push(Ty::Int));
+    assert!(unreturned.contains("not its results"), "{unreturned}");
+
+    let moved = problem(&|f, _, arm| {
+        let first = f.regions[f.body].insts[0];
+        f.insts[first].region = arm;
+    });
+    assert!(moved.contains("names another region"), "{moved}");
+
+    let twice = problem(&|f, _, arm| {
+        let first = f.regions[arm].insts[0];
+        f.regions[arm].insts.push(first);
+    });
+    assert!(twice.contains("placed twice"), "{twice}");
+
+    let misnamed = problem(&|f, branch, _| {
+        let fee = f.insts[branch].results[0];
+        f.values[fee].def = Def::Param(f.body, 0);
+    });
+    assert!(misnamed.contains("names another definition"), "{misnamed}");
+}
+
+#[test]
+fn a_call_is_typed_by_its_callee_and_gone_after_inlining() {
+    let mut program = Module::default();
+    let mut double = Function::new("double", &[Ty::Int], vec![Ty::Int]);
+    let (body, value) = (double.body, double.params()[0]);
+    let doubled = op(&mut double, body, Opcode::Add, &[value, value]);
+    double.regions[body].yields = vec![doubled];
+    let callee = program.functions.alloc(double);
+    let mut caller = Function::new("spend", &[Ty::Int, Ty::Bytes], Vec::new());
+    let (body, params) = (caller.body, caller.params().to_vec());
+    let call = caller.push(body, InstKind::Call(callee), vec![params[0]], &[Ty::Int]);
+    let caller = program.functions.alloc(caller);
+
+    assert_eq!(program.verify(false), Ok(()));
+    assert!(program.print().contains("v2: int = call double(v0)"));
+    let left = program.verify(true).unwrap_err();
+    assert!(left.contains("left after inlining"), "{left}");
+    program.functions[caller].insts[call].args = vec![params[1]];
+    let mistyped = program.verify(false).unwrap_err();
+    assert!(mistyped.contains("takes [Bytes]"), "{mistyped}");
+    program.functions[caller].insts[call].args = vec![params[0]];
+    let result = program.functions[caller].insts[call].results[0];
+    program.functions[caller].values[result].ty = Ty::Bool;
+    let misread = program.verify(false).unwrap_err();
+    assert!(misread.contains("gives [Bool]"), "{misread}");
+}
+
+#[test]
+fn select_and_insert_keep_one_element_type() {
+    let mut f = Function::new("spend", &[Ty::Int, Ty::Int, Ty::Int, Ty::Bytes], Vec::new());
+    let (body, p) = (f.body, f.params().to_vec());
+    f.push_value(body, InstKind::Select, vec![p[0], p[1], p[2]], Ty::Int);
+    f.push(
+        body,
+        InstKind::Insert,
+        vec![p[0], p[1], p[1], p[2]],
+        &[Ty::Int, Ty::Int],
+    );
+    let program = module(vec![f]);
+    assert_eq!(program.verify(true), Ok(()));
+    assert!(program.print().contains("select v0, [v1, v2]"));
+    assert!(program.print().contains("insert v0, v1, [v1, v2]"));
+
+    let mut f = Function::new("spend", &[Ty::Int, Ty::Int, Ty::Bytes], Vec::new());
+    let (body, p) = (f.body, f.params().to_vec());
+    f.push_value(body, InstKind::Select, vec![p[0], p[1], p[2]], Ty::Int);
+    let mixed = module(vec![f]).verify(true).unwrap_err();
+    assert!(mixed.contains("Select"), "{mixed}");
+}

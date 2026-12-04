@@ -40,6 +40,11 @@ impl<T> Idx<T> {
             item: PhantomData,
         }
     }
+
+    /// The position in its arena, for printing.
+    pub(crate) fn index(self) -> usize {
+        self.raw
+    }
 }
 
 impl<T> fmt::Debug for Idx<T> {
