@@ -156,9 +156,31 @@ fn stacks(domain: Domain, count: usize, fresh: bool) -> Vec<Vec<Item>> {
                 }
             })
             .collect();
-        // Equal operands are rare by chance and decide every comparison.
-        if rng.below(3) == 0 {
-            stack[DEPTH - 2] = Item::clone(&stack[DEPTH - 1]);
+        // Equal operands are rare by chance and decide every comparison. So are an item of
+        // the transaction and an item's hash, which chance never produces.
+        match rng.below(6) {
+            0 | 1 => stack[DEPTH - 2] = Item::clone(&stack[DEPTH - 1]),
+            2 => {
+                let read: Vec<Item> = vm::env(stacks.len())
+                    .items()
+                    .into_iter()
+                    .filter(|item| match domain {
+                        Domain::Bytes => true,
+                        Domain::Bool => pool.contains(item),
+                        _ => vm::decode(item).is_ok(),
+                    })
+                    .collect();
+                if !read.is_empty() {
+                    stack[DEPTH - 1 - rng.below(2)] = Item::clone(&read[rng.below(read.len())]);
+                }
+            }
+            3 if domain == Domain::Bytes => {
+                let hash = vm::HASHES[rng.below(vm::HASHES.len())];
+                let (from, to) = [(1, 2), (2, 1)][rng.below(2)];
+                let hashed = vm::run(&[hash], &stack[DEPTH - from..=DEPTH - from], vm::env(0));
+                stack[DEPTH - to] = hashed.unwrap().0.unwrap().remove(0);
+            }
+            _ => {}
         }
         stacks.push(stack);
     }
@@ -171,15 +193,17 @@ fn fingerprint(outcomes: &[Outcome]) -> u64 {
     hasher.finish()
 }
 
+/// Every state after `op`; the `index`th state runs in the `index`th transaction.
 fn advance(states: &[Outcome], op: Opcode) -> Option<Vec<Outcome>> {
     states
         .iter()
-        .map(|state| {
+        .enumerate()
+        .map(|(index, state)| {
             let Some(stack) = state else {
                 return Some(None);
             };
             let mut stack = stack.clone();
-            match vm::step(op, &mut stack) {
+            match vm::step(op, &mut stack, vm::env(index)) {
                 Ok(()) => Some(Some(stack)),
                 Err(Halt::Fail) => Some(None),
                 Err(Halt::Deep) => None,
@@ -278,20 +302,19 @@ fn top(stack: &[Item], depth: usize) -> &[Item] {
 }
 
 fn compare(lhs: &[Opcode], rhs: &[Opcode], checks: &[Vec<Item>]) -> Verdict {
+    let run =
+        |script, index: usize, depth| vm::run(script, top(&checks[index], depth), vm::env(index));
     let reads = |depth: usize| {
-        checks
-            .iter()
-            .take(FINGERPRINTS)
-            .all(|stack| vm::run(lhs, top(stack, depth)).is_ok())
+        (0..FINGERPRINTS.min(checks.len())).all(|index| run(lhs, index, depth).is_ok())
     };
     let Some(depth) = (0..=DEPTH).find(|&depth| reads(depth)) else {
         return Verdict::Deep;
     };
     let mut raise = 0;
-    for stack in checks {
+    for (index, stack) in checks.iter().enumerate() {
         let stack = top(stack, depth);
         let (Ok((left, left_peak)), Ok((right, right_peak))) =
-            (vm::run(lhs, stack), vm::run(rhs, stack))
+            (run(lhs, index, depth), run(rhs, index, depth))
         else {
             return Verdict::Deep;
         };
@@ -305,7 +328,8 @@ fn compare(lhs: &[Opcode], rhs: &[Opcode], checks: &[Vec<Item>]) -> Verdict {
         raise = raise.max(right_peak.saturating_sub(left_peak));
     }
     let distinct = distinct();
-    let result = |script| vm::run(script, top(&distinct, depth)).map(|(outcome, _)| outcome);
+    let result =
+        |script| vm::run(script, top(&distinct, depth), vm::env(0)).map(|(outcome, _)| outcome);
     let proven = moves_only(lhs) && moves_only(rhs) && result(lhs) == result(rhs);
     Verdict::Equivalent {
         depth,
@@ -350,8 +374,10 @@ pub fn learn(alphabet: &[Opcode], max_len: usize) -> Learned {
         let mut shortest: HashMap<u64, Vec<Opcode>> = HashMap::new();
         for len in 0..=max_len {
             let mut leaf = |script: &[Opcode], outcomes: &[Outcome], pruned: &mut Pruned| {
-                let fails = |stack: &Vec<Item>| matches!(vm::run(script, stack), Ok((None, _)));
-                if outcomes.iter().all(Option::is_none) && checks.iter().all(fails) {
+                let fails = |(index, stack): (usize, &Vec<Item>)| {
+                    matches!(vm::run(script, stack, vm::env(index)), Ok((None, _)))
+                };
+                if outcomes.iter().all(Option::is_none) && checks.iter().enumerate().all(fails) {
                     learned.dead.push((domain, script.to_vec()));
                     pruned.insert(script.to_vec());
                     return ControlFlow::Continue(());
@@ -403,7 +429,8 @@ pub fn optimize(
     let fingerprints = stacks(domain, FINGERPRINTS, false);
     let target = fingerprints
         .iter()
-        .map(|stack| vm::run(script, stack).map(|(outcome, _)| outcome))
+        .enumerate()
+        .map(|(index, stack)| vm::run(script, stack, vm::env(index)).map(|(outcome, _)| outcome))
         .collect::<Result<Vec<Outcome>, Halt>>()?;
     let start: Vec<Outcome> = fingerprints.into_iter().map(Some).collect();
     let checks = stacks(domain, CHECKS, true);
@@ -429,7 +456,7 @@ pub fn optimize(
 }
 
 /// Every opcode alone and random scripts, each with stacks and the results `vm` computes.
-pub fn vectors(alphabet: &[Opcode], mut emit: impl FnMut(&[Opcode], &[Item], &Outcome)) {
+pub fn vectors(alphabet: &[Opcode], mut emit: impl FnMut(&[Opcode], &[Item], usize, &Outcome)) {
     let checks = stacks(Domain::Bytes, CHECKS, true);
     let mut rng = Rng(0x2545_f491_4f6c_dd1d);
     let singles = alphabet.iter().map(|&op| (vec![op], 200));
@@ -442,9 +469,10 @@ pub fn vectors(alphabet: &[Opcode], mut emit: impl FnMut(&[Opcode], &[Item], &Ou
         .collect();
     for (script, count) in singles.chain(random) {
         for _ in 0..count {
-            let stack = &checks[rng.below(checks.len())];
-            if let Ok((outcome, _)) = vm::run(&script, stack) {
-                emit(&script, stack, &outcome);
+            let index = rng.below(checks.len());
+            let stack = &checks[index];
+            if let Ok((outcome, _)) = vm::run(&script, stack, vm::env(index)) {
+                emit(&script, stack, index % vm::envs().len(), &outcome);
             }
         }
     }
@@ -528,6 +556,31 @@ mod tests {
         };
         assert!(vm::decode(&stack[0]).is_err());
         assert_eq!((lhs, rhs), (None, Some(stack)));
+    }
+
+    #[test]
+    fn test_stacks_hold_what_a_script_can_read_or_hash() {
+        for (lhs, rhs) in [
+            (&[Drop, Txid, Equal][..], &[Drop2, Int0][..]),
+            (&[Sha256, Equal], &[Drop2, Int0]),
+            (&[Swap, Hash160, Equal], &[Drop2, Int0]),
+            (&[InspectNumInputs, NumEqual], &[Drop, Int0]),
+            (
+                &[PushCurrentInputIndex, InspectInputValue, GreaterThanOrEqual],
+                &[Div2],
+            ),
+        ] {
+            for domain in Domain::ALL {
+                let verdict = check(lhs, rhs, domain);
+                let read = matches!(lhs, [InspectNumInputs, ..] | [PushCurrentInputIndex, ..]);
+                if domain == Domain::Bytes || read {
+                    assert!(
+                        matches!(verdict, Verdict::Differs { .. }),
+                        "{lhs:?} in {domain:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

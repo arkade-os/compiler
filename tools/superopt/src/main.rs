@@ -294,6 +294,67 @@ fn harvest(contracts: &[PathBuf], max_len: usize) -> Result<(), String> {
     Ok(())
 }
 
+fn quote(items: &[Item]) -> String {
+    let items: Vec<String> = items
+        .iter()
+        .map(|item| format!("\"{}\"", hex(item)))
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+/// One JSON line for the test transactions, then one for each script, stack and result.
+fn vectors() {
+    let hex = |bytes: &[u8]| hex(&Item::from(bytes));
+    let coin = |coin: &vm::Coin| {
+        format!(
+            "{{\"value\":{},\"script\":\"{}\"}}",
+            coin.value,
+            hex(&coin.script)
+        )
+    };
+    let envs: Vec<String> = vm::envs()
+        .iter()
+        .map(|env| {
+            let inputs: Vec<String> = env
+                .inputs
+                .iter()
+                .map(|input| {
+                    format!(
+                        "{{\"txid\":\"{}\",\"vout\":{},\"sequence\":{},\"coin\":{}}}",
+                        hex(&input.txid),
+                        input.vout,
+                        input.sequence,
+                        coin(&input.coin)
+                    )
+                })
+                .collect();
+            let outputs: Vec<String> = env.outputs.iter().map(coin).collect();
+            format!(
+                "{{\"version\":{},\"locktime\":{},\"current\":{},\"inputs\":[{}],\"outputs\":[{}]}}",
+                env.version,
+                env.locktime,
+                env.current,
+                inputs.join(","),
+                outputs.join(",")
+            )
+        })
+        .collect();
+    println!("{{\"envs\":[{}]}}", envs.join(","));
+    let alphabet: Vec<Opcode> = supported().collect();
+    search::vectors(&alphabet, |script, stack, env, outcome| {
+        let names: Vec<String> = script
+            .iter()
+            .map(|op| format!("\"{}\"", op.name()))
+            .collect();
+        println!(
+            "{{\"script\":[{}],\"env\":{env},\"stack\":{},\"result\":{}}}",
+            names.join(","),
+            quote(stack),
+            outcome.as_deref().map_or("null".to_string(), quote)
+        );
+    });
+}
+
 fn main() -> ExitCode {
     let result = match Command::parse() {
         Command::Learn {
@@ -306,28 +367,7 @@ fn main() -> ExitCode {
         Command::Harvest { contracts, max_len } => harvest(&contracts, max_len),
         Command::Optimize { script } => optimize(&script),
         Command::Vectors => {
-            search::vectors(
-                &supported().collect::<Vec<_>>(),
-                |script, stack, outcome| {
-                    let quote = |items: &[Item]| {
-                        let items: Vec<String> = items
-                            .iter()
-                            .map(|item| format!("\"{}\"", hex(item)))
-                            .collect();
-                        format!("[{}]", items.join(","))
-                    };
-                    let names: Vec<String> = script
-                        .iter()
-                        .map(|op| format!("\"{}\"", op.name()))
-                        .collect();
-                    println!(
-                        "{{\"script\":[{}],\"stack\":{},\"result\":{}}}",
-                        names.join(","),
-                        quote(stack),
-                        outcome.as_deref().map_or("null".to_string(), quote)
-                    );
-                },
-            );
+            vectors();
             Ok(())
         }
     };

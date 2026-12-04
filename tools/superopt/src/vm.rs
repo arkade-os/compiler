@@ -2,6 +2,7 @@
 //! verification, executed on the top items of a stack whose lower part is unknown.
 
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use arkade_compiler::opcodes::Opcode;
 use num_bigint::{BigInt, Sign};
@@ -32,7 +33,7 @@ pub const SMALL_INTS: [Opcode; 17] = [
 ];
 
 /// Every opcode `step` executes besides the constants `OP_1NEGATE` and `SMALL_INTS`.
-pub const OPCODES: [Opcode; 47] = [
+pub const OPCODES: [Opcode; 65] = [
     Opcode::Drop,
     Opcode::Drop2,
     Opcode::Dup,
@@ -80,7 +81,188 @@ pub const OPCODES: [Opcode; 47] = [
     Opcode::GreaterThan,
     Opcode::GreaterThanOrEqual,
     Opcode::Within,
+    Opcode::Sha256,
+    Opcode::Ripemd160,
+    Opcode::Sha1,
+    Opcode::Hash160,
+    Opcode::Hash256,
+    Opcode::Txid,
+    Opcode::TxWeight,
+    Opcode::InspectVersion,
+    Opcode::InspectLockTime,
+    Opcode::InspectNumInputs,
+    Opcode::InspectNumOutputs,
+    Opcode::PushCurrentInputIndex,
+    Opcode::InspectInputOutpoint,
+    Opcode::InspectInputSequence,
+    Opcode::InspectInputValue,
+    Opcode::InspectInputScriptPubKey,
+    Opcode::InspectOutputValue,
+    Opcode::InspectOutputScriptPubKey,
 ];
+
+pub struct Coin {
+    pub value: u64,
+    pub script: Vec<u8>,
+}
+
+pub struct Input {
+    pub txid: [u8; 32],
+    pub vout: u32,
+    pub sequence: u32,
+    pub coin: Coin,
+}
+
+/// The transaction a script runs in, as far as the modelled opcodes read it.
+pub struct Env {
+    pub version: u32,
+    pub locktime: u32,
+    pub current: usize,
+    pub inputs: Vec<Input>,
+    pub outputs: Vec<Coin>,
+}
+
+fn sha256(bytes: &[u8]) -> Vec<u8> {
+    <sha2::Sha256 as sha2::Digest>::digest(bytes).to_vec()
+}
+
+fn ripemd160(bytes: &[u8]) -> Vec<u8> {
+    <ripemd::Ripemd160 as ripemd::Digest>::digest(bytes).to_vec()
+}
+
+pub const HASHES: [Opcode; 5] = [
+    Opcode::Sha256,
+    Opcode::Ripemd160,
+    Opcode::Sha1,
+    Opcode::Hash160,
+    Opcode::Hash256,
+];
+
+fn hash(op: Opcode, bytes: &[u8]) -> Vec<u8> {
+    match op {
+        Opcode::Sha256 => sha256(bytes),
+        Opcode::Ripemd160 => ripemd160(bytes),
+        Opcode::Sha1 => <sha1::Sha1 as sha1::Digest>::digest(bytes).to_vec(),
+        Opcode::Hash160 => ripemd160(&sha256(bytes)),
+        _ => sha256(&sha256(bytes)),
+    }
+}
+
+impl Env {
+    /// Every item a script can read from the transaction. A test stack that never holds
+    /// one of them cannot tell a comparison with it from a constant.
+    pub fn items(&self) -> Vec<Item> {
+        let reads = [
+            Opcode::Txid,
+            Opcode::TxWeight,
+            Opcode::InspectVersion,
+            Opcode::InspectLockTime,
+            Opcode::InspectNumInputs,
+            Opcode::InspectNumOutputs,
+            Opcode::PushCurrentInputIndex,
+        ];
+        let inputs = [
+            Opcode::InspectInputOutpoint,
+            Opcode::InspectInputSequence,
+            Opcode::InspectInputValue,
+            Opcode::InspectInputScriptPubKey,
+        ];
+        let outputs = [
+            Opcode::InspectOutputValue,
+            Opcode::InspectOutputScriptPubKey,
+        ];
+        let indexed = |ops: &[Opcode], count: usize| -> Vec<(Opcode, Vec<Item>)> {
+            let index = |index: usize| vec![encode(&BigInt::from(index)).expect("small")];
+            (0..count)
+                .flat_map(|at| ops.iter().map(move |&op| (op, index(at))))
+                .collect()
+        };
+        let mut scripts: Vec<(Opcode, Vec<Item>)> =
+            reads.iter().map(|&op| (op, Vec::new())).collect();
+        scripts.extend(indexed(&inputs, self.inputs.len()));
+        scripts.extend(indexed(&outputs, self.outputs.len()));
+        scripts
+            .into_iter()
+            .flat_map(|(op, stack)| run(&[op], &stack, self).ok().and_then(|(items, _)| items))
+            .flatten()
+            .collect()
+    }
+
+    /// The serialization without witnesses, which the transaction id and weight are of.
+    fn serialized(&self) -> Vec<u8> {
+        let count = |len: usize| u8::try_from(len).expect("test transactions are small");
+        let mut bytes = self.version.to_le_bytes().to_vec();
+        bytes.push(count(self.inputs.len()));
+        for input in &self.inputs {
+            bytes.extend(input.txid);
+            bytes.extend(input.vout.to_le_bytes());
+            bytes.push(0);
+            bytes.extend(input.sequence.to_le_bytes());
+        }
+        bytes.push(count(self.outputs.len()));
+        for output in &self.outputs {
+            bytes.extend(output.value.to_le_bytes());
+            bytes.push(count(output.script.len()));
+            bytes.extend(&output.script);
+        }
+        bytes.extend(self.locktime.to_le_bytes());
+        bytes
+    }
+}
+
+static ENVS: LazyLock<Vec<Env>> = LazyLock::new(|| {
+    let taproot = |fill: u8| [&[0x51, 0x20][..], &[fill; 32]].concat();
+    let coin = |value: u64, script: Vec<u8>| Coin { value, script };
+    let input = |fill: u8, vout: u32, sequence: u32, coin: Coin| Input {
+        txid: [fill; 32],
+        vout,
+        sequence,
+        coin,
+    };
+    vec![
+        Env {
+            version: 2,
+            locktime: 0,
+            current: 0,
+            inputs: vec![input(0x11, 0, 0xffff_ffff, coin(10_000, taproot(0xa1)))],
+            outputs: vec![coin(10_000, taproot(0xb1))],
+        },
+        Env {
+            version: 3,
+            locktime: 500_000_000,
+            current: 0,
+            inputs: vec![
+                input(0x22, 1, 0, coin(1, taproot(0xa2))),
+                input(0x33, 7, 144, coin(2_100_000_000_000_000, taproot(0xa3))),
+            ],
+            outputs: vec![
+                coin(0, taproot(0xb2)),
+                coin(546, [&[0x00, 0x14][..], &[0xc2; 20]].concat()),
+                coin(330, vec![0x6a, 0x01, 0x02]),
+            ],
+        },
+        Env {
+            version: 2,
+            locktime: 840_000,
+            current: 2,
+            inputs: vec![
+                input(0x44, 0, 0xffff_fffe, coin(127, vec![0x6a])),
+                input(0x55, 255, 1, coin(128, taproot(0xa5))),
+                input(0x66, 65_536, 0x0040_0000, coin(32_768, taproot(0xa6))),
+            ],
+            outputs: vec![coin(127, taproot(0xb6)), coin(128, taproot(0xb6))],
+        },
+    ]
+});
+
+pub fn envs() -> &'static [Env] {
+    &ENVS
+}
+
+/// The transaction for the `index`th test stack.
+pub fn env(index: usize) -> &'static Env {
+    &ENVS[index % ENVS.len()]
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Halt {
@@ -191,7 +373,24 @@ fn verify(stack: &mut Vec<Item>) -> Result<(), Halt> {
     }
 }
 
-pub fn step(op: Opcode, stack: &mut Vec<Item>) -> Result<(), Halt> {
+/// The witness program and version of a script pubkey, or its hash and -1.
+fn push_script(stack: &mut Vec<Item>, script: &[u8]) -> Result<(), Halt> {
+    let version = match script {
+        [0, len, program @ ..] | [0x51..=0x60, len, program @ ..]
+            if (2..=40).contains(&program.len()) && usize::from(*len) == program.len() =>
+        {
+            stack.push(program.into());
+            i32::from(script[0].saturating_sub(0x50))
+        }
+        _ => {
+            stack.push(sha256(script).into());
+            -1
+        }
+    };
+    push_number(stack, &BigInt::from(version))
+}
+
+pub fn step(op: Opcode, stack: &mut Vec<Item>, env: &Env) -> Result<(), Halt> {
     if let Some(value) = SMALL_INTS.iter().position(|&small| small == op) {
         return push_number(stack, &BigInt::from(value));
     }
@@ -285,6 +484,42 @@ pub fn step(op: Opcode, stack: &mut Vec<Item>) -> Result<(), Halt> {
             };
             push_number(stack, &result)?;
         }
+        op if HASHES.contains(&op) => {
+            let bytes = pop(stack)?;
+            stack.push(hash(op, &bytes).into());
+        }
+        Opcode::Txid => stack.push(sha256(&sha256(&env.serialized())).into()),
+        Opcode::TxWeight => push_number(stack, &BigInt::from(env.serialized().len() * 4))?,
+        Opcode::InspectVersion => push_number(stack, &BigInt::from(env.version))?,
+        Opcode::InspectLockTime => push_number(stack, &BigInt::from(env.locktime))?,
+        Opcode::InspectNumInputs => push_number(stack, &BigInt::from(env.inputs.len()))?,
+        Opcode::InspectNumOutputs => push_number(stack, &BigInt::from(env.outputs.len()))?,
+        Opcode::PushCurrentInputIndex => push_number(stack, &BigInt::from(env.current))?,
+        Opcode::InspectInputOutpoint
+        | Opcode::InspectInputSequence
+        | Opcode::InspectInputValue
+        | Opcode::InspectInputScriptPubKey => {
+            let input = env.inputs.get(pop_index(stack)?).ok_or(Halt::Fail)?;
+            match op {
+                Opcode::InspectInputOutpoint => {
+                    stack.push(input.txid.into());
+                    push_number(stack, &BigInt::from(input.vout))?;
+                }
+                Opcode::InspectInputSequence => {
+                    push_number(stack, &BigInt::from(input.sequence))?;
+                }
+                Opcode::InspectInputValue => push_number(stack, &BigInt::from(input.coin.value))?,
+                _ => push_script(stack, &input.coin.script)?,
+            }
+        }
+        Opcode::InspectOutputValue | Opcode::InspectOutputScriptPubKey => {
+            let output = env.outputs.get(pop_index(stack)?).ok_or(Halt::Fail)?;
+            if op == Opcode::InspectOutputValue {
+                push_number(stack, &BigInt::from(output.value))?;
+            } else {
+                push_script(stack, &output.script)?;
+            }
+        }
         Opcode::Within => {
             let max = pop_number(stack)?;
             let min = pop_number(stack)?;
@@ -325,11 +560,15 @@ pub fn step(op: Opcode, stack: &mut Vec<Item>) -> Result<(), Halt> {
 
 /// The stack `script` leaves, or `None` when it fails, with the most items it held above
 /// where it started.
-pub fn run(script: &[Opcode], stack: &[Item]) -> Result<(Option<Vec<Item>>, usize), Halt> {
+pub fn run(
+    script: &[Opcode],
+    stack: &[Item],
+    env: &Env,
+) -> Result<(Option<Vec<Item>>, usize), Halt> {
     let mut items = stack.to_vec();
     let mut peak = 0;
     for &op in script {
-        match step(op, &mut items) {
+        match step(op, &mut items, env) {
             Ok(()) => peak = peak.max(items.len().saturating_sub(stack.len())),
             Err(Halt::Fail) => return Ok((None, peak)),
             Err(Halt::Deep) => return Err(Halt::Deep),
@@ -348,7 +587,7 @@ mod tests {
 
     fn eval(script: &[Opcode], stack: &[i64]) -> Result<Option<Vec<i64>>, Halt> {
         let stack: Vec<Item> = stack.iter().map(|&value| number(value)).collect();
-        let (result, _) = run(script, &stack)?;
+        let (result, _) = run(script, &stack, env(0))?;
         Ok(result.map(|items| {
             items
                 .iter()
@@ -380,8 +619,8 @@ mod tests {
     fn results_past_the_element_size_fail() {
         let max = [&[0xff; MAX_ELEMENT_SIZE - 1][..], &[0x7f]].concat();
         let stack = [Item::from(max)];
-        assert_eq!(run(&[Opcode::Add1], &stack).unwrap().0, None);
-        assert!(run(&[Opcode::Sub1], &stack).unwrap().0.is_some());
+        assert_eq!(run(&[Opcode::Add1], &stack, env(0)).unwrap().0, None);
+        assert!(run(&[Opcode::Sub1], &stack, env(0)).unwrap().0.is_some());
     }
 
     #[test]
@@ -419,6 +658,27 @@ mod tests {
         ] {
             assert_eq!(eval(script, stack), Ok(expected), "{script:?}");
         }
+    }
+
+    #[test]
+    fn introspection_reads_the_transaction() {
+        use Opcode::*;
+        let items = |script: &[Opcode]| run(script, &[], env(1)).unwrap().0;
+        assert_eq!(
+            eval(&[InspectNumInputs, InspectNumOutputs], &[]),
+            Ok(Some(vec![1, 1]))
+        );
+        assert_eq!(
+            items(&[Int1, InspectInputValue, InspectLockTime])
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(items(&[Int2, InspectInputValue]), None);
+        let script = items(&[Int2, InspectOutputScriptPubKey]).unwrap();
+        assert_eq!((script[0].len(), &*script[1]), (32, &[0x81][..]));
+        let hashed = items(&[Int0, Sha256, Sha256, Int0, Hash256, Equal]).unwrap();
+        assert_eq!(&*hashed[0], &[1]);
     }
 
     #[test]

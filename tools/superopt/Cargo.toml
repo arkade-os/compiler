@@ -12,6 +12,9 @@ publish = false
 arkade-compiler = { path = "../.." }
 clap = { version = "4.5.3", features = ["derive"] }
 num-bigint = "0.4.6"
+ripemd = "0.2.0"
+sha1 = "0.11.0"
+sha2 = "0.11"
 
 [[bin]]
 name = "superopt"

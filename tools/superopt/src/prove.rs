@@ -25,7 +25,31 @@ const PRELUDE: &str = "\
 (declare-fun enc (Int) Item)
 (declare-fun cat (Item Item) Item)
 (declare-const MAX Int)
-(assert (>= MAX 32768))
+(assert (>= MAX 9223372036854775807))
+(declare-fun sha256 (Item) Item)
+(declare-fun ripemd160 (Item) Item)
+(declare-fun sha1 (Item) Item)
+(declare-const txid Item)
+(declare-const weight Int)
+(declare-const version Int)
+(declare-const locktime Int)
+(declare-const inputs Int)
+(declare-const outputs Int)
+(declare-const current Int)
+(declare-fun in_txid (Int) Item)
+(declare-fun in_vout (Int) Int)
+(declare-fun in_sequence (Int) Int)
+(declare-fun in_value (Int) Int)
+(declare-fun in_value_ok (Int) Bool)
+(declare-fun in_program (Int) Item)
+(declare-fun in_version (Int) Int)
+(declare-fun in_script_ok (Int) Bool)
+(declare-fun out_value (Int) Int)
+(declare-fun out_value_ok (Int) Bool)
+(declare-fun out_program (Int) Item)
+(declare-fun out_version (Int) Int)
+(declare-fun out_script_ok (Int) Bool)
+(assert (and (<= 0 current) (< current inputs) (<= inputs 2147483647) (<= 0 outputs)))
 (define-fun tdiv ((a Int) (b Int)) Int
   (ite (>= a 0)
     (ite (> b 0) (div a b) (- (div a (- b))))
@@ -94,6 +118,8 @@ enum Stop {
     Deep,
     Unsupported(Opcode),
 }
+
+const MAX_SATOSHI: u64 = 2_100_000_000_000_000;
 
 fn literal(value: i64) -> String {
     if value < 0 {
@@ -250,6 +276,43 @@ impl Machine<'_> {
         Ok(())
     }
 
+    /// Pushes a number the transaction holds, which is between `least` and `most`.
+    fn read(&mut self, number: String, least: i64, most: u64) {
+        self.facts.insert(format!(
+            "(and (<= {} {number}) (<= {number} {most}))",
+            literal(least)
+        ));
+        self.stack.push(Slot::Num(number));
+    }
+
+    /// Pushes an item of `size` bytes that is a function of other items or the transaction.
+    fn derive(&mut self, item: String, size: usize) {
+        self.know(&item, "true");
+        self.facts.insert(format!("(= (size {item}) {size})"));
+        self.stack.push(Slot::Raw(item));
+    }
+
+    /// Pops the index of one of `count` inputs or outputs.
+    fn position(&mut self, count: &str) -> Result<String, Stop> {
+        let index = self.number()?;
+        self.ok.push(format!(
+            "(and (<= 0 {index}) (<= {index} 2147483647) (< {index} {count}))"
+        ));
+        Ok(index)
+    }
+
+    /// Pushes the witness program and version of a script pubkey, or its hash and -1.
+    fn script(&mut self, side: &str, index: &str) {
+        self.ok.push(format!("({side}_script_ok {index})"));
+        let program = format!("({side}_program {index})");
+        self.know(&program, "true");
+        self.facts.insert(format!(
+            "(=> (= ({side}_version {index}) (- 1)) (= (size {program}) 32))"
+        ));
+        self.stack.push(Slot::Raw(program));
+        self.read(format!("({side}_version {index})"), -1, 16);
+    }
+
     fn step(&mut self, op: Opcode) -> Result<(), Stop> {
         if let Some(value) = SMALL_INTS.iter().position(|&small| small == op) {
             let value = i64::try_from(value).expect("small integers fit in i64");
@@ -328,6 +391,55 @@ impl Machine<'_> {
                 }
             }
             Opcode::Verify => self.verify()?,
+            Opcode::Sha256
+            | Opcode::Ripemd160
+            | Opcode::Sha1
+            | Opcode::Hash160
+            | Opcode::Hash256 => {
+                let top = self.pop()?;
+                let item = self.item(&top);
+                let inner = format!("(sha256 {item})");
+                match op {
+                    Opcode::Sha256 => self.derive(inner, 32),
+                    Opcode::Ripemd160 => self.derive(format!("(ripemd160 {item})"), 20),
+                    Opcode::Sha1 => self.derive(format!("(sha1 {item})"), 20),
+                    Opcode::Hash160 => self.derive(format!("(ripemd160 {inner})"), 20),
+                    _ => self.derive(format!("(sha256 {inner})"), 32),
+                }
+            }
+            Opcode::Txid => self.derive("txid".to_string(), 32),
+            Opcode::TxWeight => self.read("weight".to_string(), 0, u64::MAX >> 1),
+            Opcode::InspectVersion => self.read("version".to_string(), 0, u32::MAX.into()),
+            Opcode::InspectLockTime => self.read("locktime".to_string(), 0, u32::MAX.into()),
+            Opcode::InspectNumInputs => self.read("inputs".to_string(), 1, u64::MAX >> 1),
+            Opcode::InspectNumOutputs => self.read("outputs".to_string(), 0, u64::MAX >> 1),
+            Opcode::PushCurrentInputIndex => self.read("current".to_string(), 0, u64::MAX >> 1),
+            Opcode::InspectInputOutpoint => {
+                let index = self.position("inputs")?;
+                self.derive(format!("(in_txid {index})"), 32);
+                self.read(format!("(in_vout {index})"), 0, u32::MAX.into());
+            }
+            Opcode::InspectInputSequence => {
+                let index = self.position("inputs")?;
+                self.read(format!("(in_sequence {index})"), 0, u32::MAX.into());
+            }
+            Opcode::InspectInputValue | Opcode::InspectOutputValue => {
+                let (side, count) = match op {
+                    Opcode::InspectInputValue => ("in", "inputs"),
+                    _ => ("out", "outputs"),
+                };
+                let index = self.position(count)?;
+                self.ok.push(format!("({side}_value_ok {index})"));
+                self.read(format!("({side}_value {index})"), 0, MAX_SATOSHI);
+            }
+            Opcode::InspectInputScriptPubKey => {
+                let index = self.position("inputs")?;
+                self.script("in", &index);
+            }
+            Opcode::InspectOutputScriptPubKey => {
+                let index = self.position("outputs")?;
+                self.script("out", &index);
+            }
             Opcode::Add1
             | Opcode::Sub1
             | Opcode::Mul2
@@ -670,6 +782,40 @@ mod tests {
     }
 
     #[test]
+    fn proves_rewrites_that_read_the_transaction_or_hash() {
+        if !solver() {
+            return;
+        }
+        for (lhs, rhs) in [
+            (&[Sha256, Sha256][..], &[Hash256][..]),
+            (&[Sha256, Ripemd160], &[Hash160]),
+            (&[Txid, Txid], &[Txid, Dup]),
+            (
+                &[Dup, InspectInputValue, Swap, InspectInputValue],
+                &[InspectInputValue, Dup],
+            ),
+            (&[InspectNumInputs, Verify], &[]),
+            (&[InspectLockTime, Int0, LessThan], &[Int0]),
+            (&[PushCurrentInputIndex, InspectInputSequence, Drop], &[]),
+            (&[Sha256, Size, Nip, Add1, Sub1], &[Sha256, Size, Nip]),
+        ] {
+            let proof = prove(lhs, rhs, Domain::Bytes);
+            assert!(proof.is_ok(), "{lhs:?} => {rhs:?}: {proof:?}");
+        }
+        for (lhs, rhs) in [
+            (&[Sha256, Sha256][..], &[Sha256][..]),
+            (&[Sha1][..], &[Ripemd160][..]),
+            (&[InspectNumOutputs, Verify], &[]),
+            (&[InspectInputValue, Drop], &[Drop]),
+            (&[PushCurrentInputIndex, InspectInputValue, Drop], &[]),
+            (&[Int0, InspectInputSequence], &[Int0, InspectOutputValue]),
+        ] {
+            let proof = prove(lhs, rhs, Domain::Bytes);
+            assert!(proof.is_err(), "{lhs:?} => {rhs:?}");
+        }
+    }
+
+    #[test]
     fn a_proof_assumes_no_more_than_it_needs() {
         if !solver() {
             return;
@@ -774,13 +920,18 @@ mod tests {
     /// Whether the facts allow `script` to do to `stack` what the VM did, with every item
     /// and the size limit pinned to their real values. `None` when the model or the solver
     /// cannot say.
-    fn admits(script: &[Opcode], stack: &[Item], outcome: &Outcome) -> Option<bool> {
+    fn admits(script: &[Opcode], stack: &[Item], env: &vm::Env, outcome: &Outcome) -> Option<bool> {
         let inputs = names(stack.len());
         let (mut facts, mut items) = (BTreeSet::new(), BTreeSet::new());
         let run = execute(script, &inputs, false, &mut facts, &mut items).ok()?;
         let mut smt = assumptions(&vec![Kind::Bytes; stack.len()], &facts, &items);
         let max = (BigInt::from(1) << (8 * MAX_ELEMENT_SIZE - 1)) - 1;
-        smt += &format!("(assert (= MAX {max}))\n");
+        smt += &format!(
+            "(assert (and (= MAX {max}) (= inputs {}) (= outputs {}) (= current {})))\n",
+            env.inputs.len(),
+            env.outputs.len(),
+            env.current
+        );
         let same = |term: &str, bytes: &[u8]| -> String {
             let pairs = inputs.iter().zip(stack).map(|(input, item)| {
                 let equal = format!("(= {term} {input})");
@@ -846,12 +997,12 @@ mod tests {
             .chain(vm::OPCODES)
             .collect();
         let (mut seen, mut checked, mut undecided) = (0, 0, 0);
-        crate::search::vectors(&alphabet, |script, stack, outcome| {
+        crate::search::vectors(&alphabet, |script, stack, env, outcome| {
             seen += 1;
             if seen % every != 0 {
                 return;
             }
-            match admits(script, stack, outcome) {
+            match admits(script, stack, &vm::envs()[env], outcome) {
                 Some(admitted) => {
                     assert!(admitted, "{script:?} on {stack:?} gives {outcome:?}");
                     checked += 1;
