@@ -210,6 +210,8 @@ fn lowered_examples_verify() {
                 continue;
             };
             if let Ok(module) = lower::lower(program, file) {
+                let inlined = module.inline();
+                assert_eq!(inlined.verify(true), Ok(()), "{}", path.display());
                 let verified = module.verify(false);
                 assert_eq!(verified, Ok(()), "{}\n{}", path.display(), module.print());
                 lowered += 1;
@@ -220,6 +222,10 @@ fn lowered_examples_verify() {
 }
 
 fn lowered(source: &str) -> String {
+    parse(source).print()
+}
+
+fn parse(source: &str) -> Module {
     let mut program = Program::default();
     let file = program.add(&SourceFile {
         path: "main.ark".to_string(),
@@ -228,7 +234,7 @@ fn lowered(source: &str) -> String {
     });
     let module = lower::lower(&program, file).expect("lowers");
     module.verify(false).expect("verifies");
-    module.print()
+    module
 }
 
 #[test]
@@ -401,4 +407,53 @@ fn a_store_at_an_index_after_a_field_inserts_into_that_array() {
     ] {
         assert!(lowered.contains(line), "{line}\n{lowered}");
     }
+}
+
+#[test]
+fn inlining_copies_each_callee_into_its_callers_and_drops_it() {
+    let source = "contract C() {
+        private function twice(int x) int { return x + x; }
+        private function quad(int x) int { return twice(twice(x)); }
+        function spend(int a) { require(quad(a) == 8); }
+    }";
+    let module = parse(source).inline();
+    assert_eq!(module.verify(true), Ok(()));
+    let expected = "fn spend(v0: int) -> () {
+  v1: int = OP_ADD v0, v0
+  v2: bool = const 1
+  v3: int = OP_ADD v1, v1
+  v4: bool = const 1
+  v5: bool = const 1
+  v6: int = const 8
+  v7: bool = OP_NUMEQUAL v3, v6
+  OP_VERIFY v7
+  yield
+}
+";
+    assert_eq!(module.print(), expected);
+}
+
+#[test]
+fn an_inlined_callee_takes_arguments_in_order_and_keeps_its_sources() {
+    let source = "contract C() {
+        private function ok(int a, int b) bool { return a - b > 0 && a > 1; }
+        function spend(int x) { require(ok(x, 3)); }
+    }";
+    let module = parse(source).inline();
+    assert!(
+        module.print().contains("OP_SUB v0, v1"),
+        "{}",
+        module.print()
+    );
+    let (_, spend) = module.functions.iter().next().expect("spend");
+    let branch = spend
+        .insts
+        .iter()
+        .find(|(_, inst)| matches!(inst.kind, InstKind::If { .. }));
+    assert!(branch.expect("the && is an if").1.origin.is_some());
+    let sub = spend
+        .insts
+        .iter()
+        .find(|(_, inst)| inst.kind == InstKind::Op(Opcode::Sub));
+    assert!(sub.expect("the subtraction").1.origin.is_some());
 }

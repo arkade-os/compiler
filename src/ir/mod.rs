@@ -1,6 +1,7 @@
 //! The Arkade IR: each function is a tree of regions over SSA values. An `if` is one instruction
 //! that owns a region per arm and whose results are what the arms yield, so it is one `OP_IF`.
 
+mod inline;
 pub(crate) mod lower;
 mod print;
 #[cfg(test)]
