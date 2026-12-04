@@ -107,7 +107,7 @@ fn show(outcome: &Outcome) -> String {
 }
 
 /// `solver` is Z3's answer for a rewrite that is not proven by moves alone, when it was asked.
-fn describe(verdict: &Verdict, solver: Option<Result<(), String>>) -> String {
+fn describe(verdict: &Verdict, solver: Option<Result<prove::Assumption, String>>) -> String {
     match verdict {
         Verdict::Equivalent {
             depth,
@@ -116,7 +116,10 @@ fn describe(verdict: &Verdict, solver: Option<Result<(), String>>) -> String {
         } => {
             let status = match solver {
                 _ if *proven => "proven by moves".to_string(),
-                Some(Ok(())) => "proven by z3".to_string(),
+                Some(Ok(assumed)) => match assumed.to_string().as_str() {
+                    "" => "proven by z3".to_string(),
+                    needs => format!("proven by z3 when {needs}"),
+                },
                 Some(Err(reason)) => format!("tested, {reason}"),
                 None => "tested".to_string(),
             };

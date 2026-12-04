@@ -32,6 +32,55 @@ const PRELUDE: &str = "\
     (ite (> b 0) (- (div (- a) b)) (div (- a) (- b)))))
 ";
 
+/// What a rewrite needs to know about one item it reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Bytes,
+    Num,
+    Bool,
+}
+
+/// What a rewrite assumes: a kind for each item it reads, bottom first, and whether every
+/// result is taken to fit in an item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Assumption {
+    pub kinds: Vec<Kind>,
+    pub fits: bool,
+}
+
+impl Assumption {
+    fn uniform(domain: Domain, depth: usize) -> Self {
+        let (kind, fits) = match domain {
+            Domain::Bytes => (Kind::Bytes, false),
+            Domain::Num => (Kind::Num, false),
+            Domain::Int => (Kind::Num, true),
+            Domain::Bool => (Kind::Bool, true),
+        };
+        Assumption {
+            kinds: vec![kind; depth],
+            fits,
+        }
+    }
+}
+
+impl std::fmt::Display for Assumption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut needs = Vec::new();
+        for (depth, kind) in self.kinds.iter().rev().enumerate() {
+            let what = match kind {
+                Kind::Bytes => continue,
+                Kind::Num => "a number",
+                Kind::Bool => "0 or 1",
+            };
+            needs.push(format!("item {depth} from the top is {what}"));
+        }
+        if self.fits {
+            needs.push("no result outgrows an item".to_string());
+        }
+        f.write_str(&needs.join(", "))
+    }
+}
+
 #[derive(Clone)]
 enum Slot {
     Const(i64),
@@ -63,7 +112,8 @@ fn size_facts(number: &str, size: &str) -> String {
 }
 
 struct Machine<'a> {
-    domain: Domain,
+    /// Whether results are assumed to fit in an item.
+    fits: bool,
     stack: Vec<Slot>,
     /// Conditions that all hold exactly when the script succeeds.
     ok: Vec<String>,
@@ -73,9 +123,8 @@ struct Machine<'a> {
 }
 
 impl Machine<'_> {
-    /// Whether a result can outgrow an item. In the narrow domains it cannot by assumption.
     fn bounded(&self) -> bool {
-        matches!(self.domain, Domain::Bytes | Domain::Num)
+        !self.fits
     }
 
     fn in_range(&self, number: &str) -> String {
@@ -392,12 +441,12 @@ fn all(conditions: &[String]) -> String {
 fn execute(
     script: &[Opcode],
     inputs: &[String],
-    domain: Domain,
+    fits: bool,
     facts: &mut BTreeSet<String>,
     items: &mut BTreeSet<String>,
 ) -> Result<Run, Stop> {
     let mut machine = Machine {
-        domain,
+        fits,
         stack: inputs.iter().cloned().map(Slot::Raw).collect(),
         ok: Vec::new(),
         facts,
@@ -415,20 +464,19 @@ fn execute(
     })
 }
 
-/// The declarations, what `domain` assumes about the inputs, and every fact gathered.
-fn assumptions(
-    inputs: &[String],
-    domain: Domain,
-    facts: &BTreeSet<String>,
-    items: &BTreeSet<String>,
-) -> String {
+fn names(depth: usize) -> Vec<String> {
+    (0..depth).map(|index| format!("x{index}")).collect()
+}
+
+/// The declarations, what is assumed about the inputs, and every fact gathered.
+fn assumptions(kinds: &[Kind], facts: &BTreeSet<String>, items: &BTreeSet<String>) -> String {
     let mut smt = PRELUDE.to_string();
-    for input in inputs {
+    for (input, kind) in names(kinds.len()).iter().zip(kinds) {
         smt += &format!("(declare-const {input} Item)\n");
-        smt += &match domain {
-            Domain::Bytes => String::new(),
-            Domain::Num | Domain::Int => format!("(assert (isnum {input}))\n"),
-            Domain::Bool => format!(
+        smt += &match kind {
+            Kind::Bytes => String::new(),
+            Kind::Num => format!("(assert (isnum {input}))\n"),
+            Kind::Bool => format!(
                 "(assert (and (isnum {input}) (or (= (val {input}) 0) (= (val {input}) 1))))\n"
             ),
         };
@@ -448,48 +496,58 @@ fn assumptions(
     smt
 }
 
-/// The query whose second `check-sat` is `unsat` exactly when the solver proves `rhs` can
-/// replace `lhs`, or why there is none.
-fn query(lhs: &[Opcode], rhs: &[Opcode], domain: Domain) -> Result<String, String> {
-    for depth in 0..=DEPTH {
-        let inputs: Vec<String> = (0..depth).map(|index| format!("x{index}")).collect();
-        let (mut facts, mut items) = (BTreeSet::new(), BTreeSet::new());
-        let left = match execute(lhs, &inputs, domain, &mut facts, &mut items) {
-            Ok(left) => left,
-            Err(Stop::Deep) => continue,
-            Err(Stop::Unsupported(op)) => return Err(format!("{op} is not modelled")),
-        };
-        let right = match execute(rhs, &inputs, domain, &mut facts, &mut items) {
-            Ok(right) => right,
-            Err(Stop::Deep) => return Err("the right side reads deeper".to_string()),
-            Err(Stop::Unsupported(op)) => return Err(format!("{op} is not modelled")),
-        };
-        let mut machine = Machine {
-            domain,
-            stack: Vec::new(),
-            ok: Vec::new(),
-            facts: &mut facts,
-            items: &mut items,
-        };
-        let same = if left.stack.len() == right.stack.len() {
-            let pairs = left.stack.iter().zip(&right.stack);
-            all(&pairs
-                .map(|(left, right)| machine.equal(left, right))
-                .collect::<Vec<_>>())
-        } else {
-            "false".to_string()
-        };
+fn unmodelled(stop: Stop) -> String {
+    match stop {
+        Stop::Deep => "the right side reads deeper".to_string(),
+        Stop::Unsupported(op) => format!("{op} is not modelled"),
+    }
+}
 
-        let mut smt = assumptions(&inputs, domain, &facts, &items);
-        // The facts must have a model, or the proof below would hold for any two scripts.
-        smt += "(check-sat)\n";
-        smt += &format!(
-            "(assert (not (and (= {} {}) (=> {} {same}))))\n(check-sat)\n",
-            left.ok, right.ok, left.ok
-        );
-        return Ok(smt);
+/// The items `script` reads.
+fn depth(script: &[Opcode]) -> Result<usize, String> {
+    for depth in 0..=DEPTH {
+        let (mut facts, mut items) = (BTreeSet::new(), BTreeSet::new());
+        match execute(script, &names(depth), false, &mut facts, &mut items) {
+            Err(Stop::Deep) => {}
+            Err(stop) => return Err(unmodelled(stop)),
+            Ok(_) => return Ok(depth),
+        }
     }
     Err(format!("the left side reads more than {DEPTH} items"))
+}
+
+/// The query whose second `check-sat` is `unsat` exactly when the solver proves `rhs` can
+/// replace `lhs` under `assumed`, or why there is none.
+fn query(lhs: &[Opcode], rhs: &[Opcode], assumed: &Assumption) -> Result<String, String> {
+    let inputs = names(assumed.kinds.len());
+    let (mut facts, mut items) = (BTreeSet::new(), BTreeSet::new());
+    let mut run = |script| execute(script, &inputs, assumed.fits, &mut facts, &mut items);
+    let left = run(lhs).map_err(unmodelled)?;
+    let right = run(rhs).map_err(unmodelled)?;
+    let mut machine = Machine {
+        fits: assumed.fits,
+        stack: Vec::new(),
+        ok: Vec::new(),
+        facts: &mut facts,
+        items: &mut items,
+    };
+    let same = if left.stack.len() == right.stack.len() {
+        let pairs = left.stack.iter().zip(&right.stack);
+        all(&pairs
+            .map(|(left, right)| machine.equal(left, right))
+            .collect::<Vec<_>>())
+    } else {
+        "false".to_string()
+    };
+
+    let mut smt = assumptions(&assumed.kinds, &facts, &items);
+    // The facts must have a model, or the proof below would hold for any two scripts.
+    smt += "(check-sat)\n";
+    smt += &format!(
+        "(assert (not (and (= {} {}) (=> {} {same}))))\n(check-sat)\n",
+        left.ok, right.ok, left.ok
+    );
+    Ok(smt)
 }
 
 /// Z3's answer to each `check-sat` in `smt`.
@@ -513,14 +571,39 @@ fn solve(smt: &str) -> Result<Vec<String>, String> {
     Ok(answer.lines().map(str::to_string).collect())
 }
 
-/// `Ok` when Z3 proves that `rhs` can replace `lhs` in `domain`, else why it is not proven.
-pub fn prove(lhs: &[Opcode], rhs: &[Opcode], domain: Domain) -> Result<(), String> {
-    let answers = solve(&query(lhs, rhs, domain)?)?;
+fn holds(lhs: &[Opcode], rhs: &[Opcode], assumed: &Assumption) -> Result<(), String> {
+    let answers = solve(&query(lhs, rhs, assumed)?)?;
     match answers.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["sat", "unsat"] => Ok(()),
         ["sat", "sat"] => Err("the solver found items it cannot tell apart".to_string()),
         _ => Err("the solver gave up".to_string()),
     }
+}
+
+/// When Z3 proves that `rhs` can replace `lhs` in `domain`, the least it had to assume about
+/// each item; else why the rewrite is not proven.
+pub fn prove(lhs: &[Opcode], rhs: &[Opcode], domain: Domain) -> Result<Assumption, String> {
+    let mut assumed = Assumption::uniform(domain, depth(lhs)?);
+    holds(lhs, rhs, &assumed)?;
+    let weaker = |assumed: &Assumption| holds(lhs, rhs, assumed).is_ok();
+    if assumed.fits {
+        assumed.fits = false;
+        assumed.fits = !weaker(&assumed);
+    }
+    for index in 0..assumed.kinds.len() {
+        let kind = assumed.kinds[index];
+        for candidate in [Kind::Bytes, Kind::Num] {
+            if candidate == kind {
+                break;
+            }
+            assumed.kinds[index] = candidate;
+            if weaker(&assumed) {
+                break;
+            }
+            assumed.kinds[index] = kind;
+        }
+    }
+    Ok(assumed)
 }
 
 #[cfg(test)]
@@ -581,7 +664,46 @@ mod tests {
             (&[Cat, Drop], &[Drop2], Domain::Int),
             (&[NotEqual0], &[], Domain::Bool),
         ] {
-            assert_eq!(prove(lhs, rhs, domain), Ok(()), "{lhs:?} => {rhs:?}");
+            let proof = prove(lhs, rhs, domain);
+            assert!(proof.is_ok(), "{lhs:?} => {rhs:?}: {proof:?}");
+        }
+    }
+
+    #[test]
+    fn a_proof_assumes_no_more_than_it_needs() {
+        if !solver() {
+            return;
+        }
+        for (lhs, rhs, domain, needs) in [
+            (&[Swap, Add][..], &[Add][..], Domain::Bytes, ""),
+            (&[Swap, Add], &[Add], Domain::Bool, ""),
+            (
+                &[Int0, Add],
+                &[],
+                Domain::Num,
+                "item 0 from the top is a number",
+            ),
+            (
+                &[Equal, BoolAnd, Verify],
+                &[EqualVerify, Verify],
+                Domain::Num,
+                "item 2 from the top is a number",
+            ),
+            (
+                &[Add1, Sub1],
+                &[],
+                Domain::Int,
+                "item 0 from the top is a number, no result outgrows an item",
+            ),
+            (
+                &[NotEqual0],
+                &[],
+                Domain::Bool,
+                "item 0 from the top is 0 or 1",
+            ),
+        ] {
+            let assumed = prove(lhs, rhs, domain).unwrap();
+            assert_eq!(assumed.to_string(), needs, "{lhs:?} => {rhs:?}");
         }
     }
 
@@ -617,7 +739,7 @@ mod tests {
         let mut unmodelled = Vec::new();
         for (from, to) in table.chain(dropped) {
             match prove(&from, &to, Domain::Bytes) {
-                Ok(()) => {}
+                Ok(assumed) => assert_eq!(assumed.to_string(), "", "{from:?}"),
                 Err(reason) if reason.ends_with("is not modelled") => unmodelled.push(from),
                 Err(reason) => panic!("{from:?} => {to:?}: {reason}"),
             }
@@ -653,10 +775,10 @@ mod tests {
     /// and the size limit pinned to their real values. `None` when the model or the solver
     /// cannot say.
     fn admits(script: &[Opcode], stack: &[Item], outcome: &Outcome) -> Option<bool> {
-        let inputs: Vec<String> = (0..stack.len()).map(|index| format!("x{index}")).collect();
+        let inputs = names(stack.len());
         let (mut facts, mut items) = (BTreeSet::new(), BTreeSet::new());
-        let run = execute(script, &inputs, Domain::Bytes, &mut facts, &mut items).ok()?;
-        let mut smt = assumptions(&inputs, Domain::Bytes, &facts, &items);
+        let run = execute(script, &inputs, false, &mut facts, &mut items).ok()?;
+        let mut smt = assumptions(&vec![Kind::Bytes; stack.len()], &facts, &items);
         let max = (BigInt::from(1) << (8 * MAX_ELEMENT_SIZE - 1)) - 1;
         smt += &format!("(assert (= MAX {max}))\n");
         let same = |term: &str, bytes: &[u8]| -> String {
