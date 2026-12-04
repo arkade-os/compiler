@@ -113,7 +113,8 @@ impl<'a> Visitor<'a> for Expressions<'_, '_> {
 }
 
 impl Expressions<'_, '_> {
-    /// A `bytes` parameter of the contract or the function, whose length the witness chooses.
+    /// A `bytes`, `pubkey` or `signature` parameter of the contract or the function, whose
+    /// length the witness or the instantiation chooses.
     fn variable_length(&self, expression: &Expression) -> bool {
         match &expression.kind {
             ExprKind::Name(path) if path.segments.is_empty() => self
@@ -121,7 +122,11 @@ impl Expressions<'_, '_> {
                 .parameters
                 .iter()
                 .chain(&self.function.parameters)
-                .any(|p| p.name == path.root && p.param_type == TypeName::Named("bytes".into())),
+                .any(|p| {
+                    p.name == path.root
+                        && matches!(&p.param_type, TypeName::Named(name)
+                            if matches!(name.as_str(), "bytes" | "pubkey" | "signature"))
+                }),
             _ => false,
         }
     }
