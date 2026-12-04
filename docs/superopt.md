@@ -17,15 +17,20 @@ cargo run --release -p arkade-superopt -- harvest examples/*/*.ark tests/e2e/con
   stack that tells them apart in each domain where it cannot.
 - `optimize` searches for the shortest replacement of one script in each domain.
 - `harvest` compiles contracts and counts where the learned rewrites match the Arkade Script of
-  their functions, so the rewrites worth adding to the compiler come first. A rewrite never spans
-  a token `superopt` does not model.
+  their functions, so the rewrites worth adding to the compiler come first. A file ending in
+  `.asm` is read as assembly instead, which is how to measure a script the compiler did not
+  build. A rewrite never spans a token `superopt` does not model.
 
 ## What it models
 
-Stack shuffles, BigNum arithmetic, comparisons, `OP_CAT`, `OP_SIZE` and verification: the
-opcodes in `tools/superopt/src/vm.rs`. It does not model `OP_IF`, the alt stack, hashes,
-signatures, introspection or `OP_DEPTH`, and it only considers scripts that read at most six
-stack items at depths that do not depend on the items.
+Stack shuffles, BigNum arithmetic, comparisons, `OP_CAT`, `OP_SIZE`, verification, the five
+hashes, and the reads of the transaction's version, locktime, id, weight, inputs and outputs:
+the opcodes in `tools/superopt/src/vm.rs`. It does not model `OP_IF`, the alt stack, signatures,
+packets, assets or `OP_DEPTH`, and it only considers scripts that read at most six stack items at
+depths that do not depend on the items.
+
+Scripts run in sixteen transactions built from edge values. Test stacks also hold items of the
+transaction and hashes of their own items, since chance never produces either.
 
 The interpreter is checked against the Arkade VM: `scripts/e2e.sh` replays every modelled
 opcode and random scripts on boundary stacks and requires the same result.
@@ -70,10 +75,19 @@ Each rewrite has one of three statuses:
   rewrite stays tested.
 - **Tested.** The sides agree on 2048 stacks per domain, including the largest numbers,
   non-minimal encodings and equal operands. A tested rewrite is a candidate; do not add it to
-  the compiler.
+  the compiler. One that reads the transaction is weaker still: it only has to agree on sixteen
+  transactions, so `OP_INSPECTNUMINPUTS OP_1 OP_GREATERTHAN` passes for `OP_INSPECTNUMINPUTS
+  OP_2DIV` because none has four inputs.
+
+A proof by z3 reports the least it had to assume: which items must be numbers or 0 and 1, and
+whether results are taken to fit in an item. The compiler knows the types of the items it
+emits, so a rewrite that needs one item to be a number can be applied where that item is an
+`int`.
 
 The solver sees items as opaque values with a numeric reading, a size and a truth value, and
-only the facts about them that `prove.rs` asserts. Every such fact must hold in the VM. It does
+only the facts about them that `prove.rs` asserts. Every such fact must hold in the VM. Hashes
+and reads of the transaction are unknown functions with known sizes and ranges. The tests also
+prove the compiler's own rewrite table, apart from the entries with opcodes outside the model. It does
 not model `OP_IFDUP` or a computed `OP_PICK`, `OP_ROLL` or `OP_PUT` depth, and it may give up on
 products and quotients of two unknowns.
 
