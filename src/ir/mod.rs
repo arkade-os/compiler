@@ -4,6 +4,7 @@
 mod inline;
 pub(crate) mod lower;
 mod print;
+pub(crate) mod stack;
 #[cfg(test)]
 mod tests;
 mod verify;

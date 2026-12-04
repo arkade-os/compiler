@@ -1,0 +1,443 @@
+//! Translation validation: runs the IR and the scheduled script over symbolic terms and checks
+//! that each path applies the same operations and leaves the same result.
+
+use std::collections::HashMap;
+use std::result;
+
+use super::{Item, Push};
+use crate::arena::{Arena, Idx};
+use crate::ir::{Function, InstKind, Literal, RegionId, ValueId};
+use crate::opcodes::Opcode;
+
+pub(crate) type TermId = Idx<Term>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Term {
+    /// The function's parameter at this index.
+    Input(usize),
+    Push(Push),
+    /// One application of an opcode, whose results are its `Out`s.
+    Apply(Opcode, Vec<TermId>),
+    Out(TermId, usize),
+    /// The value of an `if` on the condition: the first arm's term, or the second's.
+    Phi(TermId, TermId, TermId),
+}
+
+/// Terms built once each, so equal terms have equal ids.
+#[derive(Default)]
+pub(crate) struct Terms {
+    terms: Arena<Term>,
+    ids: HashMap<Term, TermId>,
+}
+
+impl Terms {
+    fn intern(&mut self, term: Term) -> TermId {
+        if let Some(&id) = self.ids.get(&term) {
+            return id;
+        }
+        let id = self.terms.alloc(term.clone());
+        self.ids.insert(term, id);
+        id
+    }
+
+    #[cfg(test)]
+    pub(crate) fn term(&self, id: TermId) -> &Term {
+        &self.terms[id]
+    }
+
+    fn one(&mut self) -> TermId {
+        self.intern(Term::Push(Push::Literal(Literal::Int("1".to_string()))))
+    }
+
+    /// One application of `opcode`, with commutative operands in one order.
+    fn apply(&mut self, opcode: Opcode, mut args: Vec<TermId>) -> TermId {
+        if COMMUTATIVE.contains(&opcode) {
+            args.sort_by_key(|term| term.index());
+        }
+        self.intern(Term::Apply(opcode, args))
+    }
+
+    /// Records one application of `opcode` on `path`, a fused check as its comparison then
+    /// `OP_VERIFY`, and returns the application whose `Out`s are its results.
+    fn run(
+        &mut self,
+        opcode: Opcode,
+        args: Vec<TermId>,
+        path: &Path,
+        applied: &mut Vec<(Path, TermId)>,
+    ) -> TermId {
+        let unfused = match opcode {
+            Opcode::EqualVerify => Opcode::Equal,
+            Opcode::NumEqualVerify => Opcode::NumEqual,
+            Opcode::CheckSigVerify => Opcode::CheckSig,
+            opcode => {
+                let application = self.apply(opcode, args);
+                applied.push((path.clone(), application));
+                return application;
+            }
+        };
+        let compared = self.run(unfused, args, path, applied);
+        let result = self.intern(Term::Out(compared, 0));
+        self.run(Opcode::Verify, vec![result], path, applied)
+    }
+
+    fn phi(&mut self, condition: TermId, then: TermId, otherwise: TermId) -> TermId {
+        if then == otherwise {
+            return then;
+        }
+        self.intern(Term::Phi(condition, then, otherwise))
+    }
+}
+
+const COMMUTATIVE: [Opcode; 11] = [
+    Opcode::Add,
+    Opcode::Mul,
+    Opcode::BoolAnd,
+    Opcode::Equal,
+    Opcode::NumEqual,
+    Opcode::NumNotEqual,
+    Opcode::Min,
+    Opcode::Max,
+    Opcode::And,
+    Opcode::Or,
+    Opcode::Xor,
+];
+
+/// The conditions an operation runs under, each with the arm taken.
+type Path = Vec<(TermId, bool)>;
+
+/// Every application each path runs, and what is left on the stack.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Trace {
+    pub(crate) applied: Vec<(Path, TermId)>,
+    pub(crate) stack: Vec<TermId>,
+}
+
+type Result<T = ()> = result::Result<T, String>;
+
+/// Checks that `script`, run on `function`'s witness, does what the function does: the same
+/// applications on each path, in any order, and only a true result left.
+pub(crate) fn validate(function: &Function, script: &[Item]) -> Result {
+    let mut terms = Terms::default();
+    let expected = trace_ir(function, &mut terms)?;
+    let mut actual = trace_script(script, function.params().len(), &mut terms)?;
+    let [result] = actual.stack[..] else {
+        return Err(format!("the script leaves {} items", actual.stack.len()));
+    };
+    if result != terms.one() {
+        let verify = terms.apply(Opcode::Verify, vec![result]);
+        actual.applied.push((Vec::new(), verify));
+    }
+    let sorted = |trace: Trace| {
+        let mut applied = trace.applied;
+        applied.sort_by_key(|(path, term)| {
+            let path: Vec<_> = path.iter().map(|&(c, arm)| (c.index(), arm)).collect();
+            (path, term.index())
+        });
+        applied
+    };
+    let (expected, actual) = (sorted(expected), sorted(actual));
+    if expected != actual {
+        return Err(format!(
+            "the script applies {actual:?}, not {expected:?}\n{:?}",
+            terms.terms.iter().collect::<Vec<_>>()
+        ));
+    }
+    Ok(())
+}
+
+/// Runs `script` from a stack holding `inputs` parameters.
+pub(crate) fn trace_script(script: &[Item], inputs: usize, terms: &mut Terms) -> Result<Trace> {
+    // The first parameter is on top: the witness lists parameters from the top down.
+    let stack = (0..inputs)
+        .rev()
+        .map(|i| terms.intern(Term::Input(i)))
+        .collect();
+    let mut machine = Machine {
+        terms,
+        stack,
+        alt: Vec::new(),
+        path: Vec::new(),
+        applied: Vec::new(),
+    };
+    machine.block(script)?;
+    Ok(Trace {
+        applied: machine.applied,
+        stack: machine.stack,
+    })
+}
+
+struct Machine<'a> {
+    terms: &'a mut Terms,
+    stack: Vec<TermId>,
+    alt: Vec<TermId>,
+    path: Path,
+    applied: Vec<(Path, TermId)>,
+}
+
+impl Machine<'_> {
+    fn block(&mut self, block: &[Item]) -> Result {
+        for item in block {
+            match item {
+                Item::Push(push) => {
+                    let term = self.terms.intern(Term::Push(push.clone()));
+                    self.stack.push(term);
+                }
+                Item::Op(opcode) => self.op(*opcode)?,
+                Item::If { then, otherwise } => {
+                    let condition = self.pop()?;
+                    let entry = (self.stack.clone(), self.alt.clone());
+                    self.path.push((condition, true));
+                    self.block(then)?;
+                    let then_exit = (self.stack.clone(), self.alt.clone());
+                    (self.stack, self.alt) = entry;
+                    self.path.last_mut().expect("pushed above").1 = false;
+                    self.block(otherwise)?;
+                    self.path.pop();
+                    self.stack = self.join(condition, &then_exit.0, &self.stack.clone())?;
+                    self.alt = self.join(condition, &then_exit.1, &self.alt.clone())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn join(
+        &mut self,
+        condition: TermId,
+        then: &[TermId],
+        otherwise: &[TermId],
+    ) -> Result<Vec<TermId>> {
+        if then.len() != otherwise.len() {
+            return Err(format!(
+                "the arms of an `if` leave {} and {} items",
+                then.len(),
+                otherwise.len()
+            ));
+        }
+        let joined = then.iter().zip(otherwise);
+        Ok(joined
+            .map(|(&a, &b)| self.terms.phi(condition, a, b))
+            .collect())
+    }
+
+    fn pop(&mut self) -> Result<TermId> {
+        self.stack
+            .pop()
+            .ok_or_else(|| "the stack is empty".to_string())
+    }
+
+    /// The item `depth` below the top.
+    fn slot(&self, depth: usize) -> Result<usize> {
+        let len = self.stack.len();
+        match depth < len {
+            true => Ok(len - 1 - depth),
+            false => Err(format!("no item at depth {depth} of {len}")),
+        }
+    }
+
+    /// The constant depth a `PICK`, `ROLL` or `PUT` takes from the top.
+    fn depth(&mut self) -> Result<usize> {
+        let term = self.pop()?;
+        match &self.terms.terms[term] {
+            Term::Push(Push::Literal(Literal::Int(number))) => number
+                .parse()
+                .map_err(|_| format!("the depth {number} is not an index")),
+            other => Err(format!("a depth computed at run time: {other:?}")),
+        }
+    }
+
+    fn op(&mut self, opcode: Opcode) -> Result {
+        use Opcode::{
+            Depth, Drop, Drop2, Dup, Dup2, Dup3, Else, EndIf, False, FromAltStack, If, IfDup, Nip,
+            Over, Over2, Pick, Put, Roll, Rot, Rot2, Size, Swap, Swap2, ToAltStack, Tuck,
+        };
+        if let Some(number) = small_int(opcode) {
+            let literal = Push::Literal(Literal::Int(number.to_string()));
+            let term = self.terms.intern(Term::Push(literal));
+            self.stack.push(term);
+            return Ok(());
+        }
+        let copy = |this: &mut Self, depths: &[usize]| -> Result {
+            let slots = depths
+                .iter()
+                .map(|&d| this.slot(d))
+                .collect::<Result<Vec<_>>>()?;
+            let items: Vec<_> = slots.iter().map(|&slot| this.stack[slot]).collect();
+            this.stack.extend(items);
+            Ok(())
+        };
+        let rotate = |this: &mut Self, count: usize, by: usize| -> Result {
+            let start = this.slot(count - 1)?;
+            this.stack[start..].rotate_left(by);
+            Ok(())
+        };
+        match opcode {
+            Drop => drop(self.pop()?),
+            Drop2 => drop((self.pop()?, self.pop()?)),
+            Nip => drop(self.stack.remove(self.slot(1)?)),
+            Dup => copy(self, &[0])?,
+            Over => copy(self, &[1])?,
+            Dup2 => copy(self, &[1, 0])?,
+            Dup3 => copy(self, &[2, 1, 0])?,
+            Over2 => copy(self, &[3, 2])?,
+            Swap => rotate(self, 2, 1)?,
+            Rot => rotate(self, 3, 1)?,
+            Swap2 => rotate(self, 4, 2)?,
+            Rot2 => rotate(self, 6, 2)?,
+            Tuck => {
+                let slot = self.slot(1)?;
+                let top = self.stack[slot + 1];
+                self.stack.insert(slot, top);
+            }
+            Pick => {
+                let depth = self.depth()?;
+                copy(self, &[depth])?;
+            }
+            Roll => {
+                let depth = self.depth()?;
+                let item = self.stack.remove(self.slot(depth)?);
+                self.stack.push(item);
+            }
+            Put => {
+                let depth = self.depth()?;
+                let item = self.pop()?;
+                let slot = self.slot(depth)?;
+                self.stack[slot] = item;
+            }
+            ToAltStack => {
+                let item = self.pop()?;
+                self.alt.push(item);
+            }
+            FromAltStack => {
+                let item = self.alt.pop().ok_or("the altstack is empty")?;
+                self.stack.push(item);
+            }
+            If | Else | EndIf | IfDup | Depth | False => {
+                return Err(format!("{opcode} in a straight-line block"));
+            }
+            Size => {
+                let item = *self.stack.last().ok_or("the stack is empty")?;
+                let applied = self.applied(Size, vec![item]);
+                let size = self.terms.intern(Term::Out(applied, 0));
+                self.stack.push(size);
+            }
+            opcode => {
+                let Some((pops, pushes)) = opcode.stack_effect() else {
+                    return Err(format!("{opcode} has no known stack effect"));
+                };
+                let Some(start) = self.stack.len().checked_sub(pops) else {
+                    return Err(format!(
+                        "{opcode} takes {pops} of {} items",
+                        self.stack.len()
+                    ));
+                };
+                let args = self.stack.split_off(start);
+                let applied = self.applied(opcode, args);
+                for index in 0..pushes {
+                    let out = self.terms.intern(Term::Out(applied, index));
+                    self.stack.push(out);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn applied(&mut self, opcode: Opcode, args: Vec<TermId>) -> TermId {
+        self.terms.run(opcode, args, &self.path, &mut self.applied)
+    }
+}
+
+/// The number `OP_1NEGATE`, `OP_0` … `OP_16` push.
+fn small_int(opcode: Opcode) -> Option<i64> {
+    use Opcode::{
+        Int0, Int1, Int10, Int11, Int12, Int13, Int14, Int15, Int16, Int2, Int3, Int4, Int5, Int6,
+        Int7, Int8, Int9, Negate1,
+    };
+    const SMALL: [Opcode; 17] = [
+        Int0, Int1, Int2, Int3, Int4, Int5, Int6, Int7, Int8, Int9, Int10, Int11, Int12, Int13,
+        Int14, Int15, Int16,
+    ];
+    match opcode {
+        Negate1 => Some(-1),
+        opcode => SMALL
+            .iter()
+            .position(|&small| small == opcode)
+            .and_then(|n| i64::try_from(n).ok()),
+    }
+}
+
+/// Runs `function` over terms, its `if` results becoming `Phi`s.
+pub(crate) fn trace_ir(function: &Function, terms: &mut Terms) -> Result<Trace> {
+    let mut tracer = IrTracer {
+        function,
+        terms,
+        values: HashMap::new(),
+        path: Vec::new(),
+        applied: Vec::new(),
+    };
+    for (index, &param) in function.params().iter().enumerate() {
+        let input = tracer.terms.intern(Term::Input(index));
+        tracer.values.insert(param, input);
+    }
+    let stack = tracer.region(function.body)?;
+    Ok(Trace {
+        applied: tracer.applied,
+        stack,
+    })
+}
+
+struct IrTracer<'a> {
+    function: &'a Function,
+    terms: &'a mut Terms,
+    values: HashMap<ValueId, TermId>,
+    path: Path,
+    applied: Vec<(Path, TermId)>,
+}
+
+impl IrTracer<'_> {
+    /// Runs `region` and returns the terms it yields.
+    fn region(&mut self, region: RegionId) -> Result<Vec<TermId>> {
+        for &id in &self.function.regions[region].insts {
+            let inst = &self.function.insts[id];
+            let args: Vec<TermId> = inst.args.iter().map(|arg| self.values[arg]).collect();
+            let push = |terms: &mut Terms, push: Push| vec![terms.intern(Term::Push(push))];
+            let results = match &inst.kind {
+                InstKind::Const(literal) => push(self.terms, Push::Literal(literal.clone())),
+                InstKind::Constructor(name) => push(self.terms, Push::Constructor(name.clone())),
+                InstKind::Contract { name, args } => {
+                    let contract = Push::Contract {
+                        name: name.clone(),
+                        args: args.clone(),
+                    };
+                    push(self.terms, contract)
+                }
+                InstKind::Cast => args,
+                InstKind::Op(opcode) => {
+                    let applied = self.terms.run(*opcode, args, &self.path, &mut self.applied);
+                    (0..inst.results.len())
+                        .map(|index| self.terms.intern(Term::Out(applied, index)))
+                        .collect()
+                }
+                InstKind::If { then, otherwise } => {
+                    let condition = args[0];
+                    self.path.push((condition, true));
+                    let then = self.region(*then)?;
+                    self.path.last_mut().expect("pushed above").1 = false;
+                    let otherwise = self.region(*otherwise)?;
+                    self.path.pop();
+                    let joined = then.into_iter().zip(otherwise);
+                    joined
+                        .map(|(a, b)| self.terms.phi(condition, a, b))
+                        .collect()
+                }
+                kind => return Err(format!("tracing {kind:?} is not supported yet")),
+            };
+            for (&value, term) in inst.results.iter().zip(results) {
+                self.values.insert(value, term);
+            }
+        }
+        let yields = &self.function.regions[region].yields;
+        Ok(yields.iter().map(|value| self.values[value]).collect())
+    }
+}
