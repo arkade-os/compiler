@@ -1,0 +1,98 @@
+# Superopt
+
+`superopt` learns peephole rewrites for Arkade Script by exhaustive search. It is an offline
+tool in `tools/superopt`: the compiler never runs it, and a rewrite it finds reaches the
+compiler only when someone adds it to the rewrite table in `src/compiler/optimization.rs`.
+
+```bash
+cargo run --release -p arkade-superopt -- learn --max-len 3
+cargo run --release -p arkade-superopt -- check "OP_0 OP_ADD" ""
+cargo run --release -p arkade-superopt -- optimize "OP_2 OP_PICK OP_2 OP_PICK"
+cargo run --release -p arkade-superopt -- harvest examples/*/*.ark tests/e2e/contracts/*.ark
+```
+
+- `learn` lists every rewrite from a script of at most `--max-len` opcodes to a shorter one, and
+  the shortest scripts that always fail. `--rust` prints the rewrites as rewrite table entries.
+- `check` reports the weakest domain in which the second script can replace the first, and a
+  stack that tells them apart in each domain where it cannot.
+- `optimize` searches for the shortest replacement of one script in each domain.
+- `harvest` compiles contracts and counts where the learned rewrites match the Arkade Script of
+  their functions, so the rewrites worth adding to the compiler come first. A file ending in
+  `.asm` is read as assembly instead, which is how to measure a script the compiler did not
+  build. A rewrite never spans a token `superopt` does not model.
+
+## What it models
+
+Stack shuffles, BigNum arithmetic, comparisons, `OP_CAT`, `OP_SIZE`, verification, the five
+hashes, and the reads of the transaction's version, locktime, id, weight, inputs and outputs:
+the opcodes in `tools/superopt/src/vm.rs`. It does not model `OP_IF`, the alt stack, signatures,
+packets, assets or `OP_DEPTH`, and it only considers scripts that read at most six stack items at
+depths that do not depend on the items.
+
+Scripts run in sixteen transactions built from edge values. Test stacks also hold items of the
+transaction and hashes of their own items, since chance never produces either.
+
+The interpreter is checked against the Arkade VM: `scripts/e2e.sh` replays every modelled
+opcode and random scripts on boundary stacks and requires the same result.
+
+## When two scripts are equivalent
+
+A script can replace another when, on every stack that holds the items the original reads:
+
+- both fail or both succeed;
+- when they succeed, they leave the same stack;
+- the replacement reads no deeper than the original.
+
+Every failure counts as the same result, so a rewrite may change which opcode fails. A rewrite
+assumes the original does not underflow: on a shallower stack the original fails and the
+replacement may not. The number of items a replacement adds to the stack peak is reported, since
+the VM limits the stack to 1000 items.
+
+## Domains
+
+A rewrite is listed under the weakest assumption about the items it reads:
+
+| Domain | The items are | Example |
+| --- | --- | --- |
+| `bytes` | anything | `OP_SWAP OP_SWAP` is nothing |
+| `num` | minimally encoded numbers | `OP_0 OP_ADD` is nothing; an addition rejects other items |
+| `int` | numbers whose results stay under 520 bytes | `OP_1ADD OP_1SUB` is nothing |
+| `bool` | 0 or 1 | `OP_0NOTEQUAL` is nothing |
+
+Only `bytes` rewrites are safe wherever the window appears. The others need the compiler to know
+what the items are.
+
+## Proven and tested
+
+Each rewrite has one of three statuses:
+
+- **Proven by moves.** Both sides only move items. Such scripts never inspect an item, so
+  agreement on one stack of different items holds for all stacks.
+- **Proven by z3.** `tools/superopt/src/prove.rs` runs both sides on symbolic items and asks the
+  Z3 solver for items on which one side fails and the other does not, or the stacks differ. No
+  such items means the rewrite holds for every stack. `check`, `optimize` and `harvest` always
+  ask; `learn` asks with `--prove`. Z3 must be on the path (`brew install z3`); without it the
+  rewrite stays tested.
+- **Tested.** The sides agree on 2048 stacks per domain, including the largest numbers,
+  non-minimal encodings and equal operands. A tested rewrite is a candidate; do not add it to
+  the compiler. One that reads the transaction is weaker still: it only has to agree on sixteen
+  transactions, so `OP_INSPECTNUMINPUTS OP_1 OP_GREATERTHAN` passes for `OP_INSPECTNUMINPUTS
+  OP_2DIV` because none has four inputs.
+
+A proof by z3 reports the least it had to assume: which items must be numbers or 0 and 1, and
+whether results are taken to fit in an item. The compiler knows the types of the items it
+emits, so a rewrite that needs one item to be a number can be applied where that item is an
+`int`.
+
+The solver sees items as opaque values with a numeric reading, a size and a truth value, and
+only the facts about them that `prove.rs` asserts. Every such fact must hold in the VM. Hashes
+and reads of the transaction are unknown functions with known sizes and ranges. The tests also
+prove the compiler's own rewrite table, apart from the entries with opcodes outside the model. It does
+not model `OP_IFDUP` or a computed `OP_PICK`, `OP_ROLL` or `OP_PUT` depth, and it may give up on
+products and quotients of two unknowns.
+
+Two tests keep the model honest. No candidate that the test stacks refute may be proven. And
+the facts must admit what the VM does: for the vectors that `scripts/e2e.sh` replays on the VM,
+with every item pinned to its real value, the solver must find the VM's result possible.
+`SUPEROPT_AUDIT_EVERY=1` checks every vector instead of one in a hundred, and
+`SUPEROPT_AUDIT_LEN=3` refutes candidates up to three opcodes.

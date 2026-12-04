@@ -1,0 +1,1076 @@
+//! Proves a rewrite with an SMT solver. Both sides run on symbolic items, and the solver is
+//! asked for items on which one side fails and the other does not, or the stacks differ.
+//!
+//! Items are an uninterpreted sort. Numbers enter through `isnum` and `val`, and every fact
+//! asserted about them holds in the VM, so `unsat` is a proof. `sat` is not a disproof: the
+//! facts leave out most of what the VM knows about bytes.
+
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use arkade_compiler::opcodes::Opcode;
+use num_bigint::BigInt;
+
+use crate::search::{Domain, DEPTH};
+use crate::smt::{self, Bool, Int, Item};
+use crate::vm::{MAX_ELEMENT_SIZE, SMALL_INTS};
+
+const PRELUDE: &str = "\
+(set-option :timeout 5000)
+(declare-sort Item 0)
+(declare-fun isnum (Item) Bool)
+(declare-fun val (Item) Int)
+(declare-fun truthy (Item) Bool)
+(declare-fun size (Item) Int)
+(declare-fun nsize (Int) Int)
+(declare-fun enc (Int) Item)
+(declare-fun cat (Item Item) Item)
+(declare-const MAX Int)
+(assert (>= MAX 9223372036854775807))
+(declare-fun sha256 (Item) Item)
+(declare-fun ripemd160 (Item) Item)
+(declare-fun sha1 (Item) Item)
+(declare-const txid Item)
+(declare-const weight Int)
+(declare-const version Int)
+(declare-const locktime Int)
+(declare-const inputs Int)
+(declare-const outputs Int)
+(declare-const current Int)
+(declare-fun in_txid (Int) Item)
+(declare-fun in_vout (Int) Int)
+(declare-fun in_sequence (Int) Int)
+(declare-fun in_value (Int) Int)
+(declare-fun in_value_ok (Int) Bool)
+(declare-fun in_program (Int) Item)
+(declare-fun in_version (Int) Int)
+(declare-fun in_script_ok (Int) Bool)
+(declare-fun out_value (Int) Int)
+(declare-fun out_value_ok (Int) Bool)
+(declare-fun out_program (Int) Item)
+(declare-fun out_version (Int) Int)
+(declare-fun out_script_ok (Int) Bool)
+(assert (and (<= 0 current) (< current inputs) (<= inputs 2147483647) (<= 0 outputs)))
+(define-fun tdiv ((a Int) (b Int)) Int
+  (ite (>= a 0)
+    (ite (> b 0) (div a b) (- (div a (- b))))
+    (ite (> b 0) (- (div (- a) b)) (div (- a) (- b)))))
+";
+
+/// What a rewrite needs to know about one item it reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Bytes,
+    Num,
+    Bool,
+}
+
+/// What a rewrite assumes: a kind for each item it reads, bottom first, and whether every
+/// result is taken to fit in an item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Assumption {
+    pub kinds: Vec<Kind>,
+    pub fits: bool,
+}
+
+impl Assumption {
+    fn uniform(domain: Domain, depth: usize) -> Self {
+        let (kind, fits) = match domain {
+            Domain::Bytes => (Kind::Bytes, false),
+            Domain::Num => (Kind::Num, false),
+            Domain::Int => (Kind::Num, true),
+            Domain::Bool => (Kind::Bool, true),
+        };
+        Assumption {
+            kinds: vec![kind; depth],
+            fits,
+        }
+    }
+}
+
+impl std::fmt::Display for Assumption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut needs = Vec::new();
+        for (depth, kind) in self.kinds.iter().rev().enumerate() {
+            let what = match kind {
+                Kind::Bytes => continue,
+                Kind::Num => "a number",
+                Kind::Bool => "0 or 1",
+            };
+            needs.push(format!("item {depth} from the top is {what}"));
+        }
+        if self.fits {
+            needs.push("no result outgrows an item".to_string());
+        }
+        f.write_str(&needs.join(", "))
+    }
+}
+
+#[derive(Clone)]
+enum Slot {
+    Const(i64),
+    /// A number that is known to fit in an item.
+    Num(Int),
+    /// An item about which nothing is known.
+    Raw(Item),
+}
+
+enum Stop {
+    Deep,
+    Unsupported(Opcode),
+}
+
+const MAX_SATOSHI: u64 = 2_100_000_000_000_000;
+
+fn literal(value: impl Into<BigInt>) -> Int {
+    Int::literal(value)
+}
+
+/// How a number relates to the size of its encoding, as far as one and two bytes.
+fn size_facts(number: &Int, size: &Int) -> Bool {
+    Bool::and(&[
+        literal(0).le(size),
+        size.le(&literal(MAX_ELEMENT_SIZE)),
+        number.is(0).iff(&size.is(0)),
+        number.abs().le(&literal(127)).iff(&size.le(&literal(1))),
+        number.abs().le(&literal(32767)).iff(&size.le(&literal(2))),
+    ])
+}
+
+struct Machine<'a> {
+    /// Whether results are assumed to fit in an item.
+    fits: bool,
+    stack: Vec<Slot>,
+    /// Conditions that all hold exactly when the script succeeds.
+    ok: Vec<Bool>,
+    facts: &'a mut BTreeSet<Bool>,
+    /// Item terms, which are pairwise equal when they encode the same number.
+    items: &'a mut BTreeSet<Item>,
+}
+
+impl Machine<'_> {
+    fn bounded(&self) -> bool {
+        !self.fits
+    }
+
+    fn in_range(&self, number: &Int) -> Bool {
+        if !self.bounded() {
+            return Bool::constant(true);
+        }
+        let max = Int::named("MAX");
+        Bool::and(&[max.neg().le(number), number.le(&max)])
+    }
+
+    /// Asserts what holds for every item, for a term that is an item whenever `exists` holds.
+    /// An unguarded fact about a term the VM never builds would rule out the inputs on which
+    /// the script fails, and the solver would then prove anything about them.
+    fn know(&mut self, item: &Item, exists: &Bool) {
+        if !self.items.insert(item.clone()) {
+            return;
+        }
+        let (value, size) = (item.val(), item.size());
+        let number = Bool::and(&[
+            self.in_range(&value),
+            item.truthy().iff(&value.is(0).not()),
+            size_facts(&value, &size),
+        ]);
+        self.facts.insert(exists.implies(&Bool::and(&[
+            literal(0).le(&size),
+            size.le(&literal(MAX_ELEMENT_SIZE)),
+            size.is(0).implies(&item.isnum()),
+            item.isnum().implies(&number),
+        ])));
+    }
+
+    fn pop(&mut self) -> Result<Slot, Stop> {
+        self.stack.pop().ok_or(Stop::Deep)
+    }
+
+    fn number(&mut self) -> Result<Int, Stop> {
+        Ok(match self.pop()? {
+            Slot::Const(value) => literal(value),
+            Slot::Num(number) => number,
+            Slot::Raw(item) => {
+                self.ok.push(item.isnum());
+                item.val()
+            }
+        })
+    }
+
+    /// The depth `op` reaches, which must be a constant for the stack's shape to be known.
+    fn index(&mut self, op: Opcode) -> Result<usize, Stop> {
+        match self.pop()? {
+            Slot::Const(value) => usize::try_from(value).map_err(|_| Stop::Unsupported(op)),
+            _ => Err(Stop::Unsupported(op)),
+        }
+    }
+
+    fn item(&mut self, slot: &Slot) -> Item {
+        let number = match slot {
+            Slot::Raw(item) => return item.clone(),
+            Slot::Const(value) => literal(*value),
+            Slot::Num(number) => number.clone(),
+        };
+        let item = Item::enc(&number);
+        let range = self.in_range(&number);
+        self.know(&item, &range);
+        let encodes = Bool::and(&[item.isnum(), item.val().equals(&number)]);
+        self.facts.insert(range.implies(&encodes));
+        item
+    }
+
+    fn size(&mut self, slot: &Slot) -> Int {
+        let number = match slot {
+            Slot::Raw(item) => return item.size(),
+            Slot::Const(value) => literal(*value),
+            Slot::Num(number) => number.clone(),
+        };
+        let size = smt::nsize(&number);
+        self.facts.insert(size_facts(&number, &size));
+        size
+    }
+
+    fn truthy(slot: &Slot) -> Bool {
+        match slot {
+            Slot::Const(value) => Bool::constant(*value != 0),
+            Slot::Num(number) => number.is(0).not(),
+            Slot::Raw(item) => item.truthy(),
+        }
+    }
+
+    fn push_number(&mut self, number: Int) {
+        self.ok.push(self.in_range(&number));
+        self.stack.push(Slot::Num(number));
+    }
+
+    fn push_bool(&mut self, condition: &Bool) {
+        self.stack.push(Slot::Num(condition.flag()));
+    }
+
+    fn verify(&mut self) -> Result<(), Stop> {
+        let top = self.pop()?;
+        self.ok.push(Self::truthy(&top));
+        Ok(())
+    }
+
+    fn peek(&self, depth: usize) -> Result<Slot, Stop> {
+        let index = self.stack.len().checked_sub(depth + 1).ok_or(Stop::Deep)?;
+        Ok(self.stack[index].clone())
+    }
+
+    fn copy(&mut self, depth: usize, count: usize) -> Result<(), Stop> {
+        for _ in 0..count {
+            self.stack.push(self.peek(depth)?);
+        }
+        Ok(())
+    }
+
+    fn raise(&mut self, depth: usize, count: usize) -> Result<(), Stop> {
+        let index = self.stack.len().checked_sub(depth + 1).ok_or(Stop::Deep)?;
+        for _ in 0..count {
+            let slot = self.stack.remove(index);
+            self.stack.push(slot);
+        }
+        Ok(())
+    }
+
+    /// Pushes a number the transaction holds, which is between `least` and `most`.
+    fn read(&mut self, number: Int, least: i64, most: u64) {
+        let bounds = [literal(least).le(&number), number.le(&literal(most))];
+        self.facts.insert(Bool::and(&bounds));
+        self.stack.push(Slot::Num(number));
+    }
+
+    /// Pushes an item of `size` bytes that is a function of other items or the transaction.
+    fn derive(&mut self, item: Item, size: usize) {
+        self.know(&item, &Bool::constant(true));
+        self.facts.insert(item.size().equals(&literal(size)));
+        self.stack.push(Slot::Raw(item));
+    }
+
+    /// Pops the index of one of `count` inputs or outputs.
+    fn position(&mut self, count: &str) -> Result<Int, Stop> {
+        let index = self.number()?;
+        self.ok.push(Bool::and(&[
+            literal(0).le(&index),
+            index.le(&literal(i32::MAX)),
+            index.lt(&Int::named(count)),
+        ]));
+        Ok(index)
+    }
+
+    /// Pushes the witness program and version of a script pubkey, or its hash and -1.
+    fn script(&mut self, side: &str, index: &Int) {
+        self.ok.push(Bool::of(&format!("{side}_script_ok"), index));
+        let program = Item::of(&format!("{side}_program"), index);
+        let version = Int::of(&format!("{side}_version"), index);
+        self.know(&program, &Bool::constant(true));
+        self.facts
+            .insert(version.is(-1).implies(&program.size().is(32)));
+        self.stack.push(Slot::Raw(program));
+        self.read(version, -1, 16);
+    }
+
+    fn constant(&mut self, op: Opcode) -> bool {
+        let value = match SMALL_INTS.iter().position(|&small| small == op) {
+            Some(value) => i64::try_from(value).expect("small integers fit in i64"),
+            None if op == Opcode::Negate1 => -1,
+            None => return false,
+        };
+        self.stack.push(Slot::Const(value));
+        true
+    }
+
+    /// Opcodes that move items without reading them. Each group returns whether `op` is its own.
+    fn shuffle(&mut self, op: Opcode) -> Result<bool, Stop> {
+        match op {
+            Opcode::Drop => drop(self.pop()?),
+            Opcode::Drop2 => {
+                self.peek(1)?;
+                self.stack.truncate(self.stack.len() - 2);
+            }
+            Opcode::Dup => self.copy(0, 1)?,
+            Opcode::Dup2 => self.copy(1, 2)?,
+            Opcode::Dup3 => self.copy(2, 3)?,
+            Opcode::Over => self.copy(1, 1)?,
+            Opcode::Over2 => self.copy(3, 2)?,
+            Opcode::Nip => {
+                let top = self.pop()?;
+                self.pop()?;
+                self.stack.push(top);
+            }
+            Opcode::Swap => self.raise(1, 1)?,
+            Opcode::Swap2 => self.raise(3, 2)?,
+            Opcode::Rot => self.raise(2, 1)?,
+            Opcode::Rot2 => self.raise(5, 2)?,
+            Opcode::Tuck => {
+                let top = self.pop()?;
+                let below = self.pop()?;
+                self.stack.extend([top.clone(), below, top]);
+            }
+            Opcode::Pick => {
+                let depth = self.index(op)?;
+                self.copy(depth, 1)?;
+            }
+            Opcode::Roll => {
+                let depth = self.index(op)?;
+                self.raise(depth, 1)?;
+            }
+            Opcode::Put => {
+                let depth = self.index(op)?;
+                let slot = self.pop()?;
+                let index = self.stack.len().checked_sub(depth + 1).ok_or(Stop::Deep)?;
+                self.stack[index] = slot;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// Sizes, concatenation, equality and verification.
+    fn bytes(&mut self, op: Opcode) -> Result<bool, Stop> {
+        match op {
+            Opcode::Size => {
+                let size = self.size(&self.peek(0)?);
+                self.stack.push(Slot::Num(size));
+            }
+            Opcode::Cat => {
+                let (right, left) = (self.pop()?, self.pop()?);
+                let total = self.size(&left).add(&self.size(&right));
+                let (left_size, right_size) = (self.size(&left), self.size(&right));
+                let (left, right) = (self.item(&left), self.item(&right));
+                let joined = left.cat(&right);
+                let fits = match self.bounded() {
+                    true => total.le(&literal(MAX_ELEMENT_SIZE)),
+                    false => Bool::constant(true),
+                };
+                self.know(&joined, &fits);
+                self.facts.insert(fits.implies(&Bool::and(&[
+                    joined.size().equals(&total),
+                    left_size.is(0).implies(&joined.equals(&right)),
+                    right_size.is(0).implies(&joined.equals(&left)),
+                ])));
+                self.ok.push(fits);
+                self.stack.push(Slot::Raw(joined));
+            }
+            Opcode::Equal | Opcode::EqualVerify => {
+                let (right, left) = (self.pop()?, self.pop()?);
+                let equal = self.equal(&left, &right);
+                self.push_bool(&equal);
+                if op == Opcode::EqualVerify {
+                    self.verify()?;
+                }
+            }
+            Opcode::Verify => self.verify()?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// The hashes, as unknown functions of known size.
+    fn hash(&mut self, op: Opcode) -> Result<bool, Stop> {
+        if !crate::vm::HASHES.contains(&op) {
+            return Ok(false);
+        }
+        let top = self.pop()?;
+        let item = self.item(&top);
+        let inner = item.map("sha256");
+        match op {
+            Opcode::Sha256 => self.derive(inner, 32),
+            Opcode::Ripemd160 => self.derive(item.map("ripemd160"), 20),
+            Opcode::Sha1 => self.derive(item.map("sha1"), 20),
+            Opcode::Hash160 => self.derive(inner.map("ripemd160"), 20),
+            _ => self.derive(inner.map("sha256"), 32),
+        }
+        Ok(true)
+    }
+
+    /// Reads of the transaction.
+    fn inspect(&mut self, op: Opcode) -> Result<bool, Stop> {
+        let (word, count) = (u64::from(u32::MAX), u64::MAX >> 1);
+        match op {
+            Opcode::Txid => self.derive(Item::named("txid"), 32),
+            Opcode::TxWeight => self.read(Int::named("weight"), 0, count),
+            Opcode::InspectVersion => self.read(Int::named("version"), 0, word),
+            Opcode::InspectLockTime => self.read(Int::named("locktime"), 0, word),
+            Opcode::InspectNumInputs => self.read(Int::named("inputs"), 1, count),
+            Opcode::InspectNumOutputs => self.read(Int::named("outputs"), 0, count),
+            Opcode::PushCurrentInputIndex => self.read(Int::named("current"), 0, count),
+            Opcode::InspectInputOutpoint => {
+                let index = self.position("inputs")?;
+                self.derive(Item::of("in_txid", &index), 32);
+                self.read(Int::of("in_vout", &index), 0, word);
+            }
+            Opcode::InspectInputSequence => {
+                let index = self.position("inputs")?;
+                self.read(Int::of("in_sequence", &index), 0, word);
+            }
+            Opcode::InspectInputValue | Opcode::InspectOutputValue => {
+                let (side, count) = match op {
+                    Opcode::InspectInputValue => ("in", "inputs"),
+                    _ => ("out", "outputs"),
+                };
+                let index = self.position(count)?;
+                self.ok.push(Bool::of(&format!("{side}_value_ok"), &index));
+                self.read(Int::of(&format!("{side}_value"), &index), 0, MAX_SATOSHI);
+            }
+            Opcode::InspectInputScriptPubKey => {
+                let index = self.position("inputs")?;
+                self.script("in", &index);
+            }
+            Opcode::InspectOutputScriptPubKey => {
+                let index = self.position("outputs")?;
+                self.script("out", &index);
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// Opcodes of one number, which fail on an operand that is not a number.
+    fn unary(&mut self, op: Opcode) -> Result<bool, Stop> {
+        let (zero, one, two) = (literal(0), literal(1), literal(2));
+        let result = |value: &Int| {
+            Some(match op {
+                Opcode::Add1 => value.add(&one),
+                Opcode::Sub1 => value.sub(&one),
+                Opcode::Mul2 => two.mul(value),
+                Opcode::Div2 => value.tdiv(&two),
+                Opcode::Negate => value.neg(),
+                Opcode::Abs => value.abs(),
+                Opcode::Not => Int::ite(&value.is(0), &one, &zero),
+                Opcode::NotEqual0 => Int::ite(&value.is(0), &zero, &one),
+                _ => return None,
+            })
+        };
+        if result(&zero).is_none() {
+            return Ok(false);
+        }
+        let value = self.number()?;
+        self.push_number(result(&value).expect("the opcode is unary"));
+        Ok(true)
+    }
+
+    /// Opcodes of two numbers.
+    fn binary(&mut self, op: Opcode) -> Result<bool, Stop> {
+        let (zero, one) = (literal(0), literal(1));
+        let result = |left: &Int, right: &Int| {
+            let both = [left.is(0).not(), right.is(0).not()];
+            Some(match op {
+                Opcode::Add => left.add(right),
+                Opcode::Sub => left.sub(right),
+                Opcode::Mul => left.mul(right),
+                Opcode::Div => left.tdiv(right),
+                Opcode::Mod => left.sub(&right.mul(&left.tdiv(right))),
+                Opcode::Min => Int::ite(&left.lt(right), left, right),
+                Opcode::Max => Int::ite(&left.gt(right), left, right),
+                Opcode::BoolAnd => Bool::and(&both).flag(),
+                Opcode::BoolOr => Bool::or(&both).flag(),
+                Opcode::NumNotEqual => Int::ite(&left.equals(right), &zero, &one),
+                Opcode::LessThan => left.lt(right).flag(),
+                Opcode::LessThanOrEqual => left.le(right).flag(),
+                Opcode::GreaterThan => left.gt(right).flag(),
+                Opcode::GreaterThanOrEqual => left.ge(right).flag(),
+                Opcode::NumEqual | Opcode::NumEqualVerify => left.equals(right).flag(),
+                _ => return None,
+            })
+        };
+        if result(&zero, &zero).is_none() {
+            return Ok(false);
+        }
+        let (right, left) = (self.number()?, self.number()?);
+        if matches!(op, Opcode::Div | Opcode::Mod) {
+            self.ok.push(right.is(0).not());
+        }
+        self.push_number(result(&left, &right).expect("the opcode is binary"));
+        if op == Opcode::NumEqualVerify {
+            self.verify()?;
+        }
+        Ok(true)
+    }
+
+    fn within(&mut self, op: Opcode) -> Result<bool, Stop> {
+        if op != Opcode::Within {
+            return Ok(false);
+        }
+        let (max, min, value) = (self.number()?, self.number()?, self.number()?);
+        self.push_bool(&Bool::and(&[min.le(&value), value.lt(&max)]));
+        Ok(true)
+    }
+
+    fn step(&mut self, op: Opcode) -> Result<(), Stop> {
+        let modelled = self.constant(op)
+            || self.shuffle(op)?
+            || self.bytes(op)?
+            || self.hash(op)?
+            || self.inspect(op)?
+            || self.unary(op)?
+            || self.within(op)?
+            || self.binary(op)?;
+        // OP_IFDUP leaves a stack whose height depends on an item.
+        modelled.then_some(()).ok_or(Stop::Unsupported(op))
+    }
+
+    /// Whether two slots hold the same bytes. A number has one encoding, so an item equals
+    /// a number exactly when it is that number.
+    fn equal(&mut self, left: &Slot, right: &Slot) -> Bool {
+        let number = |slot: &Slot| match slot {
+            Slot::Const(value) => Some(literal(*value)),
+            Slot::Num(number) => Some(number.clone()),
+            Slot::Raw(_) => None,
+        };
+        match (number(left), number(right)) {
+            (Some(left), Some(right)) => left.equals(&right),
+            (None, None) => self.item(left).equals(&self.item(right)),
+            (None, Some(_)) => self.item(left).equals(&self.item(right)),
+            (Some(_), None) => self.item(right).equals(&self.item(left)),
+        }
+    }
+}
+
+struct Run {
+    ok: Bool,
+    stack: Vec<Slot>,
+}
+
+fn execute(
+    script: &[Opcode],
+    inputs: &[Item],
+    fits: bool,
+    facts: &mut BTreeSet<Bool>,
+    items: &mut BTreeSet<Item>,
+) -> Result<Run, Stop> {
+    let mut machine = Machine {
+        fits,
+        stack: inputs.iter().cloned().map(Slot::Raw).collect(),
+        ok: Vec::new(),
+        facts,
+        items,
+    };
+    for input in inputs {
+        machine.know(input, &Bool::constant(true));
+    }
+    for &op in script {
+        machine.step(op)?;
+    }
+    Ok(Run {
+        ok: Bool::all(&machine.ok),
+        stack: machine.stack,
+    })
+}
+
+fn names(depth: usize) -> Vec<Item> {
+    (0..depth)
+        .map(|index| Item::named(&format!("x{index}")))
+        .collect()
+}
+
+/// The declarations, what is assumed about the inputs, and every fact gathered.
+fn assumptions(kinds: &[Kind], facts: &BTreeSet<Bool>, items: &BTreeSet<Item>) -> String {
+    let mut smt = PRELUDE.to_string();
+    for (input, kind) in names(kinds.len()).iter().zip(kinds) {
+        smt += &input.declare();
+        let flag = Bool::or(&[input.val().is(0), input.val().is(1)]);
+        smt += &match kind {
+            Kind::Bytes => String::new(),
+            Kind::Num => input.isnum().assert(),
+            Kind::Bool => Bool::and(&[input.isnum(), flag]).assert(),
+        };
+    }
+    for fact in facts {
+        smt += &fact.assert();
+    }
+    let items: Vec<&Item> = items.iter().collect();
+    for (index, left) in items.iter().enumerate() {
+        for right in &items[index + 1..] {
+            let same = [left.isnum(), right.isnum(), left.val().equals(&right.val())];
+            smt += &Bool::and(&same).implies(&left.equals(right)).assert();
+        }
+    }
+    smt
+}
+
+fn unmodelled(stop: Stop) -> String {
+    match stop {
+        Stop::Deep => "the right side reads deeper".to_string(),
+        Stop::Unsupported(op) => format!("{op} is not modelled"),
+    }
+}
+
+/// The items `script` reads.
+fn depth(script: &[Opcode]) -> Result<usize, String> {
+    for depth in 0..=DEPTH {
+        let (mut facts, mut items) = (BTreeSet::new(), BTreeSet::new());
+        match execute(script, &names(depth), false, &mut facts, &mut items) {
+            Err(Stop::Deep) => {}
+            Err(stop) => return Err(unmodelled(stop)),
+            Ok(_) => return Ok(depth),
+        }
+    }
+    Err(format!("the left side reads more than {DEPTH} items"))
+}
+
+/// The query whose second `check-sat` is `unsat` exactly when the solver proves `rhs` can
+/// replace `lhs` under `assumed`, or why there is none.
+fn query(lhs: &[Opcode], rhs: &[Opcode], assumed: &Assumption) -> Result<String, String> {
+    let inputs = names(assumed.kinds.len());
+    let (mut facts, mut items) = (BTreeSet::new(), BTreeSet::new());
+    let mut run = |script| execute(script, &inputs, assumed.fits, &mut facts, &mut items);
+    let left = run(lhs).map_err(unmodelled)?;
+    let right = run(rhs).map_err(unmodelled)?;
+    let mut machine = Machine {
+        fits: assumed.fits,
+        stack: Vec::new(),
+        ok: Vec::new(),
+        facts: &mut facts,
+        items: &mut items,
+    };
+    let same = if left.stack.len() == right.stack.len() {
+        let pairs = left.stack.iter().zip(&right.stack);
+        Bool::all(
+            &pairs
+                .map(|(left, right)| machine.equal(left, right))
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        Bool::constant(false)
+    };
+
+    let mut smt = assumptions(&assumed.kinds, &facts, &items);
+    // The facts must have a model, or the proof below would hold for any two scripts.
+    smt += "(check-sat)\n";
+    let equivalent = Bool::and(&[left.ok.iff(&right.ok), left.ok.implies(&same)]);
+    smt += &equivalent.not().assert();
+    smt += "(check-sat)\n";
+    Ok(smt)
+}
+
+/// Z3's answer to each `check-sat` in `smt`.
+fn solve(smt: &str) -> Result<Vec<String>, String> {
+    let mut solver = Command::new("z3")
+        .arg("-in")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "z3 is not installed".to_string())?;
+    let mut stdin = solver.stdin.take().expect("stdin is piped");
+    stdin
+        .write_all(smt.as_bytes())
+        .map_err(|error| error.to_string())?;
+    drop(stdin);
+    let output = solver
+        .wait_with_output()
+        .map_err(|error| error.to_string())?;
+    let answer = String::from_utf8_lossy(&output.stdout);
+    Ok(answer.lines().map(str::to_string).collect())
+}
+
+fn holds(lhs: &[Opcode], rhs: &[Opcode], assumed: &Assumption) -> Result<(), String> {
+    let answers = solve(&query(lhs, rhs, assumed)?)?;
+    match answers.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["sat", "unsat"] => Ok(()),
+        ["sat", "sat"] => Err("the solver found items it cannot tell apart".to_string()),
+        _ => Err("the solver gave up".to_string()),
+    }
+}
+
+/// When Z3 proves that `rhs` can replace `lhs` in `domain`, the least it had to assume about
+/// each item; else why the rewrite is not proven.
+pub fn prove(lhs: &[Opcode], rhs: &[Opcode], domain: Domain) -> Result<Assumption, String> {
+    let mut assumed = Assumption::uniform(domain, depth(lhs)?);
+    holds(lhs, rhs, &assumed)?;
+    let weaker = |assumed: &Assumption| holds(lhs, rhs, assumed).is_ok();
+    if assumed.fits {
+        assumed.fits = false;
+        assumed.fits = !weaker(&assumed);
+    }
+    for index in 0..assumed.kinds.len() {
+        let kind = assumed.kinds[index];
+        for candidate in [Kind::Bytes, Kind::Num] {
+            if candidate == kind {
+                break;
+            }
+            assumed.kinds[index] = candidate;
+            if weaker(&assumed) {
+                break;
+            }
+            assumed.kinds[index] = kind;
+        }
+    }
+    Ok(assumed)
+}
+
+#[cfg(test)]
+mod tests {
+
+    use super::*;
+    use crate::search::Outcome;
+    use crate::vm;
+    use Opcode::*;
+
+    fn solver() -> bool {
+        let found = Command::new("z3").arg("--version").output().is_ok();
+        if !found {
+            eprintln!("skipped: z3 is not installed");
+        }
+        found
+    }
+
+    #[test]
+    fn proves_rewrites_with_arithmetic_and_failure() {
+        if !solver() {
+            return;
+        }
+        for (lhs, rhs, domain) in [
+            (&[Int1, Add][..], &[Add1][..], Domain::Bytes),
+            (&[Swap, Add], &[Add], Domain::Bytes),
+            (&[Swap, NumEqualVerify], &[NumEqualVerify], Domain::Bytes),
+            (
+                &[Swap, LessThanOrEqual],
+                &[GreaterThanOrEqual],
+                Domain::Bytes,
+            ),
+            (&[Int0, Int2, Within], &[Size, NumEqual], Domain::Bytes),
+            (
+                &[Swap, Add1, NumEqualVerify],
+                &[Sub1, EqualVerify],
+                Domain::Bytes,
+            ),
+            (
+                &[Add1, GreaterThanOrEqual, Verify],
+                &[GreaterThan, Verify],
+                Domain::Bytes,
+            ),
+            (
+                &[Dup, NotEqual0, EqualVerify],
+                &[Size, EqualVerify],
+                Domain::Bytes,
+            ),
+            (
+                &[Equal, Int1, NumEqualVerify],
+                &[EqualVerify],
+                Domain::Bytes,
+            ),
+            (&[Int0, Cat], &[], Domain::Bytes),
+            (&[Int0, Add], &[], Domain::Num),
+            (&[Add1, Sub1], &[], Domain::Int),
+            (&[Cat, Drop], &[Drop2], Domain::Int),
+            (&[NotEqual0], &[], Domain::Bool),
+        ] {
+            let proof = prove(lhs, rhs, domain);
+            assert!(proof.is_ok(), "{lhs:?} => {rhs:?}: {proof:?}");
+        }
+    }
+
+    #[test]
+    fn proves_rewrites_that_read_the_transaction_or_hash() {
+        if !solver() {
+            return;
+        }
+        for (lhs, rhs) in [
+            (&[Sha256, Sha256][..], &[Hash256][..]),
+            (&[Sha256, Ripemd160], &[Hash160]),
+            (&[Txid, Txid], &[Txid, Dup]),
+            (
+                &[Dup, InspectInputValue, Swap, InspectInputValue],
+                &[InspectInputValue, Dup],
+            ),
+            (&[InspectNumInputs, Verify], &[]),
+            (&[InspectLockTime, Int0, LessThan], &[Int0]),
+            (&[PushCurrentInputIndex, InspectInputSequence, Drop], &[]),
+            (&[Sha256, Size, Nip, Add1, Sub1], &[Sha256, Size, Nip]),
+        ] {
+            let proof = prove(lhs, rhs, Domain::Bytes);
+            assert!(proof.is_ok(), "{lhs:?} => {rhs:?}: {proof:?}");
+        }
+        for (lhs, rhs) in [
+            (&[Sha256, Sha256][..], &[Sha256][..]),
+            (&[Sha1][..], &[Ripemd160][..]),
+            (&[InspectNumOutputs, Verify], &[]),
+            (&[InspectInputValue, Drop], &[Drop]),
+            (&[PushCurrentInputIndex, InspectInputValue, Drop], &[]),
+            (&[Int0, InspectInputSequence], &[Int0, InspectOutputValue]),
+        ] {
+            let proof = prove(lhs, rhs, Domain::Bytes);
+            assert!(proof.is_err(), "{lhs:?} => {rhs:?}");
+        }
+    }
+
+    #[test]
+    fn a_proof_assumes_no_more_than_it_needs() {
+        if !solver() {
+            return;
+        }
+        for (lhs, rhs, domain, needs) in [
+            (&[Swap, Add][..], &[Add][..], Domain::Bytes, ""),
+            (&[Swap, Add], &[Add], Domain::Bool, ""),
+            (
+                &[Int0, Add],
+                &[],
+                Domain::Num,
+                "item 0 from the top is a number",
+            ),
+            (
+                &[Equal, BoolAnd, Verify],
+                &[EqualVerify, Verify],
+                Domain::Num,
+                "item 2 from the top is a number",
+            ),
+            (
+                &[Add1, Sub1],
+                &[],
+                Domain::Int,
+                "item 0 from the top is a number, no result outgrows an item",
+            ),
+            (
+                &[NotEqual0],
+                &[],
+                Domain::Bool,
+                "item 0 from the top is 0 or 1",
+            ),
+        ] {
+            let assumed = prove(lhs, rhs, domain).unwrap();
+            assert_eq!(assumed.to_string(), needs, "{lhs:?} => {rhs:?}");
+        }
+    }
+
+    #[test]
+    fn does_not_prove_what_does_not_hold() {
+        if !solver() {
+            return;
+        }
+        for (lhs, rhs, domain) in [
+            (&[Int0, Add][..], &[][..], Domain::Bytes),
+            (&[Add1, Sub1], &[], Domain::Num),
+            (&[Cat, Drop], &[Drop2], Domain::Num),
+            (&[Swap, Sub], &[Sub], Domain::Int),
+            (&[NotEqual0], &[], Domain::Int),
+            (&[Swap, LessThan], &[LessThan], Domain::Int),
+            (&[Int0, Int3, Within], &[Size, NumEqual], Domain::Bytes),
+            (&[Dup], &[], Domain::Bytes),
+            (&[Int0, Verify], &[Int1, Verify], Domain::Bytes),
+        ] {
+            assert!(prove(lhs, rhs, domain).is_err(), "{lhs:?} => {rhs:?}");
+        }
+    }
+
+    #[test]
+    fn proves_the_rewrites_the_compiler_applies() {
+        if !solver() {
+            return;
+        }
+        let dropped = arkade_compiler::BOOLEAN_RESULTS.map(|op| (vec![op, NotEqual0], vec![op]));
+        let table = arkade_compiler::REWRITES
+            .iter()
+            .map(|(from, to)| (from.to_vec(), to.to_vec()));
+        let mut unmodelled = Vec::new();
+        for (from, to) in table.chain(dropped) {
+            match prove(&from, &to, Domain::Bytes) {
+                Ok(assumed) => assert_eq!(assumed.to_string(), "", "{from:?}"),
+                Err(reason) if reason.ends_with("is not modelled") => unmodelled.push(from),
+                Err(reason) => panic!("{from:?} => {to:?}: {reason}"),
+            }
+        }
+        assert_eq!(
+            unmodelled,
+            [
+                vec![InspectPacket, Int1, EqualVerify],
+                vec![InspectInputPacket, Int1, EqualVerify],
+                vec![CheckSig, Verify],
+                vec![CheckSig, NotEqual0],
+                vec![CheckSigFromStack, NotEqual0],
+            ]
+        );
+    }
+
+    /// What the VM knows about an item of these bytes.
+    fn pin(term: &Item, bytes: &[u8]) -> String {
+        let number = match vm::decode(bytes) {
+            Ok(number) => Bool::and(&[term.isnum(), term.val().equals(&literal(number))]),
+            Err(_) => term.isnum().not(),
+        };
+        let truthy = Bool::constant(vm::is_true(bytes));
+        Bool::and(&[
+            term.size().equals(&literal(bytes.len())),
+            term.truthy().iff(&truthy),
+            number,
+        ])
+        .assert()
+    }
+
+    /// Whether the facts allow `script` to do to `stack` what the VM did, with every item
+    /// and the size limit pinned to their real values. `None` when the model or the solver
+    /// cannot say.
+    fn admits(
+        script: &[Opcode],
+        stack: &[vm::Item],
+        env: &vm::Env,
+        outcome: &Outcome,
+    ) -> Option<bool> {
+        let inputs = names(stack.len());
+        let (mut facts, mut items) = (BTreeSet::new(), BTreeSet::new());
+        let run = execute(script, &inputs, false, &mut facts, &mut items).ok()?;
+        let mut smt = assumptions(&vec![Kind::Bytes; stack.len()], &facts, &items);
+        let max: BigInt = (BigInt::from(1) << (8 * MAX_ELEMENT_SIZE - 1)) - 1;
+        let pinned = |name: &str, value: usize| Int::named(name).equals(&literal(value));
+        smt += &Bool::and(&[
+            Int::named("MAX").equals(&literal(max)),
+            pinned("inputs", env.inputs.len()),
+            pinned("outputs", env.outputs.len()),
+            pinned("current", env.current),
+        ])
+        .assert();
+        // Equal bytes are one item, and different bytes are different items.
+        let same = |term: &Item, bytes: &[u8]| -> String {
+            let pairs = inputs.iter().zip(stack).map(|(input, item)| {
+                let equal = term.equals(input);
+                if **item == *bytes {
+                    equal
+                } else {
+                    equal.not()
+                }
+            });
+            Bool::all(&pairs.collect::<Vec<_>>()).assert()
+        };
+        for (input, item) in inputs.iter().zip(stack) {
+            smt += &pin(input, item);
+            smt += &same(input, item);
+        }
+        match outcome {
+            None => smt += &run.ok.not().assert(),
+            Some(result) => {
+                if result.len() != run.stack.len() {
+                    return Some(false);
+                }
+                smt += &run.ok.assert();
+                for (slot, item) in run.stack.iter().zip(result) {
+                    let number = match slot {
+                        Slot::Raw(term) => {
+                            smt += &pin(term, item);
+                            smt += &same(term, item);
+                            continue;
+                        }
+                        Slot::Const(value) => literal(*value),
+                        Slot::Num(number) => number.clone(),
+                    };
+                    let Ok(value) = vm::decode(item) else {
+                        return Some(false);
+                    };
+                    smt += &number.equals(&literal(value)).assert();
+                }
+            }
+        }
+        smt += "(check-sat)\n";
+        match solve(&smt).ok()?.first().map(String::as_str) {
+            Some("sat") => Some(true),
+            Some("unsat") => Some(false),
+            _ => None,
+        }
+    }
+
+    /// `scripts/e2e.sh` checks the same vectors against the VM, so a vector the facts rule
+    /// out is a fact that does not hold in the VM.
+    #[test]
+    fn the_model_admits_what_the_vm_does() {
+        if !solver() {
+            return;
+        }
+        let every = std::env::var("SUPEROPT_AUDIT_EVERY").map_or(100, |n| n.parse().unwrap());
+        let alphabet: Vec<Opcode> = [Negate1]
+            .into_iter()
+            .chain(SMALL_INTS)
+            .chain(vm::OPCODES)
+            .collect();
+        let (mut seen, mut checked, mut undecided) = (0, 0, 0);
+        crate::search::vectors(&alphabet, |script, stack, env, outcome| {
+            seen += 1;
+            if seen % every != 0 {
+                return;
+            }
+            match admits(script, stack, &vm::envs()[env], outcome) {
+                Some(admitted) => {
+                    assert!(admitted, "{script:?} on {stack:?} gives {outcome:?}");
+                    checked += 1;
+                }
+                None => undecided += 1,
+            }
+        });
+        eprintln!("{checked} vectors admitted, {undecided} undecided");
+        assert!(checked > undecided);
+    }
+
+    /// The near misses: scripts that agree on the fingerprint stacks and differ on another.
+    #[test]
+    fn does_not_prove_a_candidate_the_tests_refuted() {
+        if !solver() {
+            return;
+        }
+        let len = std::env::var("SUPEROPT_AUDIT_LEN").map_or(2, |len| len.parse().unwrap());
+        let alphabet: Vec<Opcode> = [Negate1, Int0, Int1, Int2]
+            .into_iter()
+            .chain(crate::vm::OPCODES)
+            .collect();
+        let refuted = crate::search::learn(&alphabet, len).refuted;
+        assert!(!refuted.is_empty());
+        for (domain, lhs, rhs) in refuted {
+            assert!(
+                prove(&lhs, &rhs, domain).is_err(),
+                "{domain:?}: {lhs:?} => {rhs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reports_what_it_cannot_model() {
+        assert_eq!(
+            prove(&[IfDup], &[], Domain::Bytes),
+            Err("OP_IFDUP is not modelled".to_string())
+        );
+        assert_eq!(
+            prove(&[], &[Swap, Swap], Domain::Bytes),
+            Err("the right side reads deeper".to_string())
+        );
+    }
+}

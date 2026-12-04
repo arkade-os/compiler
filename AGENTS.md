@@ -25,7 +25,7 @@ Preserve unrelated worktree changes. Do not edit secrets or Git internals. Do no
 
 ## Project map
 
-This is a Cargo workspace whose only member is the compiler crate at the repository root.
+This is a Cargo workspace: the compiler crate at the repository root, and `tools/superopt`.
 
 - `src/parser/grammar.pest` defines the language grammar.
 - `src/parser/` maps source text into the AST.
@@ -36,6 +36,7 @@ This is a Cargo workspace whose only member is the compiler crate at the reposit
 - `tests/` contains integration and regression coverage.
 - `examples/` contains source contracts used by tests and the playground.
 - `playground/` contains the static browser playground and its build scripts.
+- `tools/superopt/` is an offline tool that learns peephole rewrites; see `docs/superopt.md`.
 - `.github/workflows/` defines workspace CI. The playground deploys from Workers Builds; see `docs/playground.md`.
 
 Source and tests are authoritative when README examples or generated output disagree.
