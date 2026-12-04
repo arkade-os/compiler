@@ -9,6 +9,7 @@
 //! - Every present `arkade` script has non-empty `asm` and a source map of
 //!   increasing runs inside it, and the debug file lists exactly those groups.
 //! - Every group has at least one leaf.
+//! - Compiling the same file twice gives the same artifact, apart from `updatedAt`.
 //!
 //! These tests catch regressions where the compiler silently emits structurally
 //! broken output without failing.
@@ -305,6 +306,13 @@ fn all_examples_compile_and_satisfy_invariants() {
         let output =
             compile_file(path).unwrap_or_else(|e| panic!("failed to compile {label}: {e}"));
         assert_output_invariants(&output, &label);
+        let mut again = compile_file(path).unwrap();
+        again.updated_at.clone_from(&output.updated_at);
+        assert_eq!(
+            serde_json::to_string(&output).unwrap(),
+            serde_json::to_string(&again).unwrap(),
+            "{label}: output differs between two compilations"
+        );
     }
 
     assert!(
