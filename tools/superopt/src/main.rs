@@ -226,6 +226,14 @@ fn harvest(contracts: &[PathBuf], max_len: usize) -> Result<(), String> {
     let parse = |token: &str| supported().find(|op| op.name() == token);
     let mut runs: Vec<(String, Vec<Opcode>)> = Vec::new();
     for path in contracts {
+        if path.extension().is_some_and(|extension| extension == "asm") {
+            let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+            let tokens: Vec<String> = text.split_whitespace().map(str::to_string).collect();
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            let found = harvest::runs(&tokens, parse);
+            runs.extend(found.into_iter().map(|run| (name.to_string(), run)));
+            continue;
+        }
         let contract = match arkade_compiler::compile_file(path) {
             Ok(contract) => contract,
             Err(error) => {

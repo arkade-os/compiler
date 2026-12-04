@@ -210,49 +210,64 @@ impl Env {
     }
 }
 
+/// Transactions built from edge values. Rewrites are only tested against these, so two
+/// reads that agree on all of them look interchangeable.
 static ENVS: LazyLock<Vec<Env>> = LazyLock::new(|| {
-    let taproot = |fill: u8| [&[0x51, 0x20][..], &[fill; 32]].concat();
-    let coin = |value: u64, script: Vec<u8>| Coin { value, script };
-    let input = |fill: u8, vout: u32, sequence: u32, coin: Coin| Input {
-        txid: [fill; 32],
-        vout,
-        sequence,
-        coin,
+    let state = std::cell::Cell::new(0x2545_f491_4f6c_dd1d_u64);
+    let below = |bound: usize| {
+        let mut next = state.get();
+        next ^= next << 13;
+        next ^= next >> 7;
+        next ^= next << 17;
+        state.set(next);
+        usize::try_from(next >> 33).expect("31 bits fit in usize") % bound
     };
-    vec![
+    let words = [
+        0,
+        1,
+        2,
+        3,
+        127,
+        128,
+        144,
+        65_536,
+        499_999_999,
+        500_000_000,
+        0x7fff_ffff,
+    ];
+    let values = [0, 1, 2, 127, 128, 330, 546, 32_768, 2_100_000_000_000_000];
+    let word = || words[below(words.len())];
+    let fill = std::cell::Cell::new(0);
+    let coin = || {
+        fill.set(fill.get() + 1);
+        let fill = fill.get();
+        let script = match below(5) {
+            0 => vec![0x6a, 0x01, fill],
+            1 => [&[0x00, 0x14][..], &[fill; 20]].concat(),
+            2 => [&[0x00, 0x20][..], &[fill; 32]].concat(),
+            _ => [&[0x51, 0x20][..], &[fill; 32]].concat(),
+        };
+        let value = values[below(values.len())];
+        Coin { value, script }
+    };
+    let env = || {
+        let inputs: Vec<Input> = (0..=below(3))
+            .map(|_| Input {
+                txid: [fill.get() + 1; 32],
+                vout: word(),
+                sequence: word(),
+                coin: coin(),
+            })
+            .collect();
         Env {
-            version: 2,
-            locktime: 0,
-            current: 0,
-            inputs: vec![input(0x11, 0, 0xffff_ffff, coin(10_000, taproot(0xa1)))],
-            outputs: vec![coin(10_000, taproot(0xb1))],
-        },
-        Env {
-            version: 3,
-            locktime: 500_000_000,
-            current: 0,
-            inputs: vec![
-                input(0x22, 1, 0, coin(1, taproot(0xa2))),
-                input(0x33, 7, 144, coin(2_100_000_000_000_000, taproot(0xa3))),
-            ],
-            outputs: vec![
-                coin(0, taproot(0xb2)),
-                coin(546, [&[0x00, 0x14][..], &[0xc2; 20]].concat()),
-                coin(330, vec![0x6a, 0x01, 0x02]),
-            ],
-        },
-        Env {
-            version: 2,
-            locktime: 840_000,
-            current: 2,
-            inputs: vec![
-                input(0x44, 0, 0xffff_fffe, coin(127, vec![0x6a])),
-                input(0x55, 255, 1, coin(128, taproot(0xa5))),
-                input(0x66, 65_536, 0x0040_0000, coin(32_768, taproot(0xa6))),
-            ],
-            outputs: vec![coin(127, taproot(0xb6)), coin(128, taproot(0xb6))],
-        },
-    ]
+            version: word(),
+            locktime: word(),
+            current: below(inputs.len()),
+            inputs,
+            outputs: (0..below(4)).map(|_| coin()).collect(),
+        }
+    };
+    (0..16).map(|_| env()).collect()
 });
 
 pub fn envs() -> &'static [Env] {
@@ -663,22 +678,45 @@ mod tests {
     #[test]
     fn introspection_reads_the_transaction() {
         use Opcode::*;
-        let items = |script: &[Opcode]| run(script, &[], env(1)).unwrap().0;
-        assert_eq!(
-            eval(&[InspectNumInputs, InspectNumOutputs], &[]),
-            Ok(Some(vec![1, 1]))
-        );
-        assert_eq!(
-            items(&[Int1, InspectInputValue, InspectLockTime])
+        let coin = |value, script: &[u8]| Coin {
+            value,
+            script: script.to_vec(),
+        };
+        let env = Env {
+            version: 3,
+            locktime: 7,
+            current: 0,
+            inputs: vec![Input {
+                txid: [9; 32],
+                vout: 1,
+                sequence: 2,
+                coin: coin(5, &[0x6a]),
+            }],
+            outputs: vec![coin(6, &[&[0x51, 0x20][..], &[4; 32]].concat())],
+        };
+        let items = |script: &[Opcode]| run(script, &[], &env).unwrap().0;
+        let numbers = |script| -> Vec<Vec<u8>> {
+            items(script)
                 .unwrap()
-                .len(),
-            2
+                .iter()
+                .map(|item| item.to_vec())
+                .collect()
+        };
+        assert_eq!(numbers(&[InspectVersion, InspectLockTime]), [[3], [7]]);
+        assert_eq!(
+            numbers(&[InspectNumInputs, Int0, InspectInputValue]),
+            [[1], [5]]
         );
-        assert_eq!(items(&[Int2, InspectInputValue]), None);
-        let script = items(&[Int2, InspectOutputScriptPubKey]).unwrap();
-        assert_eq!((script[0].len(), &*script[1]), (32, &[0x81][..]));
-        let hashed = items(&[Int0, Sha256, Sha256, Int0, Hash256, Equal]).unwrap();
-        assert_eq!(&*hashed[0], &[1]);
+        assert_eq!(
+            numbers(&[Int0, InspectOutputScriptPubKey]),
+            [vec![4; 32], vec![1]]
+        );
+        assert_eq!(numbers(&[Int0, InspectInputScriptPubKey])[1], [0x81]);
+        assert_eq!(items(&[Int1, InspectInputValue]), None);
+        assert_eq!(
+            numbers(&[Int0, Sha256, Sha256, Int0, Hash256, Equal]),
+            [[1]]
+        );
     }
 
     #[test]
