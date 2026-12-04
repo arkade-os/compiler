@@ -157,10 +157,15 @@ impl<'a> Checker<'a> {
         self.program.defs[self.function].name.clone()
     }
 
-    /// Whether `expr` is a literal or reads a whole constant, which the AST folds to one.
+    /// Whether `expr` is a literal, a negated one, or reads a whole constant, which the AST
+    /// folds to one.
     pub(crate) fn is_literal(&self, expr: ExprId) -> bool {
         match self.node(expr) {
             Expr::Literal(_) => true,
+            Expr::Unary {
+                op: UnaryOperator::Neg,
+                value,
+            } => matches!(self.node(*value), Expr::Literal(_)),
             Expr::Path(place) => self.is_constant(place) && place.segments.is_empty(),
             _ => false,
         }

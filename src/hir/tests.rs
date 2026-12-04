@@ -187,3 +187,39 @@ fn an_expression_of_constants_evaluates_through_their_definitions() {
     let value = consts::evaluate_expr(&program, body, *right);
     assert_eq!(value, Ok("2".to_string()));
 }
+
+#[test]
+fn expressions_are_the_same_by_meaning_not_spelling() {
+    let source = "struct P { int x; int y; }
+    contract C(P pt, P[2] ps) {
+        const int LIMIT = 3;
+        function spend(int a, int b, int[2] xs) {
+            require(a + LIMIT * xs[0] == a + C.LIMIT * xs[0]);
+            require(a + b == b + a);
+            require(a - b == a + b);
+            require(xs[0] == xs[1]);
+            require(-a == xs[a]);
+            require(pt.x == pt.y);
+            require(ps[a].x == ps[a].y);
+            require([a] == [a, b]);
+        }
+    }";
+    let program = program(&[("main.ark", source, Vec::new())]);
+    let (body, _) = &program.bodies[&function(&program, "spend")];
+    let Root::Statements(statements) = &body.root else {
+        panic!("a function has statements");
+    };
+    let sides = statements.iter().map(|&statement| {
+        let Stmt::Require { condition, .. } = &body.stmts[statement] else {
+            panic!("each statement is a require");
+        };
+        let Expr::BinaryOp { left, right, .. } = &body.exprs[*condition] else {
+            panic!("each condition compares");
+        };
+        body.same(*left, *right)
+    });
+    assert_eq!(
+        sides.collect::<Vec<_>>(),
+        [true, false, false, false, false, false, false, false]
+    );
+}

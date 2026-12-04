@@ -357,6 +357,107 @@ impl Body {
             _ => Vec::new(),
         }
     }
+    /// Whether `a` and `b` are the same expression: the same names, operators and literals.
+    pub(crate) fn same(&self, a: ExprId, b: ExprId) -> bool {
+        use Expr as E;
+        let place = |p: &Place, q: &Place| p.res == q.res && p.segments == q.segments;
+        let node = match (&self.exprs[a], &self.exprs[b]) {
+            (E::Path(p), E::Path(q))
+            | (E::ArrayIndex { array: p, .. }, E::ArrayIndex { array: q, .. }) => place(p, q),
+            (E::Literal(p), E::Literal(q)) => p == q,
+            (E::Call { function: f, .. }, E::Call { function: g, .. }) => f == g,
+            (E::ContractInstance { contract: f, .. }, E::ContractInstance { contract: g, .. }) => {
+                f == g
+            }
+            (E::Builtin { builtin: f, .. }, E::Builtin { builtin: g, .. }) => f.name == g.name,
+            (
+                E::StructLiteral {
+                    ty: t, fields: f, ..
+                },
+                E::StructLiteral {
+                    ty: u, fields: g, ..
+                },
+            ) => t == u && f.iter().map(|f| &f.0).eq(g.iter().map(|g| &g.0)),
+            (E::FieldAccess { field: f, .. }, E::FieldAccess { field: g, .. }) => f == g,
+            (E::This(p), E::This(q)) => p == q,
+            (E::TxIntrospection(p), E::TxIntrospection(q)) => p == q,
+            (
+                E::InputIntrospection { property: p, .. },
+                E::InputIntrospection { property: q, .. },
+            ) => p == q,
+            (
+                E::OutputIntrospection { property: p, .. },
+                E::OutputIntrospection { property: q, .. },
+            ) => p == q,
+            (E::AssetLookup { source: p, .. }, E::AssetLookup { source: q, .. })
+            | (E::AssetHas { source: p, .. }, E::AssetHas { source: q, .. })
+            | (E::AssetTryLookup { source: p, .. }, E::AssetTryLookup { source: q, .. })
+            | (E::AssetCount { source: p, .. }, E::AssetCount { source: q, .. }) => p == q,
+            (
+                E::AssetAt {
+                    source: p,
+                    property: x,
+                    ..
+                },
+                E::AssetAt {
+                    source: q,
+                    property: y,
+                    ..
+                },
+            ) => p == q && x == y,
+            (E::GroupProperty { property: p, .. }, E::GroupProperty { property: q, .. }) => p == q,
+            (
+                E::GroupIoAccess {
+                    source: p,
+                    property: x,
+                    ..
+                },
+                E::GroupIoAccess {
+                    source: q,
+                    property: y,
+                    ..
+                },
+            ) => p == q && x == y,
+            (E::BinaryOp { op: p, .. }, E::BinaryOp { op: q, .. }) => p == q,
+            (E::Unary { op: p, .. }, E::Unary { op: q, .. }) => p == q,
+            (E::Cast { target: p, .. }, E::Cast { target: q, .. }) => p == q,
+            (
+                E::IntentInspect {
+                    presence_only: p, ..
+                },
+                E::IntentInspect {
+                    presence_only: q, ..
+                },
+            )
+            | (
+                E::PacketInspect {
+                    presence_only: p, ..
+                },
+                E::PacketInspect {
+                    presence_only: q, ..
+                },
+            )
+            | (
+                E::InputPacketInspect {
+                    presence_only: p, ..
+                },
+                E::InputPacketInspect {
+                    presence_only: q, ..
+                },
+            ) => p == q,
+            (E::Tunnel { .. }, E::Tunnel { .. })
+            | (E::ArrayLiteral(_), E::ArrayLiteral(_))
+            | (E::IndexAccess { .. }, E::IndexAccess { .. })
+            | (E::GroupLookup { .. }, E::GroupLookup { .. })
+            | (E::GroupHas { .. }, E::GroupHas { .. })
+            | (E::AssetGroupAt { .. }, E::AssetGroupAt { .. })
+            | (E::GroupControlIs { .. }, E::GroupControlIs { .. })
+            | (E::AssetGroupsLength, E::AssetGroupsLength) => true,
+            _ => false,
+        };
+        let (left, right) = (self.exprs[a].children(), self.exprs[b].children());
+        node && left.len() == right.len() && left.iter().zip(&right).all(|(&a, &b)| self.same(a, b))
+    }
 }
 
 /// The place an access such as `ps[0].x` starts from, `ps`.

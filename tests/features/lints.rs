@@ -159,6 +159,10 @@ fn security_lints_report_unauthorized_and_half_constrained_spends() {
             &["self-comparison"],
         ),
         (
+            "function f(signature s, int a) { require(checkSig(s, owner)); require(-5 <= -5 && (-a) >= (-a)); }",
+            &["self-comparison"],
+        ),
+        (
             "function f(signature s) { require(helper(s)); } private function helper(signature s) bool { return checkSig(s, owner); }",
             &[],
         ),

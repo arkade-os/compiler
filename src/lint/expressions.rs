@@ -66,7 +66,7 @@ impl Visitor for Expressions<'_> {
                         op: BinaryOperator::Div,
                         right: divisor,
                         ..
-                    } if at.text(*divisor).contains("<expr>") || at.text(*divisor) != at.text(scale))
+                    } if !at.body.same(*divisor, scale))
                 };
                 if *op == BinaryOperator::Mul && (divides(*left, *right) || divides(*right, *left))
                 {
@@ -138,8 +138,7 @@ fn variable_length(at: &Checker, expr: ExprId) -> bool {
 
 /// Two operands that are the same name or access, so the result never depends on them.
 fn same(at: &Checker, left: ExprId, right: ExprId) -> bool {
-    let text = at.text(left);
-    !at.is_literal(left) && !text.contains("<expr>") && text == at.text(right)
+    !at.is_literal(left) && at.body.same(left, right)
 }
 
 /// The operands of a chain of `+` on bytes, in order.
