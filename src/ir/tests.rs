@@ -285,3 +285,30 @@ fn an_array_written_at_a_runtime_index_is_checked_and_rebuilt() {
   v13: bool = OP_NOT v12";
     assert!(lowered.contains(composite), "{lowered}");
 }
+
+#[test]
+fn builtins_and_introspection_take_operands_in_their_opcodes_order() {
+    let source = "contract C(pubkey owner) { function spend(signature s, bytes m, int t) {
+        require(checkSigFromStack(s, owner, m));
+        require(checkMultisig([owner, owner], [s, s], t));
+        let g = tx.assetGroups[0];
+        require(g.delta > 0);
+        require(tx.inputs[0].witnessVersion == 1);
+    } }";
+    let lowered = lowered(source);
+    let expected = [
+        "OP_CHECKSIGFROMSTACK v0, v1, v3",
+        "v7: int = OP_CHECKSIG v0, v5",
+        "v8: int = OP_CHECKSIGADD v0, v7, v6",
+        "v11: bool = OP_WITHIN v2, v9, v10",
+        "v12: bool = OP_GREATERTHANOREQUAL v8, v2",
+        "v15: int = OP_INSPECTASSETGROUPSUM v13, v14",
+        "v17: int = OP_INSPECTASSETGROUPSUM v13, v16",
+        "v18: int = OP_SUB v15, v17",
+        "v22: bytes, v23: int = OP_INSPECTINPUTSCRIPTPUBKEY v21",
+        "OP_NUMEQUAL v23, v24",
+    ];
+    for line in expected {
+        assert!(lowered.contains(line), "{line}\n{lowered}");
+    }
+}

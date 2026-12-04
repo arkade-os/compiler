@@ -77,7 +77,20 @@ pub(crate) enum InstKind {
     Const(Literal),
     /// A constructor argument, filled in when the contract is deployed.
     Constructor(String),
+    /// Results in the order the opcode pushes them. `OP_SIZE` gives only the size: it leaves
+    /// its operand where it was.
     Op(Opcode),
+    /// The operand as another type, which emits nothing.
+    Cast,
+    /// `OP_ECPAIRING` over each pair's six coordinates, then the curve.
+    Pairing,
+    /// `OP_TUNNEL` over the output index, the policy flags, then each exception's two fields.
+    Tunnel,
+    /// The record of input `args[1]` of group `args[0]`: its type, index and amount, or with
+    /// `txid` its txid, which only a proof input has.
+    GroupInput {
+        txid: bool,
+    },
     /// Element `args[0]` of `args[1..]`.
     Select,
     /// `args[2..]` with element `args[0]` replaced by `args[1]`.

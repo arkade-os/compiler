@@ -1,6 +1,8 @@
 //! Lowers a file's functions from the HIR into the IR. Structs and arrays split into a value per
 //! field and element, loops unroll, and each local becomes the value last assigned to it.
 
+mod native;
+
 use std::collections::HashMap;
 use std::{mem, result};
 
@@ -11,9 +13,11 @@ use crate::hir::body::{StmtId, Target};
 use crate::hir::ty::Ty as HirTy;
 use crate::hir::typeck::Types;
 use crate::hir::{consts, DefId, DefKind, FileId, Program};
-use crate::models::{self, Segment};
+use crate::models::{self, GroupIOSource, Segment};
 use crate::opcodes::Opcode;
 use crate::operators::{BinaryOperator, OperatorClass};
+use crate::properties::GroupProperty;
+use crate::types::group_io_source;
 
 /// A value split into its leaves, or the types of one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -394,11 +398,9 @@ impl<'a> Lowerer<'a> {
                 self.index(region, &value, *index)?
             }
             Expr::FieldAccess { value, field } => {
+                let ty = self.types.exprs[value].clone();
                 let value = self.expr(region, *value)?;
-                match value.field(field) {
-                    Some(field) => field.clone(),
-                    None => return unsupported(format!("the field `{field}`")),
-                }
+                self.member(region, value, &ty, field)?.0
             }
             Expr::ArrayLiteral(elements) => Tree::Elements(
                 (elements.iter())
@@ -428,14 +430,7 @@ impl<'a> Lowerer<'a> {
             Expr::BinaryOp { left, op, right } => {
                 Tree::Leaf(self.binary(region, expr, *left, *op, *right)?)
             }
-            other => {
-                return unsupported(
-                    format!("{other:?}")
-                        .split([' ', '(', '{'])
-                        .next()
-                        .unwrap_or_default(),
-                )
-            }
+            _ => self.native(region, expr)?,
         })
     }
 
@@ -521,7 +516,68 @@ impl<'a> Lowerer<'a> {
             Res::Operator(_) => return unsupported("the operator's key or exit delay"),
             Res::Err => return unsupported("an unresolved name"),
         };
-        at(&root, &place.segments).cloned()
+        let bare = Place {
+            segments: Vec::new(),
+            ..place.clone()
+        };
+        let mut ty = self.program.place_ty(&self.types.locals, &bare);
+        let mut value = root;
+        let mut segments = place.segments.iter();
+        while let Some(segment) = segments.next() {
+            (value, ty) = match segment {
+                Segment::Index(index) => match value.element(*index) {
+                    Some(element) => (element.clone(), ty.element()),
+                    None => return unsupported("a constant index past the end"),
+                },
+                Segment::Field(io) if ty == HirTy::AssetGroup && group_io_source(io).is_some() => {
+                    let Some(Segment::Field(length)) = segments.next() else {
+                        return unsupported("an asset group's records other than their length");
+                    };
+                    debug_assert_eq!(length, "length");
+                    let outputs = group_io_source(io) == Some(GroupIOSource::Outputs);
+                    let source = self.int(region, usize::from(outputs));
+                    let Tree::Leaf(group) = value else {
+                        unreachable!("an asset group is one value");
+                    };
+                    let opcode = Opcode::InspectAssetGroupNum;
+                    let count = self.op(region, opcode, &[group, source], Ty::Int);
+                    (Tree::Leaf(count), HirTy::Int)
+                }
+                Segment::Field(field) => self.member(region, value, &ty, field)?,
+            };
+        }
+        Ok(value)
+    }
+
+    /// Member `field` of `value`, of type `ty`, with its type.
+    fn member(
+        &mut self,
+        region: RegionId,
+        value: Tree<ValueId>,
+        ty: &HirTy,
+        field: &str,
+    ) -> Result<(Tree<ValueId>, HirTy)> {
+        let member_ty = self.program.member_ty(ty, field);
+        let member = match (&value, ty) {
+            (Tree::Leaf(group), HirTy::AssetGroup) => {
+                let Some(property) = GroupProperty::from_name(field) else {
+                    return unsupported(format!("the asset group property `{field}`"));
+                };
+                let layout = layout(self.program, &member_ty)?;
+                self.group_property(region, *group, property, layout)?
+            }
+            (Tree::Elements(elements), _) if field == "length" => {
+                Tree::Leaf(self.int(region, elements.len()))
+            }
+            (Tree::Leaf(bytes), _) if field == "length" => {
+                Tree::Leaf(self.op(region, Opcode::Size, &[*bytes], Ty::Int))
+            }
+            _ => match value.field(field) {
+                Some(member) => member.clone(),
+                None => return unsupported(format!("the field `{field}`")),
+            },
+        };
+        Ok((member, member_ty))
     }
 
     /// A constructor parameter's leaves, each named as the deployed contract fills it in.

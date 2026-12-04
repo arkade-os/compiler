@@ -1,0 +1,575 @@
+//! Lowers introspection, asset and builtin expressions onto the opcodes that compute them.
+
+use super::{layout, unsupported, Lowerer, Result, Tree};
+use crate::builtins::{Builtin, Lowering};
+use crate::hir::body::{Expr, ExprId};
+use crate::hir::ty::Ty as HirTy;
+use crate::ir::{InstKind, Literal, RegionId, Ty, ValueId};
+use crate::models::{AssetLookupSource, GroupIOSource};
+use crate::opcodes::Opcode;
+use crate::properties::{
+    AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
+    TxProperty,
+};
+
+impl Lowerer<'_> {
+    /// The value of `expr` when it is one of the expressions this module lowers.
+    pub(super) fn native(&mut self, region: RegionId, expr: ExprId) -> Result<Tree<ValueId>> {
+        let whole = |this: &Self| layout(this.program, &this.types.exprs[&expr]);
+        Ok(match &self.body.exprs[expr] {
+            Expr::This(property) => Tree::Leaf(self.op(region, this(*property), &[], Ty::Int)),
+            Expr::TxIntrospection(property) => {
+                let (opcode, ty) = tx(*property);
+                Tree::Leaf(self.op(region, opcode, &[], ty))
+            }
+            Expr::InputIntrospection { index, property } => {
+                let index = self.scalar(region, *index)?;
+                let (opcode, part) = input(*property);
+                self.inspect(region, opcode, vec![index], whole(self)?, part)?
+            }
+            Expr::OutputIntrospection { index, property } => {
+                let index = self.scalar(region, *index)?;
+                let (opcode, part) = output(*property);
+                self.inspect(region, opcode, vec![index], whole(self)?, part)?
+            }
+            Expr::AssetLookup {
+                source,
+                index,
+                asset_id,
+            } => {
+                let [amount, found] = self.lookup(region, source, *index, *asset_id)?;
+                self.check(region, Opcode::Verify, &[found]);
+                Tree::Leaf(amount)
+            }
+            Expr::AssetHas {
+                source,
+                index,
+                asset_id,
+            } => Tree::Leaf(self.lookup(region, source, *index, *asset_id)?[1]),
+            Expr::AssetTryLookup {
+                source,
+                index,
+                asset_id,
+            } => {
+                let found = self.lookup(region, source, *index, *asset_id)?;
+                whole(self)?.refill(&mut found.into_iter())
+            }
+            Expr::AssetCount { source, index } => {
+                let index = self.scalar(region, *index)?;
+                let opcode = match source {
+                    AssetLookupSource::Input => Opcode::InspectInAssetCount,
+                    AssetLookupSource::Output => Opcode::InspectOutAssetCount,
+                };
+                Tree::Leaf(self.op(region, opcode, &[index], Ty::Int))
+            }
+            Expr::AssetAt {
+                source,
+                io_index,
+                asset_index,
+                property,
+            } => {
+                let args = vec![
+                    self.scalar(region, *io_index)?,
+                    self.scalar(region, *asset_index)?,
+                ];
+                let opcode = match source {
+                    AssetLookupSource::Input => Opcode::InspectInAssetAt,
+                    AssetLookupSource::Output => Opcode::InspectOutAssetAt,
+                };
+                let types = [Ty::Bytes32, Ty::Int, Ty::Int];
+                let [txid, gidx, amount] = self.results(region, opcode, args, types);
+                match property {
+                    None => whole(self)?.refill(&mut [txid, gidx, amount].into_iter()),
+                    Some(AssetProperty::AssetId) => {
+                        whole(self)?.refill(&mut [txid, gidx].into_iter())
+                    }
+                    Some(AssetProperty::Amount) => Tree::Leaf(amount),
+                }
+            }
+            Expr::GroupLookup { asset_id } => {
+                let [group, found] = self.find_group(region, *asset_id)?;
+                self.check(region, Opcode::Verify, &[found]);
+                Tree::Leaf(group)
+            }
+            Expr::GroupHas { asset_id } => Tree::Leaf(self.find_group(region, *asset_id)?[1]),
+            Expr::AssetGroupAt { index } => Tree::Leaf(self.scalar(region, *index)?),
+            Expr::AssetGroupsLength => {
+                Tree::Leaf(self.op(region, Opcode::InspectNumAssetGroups, &[], Ty::Int))
+            }
+            Expr::GroupProperty { group, property } => {
+                let group = self.scalar(region, *group)?;
+                self.group_property(region, group, *property, whole(self)?)?
+            }
+            Expr::GroupControlIs { group, asset_id } => {
+                let group = self.scalar(region, *group)?;
+                let [ctrl_txid, ctrl_gidx, _] = self.control(region, group);
+                let [txid, gidx] = self.pair(region, *asset_id)?;
+                let gidx = self.op(region, Opcode::NumEqual, &[ctrl_gidx, gidx], Ty::Bool);
+                let txid = self.op(region, Opcode::Equal, &[ctrl_txid, txid], Ty::Bool);
+                Tree::Leaf(self.op(region, Opcode::BoolAnd, &[gidx, txid], Ty::Bool))
+            }
+            Expr::GroupIoAccess {
+                group,
+                io_index,
+                source,
+                property,
+            } => {
+                let args = vec![
+                    self.scalar(region, *group)?,
+                    self.scalar(region, *io_index)?,
+                ];
+                self.group_record(region, args, source, *property, whole(self)?)?
+            }
+            Expr::IntentInspect {
+                path,
+                presence_only,
+            } => {
+                let path = self.scalar(region, *path)?;
+                let opcode = Opcode::InspectIntentMessage;
+                let [value, found] =
+                    self.results(region, opcode, vec![path], [Ty::Bytes, Ty::Bool]);
+                if *presence_only {
+                    Tree::Leaf(found)
+                } else {
+                    self.check(region, Opcode::Verify, &[found]);
+                    Tree::Leaf(value)
+                }
+            }
+            Expr::PacketInspect {
+                packet_type,
+                presence_only,
+            } => {
+                let args = vec![self.scalar(region, *packet_type)?];
+                self.packet(region, Opcode::InspectPacket, args, *presence_only)
+            }
+            Expr::InputPacketInspect {
+                index,
+                packet_type,
+                presence_only,
+            } => {
+                let args = vec![
+                    self.scalar(region, *packet_type)?,
+                    self.scalar(region, *index)?,
+                ];
+                self.packet(region, Opcode::InspectInputPacket, args, *presence_only)
+            }
+            Expr::Tunnel {
+                output_index,
+                policy,
+                exceptions,
+            } => {
+                let mut args = vec![self.scalar(region, *output_index)?];
+                let set = |&flag: &ExprId| matches!(&self.body.exprs[flag], Expr::Literal(l) if l == "true");
+                let flags = (policy.iter().enumerate())
+                    .filter(|(_, flag)| set(flag))
+                    .fold(0, |flags, (bit, _)| flags | 1 << bit);
+                args.push(self.int(region, flags));
+                for &exception in exceptions {
+                    args.extend(self.pair(region, exception)?);
+                }
+                let ty = layout(self.program, &self.types.exprs[&expr])?.leaves()[0];
+                Tree::Leaf(self.push_value(region, InstKind::Tunnel, args, ty))
+            }
+            Expr::Cast { target, data } => Tree::Leaf(self.cast(region, target, *data)?),
+            Expr::Builtin { builtin, args } => self.builtin(region, expr, builtin, args)?,
+            Expr::Call { name, .. } => return unsupported(format!("a call to `{name}`")),
+            Expr::ContractInstance { name, .. } => {
+                return unsupported(format!("an instance of `{name}`"))
+            }
+            _ => unreachable!("the caller lowers the other expressions"),
+        })
+    }
+
+    fn results<const N: usize>(
+        &mut self,
+        region: RegionId,
+        opcode: Opcode,
+        args: Vec<ValueId>,
+        types: [Ty; N],
+    ) -> [ValueId; N] {
+        let inst = self.push(region, InstKind::Op(opcode), args, &types);
+        let results = self.function.insts[inst].results.clone();
+        results.try_into().expect("a result per type")
+    }
+
+    /// An inspection's results, or its result `part` alone, as a value of type `whole`.
+    fn inspect(
+        &mut self,
+        region: RegionId,
+        opcode: Opcode,
+        args: Vec<ValueId>,
+        whole: Tree<Ty>,
+        part: Option<usize>,
+    ) -> Result<Tree<ValueId>> {
+        let (_, pushes) = opcode
+            .stack_effect()
+            .expect("an inspection pushes a fixed count");
+        let types = match part {
+            None => whole.leaves(),
+            Some(_) => vec![Ty::Bytes, Ty::Int],
+        };
+        if types.len() != pushes {
+            return unsupported("an inspection whose type does not match its opcode");
+        }
+        let inst = self.push(region, InstKind::Op(opcode), args, &types);
+        let results = self.function.insts[inst].results.clone();
+        Ok(match part {
+            None => whole.refill(&mut results.into_iter()),
+            Some(part) => Tree::Leaf(results[part]),
+        })
+    }
+
+    /// An asset id's txid, then its gidx.
+    fn pair(&mut self, region: RegionId, asset_id: ExprId) -> Result<[ValueId; 2]> {
+        match self.expr(region, asset_id)?.leaves().try_into() {
+            Ok(pair) => Ok(pair),
+            Err(_) => unsupported("an asset id that is not a txid and a gidx"),
+        }
+    }
+
+    fn lookup(
+        &mut self,
+        region: RegionId,
+        source: &AssetLookupSource,
+        index: ExprId,
+        asset_id: ExprId,
+    ) -> Result<[ValueId; 2]> {
+        let mut args = vec![self.scalar(region, index)?];
+        args.extend(self.pair(region, asset_id)?);
+        let opcode = match source {
+            AssetLookupSource::Input => Opcode::InspectInAssetLookup,
+            AssetLookupSource::Output => Opcode::InspectOutAssetLookup,
+        };
+        Ok(self.results(region, opcode, args, [Ty::Int, Ty::Bool]))
+    }
+
+    fn find_group(&mut self, region: RegionId, asset_id: ExprId) -> Result<[ValueId; 2]> {
+        let args = self.pair(region, asset_id)?.to_vec();
+        let opcode = Opcode::FindAssetGroupByAssetId;
+        Ok(self.results(region, opcode, args, [Ty::Int, Ty::Bool]))
+    }
+
+    /// The group's control asset id and whether it has one.
+    fn control(&mut self, region: RegionId, group: ValueId) -> [ValueId; 3] {
+        let types = [Ty::Bytes32, Ty::Int, Ty::Bool];
+        self.results(region, Opcode::InspectAssetGroupCtrl, vec![group], types)
+    }
+
+    pub(super) fn group_property(
+        &mut self,
+        region: RegionId,
+        group: ValueId,
+        property: GroupProperty,
+        whole: Tree<Ty>,
+    ) -> Result<Tree<ValueId>> {
+        let aggregate = |this: &mut Self, opcode: Opcode, outputs: bool| {
+            let source = this.int(region, usize::from(outputs));
+            this.op(region, opcode, &[group, source], Ty::Int)
+        };
+        Ok(match property {
+            GroupProperty::SumInputs => {
+                Tree::Leaf(aggregate(self, Opcode::InspectAssetGroupSum, false))
+            }
+            GroupProperty::SumOutputs => {
+                Tree::Leaf(aggregate(self, Opcode::InspectAssetGroupSum, true))
+            }
+            GroupProperty::NumInputs => {
+                Tree::Leaf(aggregate(self, Opcode::InspectAssetGroupNum, false))
+            }
+            GroupProperty::NumOutputs => {
+                Tree::Leaf(aggregate(self, Opcode::InspectAssetGroupNum, true))
+            }
+            GroupProperty::Delta => {
+                let outputs = aggregate(self, Opcode::InspectAssetGroupSum, true);
+                let inputs = aggregate(self, Opcode::InspectAssetGroupSum, false);
+                Tree::Leaf(self.op(region, Opcode::Sub, &[outputs, inputs], Ty::Int))
+            }
+            GroupProperty::HasControl => Tree::Leaf(self.control(region, group)[2]),
+            GroupProperty::ControlAssetId => {
+                let [txid, gidx, found] = self.control(region, group);
+                self.check(region, Opcode::Verify, &[found]);
+                whole.refill(&mut [txid, gidx].into_iter())
+            }
+            GroupProperty::MetadataHash => {
+                let opcode = Opcode::InspectAssetGroupMetadataHash;
+                Tree::Leaf(self.op(region, opcode, &[group], Ty::Bytes32))
+            }
+            GroupProperty::AssetId => {
+                let opcode = Opcode::InspectAssetGroupAssetId;
+                let ids = self.results(region, opcode, vec![group], [Ty::Bytes32, Ty::Int]);
+                whole.refill(&mut ids.into_iter())
+            }
+            GroupProperty::IsFresh => {
+                let opcode = Opcode::InspectAssetGroupAssetId;
+                let [txid, _] = self.results(region, opcode, vec![group], [Ty::Bytes32, Ty::Int]);
+                let this_tx = self.op(region, Opcode::Txid, &[], Ty::Bytes32);
+                Tree::Leaf(self.op(region, Opcode::Equal, &[txid, this_tx], Ty::Bool))
+            }
+        })
+    }
+
+    fn group_record(
+        &mut self,
+        region: RegionId,
+        mut args: Vec<ValueId>,
+        source: &GroupIOSource,
+        property: Option<GroupIoProperty>,
+        whole: Tree<Ty>,
+    ) -> Result<Tree<ValueId>> {
+        let record = match (source, property) {
+            (GroupIOSource::Inputs, Some(GroupIoProperty::Txid)) => {
+                let kind = InstKind::GroupInput { txid: true };
+                return Ok(Tree::Leaf(self.push_value(region, kind, args, Ty::Bytes32)));
+            }
+            (GroupIOSource::Inputs, _) => {
+                let kind = InstKind::GroupInput { txid: false };
+                let inst = self.push(region, kind, args, &[Ty::Int; 3]);
+                self.function.insts[inst].results.clone()
+            }
+            (GroupIOSource::Outputs, Some(GroupIoProperty::Txid)) => {
+                return unsupported("an output record's txid");
+            }
+            (GroupIOSource::Outputs, _) => {
+                args.push(self.int(region, 1));
+                let opcode = Opcode::InspectAssetGroup;
+                self.results(region, opcode, args, [Ty::Int; 3]).to_vec()
+            }
+        };
+        Ok(match property {
+            None => whole.refill(&mut record.into_iter()),
+            Some(GroupIoProperty::Type) => Tree::Leaf(record[0]),
+            Some(GroupIoProperty::Index) => Tree::Leaf(record[1]),
+            Some(GroupIoProperty::Amount) => Tree::Leaf(record[2]),
+            Some(GroupIoProperty::Txid) => unreachable!("returned above"),
+        })
+    }
+
+    /// The bytes a packet inspection finds, which must be there, or whether it found them.
+    fn packet(
+        &mut self,
+        region: RegionId,
+        opcode: Opcode,
+        args: Vec<ValueId>,
+        presence_only: bool,
+    ) -> Tree<ValueId> {
+        let [bytes, found] = self.results(region, opcode, args, [Ty::Bytes, Ty::Bool]);
+        if presence_only {
+            return Tree::Leaf(found);
+        }
+        let one = self.int(region, 1);
+        self.check(region, Opcode::EqualVerify, &[found, one]);
+        Tree::Leaf(bytes)
+    }
+
+    fn cast(&mut self, region: RegionId, target: &str, data: ExprId) -> Result<ValueId> {
+        let from = self.types.exprs[&data].clone();
+        let value = self.scalar(region, data)?;
+        let to = HirTy::parse(target);
+        if from == to {
+            return Ok(value);
+        }
+        let ty = super::scalar(&to)?;
+        let value = match (target, &from) {
+            ("bytes", HirTy::Int) => self.op(region, Opcode::Bin2Num, &[value], ty),
+            ("bytes", HirTy::Bool) | ("int" | "bool", _) => {
+                self.op(region, Opcode::NotEqual0, &[value], ty)
+            }
+            ("bytes20" | "bytes32", _) => {
+                let width = if target == "bytes20" { 20 } else { 32 };
+                let size = self.op(region, Opcode::Size, &[value], Ty::Int);
+                let width = self.int(region, width);
+                self.check(region, Opcode::EqualVerify, &[size, width]);
+                value
+            }
+            _ => value,
+        };
+        if self.function.values[value].ty == ty {
+            return Ok(value);
+        }
+        Ok(self.push_value(region, InstKind::Cast, vec![value], ty))
+    }
+
+    fn builtin(
+        &mut self,
+        region: RegionId,
+        expr: ExprId,
+        builtin: &Builtin,
+        args: &[ExprId],
+    ) -> Result<Tree<ValueId>> {
+        let result = layout(self.program, &self.types.exprs[&expr]);
+        match builtin.lowering {
+            Lowering::Multisig => return self.multisig(region, args),
+            Lowering::Pairing => return self.pairing(region, args),
+            Lowering::Opcodes(_) | Lowering::Check(_) => {}
+        }
+        let mut operands = Vec::new();
+        for &arg in args {
+            operands.extend(self.expr(region, arg)?.leaves());
+        }
+        if builtin.name == "bytes2uint" {
+            let zero = InstKind::Const(Literal::Bytes(vec![0]));
+            operands.push(self.push_value(region, zero, Vec::new(), Ty::Bytes));
+        }
+        let (Lowering::Opcodes(opcodes) | Lowering::Check(opcodes)) = builtin.lowering else {
+            unreachable!("multisig and pairing returned above");
+        };
+        if let Lowering::Check(_) = builtin.lowering {
+            self.sequence(region, operands, opcodes, &[])?;
+            let ok = self.int(region, 1);
+            self.function.values[ok].ty = Ty::Bool;
+            return Ok(Tree::Leaf(ok));
+        }
+        let result = result?;
+        let results = self.sequence(region, operands, opcodes, &result.leaves())?;
+        Ok(result.refill(&mut results.into_iter()))
+    }
+
+    /// Runs `opcodes` over `stack`, the last one giving values of `types`, and returns what is
+    /// left. Opcodes that move items reorder the values; `OP_SIZE` leaves its operand below.
+    fn sequence(
+        &mut self,
+        region: RegionId,
+        mut stack: Vec<ValueId>,
+        opcodes: &[Opcode],
+        types: &[Ty],
+    ) -> Result<Vec<ValueId>> {
+        for (position, &opcode) in opcodes.iter().enumerate() {
+            let depth = stack.len();
+            match opcode {
+                Opcode::Swap if depth >= 2 => stack.swap(depth - 1, depth - 2),
+                Opcode::Nip if depth >= 2 => drop(stack.remove(depth - 2)),
+                Opcode::Drop if depth >= 1 => drop(stack.pop()),
+                Opcode::Size if depth >= 1 => {
+                    let size = self.op(region, Opcode::Size, &stack[depth - 1..], Ty::Int);
+                    stack.push(size);
+                }
+                opcode => {
+                    let Some((pops, pushes)) = opcode.stack_effect().filter(|&(p, _)| p <= depth)
+                    else {
+                        return unsupported(format!("the opcode sequence {opcodes:?}"));
+                    };
+                    let types = match position + 1 == opcodes.len() {
+                        true => types.to_vec(),
+                        false => vec![Ty::Bytes; pushes],
+                    };
+                    if types.len() != pushes {
+                        return unsupported(format!("the opcode sequence {opcodes:?}"));
+                    }
+                    let args = stack.split_off(depth - pops);
+                    let inst = self.push(region, InstKind::Op(opcode), args, &types);
+                    stack.extend(self.function.insts[inst].results.clone());
+                }
+            }
+        }
+        Ok(stack)
+    }
+
+    /// Counts the valid signatures, each against the key at its position, and compares the count
+    /// with the threshold: all keys unless one is given.
+    fn multisig(&mut self, region: RegionId, args: &[ExprId]) -> Result<Tree<ValueId>> {
+        let (Tree::Elements(keys), Tree::Elements(signatures)) =
+            (self.expr(region, args[0])?, self.expr(region, args[1])?)
+        else {
+            return unsupported("multisig keys or signatures that are not arrays");
+        };
+        let mut count = None;
+        for (key, signature) in keys.iter().zip(&signatures) {
+            let (Tree::Leaf(key), Tree::Leaf(signature)) = (key, signature) else {
+                return unsupported("multisig keys or signatures that are not scalars");
+            };
+            count = Some(match count {
+                None => self.op(region, Opcode::CheckSig, &[*signature, *key], Ty::Int),
+                Some(n) => self.op(region, Opcode::CheckSigAdd, &[*signature, n, *key], Ty::Int),
+            });
+        }
+        let count = count.ok_or_else(|| super::Unsupported("a multisig without keys".into()))?;
+        let all = keys.len();
+        let threshold = match args.get(2) {
+            None => Some(all),
+            Some(&threshold) => self.constant_index(threshold).ok(),
+        };
+        let (threshold, compare) = match threshold {
+            Some(threshold) => {
+                let compare = if threshold == all {
+                    Opcode::NumEqual
+                } else {
+                    Opcode::GreaterThanOrEqual
+                };
+                (self.int(region, threshold), compare)
+            }
+            None => {
+                let threshold = self.scalar(region, args[2])?;
+                let (one, above) = (self.int(region, 1), self.int(region, all + 1));
+                let within = self.op(region, Opcode::Within, &[threshold, one, above], Ty::Bool);
+                self.check(region, Opcode::Verify, &[within]);
+                (threshold, Opcode::GreaterThanOrEqual)
+            }
+        };
+        Ok(Tree::Leaf(self.op(
+            region,
+            compare,
+            &[count, threshold],
+            Ty::Bool,
+        )))
+    }
+
+    /// Each (G1, G2) pair's coordinates, then the curve.
+    fn pairing(&mut self, region: RegionId, args: &[ExprId]) -> Result<Tree<ValueId>> {
+        let (Tree::Elements(g1), Tree::Elements(g2)) =
+            (self.expr(region, args[0])?, self.expr(region, args[1])?)
+        else {
+            return unsupported("pairing points that are not arrays");
+        };
+        let mut operands = Vec::new();
+        for (g1, g2) in g1.iter().zip(&g2) {
+            operands.extend(g1.leaves());
+            operands.extend(g2.leaves());
+        }
+        operands.push(self.scalar(region, args[2])?);
+        Ok(Tree::Leaf(self.push_value(
+            region,
+            InstKind::Pairing,
+            operands,
+            Ty::Bool,
+        )))
+    }
+}
+
+fn this(property: ThisProperty) -> Opcode {
+    match property {
+        ThisProperty::ActiveInputIndex => Opcode::PushCurrentInputIndex,
+        ThisProperty::Expiry => Opcode::PushExpiry,
+    }
+}
+
+fn tx(property: TxProperty) -> (Opcode, Ty) {
+    match property {
+        TxProperty::Version => (Opcode::InspectVersion, Ty::Int),
+        TxProperty::Locktime => (Opcode::InspectLockTime, Ty::Int),
+        TxProperty::NumInputs => (Opcode::InspectNumInputs, Ty::Int),
+        TxProperty::NumOutputs => (Opcode::InspectNumOutputs, Ty::Int),
+        TxProperty::Weight => (Opcode::TxWeight, Ty::Int),
+        TxProperty::Id => (Opcode::Txid, Ty::Bytes32),
+    }
+}
+
+/// The opcode that inspects `property`, and which of its results it is when it is only one.
+fn input(property: InputProperty) -> (Opcode, Option<usize>) {
+    match property {
+        InputProperty::Value => (Opcode::InspectInputValue, None),
+        InputProperty::WitnessVersion => (Opcode::InspectInputScriptPubKey, Some(1)),
+        InputProperty::Sequence => (Opcode::InspectInputSequence, None),
+        InputProperty::Outpoint => (Opcode::InspectInputOutpoint, None),
+        InputProperty::ArkadeScriptHash => (Opcode::InspectInputArkadeScriptHash, None),
+        InputProperty::ArkadeWitnessHash => (Opcode::InspectInputArkadeWitnessHash, None),
+        InputProperty::Script => (Opcode::InspectInputScriptPubKey, None),
+    }
+}
+
+fn output(property: OutputProperty) -> (Opcode, Option<usize>) {
+    match property {
+        OutputProperty::Value => (Opcode::InspectOutputValue, None),
+        OutputProperty::WitnessVersion => (Opcode::InspectOutputScriptPubKey, Some(1)),
+        OutputProperty::Script => (Opcode::InspectOutputScriptPubKey, None),
+    }
+}

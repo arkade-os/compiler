@@ -101,7 +101,13 @@ impl Verifier<'_> {
             }
             InstKind::Constructor(_) => args.is_empty() && results.len() == 1,
             InstKind::Op(opcode) => {
-                !moves_data(*opcode) && opcode.stack_effect() == Some((args.len(), results.len()))
+                !moves_data(*opcode) && signature(*opcode) == Some((args.len(), results.len()))
+            }
+            InstKind::Cast => args.len() == 1 && results.len() == 1,
+            InstKind::Pairing => args.len() % 6 == 1 && results.len() == 1,
+            InstKind::Tunnel => args.len() >= 2 && args.len() % 2 == 0 && results.len() == 1,
+            InstKind::GroupInput { txid } => {
+                args.len() == 2 && results.len() == if *txid { 1 } else { 3 }
             }
             InstKind::Select => match args.split_first() {
                 Some((Ty::Int, elements)) => {
@@ -181,6 +187,14 @@ impl Verifier<'_> {
 fn callee_params(callee: &Function) -> Vec<Ty> {
     let params = &callee.regions[callee.body].params;
     params.iter().map(|&v| callee.values[v].ty).collect()
+}
+
+/// The values `opcode` takes and gives.
+fn signature(opcode: Opcode) -> Option<(usize, usize)> {
+    match opcode {
+        Opcode::Size => Some((1, 1)),
+        opcode => opcode.stack_effect(),
+    }
 }
 
 /// Opcodes that only move, copy, push or branch, which the stack scheduler emits.
