@@ -30,7 +30,7 @@ jobs:
       - name: Clippy with the WASM bindings
         run: cargo clippy --workspace --all-targets --features wasm -- -D warnings
       - name: Install Z3, which the superopt tests prove rewrites with
-        run: sudo apt-get install -y z3
+        run: sudo apt-get update && sudo apt-get install -y z3
       - name: Run tests
         run: cargo test --workspace --verbose
 
