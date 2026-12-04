@@ -211,6 +211,19 @@ fn symbols_survive_constant_and_scope_errors() {
 }
 
 #[test]
+fn an_inferred_local_is_typed_in_a_file_that_fails_a_scope_check() {
+    let source = "contract C() { function spend(int n, Missing m) { let total = n + 1; require(total > 0); } }";
+    let files = BTreeMap::from([("main.ark".to_string(), source.to_string())]);
+    let analysis = analyze("main.ark", &files);
+    assert!(analysis.contract().is_none());
+    let total = analysis
+        .symbols()
+        .definition_at("main.ark", source.find("total > 0").unwrap())
+        .unwrap();
+    assert_eq!(describe(&files, total), "Variable total int main.ark:1:55");
+}
+
+#[test]
 fn references_in_parentheses_and_after_new_cover_the_name() {
     let source = "import \"d.ark\";
 contract C(int a) {

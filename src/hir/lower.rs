@@ -25,6 +25,7 @@ pub(super) fn function(
     let mut lowerer = Lowerer::new(program, file, Some(owner), !function.is_static);
     let params = lowerer.parameters(&function.parameters);
     let statements = lowerer.statements(&function.statements);
+    lowerer.map.declaration = function.declaration;
     lowerer.finish(params, Root::Statements(statements))
 }
 
@@ -64,6 +65,7 @@ pub(super) fn tapscript(
         message: require.message.clone(),
     });
     let requires = requires.collect();
+    lowerer.map.declaration = tapscript.declaration;
     let body = TapBody {
         exprs: lowerer.exprs,
         locals: lowerer.locals,
@@ -244,6 +246,9 @@ impl<'a> Lowerer<'a> {
         };
         let id = self.stmts.alloc(stmt);
         self.map.stmts.insert(id, located.span);
+        if !located.branches.is_empty() {
+            self.map.branches.insert(id, located.branches.clone());
+        }
         id
     }
 

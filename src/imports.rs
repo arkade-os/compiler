@@ -1320,9 +1320,8 @@ fn load(
             None => declare(path, &contract, &mut names, &mut locals).map_err(LoadFailure::from),
         };
         if let Err(error) = declared {
-            // The contract is not typed yet, so an inferred `let` gets no type in its symbol.
-            if let Some(symbols) = &mut collected.symbols {
-                symbols.collect(path, &contract, &own_structs, &selections);
+            if let (Some(symbols), Some(file)) = (&mut collected.symbols, hir_file) {
+                symbols.collect(&collected.program, file, &selections);
             }
             return Err(error);
         }
@@ -1392,9 +1391,8 @@ fn load(
         let checked = compiler::fold_constants(&mut contract)
             .and_then(|()| scope::check(&collected.program, hir_file, &unlisted));
         if let Err(error) = checked {
-            // The contract is not typed yet, so an inferred `let` gets no type in its symbol.
             if let Some(symbols) = &mut collected.symbols {
-                symbols.collect(path, &contract, &own_structs, &selections);
+                symbols.collect(&collected.program, hir_file, &selections);
             }
             return Err(error.into());
         }
@@ -1451,7 +1449,7 @@ fn load(
         // as its symbol's type, so hover shows `Policy#2` and completion offers no fields; give
         // symbols the readable name and its struct's fields if editors need them.
         if let Some(symbols) = &mut collected.symbols {
-            symbols.collect(path, &contract, &own_structs, &selections);
+            symbols.collect(&collected.program, hir_file, &selections);
         }
         let prepared = prepared
             .map_err(|diagnostics| LoadFailure::Diagnostics(diagnostics, source.clone()))?;

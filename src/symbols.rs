@@ -1,11 +1,13 @@
-//! Definitions and references with their source positions, for editors. Each analyzed file's
-//! typed `Contract` gives its definitions, in turn, so an import lists its dependency's exports;
-//! the HIR gives the references.
+//! Definitions and references with their source positions, for editors, read from the HIR. Each
+//! analyzed file's definitions are recorded in turn, so an import lists its dependency's exports.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::Span;
-use crate::models::{Contract, LocatedStatement, Statement, TypeName};
+use crate::hir::body::{Body, BodySourceMap, ExprId, Local, LocalId, Stmt, StmtId};
+use crate::hir::typeck::Types;
+use crate::hir::Arena;
+use crate::models::TypeName;
 use crate::types::ArkType;
 use crate::{hir, parser};
 
@@ -118,15 +120,15 @@ impl Symbols {
         visible
     }
 
-    /// Record the definitions of `contract`, typed, as `file`, which imports the names each of
-    /// `imports` selects from its dependency, under their aliases.
+    /// Record the definitions of `file`, which imports the names each of `imports` selects from
+    /// its dependency, under their aliases.
     pub(crate) fn collect(
         &mut self,
-        file: &str,
-        contract: &Contract,
-        own_structs: &HashSet<String>,
+        program: &hir::Program,
+        file: hir::FileId,
         imports: &[(String, Span, parser::Selection)],
     ) {
+        let path = program.files[file].path.as_str();
         let mut names = Names::default();
         // A dependency that failed before its names were recorded has none.
         for (dependency, _, selection) in imports {
@@ -152,81 +154,65 @@ impl Symbols {
         }
         let mut collector = Collector {
             symbols: self,
+            program,
             file,
         };
-        let owner = (!contract.name.is_empty()).then_some(contract.name.as_str());
-        if let Some(owner) = owner {
-            let kind = match contract.is_library {
-                true => SymbolKind::Library,
-                false => SymbolKind::Contract,
+        let contract = program.files[file].contract;
+        let owner = contract.map(|def| program.defs[def].name.as_str());
+        let children = |kind| {
+            contract
+                .into_iter()
+                .flat_map(move |c| program.children(c, kind))
+        };
+        if let (Some(def), Some(owner)) = (contract, owner) {
+            let kind = match program.defs[def].kind {
+                hir::DefKind::Library => SymbolKind::Library,
+                _ => SymbolKind::Contract,
             };
-            let id = collector.define(owner, kind, None, contract.span, None);
+            let id = collector.def(def, kind);
             names.export(owner.to_string(), id);
         }
-        for definition in contract
-            .structs
-            .iter()
-            .filter(|s| own_structs.contains(&s.name))
-        {
-            let span = definition.span;
-            let id = collector.define(&definition.name, SymbolKind::Struct, None, span, None);
-            names.export(definition.name.clone(), id);
-            for field in &definition.fields {
-                let ty = Some(field.param_type.clone());
-                let id = collector.define(&field.name, SymbolKind::Field, ty, field.span, None);
-                collector.symbols.definitions[id].owner = Some(definition.name.clone());
+        for &definition in &program.files[file].structs {
+            let id = collector.def(definition, SymbolKind::Struct);
+            let name = &program.defs[definition].name;
+            names.export(name.clone(), id);
+            for field in program.children(definition, hir::DefKind::Field) {
+                let id = collector.def(field, SymbolKind::Field);
+                collector.symbols.definitions[id].owner = Some(name.clone());
             }
         }
-        for constant in contract.constants.iter().filter(|c| !c.name.contains('.')) {
-            let ty = Some(constant.const_type.clone());
-            let id = collector.define(
-                &constant.name,
-                SymbolKind::Constant,
-                ty,
-                constant.span,
-                None,
-            );
-            names.member(owner, &constant.name, id, true);
+        for constant in children(hir::DefKind::Constant) {
+            let id = collector.def(constant, SymbolKind::Constant);
+            names.member(owner, &program.defs[constant].name, id, true);
         }
-        let functions: Vec<_> = contract
-            .functions
-            .iter()
-            .filter(|f| !f.is_imported())
-            .collect();
-        for function in &functions {
-            let ty = function.return_type.clone();
-            let id = collector.define(
-                &function.name,
-                SymbolKind::Function,
-                ty,
-                function.span,
-                None,
-            );
+        let functions: Vec<_> = children(hir::DefKind::Function).collect();
+        for &function in &functions {
+            let id = collector.def(function, SymbolKind::Function);
             // An entrypoint cannot be called, so only a helper is a name in scope.
-            if function.is_private {
-                names.member(owner, &function.name, id, function.is_exported);
+            if program.private.contains(&function) {
+                let exported = program.exported.contains(&function);
+                names.member(owner, &program.defs[function].name, id, exported);
             }
         }
-        for tapscript in &contract.tapscripts {
-            let span = tapscript.span;
-            let id = collector.define(&tapscript.name, SymbolKind::Tapscript, None, span, None);
-            names.globals.insert(tapscript.name.clone(), id);
-            for input in &tapscript.inputs {
-                let ty = Some(input.param_type.clone());
-                let visible = Some(tapscript.declaration);
-                collector.define(&input.name, SymbolKind::Parameter, ty, input.span, visible);
+        for tapscript in children(hir::DefKind::Tapscript) {
+            let id = collector.def(tapscript, SymbolKind::Tapscript);
+            names
+                .globals
+                .insert(program.defs[tapscript].name.clone(), id);
+            if let Some((body, map)) = program.tapscripts.get(&tapscript) {
+                collector.inputs(&body.locals, &body.inputs, map);
             }
         }
-        for parameter in &contract.parameters {
-            let ty = Some(parameter.param_type.clone());
-            let span = parameter.span;
-            let id = collector.define(&parameter.name, SymbolKind::Parameter, ty, span, None);
-            names.globals.insert(parameter.name.clone(), id);
+        for parameter in children(hir::DefKind::Parameter) {
+            let id = collector.def(parameter, SymbolKind::Parameter);
+            names
+                .globals
+                .insert(program.defs[parameter].name.clone(), id);
         }
         collector
             .symbols
             .globals
-            .insert(file.to_string(), names.globals);
+            .insert(path.to_string(), names.globals);
         // A listed name and its alias each refer to the declaration.
         for (dependency, _, selection) in imports {
             let exports = collector.symbols.exports.get(dependency);
@@ -243,7 +229,7 @@ impl Symbols {
                         .symbols
                         .references
                         .extend(span.map(|span| Reference {
-                            file: file.to_string(),
+                            file: path.to_string(),
                             span,
                             definition,
                         }));
@@ -251,15 +237,16 @@ impl Symbols {
             }
         }
         for function in functions {
-            for parameter in &function.parameters {
-                let ty = Some(parameter.param_type.clone());
-                let visible = Some(function.declaration);
-                let (name, span) = (&parameter.name, parameter.span);
-                collector.define(name, SymbolKind::Parameter, ty, span, visible);
+            let Some((body, map)) = program.bodies.get(&function) else {
+                continue;
+            };
+            collector.inputs(&body.locals, &body.params, map);
+            if let hir::body::Root::Statements(statements) = &body.root {
+                let types = program.typeck.get(&function);
+                collector.statements((body, map, types), statements, map.declaration.end);
             }
-            collector.statements(&function.statements, function.declaration.end);
         }
-        self.exports.insert(file.to_string(), names.exports);
+        self.exports.insert(path.to_string(), names.exports);
     }
 
     /// Add a reference for each name `program` resolves to a recorded definition, then order
@@ -317,8 +304,12 @@ impl Names {
 /// Records one file's definitions.
 struct Collector<'a> {
     symbols: &'a mut Symbols,
-    file: &'a str,
+    program: &'a hir::Program,
+    file: hir::FileId,
 }
+
+/// A function body, with its spans and types.
+type At<'a> = (&'a Body, &'a BodySourceMap, Option<&'a Types>);
 
 impl Collector<'_> {
     fn define(
@@ -333,7 +324,7 @@ impl Collector<'_> {
             name: name.to_string(),
             kind,
             ty,
-            file: self.file.to_string(),
+            file: self.program.files[self.file].path.clone(),
             span,
             visible,
             owner: None,
@@ -341,72 +332,94 @@ impl Collector<'_> {
         self.symbols.definitions.len() - 1
     }
 
-    fn local(&mut self, name: &str, ty: Option<TypeName>, span: Span, start: usize, end: usize) {
+    /// Define a file-level declaration, with its type as written.
+    fn def(&mut self, def: hir::DefId, kind: SymbolKind) -> usize {
+        let ty = self.program.written.get(&def).cloned();
+        let def = &self.program.defs[def];
+        self.define(&def.name, kind, ty, def.span, None)
+    }
+
+    /// Define the parameters or inputs `locals` declares, visible across their declaration.
+    fn inputs(&mut self, locals: &Arena<Local>, inputs: &[LocalId], map: &BodySourceMap) {
+        for &input in inputs {
+            let ty = map.types.get(&input).cloned();
+            let visible = Some(map.declaration);
+            let name = &locals[input].name;
+            self.define(name, SymbolKind::Parameter, ty, map.locals[&input], visible);
+        }
+    }
+
+    fn local(&mut self, at: At, local: LocalId, ty: Option<TypeName>, start: usize, end: usize) {
         let visible = Some(Span { start, end });
-        self.define(name, SymbolKind::Variable, ty, span, visible);
+        let (body, map, _) = at;
+        let span = map.locals[&local];
+        self.define(
+            &body.locals[local].name,
+            SymbolKind::Variable,
+            ty,
+            span,
+            visible,
+        );
+    }
+
+    /// The type `at` gives `expr`, if it has one.
+    fn type_of(&self, at: At, expr: ExprId) -> Option<ArkType> {
+        let ty = at.2?.exprs.get(&expr)?;
+        Some(self.program.ark_type(self.file, ty))
     }
 
     /// Define the locals `statements` bind, each visible from its binding to `end`, the end of
     /// its block.
-    fn statements(&mut self, statements: &[LocatedStatement], end: usize) {
+    fn statements(&mut self, at: At, statements: &[StmtId], end: usize) {
         let int = || Some(TypeName::Named("int".to_string()));
-        for located in statements {
-            let after = located.span.end;
-            match &located.statement {
-                Statement::Declaration {
-                    name,
-                    declared_type,
-                } => {
-                    let ty = Some(declared_type.clone());
-                    self.local(name, ty, located.names[0], after, end)
+        let (body, map, _) = at;
+        for &statement in statements {
+            let after = map.stmts[&statement].end;
+            match &body.stmts[statement] {
+                Stmt::Declare { local, .. } => {
+                    let ty = map.types.get(local).cloned();
+                    self.local(at, *local, ty, after, end)
                 }
-                Statement::LetBinding {
-                    name,
-                    declared_type,
-                    value,
-                } => {
-                    let ty = declared_type.clone().or_else(|| known(value.ty()));
-                    self.local(name, ty, located.names[0], after, end);
+                Stmt::Let { local, value, .. } => {
+                    let inferred = || known(&self.type_of(at, *value)?);
+                    let ty = map.types.get(local).cloned().or_else(inferred);
+                    self.local(at, *local, ty, after, end);
                 }
-                Statement::IfElse {
-                    then_body,
-                    else_body,
-                    ..
+                Stmt::If {
+                    then, otherwise, ..
                 } => {
-                    self.statements(then_body, located.branches[0].end);
-                    if let Some(else_body) = else_body {
-                        self.statements(else_body, located.branches[1].end);
+                    let branches = &map.branches[&statement];
+                    self.statements(at, then, branches[0].end);
+                    if let Some(otherwise) = otherwise {
+                        self.statements(at, otherwise, branches[1].end);
                     }
                 }
-                Statement::ForIn {
-                    index_var,
-                    value_var,
+                Stmt::ForIn {
+                    index,
+                    value,
                     iterable,
-                    body,
+                    body: block,
                 } => {
-                    let element = match iterable.ty() {
-                        ArkType::Array(element, _) => known(element),
+                    let element = match self.type_of(at, *iterable) {
+                        Some(ArkType::Array(element, _)) => known(&element),
                         _ => None,
                     };
-                    let start = iterable.span.end;
-                    self.local(index_var, int(), located.names[0], start, after);
-                    self.local(value_var, element, located.names[1], start, after);
-                    self.statements(body, after);
+                    let start = map.exprs[iterable].end;
+                    self.local(at, *index, int(), start, after);
+                    self.local(at, *value, element, start, after);
+                    self.statements(at, block, after);
                 }
-                Statement::ForCount { body, .. } => self.statements(body, after),
-                Statement::ForRange {
-                    index_var,
+                Stmt::ForCount { body: block, .. } => self.statements(at, block, after),
+                Stmt::ForRange {
+                    index,
                     end: last,
-                    body,
+                    body: block,
                     ..
                 } => {
-                    self.local(index_var, int(), located.names[0], last.span.end, after);
-                    self.statements(body, after);
+                    self.local(at, *index, int(), map.exprs[last].end, after);
+                    self.statements(at, block, after);
                 }
-                Statement::VarAssign { .. }
-                | Statement::Call(_)
-                | Statement::Return(_)
-                | Statement::Require(_) => {}
+                Stmt::Assign { .. } | Stmt::Call(_) | Stmt::Return(_) | Stmt::Require { .. } => {}
             }
         }
     }

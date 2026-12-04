@@ -43,6 +43,10 @@ pub(crate) struct BodySourceMap {
     pub(crate) types: HashMap<LocalId, TypeName>,
     /// Each name the body spells, in source order, and what it names.
     pub(crate) names: Vec<(Span, Res)>,
+    /// The whole declaration of the function or tapscript the body belongs to.
+    pub(crate) declaration: Span,
+    /// Each `if`'s arms.
+    pub(crate) branches: HashMap<StmtId, Vec<Span>>,
 }
 
 pub(crate) struct Local {
