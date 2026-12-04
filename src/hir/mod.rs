@@ -5,6 +5,8 @@
 pub(crate) mod body;
 pub(crate) mod consts;
 mod lower;
+#[cfg(test)]
+mod tests;
 pub(crate) mod ty;
 pub(crate) mod typeck;
 
