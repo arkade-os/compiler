@@ -27,6 +27,23 @@ pub enum SymbolKind {
     Field,
 }
 
+impl SymbolKind {
+    /// The kind as editors receive it, such as `function`.
+    pub fn name(self) -> &'static str {
+        match self {
+            SymbolKind::Contract => "contract",
+            SymbolKind::Library => "library",
+            SymbolKind::Struct => "struct",
+            SymbolKind::Constant => "constant",
+            SymbolKind::Function => "function",
+            SymbolKind::Tapscript => "tapscript",
+            SymbolKind::Parameter => "parameter",
+            SymbolKind::Variable => "variable",
+            SymbolKind::Field => "field",
+        }
+    }
+}
+
 /// A declared name and where it is declared.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -427,4 +444,25 @@ impl Collector<'_> {
 
 fn known(ty: &ArkType) -> Option<TypeName> {
     (*ty != ArkType::Unknown).then(|| TypeName::from(ty))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SymbolKind::*;
+
+    #[test]
+    fn kind_names_are_the_npm_symbol_kinds() {
+        let npm = include_str!("../npm/src/index.ts");
+        let union = (npm.lines())
+            .find_map(|line| line.strip_prefix("export type SymbolKind = "))
+            .expect("npm declares SymbolKind");
+        let kinds = [
+            Contract, Library, Struct, Constant, Function, Tapscript, Parameter, Variable, Field,
+        ];
+        let names: Vec<_> = kinds
+            .iter()
+            .map(|kind| format!("\"{}\"", kind.name()))
+            .collect();
+        assert_eq!(names.join(" | ") + ";", union);
+    }
 }
