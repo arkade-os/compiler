@@ -67,16 +67,18 @@ pub(crate) fn validate_output(output: &ContractJson) -> Vec<ValidationError> {
                 });
             }
             // Signatures are witness data. Matched case-insensitively, as a leaked placeholder
-            // may be `<ownersig>` or `<operatorSig>`; a constructor key may be named `adminSig`.
+            // may be `<ownersig>` or `<operatorSig>`; a constructor key may be named `adminSig`
+            // unless a witness element of the leaf, such as the injected `operatorSig`, is too.
             if leaf
                 .asm
                 .iter()
-                .filter(|token| !placeholders.as_ref().is_ok_and(|p| p.contains(*token)))
-                .filter_map(|token| token.strip_prefix('<')?.strip_suffix('>'))
-                .any(|name| {
+                .filter_map(|token| Some((token, token.strip_prefix('<')?.strip_suffix('>')?)))
+                .any(|(token, name)| {
                     name.chars()
                         .all(|character| character.is_ascii_alphanumeric() || character == '_')
                         && name.to_ascii_lowercase().ends_with("sig")
+                        && (leaf.witness.iter().any(|element| element.name == name)
+                            || !placeholders.as_ref().is_ok_and(|p| p.contains(token)))
                 })
             {
                 let leaf = leaf_name;

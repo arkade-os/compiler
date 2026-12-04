@@ -1056,6 +1056,12 @@ contract Demo() {
         for leaked in ["<operatorSig>", "<ownersig>", "<sig>"] {
             let mut output = make_output("Leak");
             output.functions[0].leaves[0].asm = vec![leaked.to_string()];
+            // A constructor key named like the leaf's witness signature does not hide its leak.
+            output.parameters = vec![Parameter {
+                span: Default::default(),
+                name: "sig".to_string(),
+                param_type: "pubkey".into(),
+            }];
             let issues = validate_output(&output);
             assert!(
                 !issues.is_empty(),
