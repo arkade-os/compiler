@@ -10,7 +10,7 @@ use super::error::{ParseError, Result};
 use super::{expr, Rule};
 use crate::builtins;
 use crate::compiler::constants::{self, ConstantError};
-use crate::diagnostics::CompileError;
+use crate::diagnostics::{CompileError, Span};
 use crate::models::{
     Constant, ExprKind, Expression, HashFn, KeyExpr, NamedTapscript, Path, TapItem, TapOperand,
     TimeUnit,
@@ -127,6 +127,16 @@ pub(crate) fn parse_named_tapscript(
             if let Some(message) = inner.next() {
                 expr::parse_string_literal(message.as_str())?;
             }
+        } else {
+            let start = stmt.as_span().start();
+            // An `if` also takes the whitespace and comments before where an `else` would be.
+            let end = start + super::trim_trivia_end(stmt.as_str()).len();
+            let error = if stmt.as_rule() == Rule::attribute {
+                ParseError::TapscriptStatementAttribute
+            } else {
+                ParseError::TapscriptStatement
+            };
+            return Err(CompileError::from(error).at(Span { start, end }));
         }
     }
     Ok(NamedTapscript {
