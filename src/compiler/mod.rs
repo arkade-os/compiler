@@ -16,7 +16,7 @@ use crate::models::{
     Statement, StructDefinition, TypeName, ARTIFACT_FORMAT_VERSION, RESERVED_PLACEHOLDERS,
 };
 use crate::opcodes::Opcode;
-use crate::validator::{self, references};
+use crate::validator;
 use crate::{hir, imports, types};
 use error::{CompileErrorKind, InternalError};
 
@@ -33,6 +33,7 @@ pub(crate) use constants::{fold as fold_constants, resolve as resolve_constants}
 mod expr;
 mod functions;
 mod ir;
+mod references;
 pub(crate) use ir::{Op, Spanned};
 mod introspection;
 pub(crate) mod leaf;

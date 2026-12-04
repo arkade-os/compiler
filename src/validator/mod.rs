@@ -18,7 +18,6 @@ mod functions;
 pub(crate) mod liveness;
 mod operands;
 mod output;
-pub(crate) mod references;
 mod shadowing;
 
 use error::Declared;

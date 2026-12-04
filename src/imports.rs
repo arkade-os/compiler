@@ -18,6 +18,7 @@ use crate::parser::ParseError;
 use crate::symbols::Symbols;
 use crate::{compiler, errors, hir, parser, types, validator};
 
+mod oracle;
 mod scope;
 
 const MAX_IMPORT_DEPTH: usize = 128;
@@ -885,127 +886,6 @@ enum EmitError {
 }
 
 impl Loaded {
-    /// Panics unless `program` names what the loader does and resolves every name.
-    fn check_hir(&self, program: &hir::Program) {
-        for (_, file) in program.files.iter() {
-            self.check_hir_scope(program, file);
-        }
-        self.check_hir_types(program);
-        for (&def, value) in &program.constants {
-            let file = &program.files[program.defs[def].file].path;
-            let name = &program.defs[def].name;
-            let constants = &self.modules[file].contract.constants;
-            let expected = constants
-                .iter()
-                .find(|c| c.name == *name)
-                .map(|c| &c.value.kind);
-            let Some(ExprKind::Literal(expected)) = expected else {
-                continue;
-            };
-            assert_eq!(
-                value.as_ref().ok(),
-                Some(expected),
-                "constant {name} in {file}"
-            );
-        }
-        for (def, map) in program.source_maps() {
-            let file = &program.files[program.defs[def].file].path;
-            for &(span, res) in &map.names {
-                let unresolved = res == hir::body::Res::Err;
-                assert!(!unresolved, "unresolved name at {file}:{span:?}");
-            }
-        }
-    }
-
-    /// Panics unless the HIR types each function's expressions as `types::annotate` does, where
-    /// the typed AST still has a node of the same kind at the expression's span.
-    // TODO(ir): goes once emission reads the HIR's types.
-    fn check_hir_types(&self, program: &hir::Program) {
-        for (&def, types) in &program.typeck {
-            let file = &program.files[program.defs[def].file].path;
-            let module = &self.modules[file];
-            let name = &program.defs[def].name;
-            let Some(function) = module.contract.functions.iter().find(|f| f.name == *name) else {
-                continue;
-            };
-            // Each typed AST node by its span, with the name of its kind, but a node typing
-            // built in place of another under its span, such as the group in `g.delta`.
-            // `requireRenewal` expands into nodes that share its span, so a key has several types.
-            let mut typed: HashMap<(Span, String), Vec<types::ArkType>> = HashMap::new();
-            visit_ast(&function.statements, &mut |root| {
-                let mut stack = vec![(root, None)];
-                while let Some((e, parent)) = stack.pop() {
-                    if parent != Some(e.span) {
-                        let kind = variant(&format!("{:?}", e.kind));
-                        typed.entry((e.span, kind)).or_default().push(e.ty.clone());
-                    }
-                    stack.extend(
-                        models::child_exprs(e)
-                            .into_iter()
-                            .map(|c| (c, Some(e.span))),
-                    );
-                }
-            });
-            let (body, map) = &program.bodies[&def];
-            let inherited: HashSet<_> = (body.exprs.iter())
-                .flat_map(|(parent, e)| e.children().into_iter().map(move |c| (parent, c)))
-                .filter(|&(parent, child)| map.exprs[&parent] == map.exprs[&child])
-                .map(|(_, child)| child)
-                .collect();
-            for (expr, ty) in types.exprs.iter().filter(|(e, _)| !inherited.contains(*e)) {
-                let node = &body.exprs[*expr];
-                // A constant reads as its value, which folding put in its place.
-                let constant = |place: &hir::body::Place| match place.res {
-                    hir::body::Res::Def(def) => {
-                        program.defs[def].kind == hir::DefKind::Constant
-                            && place.segments.is_empty()
-                    }
-                    _ => false,
-                };
-                let kind = match variant(&format!("{node:?}")).as_str() {
-                    "Path" if matches!(node, hir::body::Expr::Path(place) if constant(place)) => {
-                        "Literal".to_string()
-                    }
-                    "Path" => "Name".to_string(),
-                    "GroupIoAccess" => "GroupIOAccess".to_string(),
-                    kind => kind.to_string(),
-                };
-                let span = map.exprs[expr];
-                if let Some(expected) = typed.get(&(span, kind)) {
-                    let found = program.ark_type(program.defs[def].file, ty);
-                    assert!(
-                        expected.contains(&found),
-                        "{file}:{span:?}: {found:?}, {expected:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    /// Panics unless each name `file` uses is the declaration its module names, and each member
-    /// of its contract is the one its AST declares.
-    fn check_hir_scope(&self, program: &hir::Program, file: &hir::File) {
-        use hir::DefKind;
-        let module = &self.modules[&file.path];
-        for (name, &def) in &file.scope {
-            let def = &program.defs[def];
-            let owner = &self.modules[&program.files[def.file].path];
-            let declared = (program.files[def.file].path.clone(), def.name.clone());
-            let at = &file.path;
-            assert_eq!(module.names.get(name), Some(&declared), "'{name}' in {at}");
-            let is_struct = def.kind == DefKind::Struct;
-            assert_eq!(is_struct, owner.structs.contains(&def.name), "'{name}'");
-        }
-        let Some(owner) = file.contract else {
-            return;
-        };
-        for (kind, name, span) in hir::members(&module.contract) {
-            let def = program.member(owner, kind, name);
-            let found = def.map(|def| program.defs[def].span);
-            assert_eq!(found, Some(span), "{kind:?} '{name}' in {}", file.path);
-        }
-    }
-
     /// Load `entry` and its imports, recording each file that parses in `collected`.
     fn load(
         entry: &str,
@@ -1895,37 +1775,6 @@ fn rename_declared_types(statements: &mut [LocatedStatement], names: &HashMap<St
             _ => {}
         }
     }
-}
-
-/// Call `visit` on each expression `statements` evaluate directly, nested blocks included.
-fn visit_ast(statements: &[LocatedStatement], visit: &mut impl FnMut(&Expression)) {
-    for statement in statements {
-        for expression in statement.statement.expressions() {
-            visit(expression);
-        }
-        match &statement.statement {
-            Statement::IfElse {
-                then_body,
-                else_body,
-                ..
-            } => {
-                visit_ast(then_body, visit);
-                visit_ast(else_body.as_deref().unwrap_or_default(), visit);
-            }
-            Statement::ForIn { body, .. }
-            | Statement::ForCount { body, .. }
-            | Statement::ForRange { body, .. } => visit_ast(body, visit),
-            _ => {}
-        }
-    }
-}
-
-/// The name of the variant a `Debug` rendering starts with.
-fn variant(debug: &str) -> String {
-    let end = debug
-        .find(|c: char| !c.is_alphanumeric())
-        .unwrap_or(debug.len());
-    debug[..end].to_string()
 }
 
 fn visit_statements(
