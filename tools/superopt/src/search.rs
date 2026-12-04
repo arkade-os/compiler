@@ -333,7 +333,7 @@ pub struct Learned {
     /// Shortest scripts that fail on every stack of the domain.
     pub dead: Vec<(Domain, Vec<Opcode>)>,
     /// Candidates the fingerprint stacks matched and the larger set told apart.
-    pub refuted: usize,
+    pub refuted: Vec<(Domain, Vec<Opcode>, Vec<Opcode>)>,
 }
 
 /// Rewrites from scripts of at most `max_len` opcodes over `alphabet` to shorter ones. No rule's
@@ -371,7 +371,8 @@ pub fn learn(alphabet: &[Opcode], max_len: usize) -> Learned {
                                 verdict,
                             });
                         } else {
-                            learned.refuted += 1;
+                            let pair = (domain, script.to_vec(), entry.get().clone());
+                            learned.refuted.push(pair);
                         }
                     }
                     Entry::Occupied(_) => {}

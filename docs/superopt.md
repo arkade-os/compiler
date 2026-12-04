@@ -59,7 +59,21 @@ what the items are.
 
 ## Proven and tested
 
-A rewrite whose sides only move items is proven: such scripts never inspect an item, so
-agreement on one stack of different items holds for all stacks. Every other rewrite is tested on
-2048 stacks per domain, including the largest numbers, non-minimal encodings and equal operands.
-A tested rewrite is a candidate; prove it before adding it to the compiler.
+Each rewrite has one of three statuses:
+
+- **Proven by moves.** Both sides only move items. Such scripts never inspect an item, so
+  agreement on one stack of different items holds for all stacks.
+- **Proven by z3.** `tools/superopt/src/prove.rs` runs both sides on symbolic items and asks the
+  Z3 solver for items on which one side fails and the other does not, or the stacks differ. No
+  such items means the rewrite holds for every stack. `check`, `optimize` and `harvest` always
+  ask; `learn` asks with `--prove`. Z3 must be on the path (`brew install z3`); without it the
+  rewrite stays tested.
+- **Tested.** The sides agree on 2048 stacks per domain, including the largest numbers,
+  non-minimal encodings and equal operands. A tested rewrite is a candidate; do not add it to
+  the compiler.
+
+The solver sees items as opaque values with a numeric reading, a size and a truth value, and
+only the facts about them that `prove.rs` asserts. Every such fact must hold in the VM. It does
+not model `OP_IFDUP` or a computed `OP_PICK`, `OP_ROLL` or `OP_PUT` depth, and it may give up on
+products and quotients of two unknowns. A test keeps the model honest: no candidate that the
+test stacks refute may be proven.

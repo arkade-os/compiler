@@ -2,6 +2,7 @@
 //! `check` compares two scripts, `optimize` searches for a shorter equivalent of one.
 
 mod harvest;
+mod prove;
 mod search;
 mod vm;
 
@@ -33,6 +34,9 @@ enum Command {
         /// Print the rewrites as entries of the compiler's rewrite table.
         #[arg(long)]
         rust: bool,
+        /// Ask Z3 to prove each rewrite that moves alone do not prove.
+        #[arg(long)]
+        prove: bool,
     },
     /// Report the weakest domain in which RHS can replace LHS, with a stack for each
     /// domain where it cannot.
@@ -102,17 +106,21 @@ fn show(outcome: &Outcome) -> String {
     }
 }
 
-fn describe(verdict: &Verdict) -> String {
+/// `solver` is Z3's answer for a rewrite that is not proven by moves alone, when it was asked.
+fn describe(verdict: &Verdict, solver: Option<Result<(), String>>) -> String {
     match verdict {
         Verdict::Equivalent {
             depth,
             raise,
             proven,
         } => {
-            let mut notes = vec![
-                format!("reads {depth}"),
-                (if *proven { "proven" } else { "tested" }).to_string(),
-            ];
+            let status = match solver {
+                _ if *proven => "proven by moves".to_string(),
+                Some(Ok(())) => "proven by z3".to_string(),
+                Some(Err(reason)) => format!("tested, {reason}"),
+                None => "tested".to_string(),
+            };
+            let mut notes = vec![format!("reads {depth}"), status];
             if *raise > 0 {
                 notes.push(format!("raises the stack peak by {raise}"));
             }
@@ -128,7 +136,7 @@ fn describe(verdict: &Verdict) -> String {
     }
 }
 
-fn learn(max_len: usize, consts: &[i8], rust: bool) -> Result<(), String> {
+fn learn(max_len: usize, consts: &[i8], rust: bool, prove: bool) -> Result<(), String> {
     let mut alphabet = consts
         .iter()
         .map(|&value| constant(value))
@@ -142,11 +150,12 @@ fn learn(max_len: usize, consts: &[i8], rust: bool) -> Result<(), String> {
             if rust {
                 println!("(&{:?}, &{:?}),", rule.lhs, rule.rhs);
             } else {
+                let solver = prove.then(|| prove::prove(&rule.lhs, &rule.rhs, domain));
                 println!(
                     "{} => {}  // {}",
                     asm(&rule.lhs),
                     asm(&rule.rhs),
-                    describe(&rule.verdict)
+                    describe(&rule.verdict, solver)
                 );
             }
         }
@@ -161,7 +170,7 @@ fn learn(max_len: usize, consts: &[i8], rust: bool) -> Result<(), String> {
         "{} rewrites, {} failing scripts, {} refuted candidates in {:.1?}",
         learned.rules.len(),
         learned.dead.len(),
-        learned.refuted,
+        learned.refuted.len(),
         started.elapsed()
     );
     Ok(())
@@ -171,7 +180,8 @@ fn check(lhs: &str, rhs: &str) -> Result<(), String> {
     let (lhs, rhs) = (parse(lhs)?, parse(rhs)?);
     for domain in Domain::ALL {
         let verdict = search::check(&lhs, &rhs, domain);
-        println!("{}: {}", domain.name(), describe(&verdict));
+        let solver = prove::prove(&lhs, &rhs, domain);
+        println!("{}: {}", domain.name(), describe(&verdict, Some(solver)));
         if matches!(verdict, Verdict::Equivalent { .. }) {
             break;
         }
@@ -193,11 +203,12 @@ fn optimize(script: &str) -> Result<(), String> {
         let found = search::optimize(&script, domain, &alphabet, below)
             .map_err(|_| format!("the script reads more than {DEPTH} items"))?;
         if let Some((shorter, verdict)) = found {
+            let solver = prove::prove(&script, &shorter, domain);
             println!(
                 "{}: {}  // {}",
                 domain.name(),
                 asm(&shorter),
-                describe(&verdict)
+                describe(&verdict, Some(solver))
             );
             below = shorter.len();
         }
@@ -258,11 +269,12 @@ fn harvest(contracts: &[PathBuf], max_len: usize) -> Result<(), String> {
             std::cmp::Reverse(total * (rule.lhs.len() - rule.rhs.len()))
         });
         for (total, rule, first) in matched {
+            let solver = prove::prove(&rule.lhs, &rule.rhs, domain);
             println!(
                 "{total:4}x  {} => {}  // {}, first in {first}",
                 asm(&rule.lhs),
                 asm(&rule.rhs),
-                describe(&rule.verdict)
+                describe(&rule.verdict, Some(solver))
             );
         }
         let rules = learned.rules.iter().filter(|rule| rule.domain == domain);
@@ -285,7 +297,8 @@ fn main() -> ExitCode {
             max_len,
             consts,
             rust,
-        } => learn(max_len, &consts, rust),
+            prove,
+        } => learn(max_len, &consts, rust, prove),
         Command::Check { lhs, rhs } => check(&lhs, &rhs),
         Command::Harvest { contracts, max_len } => harvest(&contracts, max_len),
         Command::Optimize { script } => optimize(&script),
