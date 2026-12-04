@@ -38,6 +38,7 @@ mod introspection;
 mod loops;
 mod lowering;
 mod optimization;
+pub use optimization::{BOOLEAN_RESULTS, REWRITES};
 mod stack;
 mod statements;
 use statements::{emit_body, emit_function};

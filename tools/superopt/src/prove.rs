@@ -605,6 +605,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn proves_the_rewrites_the_compiler_applies() {
+        if !solver() {
+            return;
+        }
+        let dropped = arkade_compiler::BOOLEAN_RESULTS.map(|op| (vec![op, NotEqual0], vec![op]));
+        let table = arkade_compiler::REWRITES
+            .iter()
+            .map(|(from, to)| (from.to_vec(), to.to_vec()));
+        let mut unmodelled = Vec::new();
+        for (from, to) in table.chain(dropped) {
+            match prove(&from, &to, Domain::Bytes) {
+                Ok(()) => {}
+                Err(reason) if reason.ends_with("is not modelled") => unmodelled.push(from),
+                Err(reason) => panic!("{from:?} => {to:?}: {reason}"),
+            }
+        }
+        assert_eq!(
+            unmodelled,
+            [
+                vec![InspectPacket, Int1, EqualVerify],
+                vec![InspectInputPacket, Int1, EqualVerify],
+                vec![CheckSig, Verify],
+                vec![CheckSig, NotEqual0],
+                vec![CheckSigFromStack, NotEqual0],
+            ]
+        );
+    }
+
     fn pin(term: &str, bytes: &[u8]) -> String {
         let number = match vm::decode(bytes) {
             Ok(number) if number.sign() == Sign::Minus => {
