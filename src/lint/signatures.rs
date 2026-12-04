@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use super::walk::{Visitor, Walk};
 use super::{Finding, FindingKind};
 use crate::diagnostics::Span;
-use crate::models::{Contract, ExprKind, Expression, LocatedStatement, Statement};
+use crate::models::{
+    AssignmentTarget, Contract, ExprKind, Expression, LocatedStatement, Statement,
+};
 use crate::operators::{BinaryOperator, UnaryOperator};
 
 pub(super) fn check(contract: &Contract, findings: &mut Vec<Finding>) {
@@ -15,6 +17,7 @@ pub(super) fn check(contract: &Contract, findings: &mut Vec<Finding>) {
             root: false,
             branches: Vec::new(),
             bound: HashMap::new(),
+            binding: None,
             findings: Vec::new(),
         };
         Walk::default().statements(&function.statements, &mut results);
@@ -24,21 +27,38 @@ pub(super) fn check(contract: &Contract, findings: &mut Vec<Finding>) {
 
 /// `branches` holds, per open expression, whether its children decide something, as an `if`
 /// condition, a `||` operand, a negation or a comparison does, rather than having to hold.
-/// `bound` maps a `let` bound to a signature check to that check, reported where it decides.
+/// `bound` maps a variable holding a signature check to that check, reported where it decides.
+/// `binding` is the variable the walked `let` or assignment sets, and its value.
 struct Results<'a> {
     root: bool,
     branches: Vec<bool>,
     bound: HashMap<&'a str, (Span, &'static str)>,
+    binding: Option<(&'a str, &'a Expression)>,
     findings: Vec<Finding>,
 }
 
 impl<'a> Visitor<'a> for Results<'a> {
     fn statement(&mut self, statement: &'a LocatedStatement) {
         self.root = matches!(statement.statement, Statement::IfElse { .. });
-        if let Statement::LetBinding { name, value, .. } = &statement.statement {
-            if let Some(check) = signature_check(value) {
-                self.bound.insert(name, (value.span, check));
+        match &statement.statement {
+            Statement::LetBinding { name, value, .. } => self.binding = Some((name, value)),
+            Statement::VarAssign {
+                target: AssignmentTarget::Binding(path),
+                value,
+            } if path.segments.is_empty() => self.binding = Some((&path.root, value)),
+            // A loop variable can take the name of a variable whose scope has closed.
+            Statement::ForIn {
+                index_var,
+                value_var,
+                ..
+            } => {
+                self.bound.remove(index_var.as_str());
+                self.bound.remove(value_var.as_str());
             }
+            Statement::ForRange { index_var, .. } => {
+                self.bound.remove(index_var.as_str());
+            }
+            _ => {}
         }
     }
 
@@ -73,6 +93,15 @@ impl<'a> Visitor<'a> for Results<'a> {
 
     fn leave_expression(&mut self, _expression: &'a Expression) {
         self.branches.pop();
+        // A variable takes its value only after the value, which can read the old one.
+        if self.branches.is_empty() {
+            if let Some((name, value)) = self.binding.take() {
+                match signature_check(value) {
+                    Some(check) => self.bound.insert(name, (value.span, check)),
+                    None => self.bound.remove(name),
+                };
+            }
+        }
     }
 }
 
