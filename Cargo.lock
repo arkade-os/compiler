@@ -85,6 +85,7 @@ dependencies = [
  "clap",
  "num-bigint",
  "ripemd",
+ "serde_json",
  "sha1",
  "sha2",
 ]

@@ -4,6 +4,7 @@
 mod harvest;
 mod prove;
 mod search;
+mod smt;
 mod vm;
 
 use std::path::PathBuf;
@@ -12,6 +13,7 @@ use std::time::Instant;
 
 use arkade_compiler::opcodes::Opcode;
 use clap::Parser;
+use serde_json::json;
 
 use search::{Domain, Outcome, Verdict, DEPTH};
 use vm::{Item, OPCODES, SMALL_INTS};
@@ -302,64 +304,41 @@ fn harvest(contracts: &[PathBuf], max_len: usize) -> Result<(), String> {
     Ok(())
 }
 
-fn quote(items: &[Item]) -> String {
-    let items: Vec<String> = items
-        .iter()
-        .map(|item| format!("\"{}\"", hex(item)))
-        .collect();
-    format!("[{}]", items.join(","))
-}
-
 /// One JSON line for the test transactions, then one for each script, stack and result.
 fn vectors() {
-    let hex = |bytes: &[u8]| hex(&Item::from(bytes));
-    let coin = |coin: &vm::Coin| {
-        format!(
-            "{{\"value\":{},\"script\":\"{}\"}}",
-            coin.value,
-            hex(&coin.script)
-        )
-    };
-    let envs: Vec<String> = vm::envs()
-        .iter()
-        .map(|env| {
-            let inputs: Vec<String> = env
-                .inputs
-                .iter()
-                .map(|input| {
-                    format!(
-                        "{{\"txid\":\"{}\",\"vout\":{},\"sequence\":{},\"coin\":{}}}",
-                        hex(&input.txid),
-                        input.vout,
-                        input.sequence,
-                        coin(&input.coin)
-                    )
-                })
-                .collect();
-            let outputs: Vec<String> = env.outputs.iter().map(coin).collect();
-            format!(
-                "{{\"version\":{},\"locktime\":{},\"current\":{},\"inputs\":[{}],\"outputs\":[{}]}}",
-                env.version,
-                env.locktime,
-                env.current,
-                inputs.join(","),
-                outputs.join(",")
-            )
+    let items = |items: &[Item]| items.iter().map(hex).collect::<Vec<_>>();
+    let bytes = |bytes: &[u8]| hex(&Item::from(bytes));
+    let coin = |coin: &vm::Coin| json!({ "value": coin.value, "script": bytes(&coin.script) });
+    let input = |input: &vm::Input| {
+        json!({
+            "txid": bytes(&input.txid),
+            "vout": input.vout,
+            "sequence": input.sequence,
+            "coin": coin(&input.coin),
         })
-        .collect();
-    println!("{{\"envs\":[{}]}}", envs.join(","));
+    };
+    let env = |env: &vm::Env| {
+        json!({
+            "version": env.version,
+            "locktime": env.locktime,
+            "current": env.current,
+            "inputs": env.inputs.iter().map(input).collect::<Vec<_>>(),
+            "outputs": env.outputs.iter().map(coin).collect::<Vec<_>>(),
+        })
+    };
+    println!(
+        "{}",
+        json!({ "envs": vm::envs().iter().map(env).collect::<Vec<_>>() })
+    );
     let alphabet: Vec<Opcode> = supported().collect();
     search::vectors(&alphabet, |script, stack, env, outcome| {
-        let names: Vec<String> = script
-            .iter()
-            .map(|op| format!("\"{}\"", op.name()))
-            .collect();
-        println!(
-            "{{\"script\":[{}],\"env\":{env},\"stack\":{},\"result\":{}}}",
-            names.join(","),
-            quote(stack),
-            outcome.as_deref().map_or("null".to_string(), quote)
-        );
+        let vector = json!({
+            "script": script.iter().map(|op| op.name()).collect::<Vec<_>>(),
+            "env": env,
+            "stack": items(stack),
+            "result": outcome.as_deref().map(items),
+        });
+        println!("{vector}");
     });
 }
 

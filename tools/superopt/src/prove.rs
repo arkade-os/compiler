@@ -10,8 +10,10 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 use arkade_compiler::opcodes::Opcode;
+use num_bigint::BigInt;
 
 use crate::search::{Domain, DEPTH};
+use crate::smt::{self, Bool, Int, Item};
 use crate::vm::{MAX_ELEMENT_SIZE, SMALL_INTS};
 
 const PRELUDE: &str = "\
@@ -108,10 +110,10 @@ impl std::fmt::Display for Assumption {
 #[derive(Clone)]
 enum Slot {
     Const(i64),
-    /// An integer term that is known to fit in an item.
-    Num(String),
-    /// An item term about which nothing is known.
-    Raw(String),
+    /// A number that is known to fit in an item.
+    Num(Int),
+    /// An item about which nothing is known.
+    Raw(Item),
 }
 
 enum Stop {
@@ -121,20 +123,19 @@ enum Stop {
 
 const MAX_SATOSHI: u64 = 2_100_000_000_000_000;
 
-fn literal(value: i64) -> String {
-    if value < 0 {
-        format!("(- {})", value.unsigned_abs())
-    } else {
-        value.to_string()
-    }
+fn literal(value: impl Into<BigInt>) -> Int {
+    Int::literal(value)
 }
 
 /// How a number relates to the size of its encoding, as far as one and two bytes.
-fn size_facts(number: &str, size: &str) -> String {
-    format!(
-        "(and (<= 0 {size}) (<= {size} {MAX_ELEMENT_SIZE}) (= (= {number} 0) (= {size} 0)) \
-         (= (<= (abs {number}) 127) (<= {size} 1)) (= (<= (abs {number}) 32767) (<= {size} 2)))"
-    )
+fn size_facts(number: &Int, size: &Int) -> Bool {
+    Bool::and(&[
+        literal(0).le(size),
+        size.le(&literal(MAX_ELEMENT_SIZE)),
+        number.is(0).iff(&size.is(0)),
+        number.abs().le(&literal(127)).iff(&size.le(&literal(1))),
+        number.abs().le(&literal(32767)).iff(&size.le(&literal(2))),
+    ])
 }
 
 struct Machine<'a> {
@@ -142,10 +143,10 @@ struct Machine<'a> {
     fits: bool,
     stack: Vec<Slot>,
     /// Conditions that all hold exactly when the script succeeds.
-    ok: Vec<String>,
-    facts: &'a mut BTreeSet<String>,
+    ok: Vec<Bool>,
+    facts: &'a mut BTreeSet<Bool>,
     /// Item terms, which are pairwise equal when they encode the same number.
-    items: &'a mut BTreeSet<String>,
+    items: &'a mut BTreeSet<Item>,
 }
 
 impl Machine<'_> {
@@ -153,42 +154,46 @@ impl Machine<'_> {
         !self.fits
     }
 
-    fn in_range(&self, number: &str) -> String {
-        if self.bounded() {
-            format!("(and (<= (- MAX) {number}) (<= {number} MAX))")
-        } else {
-            "true".to_string()
+    fn in_range(&self, number: &Int) -> Bool {
+        if !self.bounded() {
+            return Bool::constant(true);
         }
+        let max = Int::named("MAX");
+        Bool::and(&[max.neg().le(number), number.le(&max)])
     }
 
     /// Asserts what holds for every item, for a term that is an item whenever `exists` holds.
     /// An unguarded fact about a term the VM never builds would rule out the inputs on which
     /// the script fails, and the solver would then prove anything about them.
-    fn know(&mut self, item: &str, exists: &str) {
-        if !self.items.insert(item.to_string()) {
+    fn know(&mut self, item: &Item, exists: &Bool) {
+        if !self.items.insert(item.clone()) {
             return;
         }
-        let value = format!("(val {item})");
-        let range = self.in_range(&value);
-        self.facts.insert(format!(
-            "(=> {exists} (and (<= 0 (size {item})) (<= (size {item}) {MAX_ELEMENT_SIZE}) \
-             (=> (= (size {item}) 0) (isnum {item})) \
-             (=> (isnum {item}) (and {range} (= (truthy {item}) (not (= {value} 0))) {}))))",
-            size_facts(&value, &format!("(size {item})"))
-        ));
+        let (value, size) = (item.val(), item.size());
+        let number = Bool::and(&[
+            self.in_range(&value),
+            item.truthy().iff(&value.is(0).not()),
+            size_facts(&value, &size),
+        ]);
+        self.facts.insert(exists.implies(&Bool::and(&[
+            literal(0).le(&size),
+            size.le(&literal(MAX_ELEMENT_SIZE)),
+            size.is(0).implies(&item.isnum()),
+            item.isnum().implies(&number),
+        ])));
     }
 
     fn pop(&mut self) -> Result<Slot, Stop> {
         self.stack.pop().ok_or(Stop::Deep)
     }
 
-    fn number(&mut self) -> Result<String, Stop> {
+    fn number(&mut self) -> Result<Int, Stop> {
         Ok(match self.pop()? {
             Slot::Const(value) => literal(value),
             Slot::Num(number) => number,
             Slot::Raw(item) => {
-                self.ok.push(format!("(isnum {item})"));
-                format!("(val {item})")
+                self.ok.push(item.isnum());
+                item.val()
             }
         })
     }
@@ -201,52 +206,46 @@ impl Machine<'_> {
         }
     }
 
-    fn item(&mut self, slot: &Slot) -> String {
+    fn item(&mut self, slot: &Slot) -> Item {
         let number = match slot {
             Slot::Raw(item) => return item.clone(),
             Slot::Const(value) => literal(*value),
             Slot::Num(number) => number.clone(),
         };
-        let item = format!("(enc {number})");
+        let item = Item::enc(&number);
         let range = self.in_range(&number);
         self.know(&item, &range);
-        self.facts.insert(format!(
-            "(=> {range} (and (isnum {item}) (= (val {item}) {number})))"
-        ));
+        let encodes = Bool::and(&[item.isnum(), item.val().equals(&number)]);
+        self.facts.insert(range.implies(&encodes));
         item
     }
 
-    fn size(&mut self, slot: &Slot) -> String {
+    fn size(&mut self, slot: &Slot) -> Int {
+        let number = match slot {
+            Slot::Raw(item) => return item.size(),
+            Slot::Const(value) => literal(*value),
+            Slot::Num(number) => number.clone(),
+        };
+        let size = smt::nsize(&number);
+        self.facts.insert(size_facts(&number, &size));
+        size
+    }
+
+    fn truthy(slot: &Slot) -> Bool {
         match slot {
-            Slot::Raw(item) => format!("(size {item})"),
-            Slot::Const(value) => {
-                let size = format!("(nsize {})", literal(*value));
-                self.facts.insert(size_facts(&literal(*value), &size));
-                size
-            }
-            Slot::Num(number) => {
-                let size = format!("(nsize {number})");
-                self.facts.insert(size_facts(number, &size));
-                size
-            }
+            Slot::Const(value) => Bool::constant(*value != 0),
+            Slot::Num(number) => number.is(0).not(),
+            Slot::Raw(item) => item.truthy(),
         }
     }
 
-    fn truthy(slot: &Slot) -> String {
-        match slot {
-            Slot::Const(value) => (*value != 0).to_string(),
-            Slot::Num(number) => format!("(not (= {number} 0))"),
-            Slot::Raw(item) => format!("(truthy {item})"),
-        }
-    }
-
-    fn push_number(&mut self, number: String) {
+    fn push_number(&mut self, number: Int) {
         self.ok.push(self.in_range(&number));
         self.stack.push(Slot::Num(number));
     }
 
-    fn push_bool(&mut self, condition: &str) {
-        self.stack.push(Slot::Num(format!("(ite {condition} 1 0)")));
+    fn push_bool(&mut self, condition: &Bool) {
+        self.stack.push(Slot::Num(condition.flag()));
     }
 
     fn verify(&mut self) -> Result<(), Stop> {
@@ -277,40 +276,40 @@ impl Machine<'_> {
     }
 
     /// Pushes a number the transaction holds, which is between `least` and `most`.
-    fn read(&mut self, number: String, least: i64, most: u64) {
-        self.facts.insert(format!(
-            "(and (<= {} {number}) (<= {number} {most}))",
-            literal(least)
-        ));
+    fn read(&mut self, number: Int, least: i64, most: u64) {
+        let bounds = [literal(least).le(&number), number.le(&literal(most))];
+        self.facts.insert(Bool::and(&bounds));
         self.stack.push(Slot::Num(number));
     }
 
     /// Pushes an item of `size` bytes that is a function of other items or the transaction.
-    fn derive(&mut self, item: String, size: usize) {
-        self.know(&item, "true");
-        self.facts.insert(format!("(= (size {item}) {size})"));
+    fn derive(&mut self, item: Item, size: usize) {
+        self.know(&item, &Bool::constant(true));
+        self.facts.insert(item.size().equals(&literal(size)));
         self.stack.push(Slot::Raw(item));
     }
 
     /// Pops the index of one of `count` inputs or outputs.
-    fn position(&mut self, count: &str) -> Result<String, Stop> {
+    fn position(&mut self, count: &str) -> Result<Int, Stop> {
         let index = self.number()?;
-        self.ok.push(format!(
-            "(and (<= 0 {index}) (<= {index} 2147483647) (< {index} {count}))"
-        ));
+        self.ok.push(Bool::and(&[
+            literal(0).le(&index),
+            index.le(&literal(i32::MAX)),
+            index.lt(&Int::named(count)),
+        ]));
         Ok(index)
     }
 
     /// Pushes the witness program and version of a script pubkey, or its hash and -1.
-    fn script(&mut self, side: &str, index: &str) {
-        self.ok.push(format!("({side}_script_ok {index})"));
-        let program = format!("({side}_program {index})");
-        self.know(&program, "true");
-        self.facts.insert(format!(
-            "(=> (= ({side}_version {index}) (- 1)) (= (size {program}) 32))"
-        ));
+    fn script(&mut self, side: &str, index: &Int) {
+        self.ok.push(Bool::of(&format!("{side}_script_ok"), index));
+        let program = Item::of(&format!("{side}_program"), index);
+        let version = Int::of(&format!("{side}_version"), index);
+        self.know(&program, &Bool::constant(true));
+        self.facts
+            .insert(version.is(-1).implies(&program.size().is(32)));
         self.stack.push(Slot::Raw(program));
-        self.read(format!("({side}_version {index})"), -1, 16);
+        self.read(version, -1, 16);
     }
 
     fn constant(&mut self, op: Opcode) -> bool {
@@ -378,20 +377,20 @@ impl Machine<'_> {
             }
             Opcode::Cat => {
                 let (right, left) = (self.pop()?, self.pop()?);
+                let total = self.size(&left).add(&self.size(&right));
                 let (left_size, right_size) = (self.size(&left), self.size(&right));
                 let (left, right) = (self.item(&left), self.item(&right));
-                let joined = format!("(cat {left} {right})");
-                let fits = if self.bounded() {
-                    format!("(<= (+ {left_size} {right_size}) {MAX_ELEMENT_SIZE})")
-                } else {
-                    "true".to_string()
+                let joined = left.cat(&right);
+                let fits = match self.bounded() {
+                    true => total.le(&literal(MAX_ELEMENT_SIZE)),
+                    false => Bool::constant(true),
                 };
                 self.know(&joined, &fits);
-                self.facts.insert(format!(
-                    "(=> {fits} (and (= (size {joined}) (+ {left_size} {right_size})) \
-                     (=> (= {left_size} 0) (= {joined} {right})) \
-                     (=> (= {right_size} 0) (= {joined} {left}))))"
-                ));
+                self.facts.insert(fits.implies(&Bool::and(&[
+                    joined.size().equals(&total),
+                    left_size.is(0).implies(&joined.equals(&right)),
+                    right_size.is(0).implies(&joined.equals(&left)),
+                ])));
                 self.ok.push(fits);
                 self.stack.push(Slot::Raw(joined));
             }
@@ -411,46 +410,41 @@ impl Machine<'_> {
 
     /// The hashes, as unknown functions of known size.
     fn hash(&mut self, op: Opcode) -> Result<bool, Stop> {
+        if !crate::vm::HASHES.contains(&op) {
+            return Ok(false);
+        }
+        let top = self.pop()?;
+        let item = self.item(&top);
+        let inner = item.map("sha256");
         match op {
-            Opcode::Sha256
-            | Opcode::Ripemd160
-            | Opcode::Sha1
-            | Opcode::Hash160
-            | Opcode::Hash256 => {
-                let top = self.pop()?;
-                let item = self.item(&top);
-                let inner = format!("(sha256 {item})");
-                match op {
-                    Opcode::Sha256 => self.derive(inner, 32),
-                    Opcode::Ripemd160 => self.derive(format!("(ripemd160 {item})"), 20),
-                    Opcode::Sha1 => self.derive(format!("(sha1 {item})"), 20),
-                    Opcode::Hash160 => self.derive(format!("(ripemd160 {inner})"), 20),
-                    _ => self.derive(format!("(sha256 {inner})"), 32),
-                }
-            }
-            _ => return Ok(false),
+            Opcode::Sha256 => self.derive(inner, 32),
+            Opcode::Ripemd160 => self.derive(item.map("ripemd160"), 20),
+            Opcode::Sha1 => self.derive(item.map("sha1"), 20),
+            Opcode::Hash160 => self.derive(inner.map("ripemd160"), 20),
+            _ => self.derive(inner.map("sha256"), 32),
         }
         Ok(true)
     }
 
     /// Reads of the transaction.
     fn inspect(&mut self, op: Opcode) -> Result<bool, Stop> {
+        let (word, count) = (u64::from(u32::MAX), u64::MAX >> 1);
         match op {
-            Opcode::Txid => self.derive("txid".to_string(), 32),
-            Opcode::TxWeight => self.read("weight".to_string(), 0, u64::MAX >> 1),
-            Opcode::InspectVersion => self.read("version".to_string(), 0, u32::MAX.into()),
-            Opcode::InspectLockTime => self.read("locktime".to_string(), 0, u32::MAX.into()),
-            Opcode::InspectNumInputs => self.read("inputs".to_string(), 1, u64::MAX >> 1),
-            Opcode::InspectNumOutputs => self.read("outputs".to_string(), 0, u64::MAX >> 1),
-            Opcode::PushCurrentInputIndex => self.read("current".to_string(), 0, u64::MAX >> 1),
+            Opcode::Txid => self.derive(Item::named("txid"), 32),
+            Opcode::TxWeight => self.read(Int::named("weight"), 0, count),
+            Opcode::InspectVersion => self.read(Int::named("version"), 0, word),
+            Opcode::InspectLockTime => self.read(Int::named("locktime"), 0, word),
+            Opcode::InspectNumInputs => self.read(Int::named("inputs"), 1, count),
+            Opcode::InspectNumOutputs => self.read(Int::named("outputs"), 0, count),
+            Opcode::PushCurrentInputIndex => self.read(Int::named("current"), 0, count),
             Opcode::InspectInputOutpoint => {
                 let index = self.position("inputs")?;
-                self.derive(format!("(in_txid {index})"), 32);
-                self.read(format!("(in_vout {index})"), 0, u32::MAX.into());
+                self.derive(Item::of("in_txid", &index), 32);
+                self.read(Int::of("in_vout", &index), 0, word);
             }
             Opcode::InspectInputSequence => {
                 let index = self.position("inputs")?;
-                self.read(format!("(in_sequence {index})"), 0, u32::MAX.into());
+                self.read(Int::of("in_sequence", &index), 0, word);
             }
             Opcode::InspectInputValue | Opcode::InspectOutputValue => {
                 let (side, count) = match op {
@@ -458,8 +452,8 @@ impl Machine<'_> {
                     _ => ("out", "outputs"),
                 };
                 let index = self.position(count)?;
-                self.ok.push(format!("({side}_value_ok {index})"));
-                self.read(format!("({side}_value {index})"), 0, MAX_SATOSHI);
+                self.ok.push(Bool::of(&format!("{side}_value_ok"), &index));
+                self.read(Int::of(&format!("{side}_value"), &index), 0, MAX_SATOSHI);
             }
             Opcode::InspectInputScriptPubKey => {
                 let index = self.position("inputs")?;
@@ -474,81 +468,74 @@ impl Machine<'_> {
         Ok(true)
     }
 
-    /// Numeric opcodes, which fail on an operand that is not a number.
-    fn arithmetic(&mut self, op: Opcode) -> Result<bool, Stop> {
-        match op {
-            Opcode::Add1
-            | Opcode::Sub1
-            | Opcode::Mul2
-            | Opcode::Div2
-            | Opcode::Negate
-            | Opcode::Abs
-            | Opcode::Not
-            | Opcode::NotEqual0 => {
-                let value = self.number()?;
-                self.push_number(match op {
-                    Opcode::Add1 => format!("(+ {value} 1)"),
-                    Opcode::Sub1 => format!("(- {value} 1)"),
-                    Opcode::Mul2 => format!("(* 2 {value})"),
-                    Opcode::Div2 => format!("(tdiv {value} 2)"),
-                    Opcode::Negate => format!("(- {value})"),
-                    Opcode::Abs => format!("(abs {value})"),
-                    Opcode::Not => format!("(ite (= {value} 0) 1 0)"),
-                    _ => format!("(ite (= {value} 0) 0 1)"),
-                });
-            }
-            Opcode::Within => {
-                let (max, min, value) = (self.number()?, self.number()?, self.number()?);
-                self.push_bool(&format!("(and (<= {min} {value}) (< {value} {max}))"));
-            }
-            Opcode::Add
-            | Opcode::Sub
-            | Opcode::Mul
-            | Opcode::Div
-            | Opcode::Mod
-            | Opcode::Min
-            | Opcode::Max
-            | Opcode::BoolAnd
-            | Opcode::BoolOr
-            | Opcode::NumEqual
-            | Opcode::NumEqualVerify
-            | Opcode::NumNotEqual
-            | Opcode::LessThan
-            | Opcode::LessThanOrEqual
-            | Opcode::GreaterThan
-            | Opcode::GreaterThanOrEqual => {
-                let (right, left) = (self.number()?, self.number()?);
-                if matches!(op, Opcode::Div | Opcode::Mod) {
-                    self.ok.push(format!("(not (= {right} 0))"));
-                }
-                let compare = |sign: &str| format!("(ite ({sign} {left} {right}) 1 0)");
-                self.push_number(match op {
-                    Opcode::Add => format!("(+ {left} {right})"),
-                    Opcode::Sub => format!("(- {left} {right})"),
-                    Opcode::Mul => format!("(* {left} {right})"),
-                    Opcode::Div => format!("(tdiv {left} {right})"),
-                    Opcode::Mod => format!("(- {left} (* {right} (tdiv {left} {right})))"),
-                    Opcode::Min => format!("(ite (< {left} {right}) {left} {right})"),
-                    Opcode::Max => format!("(ite (> {left} {right}) {left} {right})"),
-                    Opcode::BoolAnd => {
-                        format!("(ite (and (not (= {left} 0)) (not (= {right} 0))) 1 0)")
-                    }
-                    Opcode::BoolOr => {
-                        format!("(ite (or (not (= {left} 0)) (not (= {right} 0))) 1 0)")
-                    }
-                    Opcode::NumNotEqual => format!("(ite (= {left} {right}) 0 1)"),
-                    Opcode::LessThan => compare("<"),
-                    Opcode::LessThanOrEqual => compare("<="),
-                    Opcode::GreaterThan => compare(">"),
-                    Opcode::GreaterThanOrEqual => compare(">="),
-                    _ => compare("="),
-                });
-                if op == Opcode::NumEqualVerify {
-                    self.verify()?;
-                }
-            }
-            _ => return Ok(false),
+    /// Opcodes of one number, which fail on an operand that is not a number.
+    fn unary(&mut self, op: Opcode) -> Result<bool, Stop> {
+        let (zero, one, two) = (literal(0), literal(1), literal(2));
+        let result = |value: &Int| {
+            Some(match op {
+                Opcode::Add1 => value.add(&one),
+                Opcode::Sub1 => value.sub(&one),
+                Opcode::Mul2 => two.mul(value),
+                Opcode::Div2 => value.tdiv(&two),
+                Opcode::Negate => value.neg(),
+                Opcode::Abs => value.abs(),
+                Opcode::Not => Int::ite(&value.is(0), &one, &zero),
+                Opcode::NotEqual0 => Int::ite(&value.is(0), &zero, &one),
+                _ => return None,
+            })
+        };
+        if result(&zero).is_none() {
+            return Ok(false);
         }
+        let value = self.number()?;
+        self.push_number(result(&value).expect("the opcode is unary"));
+        Ok(true)
+    }
+
+    /// Opcodes of two numbers.
+    fn binary(&mut self, op: Opcode) -> Result<bool, Stop> {
+        let (zero, one) = (literal(0), literal(1));
+        let result = |left: &Int, right: &Int| {
+            let both = [left.is(0).not(), right.is(0).not()];
+            Some(match op {
+                Opcode::Add => left.add(right),
+                Opcode::Sub => left.sub(right),
+                Opcode::Mul => left.mul(right),
+                Opcode::Div => left.tdiv(right),
+                Opcode::Mod => left.sub(&right.mul(&left.tdiv(right))),
+                Opcode::Min => Int::ite(&left.lt(right), left, right),
+                Opcode::Max => Int::ite(&left.gt(right), left, right),
+                Opcode::BoolAnd => Bool::and(&both).flag(),
+                Opcode::BoolOr => Bool::or(&both).flag(),
+                Opcode::NumNotEqual => Int::ite(&left.equals(right), &zero, &one),
+                Opcode::LessThan => left.lt(right).flag(),
+                Opcode::LessThanOrEqual => left.le(right).flag(),
+                Opcode::GreaterThan => left.gt(right).flag(),
+                Opcode::GreaterThanOrEqual => left.ge(right).flag(),
+                Opcode::NumEqual | Opcode::NumEqualVerify => left.equals(right).flag(),
+                _ => return None,
+            })
+        };
+        if result(&zero, &zero).is_none() {
+            return Ok(false);
+        }
+        let (right, left) = (self.number()?, self.number()?);
+        if matches!(op, Opcode::Div | Opcode::Mod) {
+            self.ok.push(right.is(0).not());
+        }
+        self.push_number(result(&left, &right).expect("the opcode is binary"));
+        if op == Opcode::NumEqualVerify {
+            self.verify()?;
+        }
+        Ok(true)
+    }
+
+    fn within(&mut self, op: Opcode) -> Result<bool, Stop> {
+        if op != Opcode::Within {
+            return Ok(false);
+        }
+        let (max, min, value) = (self.number()?, self.number()?, self.number()?);
+        self.push_bool(&Bool::and(&[min.le(&value), value.lt(&max)]));
         Ok(true)
     }
 
@@ -558,51 +545,41 @@ impl Machine<'_> {
             || self.bytes(op)?
             || self.hash(op)?
             || self.inspect(op)?
-            || self.arithmetic(op)?;
+            || self.unary(op)?
+            || self.within(op)?
+            || self.binary(op)?;
         // OP_IFDUP leaves a stack whose height depends on an item.
         modelled.then_some(()).ok_or(Stop::Unsupported(op))
     }
 
     /// Whether two slots hold the same bytes. A number has one encoding, so an item equals
     /// a number exactly when it is that number.
-    fn equal(&mut self, left: &Slot, right: &Slot) -> String {
-        match (left, right) {
-            (Slot::Raw(left), Slot::Raw(right)) => format!("(= {left} {right})"),
-            (Slot::Raw(item), number) | (number, Slot::Raw(item)) => {
-                let Slot::Raw(encoded) = Slot::Raw(self.item(number)) else {
-                    unreachable!()
-                };
-                format!("(= {item} {encoded})")
-            }
-            (left, right) => {
-                let number = |slot: &Slot| match slot {
-                    Slot::Const(value) => literal(*value),
-                    Slot::Num(number) | Slot::Raw(number) => number.clone(),
-                };
-                format!("(= {} {})", number(left), number(right))
-            }
+    fn equal(&mut self, left: &Slot, right: &Slot) -> Bool {
+        let number = |slot: &Slot| match slot {
+            Slot::Const(value) => Some(literal(*value)),
+            Slot::Num(number) => Some(number.clone()),
+            Slot::Raw(_) => None,
+        };
+        match (number(left), number(right)) {
+            (Some(left), Some(right)) => left.equals(&right),
+            (None, None) => self.item(left).equals(&self.item(right)),
+            (None, Some(_)) => self.item(left).equals(&self.item(right)),
+            (Some(_), None) => self.item(right).equals(&self.item(left)),
         }
     }
 }
 
 struct Run {
-    ok: String,
+    ok: Bool,
     stack: Vec<Slot>,
-}
-
-fn all(conditions: &[String]) -> String {
-    match conditions {
-        [] => "true".to_string(),
-        conditions => format!("(and {})", conditions.join(" ")),
-    }
 }
 
 fn execute(
     script: &[Opcode],
-    inputs: &[String],
+    inputs: &[Item],
     fits: bool,
-    facts: &mut BTreeSet<String>,
-    items: &mut BTreeSet<String>,
+    facts: &mut BTreeSet<Bool>,
+    items: &mut BTreeSet<Item>,
 ) -> Result<Run, Stop> {
     let mut machine = Machine {
         fits,
@@ -612,44 +589,43 @@ fn execute(
         items,
     };
     for input in inputs {
-        machine.know(input, "true");
+        machine.know(input, &Bool::constant(true));
     }
     for &op in script {
         machine.step(op)?;
     }
     Ok(Run {
-        ok: all(&machine.ok),
+        ok: Bool::all(&machine.ok),
         stack: machine.stack,
     })
 }
 
-fn names(depth: usize) -> Vec<String> {
-    (0..depth).map(|index| format!("x{index}")).collect()
+fn names(depth: usize) -> Vec<Item> {
+    (0..depth)
+        .map(|index| Item::named(&format!("x{index}")))
+        .collect()
 }
 
 /// The declarations, what is assumed about the inputs, and every fact gathered.
-fn assumptions(kinds: &[Kind], facts: &BTreeSet<String>, items: &BTreeSet<String>) -> String {
+fn assumptions(kinds: &[Kind], facts: &BTreeSet<Bool>, items: &BTreeSet<Item>) -> String {
     let mut smt = PRELUDE.to_string();
     for (input, kind) in names(kinds.len()).iter().zip(kinds) {
-        smt += &format!("(declare-const {input} Item)\n");
+        smt += &input.declare();
+        let flag = Bool::or(&[input.val().is(0), input.val().is(1)]);
         smt += &match kind {
             Kind::Bytes => String::new(),
-            Kind::Num => format!("(assert (isnum {input}))\n"),
-            Kind::Bool => format!(
-                "(assert (and (isnum {input}) (or (= (val {input}) 0) (= (val {input}) 1))))\n"
-            ),
+            Kind::Num => input.isnum().assert(),
+            Kind::Bool => Bool::and(&[input.isnum(), flag]).assert(),
         };
     }
     for fact in facts {
-        smt += &format!("(assert {fact})\n");
+        smt += &fact.assert();
     }
-    let items: Vec<&String> = items.iter().collect();
+    let items: Vec<&Item> = items.iter().collect();
     for (index, left) in items.iter().enumerate() {
         for right in &items[index + 1..] {
-            smt += &format!(
-                "(assert (=> (and (isnum {left}) (isnum {right}) \
-                 (= (val {left}) (val {right}))) (= {left} {right})))\n"
-            );
+            let same = [left.isnum(), right.isnum(), left.val().equals(&right.val())];
+            smt += &Bool::and(&same).implies(&left.equals(right)).assert();
         }
     }
     smt
@@ -692,20 +668,21 @@ fn query(lhs: &[Opcode], rhs: &[Opcode], assumed: &Assumption) -> Result<String,
     };
     let same = if left.stack.len() == right.stack.len() {
         let pairs = left.stack.iter().zip(&right.stack);
-        all(&pairs
-            .map(|(left, right)| machine.equal(left, right))
-            .collect::<Vec<_>>())
+        Bool::all(
+            &pairs
+                .map(|(left, right)| machine.equal(left, right))
+                .collect::<Vec<_>>(),
+        )
     } else {
-        "false".to_string()
+        Bool::constant(false)
     };
 
     let mut smt = assumptions(&assumed.kinds, &facts, &items);
     // The facts must have a model, or the proof below would hold for any two scripts.
     smt += "(check-sat)\n";
-    smt += &format!(
-        "(assert (not (and (= {} {}) (=> {} {same}))))\n(check-sat)\n",
-        left.ok, right.ok, left.ok
-    );
+    let equivalent = Bool::and(&[left.ok.iff(&right.ok), left.ok.implies(&same)]);
+    smt += &equivalent.not().assert();
+    smt += "(check-sat)\n";
     Ok(smt)
 }
 
@@ -767,11 +744,10 @@ pub fn prove(lhs: &[Opcode], rhs: &[Opcode], domain: Domain) -> Result<Assumptio
 
 #[cfg(test)]
 mod tests {
-    use num_bigint::{BigInt, Sign};
 
     use super::*;
     use crate::search::Outcome;
-    use crate::vm::{self, Item};
+    use crate::vm;
     use Opcode::*;
 
     fn solver() -> bool {
@@ -949,58 +925,66 @@ mod tests {
         );
     }
 
-    fn pin(term: &str, bytes: &[u8]) -> String {
+    /// What the VM knows about an item of these bytes.
+    fn pin(term: &Item, bytes: &[u8]) -> String {
         let number = match vm::decode(bytes) {
-            Ok(number) if number.sign() == Sign::Minus => {
-                format!("(isnum {term}) (= (val {term}) (- {}))", number.magnitude())
-            }
-            Ok(number) => format!("(isnum {term}) (= (val {term}) {number})"),
-            Err(_) => format!("(not (isnum {term}))"),
+            Ok(number) => Bool::and(&[term.isnum(), term.val().equals(&literal(number))]),
+            Err(_) => term.isnum().not(),
         };
-        format!(
-            "(assert (and (= (size {term}) {}) (= (truthy {term}) {}) {number}))\n",
-            bytes.len(),
-            vm::is_true(bytes)
-        )
+        let truthy = Bool::constant(vm::is_true(bytes));
+        Bool::and(&[
+            term.size().equals(&literal(bytes.len())),
+            term.truthy().iff(&truthy),
+            number,
+        ])
+        .assert()
     }
 
     /// Whether the facts allow `script` to do to `stack` what the VM did, with every item
     /// and the size limit pinned to their real values. `None` when the model or the solver
     /// cannot say.
-    fn admits(script: &[Opcode], stack: &[Item], env: &vm::Env, outcome: &Outcome) -> Option<bool> {
+    fn admits(
+        script: &[Opcode],
+        stack: &[vm::Item],
+        env: &vm::Env,
+        outcome: &Outcome,
+    ) -> Option<bool> {
         let inputs = names(stack.len());
         let (mut facts, mut items) = (BTreeSet::new(), BTreeSet::new());
         let run = execute(script, &inputs, false, &mut facts, &mut items).ok()?;
         let mut smt = assumptions(&vec![Kind::Bytes; stack.len()], &facts, &items);
-        let max = (BigInt::from(1) << (8 * MAX_ELEMENT_SIZE - 1)) - 1;
-        smt += &format!(
-            "(assert (and (= MAX {max}) (= inputs {}) (= outputs {}) (= current {})))\n",
-            env.inputs.len(),
-            env.outputs.len(),
-            env.current
-        );
-        let same = |term: &str, bytes: &[u8]| -> String {
+        let max: BigInt = (BigInt::from(1) << (8 * MAX_ELEMENT_SIZE - 1)) - 1;
+        let pinned = |name: &str, value: usize| Int::named(name).equals(&literal(value));
+        smt += &Bool::and(&[
+            Int::named("MAX").equals(&literal(max)),
+            pinned("inputs", env.inputs.len()),
+            pinned("outputs", env.outputs.len()),
+            pinned("current", env.current),
+        ])
+        .assert();
+        // Equal bytes are one item, and different bytes are different items.
+        let same = |term: &Item, bytes: &[u8]| -> String {
             let pairs = inputs.iter().zip(stack).map(|(input, item)| {
-                let equal = format!("(= {term} {input})");
+                let equal = term.equals(input);
                 if **item == *bytes {
                     equal
                 } else {
-                    format!("(not {equal})")
+                    equal.not()
                 }
             });
-            format!("(assert {})\n", all(&pairs.collect::<Vec<_>>()))
+            Bool::all(&pairs.collect::<Vec<_>>()).assert()
         };
         for (input, item) in inputs.iter().zip(stack) {
             smt += &pin(input, item);
             smt += &same(input, item);
         }
         match outcome {
-            None => smt += &format!("(assert (not {}))\n", run.ok),
+            None => smt += &run.ok.not().assert(),
             Some(result) => {
                 if result.len() != run.stack.len() {
                     return Some(false);
                 }
-                smt += &format!("(assert {})\n", run.ok);
+                smt += &run.ok.assert();
                 for (slot, item) in run.stack.iter().zip(result) {
                     let number = match slot {
                         Slot::Raw(term) => {
@@ -1014,11 +998,7 @@ mod tests {
                     let Ok(value) = vm::decode(item) else {
                         return Some(false);
                     };
-                    let value = match value.sign() {
-                        Sign::Minus => format!("(- {})", value.magnitude()),
-                        _ => value.to_string(),
-                    };
-                    smt += &format!("(assert (= {number} {value}))\n");
+                    smt += &number.equals(&literal(value)).assert();
                 }
             }
         }
