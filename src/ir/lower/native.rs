@@ -2,8 +2,9 @@
 
 use super::{layout, unsupported, Lowerer, Result, Tree};
 use crate::builtins::{Builtin, Lowering};
-use crate::hir::body::{Expr, ExprId};
+use crate::hir::body::{Expr, ExprId, Res};
 use crate::hir::ty::Ty as HirTy;
+use crate::hir::DefKind;
 use crate::ir::{InstKind, Literal, RegionId, Ty, ValueId};
 use crate::models::{AssetLookupSource, GroupIOSource};
 use crate::opcodes::Opcode;
@@ -12,7 +13,7 @@ use crate::properties::{
     TxProperty,
 };
 
-impl Lowerer<'_> {
+impl Lowerer<'_, '_> {
     /// The value of `expr` when it is one of the expressions this module lowers.
     pub(super) fn native(&mut self, region: RegionId, expr: ExprId) -> Result<Tree<ValueId>> {
         let whole = |this: &Self| layout(this.program, &this.types.exprs[&expr]);
@@ -173,11 +174,44 @@ impl Lowerer<'_> {
             Expr::Cast { target, data } => Tree::Leaf(self.cast(region, target, *data)?),
             Expr::Builtin { builtin, args } => self.builtin(region, expr, builtin, args)?,
             Expr::Call { name, .. } => return unsupported(format!("a call to `{name}`")),
-            Expr::ContractInstance { name, .. } => {
-                return unsupported(format!("an instance of `{name}`"))
+            Expr::ContractInstance {
+                contract,
+                name,
+                args,
+            } => {
+                let name = match contract {
+                    Res::Def(def) => self.program.defs[*def].name.clone(),
+                    _ => name.clone(),
+                };
+                let args = args
+                    .iter()
+                    .map(|&arg| self.deployed(arg))
+                    .collect::<Result<_>>()?;
+                let kind = InstKind::Contract { name, args };
+                let program = self.push_value(region, kind, Vec::new(), Ty::Bytes32);
+                let version = self.int(region, 1);
+                whole(self)?.refill(&mut [program, version].into_iter())
             }
             _ => unreachable!("the caller lowers the other expressions"),
         })
+    }
+
+    /// A child contract's argument as its placeholder spells it.
+    fn deployed(&self, arg: ExprId) -> Result<String> {
+        match &self.body.exprs[arg] {
+            Expr::Literal(text) => Ok(text.clone()),
+            Expr::Path(place) => match place.res {
+                Res::Def(def) if self.program.defs[def].kind == DefKind::Constant => {
+                    match self.program.constants.get(&def) {
+                        Some(Ok(value)) => Ok(value.clone()),
+                        _ => unsupported("a constant without a value"),
+                    }
+                }
+                Res::Def(_) => Ok(format!("<{}>", place.written.key())),
+                _ => unsupported("a child contract argument known only when spending"),
+            },
+            _ => unsupported("a computed child contract argument"),
+        }
     }
 
     fn results<const N: usize>(
@@ -415,9 +449,7 @@ impl Lowerer<'_> {
         };
         if let Lowering::Check(_) = builtin.lowering {
             self.sequence(region, operands, opcodes, &[])?;
-            let ok = self.int(region, 1);
-            self.function.values[ok].ty = Ty::Bool;
-            return Ok(Tree::Leaf(ok));
+            return Ok(Tree::Leaf(self.boolean(region, true)));
         }
         let result = result?;
         let results = self.sequence(region, operands, opcodes, &result.leaves())?;

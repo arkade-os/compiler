@@ -6,7 +6,7 @@ mod native;
 use std::collections::HashMap;
 use std::{mem, result};
 
-use super::{Function, InstId, InstKind, Literal, Module, RegionId, Ty, ValueId};
+use super::{FuncId, Function, InstId, InstKind, Literal, Module, RegionId, Ty, ValueId};
 use crate::diagnostics::Span;
 use crate::hir::body::{Body, BodySourceMap, Expr, ExprId, LocalId, Place, Res, Root, Stmt};
 use crate::hir::body::{StmtId, Target};
@@ -79,68 +79,122 @@ fn unsupported<T>(what: impl Into<String>) -> Result<T> {
     Err(Unsupported(what.into()))
 }
 
-/// Lowers every public function of `file`'s contract.
+/// Lowers every public function of `file`'s contract, and each helper they call.
 pub(crate) fn lower(program: &Program, file: FileId) -> Result<Module> {
-    let mut module = Module::default();
+    let mut context = Context {
+        program,
+        module: Module::default(),
+        functions: HashMap::new(),
+    };
     let Some(contract) = program.files[file].contract else {
-        return Ok(module);
+        return Ok(context.module);
     };
     for function in program.children(contract, DefKind::Function) {
-        if program.private.contains(&function) || program.statics.contains(&function) {
-            continue;
+        if !program.private.contains(&function) && !program.statics.contains(&function) {
+            Lowerer::function(&mut context, function)?;
         }
-        let lowered = Lowerer::function(program, function)?;
-        module.functions.alloc(lowered);
     }
-    Ok(module)
+    Ok(context.module)
 }
 
-struct Lowerer<'a> {
+struct Context<'a> {
+    program: &'a Program,
+    module: Module,
+    functions: HashMap<DefId, FuncId>,
+}
+
+/// What lowering tracks the current value of: each local, and whether and with what the
+/// function has returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Var {
+    Local(LocalId),
+    Returned,
+    Result,
+}
+
+impl Var {
+    fn order(self) -> (u8, usize) {
+        match self {
+            Var::Local(local) => (0, local.index()),
+            Var::Returned => (1, 0),
+            Var::Result => (2, 0),
+        }
+    }
+}
+
+struct Lowerer<'a, 'c> {
+    context: &'c mut Context<'a>,
     program: &'a Program,
     body: &'a Body,
     map: &'a BodySourceMap,
     types: &'a Types,
     file: FileId,
     function: Function,
-    /// Each local's current value; `None` until a declared local is assigned.
-    locals: HashMap<LocalId, Option<Tree<ValueId>>>,
+    /// Each variable's current value; `None` until a declared local is assigned. `Returned` is
+    /// absent until a path may have returned.
+    vars: HashMap<Var, Option<Tree<ValueId>>>,
     /// The source of the expression being lowered, which each instruction it adds keeps.
     origin: Option<(FileId, Span)>,
 }
 
-impl<'a> Lowerer<'a> {
-    fn function(program: &'a Program, def: DefId) -> Result<Function> {
+impl<'a, 'c> Lowerer<'a, 'c> {
+    /// The IR function `def` lowers to, lowering it on first use.
+    fn function(context: &mut Context<'a>, def: DefId) -> Result<FuncId> {
+        if let Some(&function) = context.functions.get(&def) {
+            return Ok(function);
+        }
+        let program = context.program;
         let (body, map) = &program.bodies[&def];
         let types = &program.typeck[&def];
         let layouts = (body.params.iter())
             .map(|&param| layout(program, &types.locals[&param]))
             .collect::<Result<Vec<_>>>()?;
         let params: Vec<Ty> = layouts.iter().flat_map(Tree::leaves).collect();
-        if program.types.contains_key(&def) {
+        let result = match program.types.contains_key(&def) {
+            true => Some(layout(program, &program.def_ty(def))?),
+            false => None,
+        };
+        let results = result.as_ref().map(Tree::leaves).unwrap_or_default();
+        let public = !program.private.contains(&def) && !program.statics.contains(&def);
+        if public && result.is_some() {
             return unsupported("a public function with a result");
         }
         let mut lowerer = Lowerer {
+            context,
             program,
             body,
             map,
             types,
             file: program.defs[def].file,
-            function: Function::new(&program.defs[def].name, &params, Vec::new()),
-            locals: HashMap::new(),
+            function: Function::new(&program.defs[def].name, &params, results),
+            vars: HashMap::new(),
             origin: None,
         };
         let mut leaves = lowerer.function.params().to_vec().into_iter();
         for (&param, layout) in body.params.iter().zip(&layouts) {
             let value = layout.refill(&mut leaves);
-            lowerer.locals.insert(param, Some(value));
+            lowerer.vars.insert(Var::Local(param), Some(value));
         }
         let entry = lowerer.function.body;
-        lowerer.pin_witness(entry);
+        if public {
+            lowerer.pin_witness(entry);
+        }
         let Root::Statements(statements) = &body.root else {
             return unsupported("a function without statements");
         };
         lowerer.block(entry, statements)?;
-        Ok(lowerer.function)
+        if result.is_some() {
+            let Some(Some(value)) = lowerer.vars.get(&Var::Result) else {
+                return unsupported("a function that can end without returning");
+            };
+            lowerer.function.regions[entry].yields = value.leaves();
+        }
+        let Lowerer {
+            context, function, ..
+        } = lowerer;
+        let id = context.module.functions.alloc(function);
+        context.functions.insert(def, id);
+        Ok(id)
     }
 
     /// Witness inputs carry any bytes: each fixed-width one must have its width and each `bool`
@@ -167,11 +221,40 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Lowers `statements` up to a `return`; once a path may have returned, the rest runs under
+    /// an `if` on none having.
     fn block(&mut self, region: RegionId, statements: &[StmtId]) -> Result<()> {
-        for &statement in statements {
+        for (position, &statement) in statements.iter().enumerate() {
+            if self.vars.contains_key(&Var::Returned) {
+                let rest = &statements[position..];
+                return self.unless_returned(region, |this, arm| this.block(arm, rest));
+            }
             self.statement(region, statement)?;
+            if matches!(self.body.stmts[statement], Stmt::Return(_)) {
+                break;
+            }
         }
         Ok(())
+    }
+
+    /// Runs `lower` in `region`, or under an `if` on no path having returned when one may have.
+    fn unless_returned(
+        &mut self,
+        region: RegionId,
+        lower: impl FnOnce(&mut Self, RegionId) -> Result<()>,
+    ) -> Result<()> {
+        let Some(Some(Tree::Leaf(returned))) = self.vars.get(&Var::Returned).cloned() else {
+            return lower(self, region);
+        };
+        self.branch(
+            region,
+            returned,
+            |_, _| Ok(()),
+            |this, arm| {
+                this.vars.remove(&Var::Returned);
+                lower(this, arm)
+            },
+        )
     }
 
     fn statement(&mut self, region: RegionId, statement: StmtId) -> Result<()> {
@@ -182,10 +265,10 @@ impl<'a> Lowerer<'a> {
             }
             Stmt::Let { local, value, .. } => {
                 let value = self.expr(region, *value)?;
-                self.locals.insert(*local, Some(value));
+                self.vars.insert(Var::Local(*local), Some(value));
             }
             Stmt::Declare { local, .. } => {
-                self.locals.insert(*local, None);
+                self.vars.insert(Var::Local(*local), None);
             }
             Stmt::Assign { target, value } => {
                 let value = self.expr(region, *value)?;
@@ -198,11 +281,14 @@ impl<'a> Lowerer<'a> {
             } => {
                 let condition = self.scalar(region, *condition)?;
                 let otherwise = otherwise.as_deref().unwrap_or_default();
-                self.branch(region, condition, then, otherwise)?;
+                let then = |this: &mut Self, arm| this.scoped(arm, then);
+                self.branch(region, condition, then, |this, arm| {
+                    this.scoped(arm, otherwise)
+                })?;
             }
             Stmt::ForCount { count, body } => {
                 for _ in 0..self.constant_index(*count)? {
-                    self.scoped(region, body)?;
+                    self.unless_returned(region, |this, region| this.scoped(region, body))?;
                 }
             }
             Stmt::ForRange {
@@ -212,9 +298,11 @@ impl<'a> Lowerer<'a> {
                 body,
             } => {
                 for i in self.constant_index(*start)?..self.constant_index(*end)? {
-                    let i = self.int(region, i);
-                    self.locals.insert(*index, Some(Tree::Leaf(i)));
-                    self.scoped(region, body)?;
+                    self.unless_returned(region, |this, region| {
+                        let i = this.int(region, i);
+                        this.vars.insert(Var::Local(*index), Some(Tree::Leaf(i)));
+                        this.scoped(region, body)
+                    })?;
                 }
             }
             Stmt::ForIn {
@@ -227,67 +315,75 @@ impl<'a> Lowerer<'a> {
                     return unsupported("iterating over a value that is not an array");
                 };
                 for (i, element) in elements.into_iter().enumerate() {
-                    let i = self.int(region, i);
-                    self.locals.insert(*index, Some(Tree::Leaf(i)));
-                    self.locals.insert(*value, Some(element));
-                    self.scoped(region, body)?;
+                    self.unless_returned(region, |this, region| {
+                        let i = this.int(region, i);
+                        this.vars.insert(Var::Local(*index), Some(Tree::Leaf(i)));
+                        this.vars.insert(Var::Local(*value), Some(element));
+                        this.scoped(region, body)
+                    })?;
                 }
             }
-            Stmt::Call(_) => return unsupported("a call statement"),
-            Stmt::Return(_) => return unsupported("a return"),
+            Stmt::Call(call) => {
+                self.expr(region, *call)?;
+            }
+            Stmt::Return(value) => {
+                if let Some(value) = value {
+                    let value = self.expr(region, *value)?;
+                    self.vars.insert(Var::Result, Some(value));
+                }
+                let returned = self.boolean(region, true);
+                self.vars.insert(Var::Returned, Some(Tree::Leaf(returned)));
+            }
         }
         Ok(())
     }
 
     /// Lowers `statements`, whose own locals end with them.
     fn scoped(&mut self, region: RegionId, statements: &[StmtId]) -> Result<()> {
-        let outer: Vec<LocalId> = self.locals.keys().copied().collect();
+        let outer: Vec<Var> = self.vars.keys().copied().collect();
         self.block(region, statements)?;
-        self.locals.retain(|local, _| outer.contains(local));
+        self.vars
+            .retain(|var, _| outer.contains(var) || !matches!(var, Var::Local(_)));
         Ok(())
     }
 
-    /// An `if` whose results are the locals either arm assigns, each arm yielding its values.
+    /// An `if` whose results are the variables either arm assigns, each arm yielding its values.
     fn branch(
         &mut self,
         region: RegionId,
         condition: ValueId,
-        then: &[StmtId],
-        otherwise: &[StmtId],
+        then: impl FnOnce(&mut Self, RegionId) -> Result<()>,
+        otherwise: impl FnOnce(&mut Self, RegionId) -> Result<()>,
     ) -> Result<()> {
-        let before = self.locals.clone();
+        let before = self.vars.clone();
         let (branch, then_region, else_region) = self.push_if(region, condition, &[]);
-        self.scoped(then_region, then)?;
-        let after_then = mem::replace(&mut self.locals, before.clone());
-        self.scoped(else_region, otherwise)?;
-        let after_else = mem::replace(&mut self.locals, before.clone());
-
-        let mut joined: Vec<LocalId> = before.keys().copied().collect();
-        joined.sort_by_key(|local| local.index());
-        joined.retain(|local| {
-            let (a, b) = (&after_then[local], &after_else[local]);
-            a.is_some() && b.is_some() && (a != &before[local] || b != &before[local])
-        });
-        let mut results = Vec::new();
-        for local in &joined {
-            let then_value = after_then[local].clone().expect("assigned");
-            let else_value = after_else[local].clone().expect("assigned");
-            results.push((then_value, else_value));
+        then(self, then_region)?;
+        let mut after_then = mem::replace(&mut self.vars, before.clone());
+        otherwise(self, else_region)?;
+        let mut after_else = mem::replace(&mut self.vars, before.clone());
+        for var in [Var::Returned, Var::Result] {
+            self.fill(var, then_region, &mut after_then, &after_else);
+            self.fill(var, else_region, &mut after_else, &after_then);
         }
+
+        let mut joined: Vec<Var> = after_then.keys().copied().collect();
+        joined.sort_by_key(|var| var.order());
+        joined.retain(|var| {
+            let (a, b) = (&after_then[var], after_else.get(var).unwrap_or(&None));
+            let before = before.get(var).unwrap_or(&None);
+            a.is_some() && b.is_some() && (a != before || b != before)
+        });
         let mut types = Vec::new();
-        for (then_value, else_value) in &results {
+        for var in &joined {
+            let then_leaves = after_then[var].as_ref().expect("assigned").leaves();
+            let else_leaves = after_else[var].as_ref().expect("assigned").leaves();
             self.function.regions[then_region]
                 .yields
-                .extend(then_value.leaves());
+                .extend(&then_leaves);
             self.function.regions[else_region]
                 .yields
-                .extend(else_value.leaves());
-            types.extend(
-                then_value
-                    .leaves()
-                    .iter()
-                    .map(|&v| self.function.values[v].ty),
-            );
+                .extend(else_leaves);
+            types.extend(then_leaves.iter().map(|&v| self.function.values[v].ty));
         }
         for ty in types {
             let def = super::Def::Result(branch, self.function.insts[branch].results.len());
@@ -295,11 +391,35 @@ impl<'a> Lowerer<'a> {
             self.function.insts[branch].results.push(value);
         }
         let mut outputs = self.function.insts[branch].results.clone().into_iter();
-        for (local, (then_value, _)) in joined.into_iter().zip(results) {
-            self.locals
-                .insert(local, Some(then_value.refill(&mut outputs)));
+        for var in joined {
+            let shape = after_then[&var].as_ref().expect("assigned");
+            self.vars.insert(var, Some(shape.refill(&mut outputs)));
         }
         Ok(())
+    }
+
+    /// Gives `arm` a value of `var` when only the other arm assigned it: not returned, or a
+    /// placeholder result no path that returns reads.
+    fn fill(
+        &mut self,
+        var: Var,
+        arm: RegionId,
+        vars: &mut HashMap<Var, Option<Tree<ValueId>>>,
+        other: &HashMap<Var, Option<Tree<ValueId>>>,
+    ) {
+        let (Some(Some(shape)), None | Some(None)) = (other.get(&var), vars.get(&var)) else {
+            return;
+        };
+        let mut leaves = Vec::new();
+        for leaf in shape.leaves() {
+            let ty = self.function.values[leaf].ty;
+            let zero = match ty {
+                Ty::Int | Ty::Bool => Literal::Int("0".to_string()),
+                _ => Literal::Bytes(Vec::new()),
+            };
+            leaves.push(self.push_value(arm, InstKind::Const(zero), Vec::new(), ty));
+        }
+        vars.insert(var, Some(shape.refill(&mut leaves.into_iter())));
     }
 
     fn assign(&mut self, region: RegionId, target: &Target, value: Tree<ValueId>) -> Result<()> {
@@ -308,25 +428,27 @@ impl<'a> Lowerer<'a> {
                 let Res::Local(local) = place.res else {
                     return unsupported("assigning to something other than a local");
                 };
-                let root = self.locals[&local].clone();
+                let root = self.vars[&Var::Local(local)].clone();
                 let updated = match root {
                     Some(root) => replace(&root, &place.segments, value)?,
                     None if place.segments.is_empty() => value,
                     None => return unsupported("assigning into an unassigned local"),
                 };
-                self.locals.insert(local, Some(updated));
+                self.vars.insert(Var::Local(local), Some(updated));
             }
             Target::ArrayIndex { array, index } => {
                 let Res::Local(local) = array.res else {
                     return unsupported("assigning to something other than a local");
                 };
-                let root = self.locals[&local].clone().expect("an assigned array");
+                let root = self.vars[&Var::Local(local)]
+                    .clone()
+                    .expect("an assigned array");
                 let Tree::Elements(elements) = at(&root, &array.segments)? else {
                     return unsupported("indexing a value that is not an array");
                 };
                 let updated = self.insert(region, elements, *index, value)?;
                 let updated = replace(&root, &array.segments, updated)?;
-                self.locals.insert(local, Some(updated));
+                self.vars.insert(Var::Local(local), Some(updated));
             }
             Target::Access(_) => return unsupported("assigning through a computed access"),
         }
@@ -427,6 +549,25 @@ impl<'a> Lowerer<'a> {
                 let ty = self.function.values[value].ty;
                 Tree::Leaf(self.op(region, op.opcode(), &[value], ty))
             }
+            Expr::Call {
+                function: Res::Def(def),
+                args,
+                ..
+            } => {
+                let mut operands = Vec::new();
+                for &arg in args {
+                    operands.extend(self.expr(region, arg)?.leaves());
+                }
+                let callee = Lowerer::function(self.context, *def)?;
+                let results = self.context.module.functions[callee].results.clone();
+                let inst = self.push(region, InstKind::Call(callee), operands, &results);
+                let values = self.function.insts[inst].results.clone();
+                match self.program.types.contains_key(def) {
+                    true => layout(self.program, &self.program.def_ty(*def))?
+                        .refill(&mut values.into_iter()),
+                    false => Tree::Elements(Vec::new()),
+                }
+            }
             Expr::BinaryOp { left, op, right } => {
                 Tree::Leaf(self.binary(region, expr, *left, *op, *right)?)
             }
@@ -451,8 +592,7 @@ impl<'a> Lowerer<'a> {
             };
             let right = self.scalar(evaluated, right)?;
             self.function.regions[evaluated].yields = vec![right];
-            let short = self.int(constant, usize::from(op == BinaryOperator::Or));
-            self.function.values[short].ty = Ty::Bool;
+            let short = self.boolean(constant, op == BinaryOperator::Or);
             self.function.regions[constant].yields = vec![short];
             return Ok(self.function.insts[branch].results[0]);
         }
@@ -497,7 +637,7 @@ impl<'a> Lowerer<'a> {
 
     fn place(&mut self, region: RegionId, place: &Place) -> Result<Tree<ValueId>> {
         let root = match place.res {
-            Res::Local(local) => match &self.locals[&local] {
+            Res::Local(local) => match &self.vars[&Var::Local(local)] {
                 Some(value) => value.clone(),
                 None => return unsupported("reading an unassigned local"),
             },
@@ -655,6 +795,11 @@ impl<'a> Lowerer<'a> {
             },
         };
         Ok(self.push_value(region, InstKind::Const(literal), Vec::new(), ty))
+    }
+
+    fn boolean(&mut self, region: RegionId, value: bool) -> ValueId {
+        let literal = InstKind::Const(Literal::Int(u8::from(value).to_string()));
+        self.push_value(region, literal, Vec::new(), Ty::Bool)
     }
 
     fn int(&mut self, region: RegionId, number: usize) -> ValueId {

@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 
 use super::*;
 use crate::hir::{Program, SourceFile};
@@ -309,6 +310,56 @@ fn builtins_and_introspection_take_operands_in_their_opcodes_order() {
         "OP_NUMEQUAL v23, v24",
     ];
     for line in expected {
+        assert!(lowered.contains(line), "{line}\n{lowered}");
+    }
+}
+
+#[test]
+fn a_helper_is_a_function_whose_early_return_guards_what_follows() {
+    let source = "contract C() {
+        private function f(int x) int {
+            if (x > 1) { return 7; }
+            require(x == 0);
+            return x;
+            require(x == 9);
+        }
+        function spend(int a) { require(f(a) == 7); }
+    }";
+    let lowered = lowered(source);
+    let expected = "fn f(v0: int) -> (int) {
+  v1: int = const 1
+  v2: bool = OP_GREATERTHAN v0, v1
+  v7: bool, v8: int = if v2 {
+    v3: int = const 7
+    v4: bool = const 1
+    yield v4, v3
+  } else {
+    v5: bool = const 0
+    v6: int = const 0
+    yield v5, v6
+  }
+  v12: bool, v13: int = if v7 {
+    yield v7, v8
+  } else {
+    v9: int = const 0
+    v10: bool = OP_NUMEQUAL v0, v9
+    OP_VERIFY v10
+    v11: bool = const 1
+    yield v11, v0
+  }
+  yield v13
+}
+";
+    assert!(lowered.starts_with(expected), "{lowered}");
+    assert!(lowered.contains("v1: int = call f(v0)"), "{lowered}");
+}
+
+#[test]
+fn a_child_contract_is_a_deploy_time_program_of_version_1() {
+    let analysis = imports::analyze_file(Path::new("examples/htlc/htlc.ark"), &[], false);
+    let (program, file) = analysis.program().expect("htlc type-checks");
+    let lowered = lower::lower(program, file).expect("htlc lowers").print();
+    for line in ["bytes32 = contract SingleSig(<receiver>)", "OP_EQUAL"] {
         assert!(lowered.contains(line), "{line}\n{lowered}");
     }
 }

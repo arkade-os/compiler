@@ -58,6 +58,9 @@ impl Printer<'_> {
                     write!(self.out, "const 0x{hex}")?
                 }
                 InstKind::Constructor(name) => write!(self.out, "constructor {name}")?,
+                InstKind::Contract { name, args } => {
+                    write!(self.out, "contract {name}({})", args.join(", "))?
+                }
                 InstKind::Op(opcode) => write!(self.out, "{opcode} {args}")?,
                 InstKind::Cast => write!(self.out, "cast {args}")?,
                 InstKind::Pairing => write!(self.out, "pairing {args}")?,

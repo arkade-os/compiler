@@ -99,7 +99,9 @@ impl Verifier<'_> {
                         Literal::Bytes(_) => !matches!(ty, Some(Ty::Int | Ty::Bool)),
                     }
             }
-            InstKind::Constructor(_) => args.is_empty() && results.len() == 1,
+            InstKind::Constructor(_) | InstKind::Contract { .. } => {
+                args.is_empty() && results.len() == 1
+            }
             InstKind::Op(opcode) => {
                 !moves_data(*opcode) && signature(*opcode) == Some((args.len(), results.len()))
             }

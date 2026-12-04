@@ -77,6 +77,12 @@ pub(crate) enum InstKind {
     Const(Literal),
     /// A constructor argument, filled in when the contract is deployed.
     Constructor(String),
+    /// The witness program of contract `name` deployed with `args`, each a constructor argument
+    /// or literal as the artifact spells it, filled in when this contract is deployed.
+    Contract {
+        name: String,
+        args: Vec<String>,
+    },
     /// Results in the order the opcode pushes them. `OP_SIZE` gives only the size: it leaves
     /// its operand where it was.
     Op(Opcode),
