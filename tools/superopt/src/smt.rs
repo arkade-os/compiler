@@ -165,6 +165,26 @@ impl Item {
         Item(apply(function, [self]))
     }
 
+    /// An unknown function of two items.
+    pub fn pair(&self, function: &str, other: &Item) -> Self {
+        Item(apply(function, [self, other]))
+    }
+
+    /// `count` bytes from `begin`.
+    pub fn substr(&self, begin: &Int, count: &Int) -> Self {
+        Item(format!("(substr {self} {begin} {count})"))
+    }
+
+    /// A number in `size` bytes.
+    pub fn fixed(number: &Int, size: &Int) -> Self {
+        Item(apply("n2b", [number, size]))
+    }
+
+    /// The number the bytes encode once redundant top bytes are dropped.
+    pub fn number(&self) -> Int {
+        Int(apply("b2n", [self]))
+    }
+
     /// An unknown function of one integer.
     pub fn of(function: &str, argument: &Int) -> Self {
         Item(apply(function, [argument]))

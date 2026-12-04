@@ -23,8 +23,9 @@ cargo run --release -p arkade-superopt -- harvest examples/*/*.ark tests/e2e/con
 
 ## What it models
 
-Stack shuffles, BigNum arithmetic, comparisons, `OP_CAT`, `OP_SIZE`, verification, the five
-hashes, and the reads of the transaction's version, locktime, id, weight, inputs and outputs:
+Stack shuffles, BigNum arithmetic, comparisons, `OP_CAT`, `OP_SIZE`, verification, slices
+(`OP_SUBSTR`, `OP_LEFT`, `OP_RIGHT`), `OP_REVERSEBYTES`, the bitwise opcodes, `OP_BIN2NUM`,
+`OP_NUM2BIN`, the five hashes, and the reads of the transaction's version, locktime, id, weight, inputs and outputs:
 the opcodes in `tools/superopt/src/vm.rs`. It does not model `OP_IF`, the alt stack, signatures,
 packets, assets or `OP_DEPTH`, and it only considers scripts that read at most six stack items at
 depths that do not depend on the items.

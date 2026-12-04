@@ -33,7 +33,7 @@ pub const SMALL_INTS: [Opcode; 17] = [
 ];
 
 /// Every opcode `step` executes besides the constants `OP_1NEGATE` and `SMALL_INTS`.
-pub const OPCODES: [Opcode; 65] = [
+pub const OPCODES: [Opcode; 75] = [
     Opcode::Drop,
     Opcode::Drop2,
     Opcode::Dup,
@@ -81,6 +81,16 @@ pub const OPCODES: [Opcode; 65] = [
     Opcode::GreaterThan,
     Opcode::GreaterThanOrEqual,
     Opcode::Within,
+    Opcode::Substr,
+    Opcode::Left,
+    Opcode::Right,
+    Opcode::ReverseBytes,
+    Opcode::Invert,
+    Opcode::And,
+    Opcode::Or,
+    Opcode::Xor,
+    Opcode::Bin2Num,
+    Opcode::Num2Bin,
     Opcode::Sha256,
     Opcode::Ripemd160,
     Opcode::Sha1,
@@ -405,6 +415,45 @@ fn push_script(stack: &mut Vec<Item>, script: &[u8]) -> Result<(), Halt> {
     push_number(stack, &BigInt::from(version))
 }
 
+/// The number that `bytes` encode once redundant top bytes are dropped.
+fn minimal(bytes: &[u8]) -> Result<Item, Halt> {
+    let Some((&last, rest)) = bytes.split_last() else {
+        return Ok(Rc::from([]));
+    };
+    let mut magnitude = [rest, &[last & 0x7f]].concat();
+    magnitude.truncate(
+        magnitude
+            .iter()
+            .rposition(|&byte| byte != 0)
+            .map_or(0, |at| at + 1),
+    );
+    let magnitude = BigInt::from_bytes_le(Sign::Plus, &magnitude);
+    encode(&if last & 0x80 == 0 {
+        magnitude
+    } else {
+        -magnitude
+    })
+}
+
+/// `number` in `size` bytes, with the sign in the top bit of the last.
+fn fixed(number: &BigInt, size: usize) -> Result<Item, Halt> {
+    let mut bytes = number.magnitude().to_bytes_le();
+    bytes.truncate(
+        bytes
+            .iter()
+            .rposition(|&byte| byte != 0)
+            .map_or(0, |at| at + 1),
+    );
+    if size > MAX_ELEMENT_SIZE || encode(number)?.len() > size {
+        return Err(Halt::Fail);
+    }
+    bytes.resize(size, 0);
+    if number.sign() == Sign::Minus {
+        bytes[size - 1] |= 0x80;
+    }
+    Ok(bytes.into())
+}
+
 pub fn step(op: Opcode, stack: &mut Vec<Item>, env: &Env) -> Result<(), Halt> {
     if let Some(value) = SMALL_INTS.iter().position(|&small| small == op) {
         return push_number(stack, &BigInt::from(value));
@@ -502,6 +551,50 @@ pub fn step(op: Opcode, stack: &mut Vec<Item>, env: &Env) -> Result<(), Halt> {
         op if HASHES.contains(&op) => {
             let bytes = pop(stack)?;
             stack.push(hash(op, &bytes).into());
+        }
+        Opcode::Substr | Opcode::Left | Opcode::Right => {
+            let count = pop_index(stack)?;
+            let begin = if op == Opcode::Substr {
+                pop_index(stack)?
+            } else {
+                0
+            };
+            let bytes = pop(stack)?;
+            let end = begin.checked_add(count).filter(|&end| end <= bytes.len());
+            let end = end.ok_or(Halt::Fail)?;
+            stack.push(match op {
+                Opcode::Right => bytes[bytes.len() - count..].into(),
+                _ => bytes[begin..end].into(),
+            });
+        }
+        Opcode::ReverseBytes => {
+            let bytes = pop(stack)?;
+            stack.push(bytes.iter().rev().copied().collect());
+        }
+        Opcode::Invert => {
+            let bytes = pop(stack)?;
+            stack.push(bytes.iter().map(|byte| !byte).collect());
+        }
+        Opcode::And | Opcode::Or | Opcode::Xor => {
+            let (right, left) = (pop(stack)?, pop(stack)?);
+            if left.len() != right.len() {
+                return Err(Halt::Fail);
+            }
+            let bit = |(left, right): (&u8, &u8)| match op {
+                Opcode::And => left & right,
+                Opcode::Or => left | right,
+                _ => left ^ right,
+            };
+            stack.push(left.iter().zip(right.iter()).map(bit).collect());
+        }
+        Opcode::Bin2Num => {
+            let bytes = pop(stack)?;
+            stack.push(minimal(&bytes)?);
+        }
+        Opcode::Num2Bin => {
+            let size = pop_index(stack)?;
+            let number = pop_number(stack)?;
+            stack.push(fixed(&number, size)?);
         }
         Opcode::Txid => stack.push(sha256(&sha256(&env.serialized())).into()),
         Opcode::TxWeight => push_number(stack, &BigInt::from(env.serialized().len() * 4))?,
@@ -717,6 +810,45 @@ mod tests {
             numbers(&[Int0, Sha256, Sha256, Int0, Hash256, Equal]),
             [[1]]
         );
+    }
+
+    #[test]
+    fn byte_opcodes_slice_combine_and_convert() {
+        use Opcode::*;
+        let bytes = |script: &[Opcode], stack: &[&[u8]]| {
+            let stack: Vec<Item> = stack.iter().map(|&item| item.into()).collect();
+            let result = run(script, &stack, env(0)).unwrap().0;
+            result.map(|items| items.iter().map(|item| item.to_vec()).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            bytes(&[Int1, Int2, Substr], &[&[1, 2, 3, 4]]),
+            Some(vec![vec![2, 3]])
+        );
+        assert_eq!(bytes(&[Int3, Int2, Substr], &[&[1, 2, 3, 4]]), None);
+        assert_eq!(bytes(&[Int1, Left], &[&[1, 2, 3]]), Some(vec![vec![1]]));
+        assert_eq!(bytes(&[Int1, Right], &[&[1, 2, 3]]), Some(vec![vec![3]]));
+        assert_eq!(
+            bytes(&[ReverseBytes, Invert], &[&[1, 2]]),
+            Some(vec![vec![0xfd, 0xfe]])
+        );
+        assert_eq!(bytes(&[Xor], &[&[3, 5], &[1, 1]]), Some(vec![vec![2, 4]]));
+        assert_eq!(bytes(&[And], &[&[3], &[1, 1]]), None);
+        assert_eq!(bytes(&[Bin2Num], &[&[5, 0, 0x80]]), Some(vec![vec![0x85]]));
+        assert_eq!(bytes(&[Bin2Num], &[&[0, 0x80]]), Some(vec![vec![]]));
+        assert_eq!(
+            bytes(&[Bin2Num], &[&[0x80, 0, 0]]),
+            Some(vec![vec![0x80, 0]])
+        );
+        assert_eq!(
+            bytes(&[Int3, Num2Bin], &[&[0x85]]),
+            Some(vec![vec![5, 0, 0x80]])
+        );
+        assert_eq!(
+            bytes(&[Int2, Num2Bin], &[&[0x80, 0]]),
+            Some(vec![vec![0x80, 0]])
+        );
+        assert_eq!(bytes(&[Int1, Num2Bin], &[&[0x80, 0]]), None);
+        assert_eq!(bytes(&[Int0, Num2Bin], &[&[]]), Some(vec![vec![]]));
     }
 
     #[test]
