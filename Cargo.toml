@@ -8,7 +8,7 @@ edition = "2021"
 authors = ["tiero", "msinkec", "d4rp4t"]
 license = "MIT"
 repository = "https://github.com/arkade-os/compiler"
-homepage = "https://arkade-os.github.io/compiler"
+homepage = "https://arkade.run"
 
 [package]
 name = "arkade-compiler"

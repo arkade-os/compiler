@@ -157,8 +157,9 @@ impl fmt::Display for FindingKind {
             ),
             FindingKind::AmbiguousHashConcat { hash, parts } => write!(
                 f,
-                "{hash} hashes {} joined together, which vary in length, so other values joined \
-                 the same way can give the same bytes; give them a fixed length, such as bytes32",
+                "{hash} hashes {} joined together, which vary in length, so other values \
+                 joined the same way can give the same bytes; hash each part separately \
+                 before joining them",
                 parts.join(" + ")
             ),
             FindingKind::OffchainLocktime { function } => write!(

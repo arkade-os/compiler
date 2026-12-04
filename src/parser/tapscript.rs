@@ -8,7 +8,7 @@ use pest::iterators::Pair;
 use super::error::{ParseError, Result};
 use super::{expr, Rule};
 use crate::builtins;
-use crate::diagnostics::CompileError;
+use crate::diagnostics::{CompileError, Span};
 use crate::models::{
     ExprKind, Expression, HashFn, NamedTapscript, TapCheck, TapKey, TapRequire, TimeUnit,
 };
@@ -57,6 +57,16 @@ pub(crate) fn parse_named_tapscript(pair: Pair<Rule>) -> Result<NamedTapscript, 
                 message,
                 span,
             });
+        } else {
+            let start = stmt.as_span().start();
+            // An `if` also takes the whitespace and comments before where an `else` would be.
+            let end = start + super::trim_trivia_end(stmt.as_str()).len();
+            let error = if stmt.as_rule() == Rule::attribute {
+                ParseError::TapscriptStatementAttribute
+            } else {
+                ParseError::TapscriptStatement
+            };
+            return Err(CompileError::from(error).at(Span { start, end }));
         }
     }
     Ok(NamedTapscript {
@@ -128,7 +138,7 @@ fn reject_misplaced_calls(expr: &Pair<Rule>) -> Result<(), CompileError> {
 }
 
 /// The Arkade-Script-only member a `primary_expr` starts with: `this.expiry`, `this.tunnel(...)`,
-/// `tx.proof.field(...)` or `tx.proof.has(...)`, or the same under the deprecated `tx.intent`.
+/// `tx.proof.field(...)` or `tx.proof.has(...)`.
 fn arkade_script_member(pair: &Pair<Rule>) -> Option<String> {
     let mut inner = pair.clone().into_inner();
     let mut name = inner
@@ -141,13 +151,11 @@ fn arkade_script_member(pair: &Pair<Rule>) -> Option<String> {
         let member = parts.next().filter(|p| p.as_rule() == Rule::identifier)?;
         name = format!("{name}.{}", member.as_str());
         match (name.as_str(), parts.next().is_some()) {
-            ("tx.proof" | "tx.intent", false) => continue,
+            ("tx.proof", false) => continue,
             ("this.expiry", false) => return Some(name),
-            (
-                "this.tunnel" | "tx.proof.field" | "tx.proof.has" | "tx.intent.field"
-                | "tx.intent.has",
-                true,
-            ) => return Some(format!("{name}(...)")),
+            ("this.tunnel" | "tx.proof.field" | "tx.proof.has", true) => {
+                return Some(format!("{name}(...)"))
+            }
             _ => return None,
         }
     }

@@ -113,20 +113,24 @@ impl Visitor for Expressions<'_> {
     }
 }
 
-/// A `bytes` parameter of the contract or the function, whose length the witness chooses.
+/// A `bytes`, `pubkey` or `signature` parameter of the contract or the function, whose
+/// length the witness or the instantiation chooses.
 fn variable_length(at: &Checker, expr: ExprId) -> bool {
     let Expr::Path(place) = at.node(expr) else {
         return false;
     };
-    let bytes = TypeName::Named("bytes".into());
+    let variable = |ty: Option<&TypeName>| {
+        matches!(ty, Some(TypeName::Named(name))
+            if matches!(name.as_str(), "bytes" | "pubkey" | "signature"))
+    };
     place.segments.is_empty()
         && match place.res {
             Res::Def(def) => {
                 at.program.defs[def].kind == DefKind::Parameter
-                    && at.program.written.get(&def) == Some(&bytes)
+                    && variable(at.program.written.get(&def))
             }
             Res::Local(local) => {
-                at.body.params.contains(&local) && at.map.types.get(&local) == Some(&bytes)
+                at.body.params.contains(&local) && variable(at.map.types.get(&local))
             }
             Res::Operator(_) | Res::Err => false,
         }

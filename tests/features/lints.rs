@@ -95,6 +95,42 @@ fn security_lints_report_unauthorized_and_half_constrained_spends() {
             &[],
         ),
         (
+            "function f(signature s, pubkey a, signature b) { require(checkSig(s, owner)); require(sha256(a + b) == hash); }",
+            &["ambiguous-hash-concat"],
+        ),
+        (
+            "function f(signature s) { let ok = checkSig(s, owner); if (ok) { require(checkTime(100)); } else { require(checkSig(s, oracle)); } }",
+            &["signature-may-fail"],
+        ),
+        (
+            "function f(signature s) { let ok = checkSig(s, owner); require(ok); }",
+            &[],
+        ),
+        (
+            "function f(signature s) { let ok = checkSig(s, owner); if (!ok) { require(checkTime(100)); } else { require(checkSig(s, oracle)); } }",
+            &["signature-may-fail"],
+        ),
+        (
+            "function f(signature s, int b) { let ok = checkSig(s, owner); ok = ok || b == 1; require(ok); require(checkSig(s, oracle)); }",
+            &["signature-may-fail"],
+        ),
+        (
+            "function f(signature s, signature t) { bool ok; ok = checkSig(s, owner); if (ok) { require(checkTime(100)); } ok = checkSig(t, oracle); if (ok) { require(checkTime(200)); } require(checkSig(s, oracle)); }",
+            &["signature-may-fail", "signature-may-fail"],
+        ),
+        (
+            "function f(signature s, int b) { let ok = checkSig(s, owner); ok = b > 1; if (ok) { require(checkSig(s, oracle)); } else { require(checkSig(s, owner)); } }",
+            &[],
+        ),
+        (
+            "function f(signature s, int b) { if (b == 1) { let ok = checkSig(s, owner); require(ok); } else { let ok = b > 2; if (ok) { require(checkSig(s, oracle)); } else { require(checkSig(s, owner)); } } }",
+            &[],
+        ),
+        (
+            "function f(signature s, bool[2] flags, int b) { if (b == 1) { let ok = checkSig(s, owner); require(ok); } for (i, ok) in flags { if (ok) { require(checkSig(s, oracle)); } } require(checkSig(s, owner)); }",
+            &[],
+        ),
+        (
             "function f(signature s, bytes p) { require(checkSig(s, owner)); require(sha256(p) == hash); } function g(signature s) { require(checkSig(s, owner)); require(checkTime(100)); }",
             &[],
         ),
@@ -213,6 +249,20 @@ fn security_lints_report_unauthorized_and_half_constrained_spends() {
     ] {
         assert_eq!(lints(function), expected, "{function}");
     }
+
+    let source = "contract C(pubkey owner, bytes32 hash) { function f(signature s, pubkey a, signature b) { require(checkSig(s, owner)); require(sha256(a + b) == hash); } }";
+    let messages: Vec<String> = diagnostics_with(source, &Levels::default())
+        .into_iter()
+        .map(|d| d.message)
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "sha256 hashes a + b joined together, which vary in length, so other values \
+             joined the same way can give the same bytes; hash each part separately \
+             before joining them"
+        ]
+    );
 }
 
 #[test]

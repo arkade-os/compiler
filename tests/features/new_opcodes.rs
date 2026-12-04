@@ -31,7 +31,6 @@ fn arkade_script_opcodes_report_their_context_in_tapscript() {
         ),
         ("tx.proof.has(\"type\")", "tx.proof.has(...)"),
         ("!tx.proof.has(\"type\")", "tx.proof.has(...)"),
-        ("tx.intent.has(\"type\")", "tx.intent.has(...)"),
     ] {
         let source =
             format!("contract C() {{ function spend() tapscript {{ require({expression}); }} }}");
@@ -273,14 +272,11 @@ fn proof_paths_match_the_emulator_restrictions() {
 }
 
 #[test]
-fn deprecated_intent_spelling_compiles_as_proof() {
-    let asm = |owner: &str| {
-        let source = format!(
-            r#"contract C() {{ function spend() {{ require(tx.{owner}.has("type")); require(tx.{owner}.field("type") == "register"); }} }}"#
-        );
-        arkade_asm(&compile(&source).unwrap(), "spend")
-    };
-    assert_eq!(asm("intent"), asm("proof"));
+fn intent_is_not_a_tx_member() {
+    let error = compile(r#"contract C() { function spend() { require(tx.intent.has("type")); } }"#)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("unknown member 'intent' of 'tx'"), "{error}");
 }
 
 #[test]
