@@ -389,37 +389,77 @@ fn all(conditions: &[String]) -> String {
     }
 }
 
+fn execute(
+    script: &[Opcode],
+    inputs: &[String],
+    domain: Domain,
+    facts: &mut BTreeSet<String>,
+    items: &mut BTreeSet<String>,
+) -> Result<Run, Stop> {
+    let mut machine = Machine {
+        domain,
+        stack: inputs.iter().cloned().map(Slot::Raw).collect(),
+        ok: Vec::new(),
+        facts,
+        items,
+    };
+    for input in inputs {
+        machine.know(input, "true");
+    }
+    for &op in script {
+        machine.step(op)?;
+    }
+    Ok(Run {
+        ok: all(&machine.ok),
+        stack: machine.stack,
+    })
+}
+
+/// The declarations, what `domain` assumes about the inputs, and every fact gathered.
+fn assumptions(
+    inputs: &[String],
+    domain: Domain,
+    facts: &BTreeSet<String>,
+    items: &BTreeSet<String>,
+) -> String {
+    let mut smt = PRELUDE.to_string();
+    for input in inputs {
+        smt += &format!("(declare-const {input} Item)\n");
+        smt += &match domain {
+            Domain::Bytes => String::new(),
+            Domain::Num | Domain::Int => format!("(assert (isnum {input}))\n"),
+            Domain::Bool => format!(
+                "(assert (and (isnum {input}) (or (= (val {input}) 0) (= (val {input}) 1))))\n"
+            ),
+        };
+    }
+    for fact in facts {
+        smt += &format!("(assert {fact})\n");
+    }
+    let items: Vec<&String> = items.iter().collect();
+    for (index, left) in items.iter().enumerate() {
+        for right in &items[index + 1..] {
+            smt += &format!(
+                "(assert (=> (and (isnum {left}) (isnum {right}) \
+                 (= (val {left}) (val {right}))) (= {left} {right})))\n"
+            );
+        }
+    }
+    smt
+}
+
 /// The query whose second `check-sat` is `unsat` exactly when the solver proves `rhs` can
 /// replace `lhs`, or why there is none.
 fn query(lhs: &[Opcode], rhs: &[Opcode], domain: Domain) -> Result<String, String> {
     for depth in 0..=DEPTH {
         let inputs: Vec<String> = (0..depth).map(|index| format!("x{index}")).collect();
         let (mut facts, mut items) = (BTreeSet::new(), BTreeSet::new());
-        let mut run = |script: &[Opcode]| {
-            let mut machine = Machine {
-                domain,
-                stack: inputs.iter().cloned().map(Slot::Raw).collect(),
-                ok: Vec::new(),
-                facts: &mut facts,
-                items: &mut items,
-            };
-            for input in &inputs {
-                machine.know(input, "true");
-            }
-            for &op in script {
-                machine.step(op)?;
-            }
-            Ok(Run {
-                ok: all(&machine.ok),
-                stack: machine.stack,
-            })
-        };
-        let left = match run(lhs) {
+        let left = match execute(lhs, &inputs, domain, &mut facts, &mut items) {
             Ok(left) => left,
             Err(Stop::Deep) => continue,
             Err(Stop::Unsupported(op)) => return Err(format!("{op} is not modelled")),
         };
-        let right = match run(rhs) {
+        let right = match execute(rhs, &inputs, domain, &mut facts, &mut items) {
             Ok(right) => right,
             Err(Stop::Deep) => return Err("the right side reads deeper".to_string()),
             Err(Stop::Unsupported(op)) => return Err(format!("{op} is not modelled")),
@@ -440,29 +480,7 @@ fn query(lhs: &[Opcode], rhs: &[Opcode], domain: Domain) -> Result<String, Strin
             "false".to_string()
         };
 
-        let mut smt = PRELUDE.to_string();
-        for input in &inputs {
-            smt += &format!("(declare-const {input} Item)\n");
-            smt += &match domain {
-                Domain::Bytes => String::new(),
-                Domain::Num | Domain::Int => format!("(assert (isnum {input}))\n"),
-                Domain::Bool => format!(
-                    "(assert (and (isnum {input}) (or (= (val {input}) 0) (= (val {input}) 1))))\n"
-                ),
-            };
-        }
-        for fact in &facts {
-            smt += &format!("(assert {fact})\n");
-        }
-        let items: Vec<&String> = items.iter().collect();
-        for (index, left) in items.iter().enumerate() {
-            for right in &items[index + 1..] {
-                smt += &format!(
-                    "(assert (=> (and (isnum {left}) (isnum {right}) \
-                     (= (val {left}) (val {right}))) (= {left} {right})))\n"
-                );
-            }
-        }
+        let mut smt = assumptions(&inputs, domain, &facts, &items);
         // The facts must have a model, or the proof below would hold for any two scripts.
         smt += "(check-sat)\n";
         smt += &format!(
@@ -474,9 +492,8 @@ fn query(lhs: &[Opcode], rhs: &[Opcode], domain: Domain) -> Result<String, Strin
     Err(format!("the left side reads more than {DEPTH} items"))
 }
 
-/// `Ok` when Z3 proves that `rhs` can replace `lhs` in `domain`, else why it is not proven.
-pub fn prove(lhs: &[Opcode], rhs: &[Opcode], domain: Domain) -> Result<(), String> {
-    let smt = query(lhs, rhs, domain)?;
+/// Z3's answer to each `check-sat` in `smt`.
+fn solve(smt: &str) -> Result<Vec<String>, String> {
     let mut solver = Command::new("z3")
         .arg("-in")
         .stdin(Stdio::piped())
@@ -493,7 +510,13 @@ pub fn prove(lhs: &[Opcode], rhs: &[Opcode], domain: Domain) -> Result<(), Strin
         .wait_with_output()
         .map_err(|error| error.to_string())?;
     let answer = String::from_utf8_lossy(&output.stdout);
-    match answer.lines().collect::<Vec<_>>().as_slice() {
+    Ok(answer.lines().map(str::to_string).collect())
+}
+
+/// `Ok` when Z3 proves that `rhs` can replace `lhs` in `domain`, else why it is not proven.
+pub fn prove(lhs: &[Opcode], rhs: &[Opcode], domain: Domain) -> Result<(), String> {
+    let answers = solve(&query(lhs, rhs, domain)?)?;
+    match answers.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["sat", "unsat"] => Ok(()),
         ["sat", "sat"] => Err("the solver found items it cannot tell apart".to_string()),
         _ => Err("the solver gave up".to_string()),
@@ -502,7 +525,11 @@ pub fn prove(lhs: &[Opcode], rhs: &[Opcode], domain: Domain) -> Result<(), Strin
 
 #[cfg(test)]
 mod tests {
+    use num_bigint::{BigInt, Sign};
+
     use super::*;
+    use crate::search::Outcome;
+    use crate::vm::{self, Item};
     use Opcode::*;
 
     fn solver() -> bool {
@@ -576,6 +603,113 @@ mod tests {
         ] {
             assert!(prove(lhs, rhs, domain).is_err(), "{lhs:?} => {rhs:?}");
         }
+    }
+
+    fn pin(term: &str, bytes: &[u8]) -> String {
+        let number = match vm::decode(bytes) {
+            Ok(number) if number.sign() == Sign::Minus => {
+                format!("(isnum {term}) (= (val {term}) (- {}))", number.magnitude())
+            }
+            Ok(number) => format!("(isnum {term}) (= (val {term}) {number})"),
+            Err(_) => format!("(not (isnum {term}))"),
+        };
+        format!(
+            "(assert (and (= (size {term}) {}) (= (truthy {term}) {}) {number}))\n",
+            bytes.len(),
+            vm::is_true(bytes)
+        )
+    }
+
+    /// Whether the facts allow `script` to do to `stack` what the VM did, with every item
+    /// and the size limit pinned to their real values. `None` when the model or the solver
+    /// cannot say.
+    fn admits(script: &[Opcode], stack: &[Item], outcome: &Outcome) -> Option<bool> {
+        let inputs: Vec<String> = (0..stack.len()).map(|index| format!("x{index}")).collect();
+        let (mut facts, mut items) = (BTreeSet::new(), BTreeSet::new());
+        let run = execute(script, &inputs, Domain::Bytes, &mut facts, &mut items).ok()?;
+        let mut smt = assumptions(&inputs, Domain::Bytes, &facts, &items);
+        let max = (BigInt::from(1) << (8 * MAX_ELEMENT_SIZE - 1)) - 1;
+        smt += &format!("(assert (= MAX {max}))\n");
+        let same = |term: &str, bytes: &[u8]| -> String {
+            let pairs = inputs.iter().zip(stack).map(|(input, item)| {
+                let equal = format!("(= {term} {input})");
+                if **item == *bytes {
+                    equal
+                } else {
+                    format!("(not {equal})")
+                }
+            });
+            format!("(assert {})\n", all(&pairs.collect::<Vec<_>>()))
+        };
+        for (input, item) in inputs.iter().zip(stack) {
+            smt += &pin(input, item);
+            smt += &same(input, item);
+        }
+        match outcome {
+            None => smt += &format!("(assert (not {}))\n", run.ok),
+            Some(result) => {
+                if result.len() != run.stack.len() {
+                    return Some(false);
+                }
+                smt += &format!("(assert {})\n", run.ok);
+                for (slot, item) in run.stack.iter().zip(result) {
+                    let number = match slot {
+                        Slot::Raw(term) => {
+                            smt += &pin(term, item);
+                            smt += &same(term, item);
+                            continue;
+                        }
+                        Slot::Const(value) => literal(*value),
+                        Slot::Num(number) => number.clone(),
+                    };
+                    let Ok(value) = vm::decode(item) else {
+                        return Some(false);
+                    };
+                    let value = match value.sign() {
+                        Sign::Minus => format!("(- {})", value.magnitude()),
+                        _ => value.to_string(),
+                    };
+                    smt += &format!("(assert (= {number} {value}))\n");
+                }
+            }
+        }
+        smt += "(check-sat)\n";
+        match solve(&smt).ok()?.first().map(String::as_str) {
+            Some("sat") => Some(true),
+            Some("unsat") => Some(false),
+            _ => None,
+        }
+    }
+
+    /// `scripts/e2e.sh` checks the same vectors against the VM, so a vector the facts rule
+    /// out is a fact that does not hold in the VM.
+    #[test]
+    fn the_model_admits_what_the_vm_does() {
+        if !solver() {
+            return;
+        }
+        let every = std::env::var("SUPEROPT_AUDIT_EVERY").map_or(100, |n| n.parse().unwrap());
+        let alphabet: Vec<Opcode> = [Negate1]
+            .into_iter()
+            .chain(SMALL_INTS)
+            .chain(vm::OPCODES)
+            .collect();
+        let (mut seen, mut checked, mut undecided) = (0, 0, 0);
+        crate::search::vectors(&alphabet, |script, stack, outcome| {
+            seen += 1;
+            if seen % every != 0 {
+                return;
+            }
+            match admits(script, stack, outcome) {
+                Some(admitted) => {
+                    assert!(admitted, "{script:?} on {stack:?} gives {outcome:?}");
+                    checked += 1;
+                }
+                None => undecided += 1,
+            }
+        });
+        eprintln!("{checked} vectors admitted, {undecided} undecided");
+        assert!(checked > undecided);
     }
 
     /// The near misses: scripts that agree on the fingerprint stacks and differ on another.

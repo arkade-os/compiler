@@ -75,5 +75,10 @@ Each rewrite has one of three statuses:
 The solver sees items as opaque values with a numeric reading, a size and a truth value, and
 only the facts about them that `prove.rs` asserts. Every such fact must hold in the VM. It does
 not model `OP_IFDUP` or a computed `OP_PICK`, `OP_ROLL` or `OP_PUT` depth, and it may give up on
-products and quotients of two unknowns. A test keeps the model honest: no candidate that the
-test stacks refute may be proven.
+products and quotients of two unknowns.
+
+Two tests keep the model honest. No candidate that the test stacks refute may be proven. And
+the facts must admit what the VM does: for the vectors that `scripts/e2e.sh` replays on the VM,
+with every item pinned to its real value, the solver must find the VM's result possible.
+`SUPEROPT_AUDIT_EVERY=1` checks every vector instead of one in a hundred, and
+`SUPEROPT_AUDIT_LEN=3` refutes candidates up to three opcodes.
