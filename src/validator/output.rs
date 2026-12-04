@@ -34,7 +34,7 @@ pub(crate) fn validate_output(output: &ContractJson) -> Vec<ValidationError> {
                 issues.push(ValidationError::EmptyArkadeAsm { group: name() });
             }
             let placeholders = match &placeholders {
-                Ok(placeholders) => placeholders,
+                Ok(set) => set,
                 Err(error) => {
                     issues.push(ValidationError::InvalidTypeLayout {
                         group: name(),
