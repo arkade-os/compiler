@@ -3,7 +3,8 @@ use super::{print, Block, Item, Push};
 use crate::hir::{Program, SourceFile};
 use crate::ir::{lower, Function, Literal, Module};
 use crate::opcodes::Opcode::{self, *};
-use crate::parser;
+use crate::{imports, parser};
+use std::fs;
 
 fn module(source: &str) -> Module {
     let mut program = Program::default();
@@ -148,4 +149,77 @@ fn pushes_print_as_the_artifact_spells_them() {
     ];
     let printed = "17 0xab01 <owner> <CONTRACT:Child(<owner>,5)> OP_IF OP_DROP OP_ENDIF";
     assert_eq!(print(&script), printed);
+}
+
+#[test]
+fn every_scheduled_example_validates() {
+    let mut scheduled = 0;
+    for dir in fs::read_dir("examples").unwrap() {
+        for entry in fs::read_dir(dir.unwrap().path()).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "ark") {
+                continue;
+            }
+            let analysis = imports::analyze_file(&path, &[], false);
+            let Some((program, file)) = analysis.program() else {
+                continue;
+            };
+            let module = lower::lower(program, file).expect("lowers").inline();
+            for (_, function) in module.functions.iter() {
+                let Ok(script) = super::schedule::schedule(function) else {
+                    continue;
+                };
+                let result = validate(function, &script);
+                assert_eq!(
+                    result,
+                    Ok(()),
+                    "{} {}\n{}",
+                    path.display(),
+                    function.name,
+                    print(&script)
+                );
+                scheduled += 1;
+            }
+        }
+    }
+    assert!(scheduled > 20, "{scheduled}");
+}
+
+#[test]
+fn scheduled_scripts_validate_where_operands_repeat_or_constants_are_large() {
+    let sources = [
+        "contract C() { function spend(int a, int b) { require(a >= a); require(b > a); } }",
+        "contract C() { function spend(int a) {
+            let k = 8388608; require(a + k > k); require(a < k);
+        } }",
+        "contract C() { function spend(bytes20 h, bool f) {} }",
+        "contract C(pubkey k) { function spend(signature s, int a) {
+            require(checkSig(s, k)); if (a > 1) { require(a < 9); } else { require(a == 0); }
+        } }",
+        "contract C() { function spend(bytes32 h, int a) {
+            int x = 1; if (a > 2) { x = a; } require(x != a); require(sha256(h) == h);
+        } }",
+    ];
+    for source in sources {
+        let module = module(source);
+        let script = super::schedule::schedule(spend(&module)).expect("schedules");
+        assert_eq!(
+            validate(spend(&module), &script),
+            Ok(()),
+            "{}",
+            print(&script)
+        );
+    }
+}
+
+#[test]
+fn the_arms_of_an_if_meet_on_the_cheaper_layout() {
+    let source = "contract C() { function spend(int a, int b) {
+        int x = a; if (b > 1) { x = b; } require(x < 9);
+    } }";
+    let module = module(source);
+    let script = super::schedule::schedule(spend(&module)).expect("schedules");
+    assert_eq!(validate(spend(&module), &script), Ok(()));
+    let expected = "1 OP_PICK 1 OP_GREATERTHAN OP_IF OP_DROP OP_ELSE OP_NIP OP_ENDIF 9 OP_LESSTHAN";
+    assert_eq!(print(&script), expected);
 }

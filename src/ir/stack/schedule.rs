@@ -1,0 +1,544 @@
+//! Turns an inlined IR function into Arkade Script: each instruction's operands are copied or
+//! moved to the top of the stack, and the arms of each `if` meet on one layout.
+
+use std::collections::HashMap;
+use std::{mem, result};
+
+use super::{Block, Item, Push};
+use crate::ir::{Def, Function, InstId, InstKind, Literal, RegionId, ValueId};
+use crate::opcodes::Opcode;
+
+type Result<T = ()> = result::Result<T, String>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Value(ValueId),
+    Junk,
+}
+
+/// A slot of the layout both arms of an `if` end on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Joined {
+    /// A value from before the `if` that is used after it.
+    Keep(ValueId),
+    /// The `if`'s result at this index.
+    Result(usize),
+    Junk,
+}
+
+pub(crate) fn schedule(function: &Function) -> Result<Block> {
+    let mut uses = HashMap::new();
+    count_uses(function, function.body, &mut uses);
+    let params = function
+        .params()
+        .iter()
+        .rev()
+        .map(|&v| Slot::Value(v))
+        .collect();
+    let mut scheduler = Scheduler {
+        function,
+        remaining: uses,
+        stack: params,
+    };
+    let mut out = Block::new();
+    let insts = &function.regions[function.body].insts;
+    let (last, body) = match insts.split_last() {
+        Some((&last, body)) => (Some(last), body),
+        None => (None, &insts[..]),
+    };
+    for &inst in body {
+        scheduler.inst(inst, &mut out)?;
+    }
+    let mut endings = Vec::new();
+    for keep_result in [true, false] {
+        let mut ending = Scheduler {
+            function,
+            remaining: scheduler.remaining.clone(),
+            stack: scheduler.stack.clone(),
+        };
+        let mut block = Block::new();
+        if ending.finish(last, keep_result, &mut block)? {
+            endings.push(block);
+        }
+    }
+    let ending = endings.into_iter().min_by_key(|block| bytes(block));
+    out.extend(ending.expect("the ending that verifies always applies"));
+    Ok(out)
+}
+
+/// Counts each value's uses in `region`, its arms and its yields.
+fn count_uses(function: &Function, region: RegionId, uses: &mut HashMap<ValueId, usize>) {
+    for &inst in &function.regions[region].insts {
+        let inst = &function.insts[inst];
+        for &arg in &inst.args {
+            *uses.entry(arg).or_default() += 1;
+        }
+        if let InstKind::If { then, otherwise } = inst.kind {
+            count_uses(function, then, uses);
+            count_uses(function, otherwise, uses);
+        }
+    }
+    for &value in &function.regions[region].yields {
+        *uses.entry(value).or_default() += 1;
+    }
+}
+
+struct Scheduler<'a> {
+    function: &'a Function,
+    /// Uses of each value not yet scheduled on this path.
+    remaining: HashMap<ValueId, usize>,
+    stack: Vec<Slot>,
+}
+
+impl Scheduler<'_> {
+    /// Schedules the function's last instruction and empties the stack but for one true item:
+    /// the last check's result, or `OP_1` after it. False if `keep_result` does not apply.
+    fn finish(&mut self, last: Option<InstId>, keep_result: bool, out: &mut Block) -> Result<bool> {
+        if keep_result {
+            let Some(inst) = last.map(|last| &self.function.insts[last]) else {
+                return Ok(false);
+            };
+            let unverified = match inst.kind {
+                InstKind::Op(Opcode::Verify) => None,
+                InstKind::Op(Opcode::EqualVerify) => Some(Opcode::Equal),
+                InstKind::Op(Opcode::NumEqualVerify) => Some(Opcode::NumEqual),
+                InstKind::Op(Opcode::CheckSigVerify) => Some(Opcode::CheckSig),
+                _ => return Ok(false),
+            };
+            self.operands(&inst.args, out)?;
+            if let Some(opcode) = unverified {
+                out.push(Item::Op(opcode));
+            }
+            for _ in inst.args.len()..self.stack.len() {
+                out.push(Item::Op(Opcode::Nip));
+            }
+            return Ok(true);
+        }
+        if let Some(last) = last {
+            self.inst(last, out)?;
+        }
+        let mut left = self.stack.len();
+        while left >= 2 {
+            out.push(Item::Op(Opcode::Drop2));
+            left -= 2;
+        }
+        if left == 1 {
+            out.push(Item::Op(Opcode::Drop));
+        }
+        out.push(Item::Op(Opcode::Int1));
+        Ok(true)
+    }
+
+    fn region(&mut self, region: RegionId, out: &mut Block) -> Result {
+        for &inst in &self.function.regions[region].insts {
+            self.inst(inst, out)?;
+        }
+        Ok(())
+    }
+
+    fn inst(&mut self, id: InstId, out: &mut Block) -> Result {
+        let inst = &self.function.insts[id];
+        match &inst.kind {
+            InstKind::Const(_) | InstKind::Constructor(_) | InstKind::Contract { .. } => Ok(()),
+            InstKind::Cast => {
+                self.operands(&inst.args, out)?;
+                self.stack.pop();
+                self.define(&inst.results, out);
+                Ok(())
+            }
+            InstKind::Op(opcode) => {
+                self.operands(&inst.args, out)?;
+                out.push(Item::Op(*opcode));
+                let operand = self.stack.len() - inst.args.len();
+                let kept = match opcode {
+                    // `OP_SIZE` leaves its operand under the size.
+                    Opcode::Size => self.stack[operand..].to_vec(),
+                    _ => Vec::new(),
+                };
+                self.stack.truncate(operand);
+                for slot in kept {
+                    self.stack.push(self.alive(slot));
+                }
+                self.define(&inst.results, out);
+                Ok(())
+            }
+            InstKind::If { then, otherwise } => self.branch(id, *then, *otherwise, out),
+            kind => Err(format!("scheduling {kind:?} is not supported yet")),
+        }
+    }
+
+    /// Pushes `results`, all at once as an opcode does, then drops any unused one on top.
+    fn define(&mut self, results: &[ValueId], out: &mut Block) {
+        self.stack
+            .extend(results.iter().map(|&value| Slot::Value(value)));
+        self.drop_dead(out);
+    }
+
+    fn alive(&self, slot: Slot) -> Slot {
+        match slot {
+            Slot::Value(v) if self.remaining.get(&v).copied().unwrap_or(0) > 0 => slot,
+            _ => Slot::Junk,
+        }
+    }
+
+    fn drop_dead(&mut self, out: &mut Block) {
+        while let Some(&top) = self.stack.last() {
+            if self.alive(top) != Slot::Junk {
+                break;
+            }
+            self.stack.pop();
+            out.push(Item::Op(Opcode::Drop));
+        }
+    }
+
+    /// The push that makes `value`, if a constant defines it.
+    fn push_of(&self, value: ValueId) -> Option<Push> {
+        let Def::Result(inst, _) = self.function.values[value].def else {
+            return None;
+        };
+        match &self.function.insts[inst].kind {
+            InstKind::Const(literal) => Some(Push::Literal(literal.clone())),
+            InstKind::Constructor(name) => Some(Push::Constructor(name.clone())),
+            InstKind::Contract { name, args } => Some(Push::Contract {
+                name: name.clone(),
+                args: args.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// The depth of the shallowest copy of `value` among the top `within` items.
+    fn depth(&self, value: ValueId, within: usize) -> Option<usize> {
+        let mut slots = self.stack.iter().rev().take(within);
+        slots.position(|&slot| slot == Slot::Value(value))
+    }
+
+    /// Puts `args` on top in order. A large constant used again later is pushed first, so its
+    /// copies come from below the operands.
+    fn operands(&mut self, args: &[ValueId], out: &mut Block) -> Result {
+        for (index, &arg) in args.iter().enumerate() {
+            let uses = args[index..].iter().filter(|&&a| a == arg).count();
+            let first = args[..index].contains(&arg);
+            let kept = self.remaining.get(&arg).copied().unwrap_or(0) > uses;
+            if !first && kept && self.depth(arg, self.stack.len()).is_none() {
+                if let Some(push) = self.push_of(arg).filter(|push| push_bytes(push) > 2) {
+                    out.push(Item::Push(push));
+                    self.stack.push(Slot::Value(arg));
+                }
+            }
+        }
+        for (taken, &arg) in args.iter().enumerate() {
+            self.bring(arg, taken, out)?;
+        }
+        let top = self.stack[self.stack.len() - args.len()..].iter().copied();
+        if !top.eq(args.iter().map(|&arg| Slot::Value(arg))) {
+            return Err(format!("the operands {args:?} are not on top"));
+        }
+        Ok(())
+    }
+
+    /// Puts `value` on top for one use: a copy if it is used again, else the item itself.
+    /// The top `taken` items are operands already brought, which stay where they are.
+    fn bring(&mut self, value: ValueId, taken: usize, out: &mut Block) -> Result {
+        let remaining = self
+            .remaining
+            .get_mut(&value)
+            .ok_or("a use was not counted")?;
+        *remaining -= 1;
+        let last = *remaining == 0;
+        let push = self.push_of(value);
+        if let Some(push) = push.as_ref().filter(|push| push_bytes(push) <= 2) {
+            out.push(Item::Push(push.clone()));
+            self.stack.push(Slot::Value(value));
+            return Ok(());
+        }
+        let mut below = self.stack.iter().rev().skip(taken);
+        match below.position(|&slot| slot == Slot::Value(value)) {
+            Some(depth) => self.reach(depth + taken, !last, out),
+            None => {
+                let push = push.ok_or_else(|| format!("v{} is not on the stack", value.index()))?;
+                out.push(Item::Push(push));
+                self.stack.push(Slot::Value(value));
+                if !last {
+                    self.reach(0, true, out);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Copies or moves the item at `depth` to the top.
+    fn reach(&mut self, depth: usize, copy: bool, out: &mut Block) {
+        let slot = self.stack.len() - 1 - depth;
+        let item = match copy {
+            true => self.stack[slot],
+            false => self.stack.remove(slot),
+        };
+        if copy || depth > 0 {
+            out.push(int(depth));
+            out.push(Item::Op(if copy { Opcode::Pick } else { Opcode::Roll }));
+        }
+        self.stack.push(item);
+    }
+
+    fn branch(
+        &mut self,
+        id: InstId,
+        then: RegionId,
+        otherwise: RegionId,
+        out: &mut Block,
+    ) -> Result {
+        let inst = &self.function.insts[id];
+        self.operands(&inst.args, out)?;
+        self.stack.pop();
+        let mut then_uses = HashMap::new();
+        count_uses(self.function, then, &mut then_uses);
+        let mut else_uses = HashMap::new();
+        count_uses(self.function, otherwise, &mut else_uses);
+        let without = |remaining: &HashMap<ValueId, usize>, uses: &HashMap<ValueId, usize>| {
+            let mut remaining = remaining.clone();
+            for (value, count) in uses {
+                *remaining.get_mut(value).expect("counted") -= count;
+            }
+            remaining
+        };
+        let before = self.remaining.clone();
+        let after = without(&without(&before, &then_uses), &else_uses);
+        let entry = self.stack.clone();
+        let mut arms = Vec::new();
+        for (arm, other) in [(then, &else_uses), (otherwise, &then_uses)] {
+            self.stack = entry.clone();
+            self.remaining = without(&before, other);
+            let mut block = Block::new();
+            self.region(arm, &mut block)?;
+            let yields = self.function.regions[arm].yields.clone();
+            arms.push((block, mem::take(&mut self.stack), yields));
+        }
+        self.remaining = after;
+        let live = |v: ValueId| self.remaining.get(&v).copied().unwrap_or(0) > 0;
+        let mut candidates: Vec<Vec<Joined>> = Vec::new();
+        for (_, stack, yields) in &arms {
+            let mut natural = natural(stack, yields, &live);
+            while natural.last() == Some(&Joined::Junk) {
+                natural.pop();
+            }
+            let compact = natural
+                .iter()
+                .copied()
+                .filter(|&slot| slot != Joined::Junk)
+                .collect();
+            for candidate in [natural, compact] {
+                if !candidates.contains(&candidate) {
+                    candidates.push(candidate);
+                }
+            }
+        }
+        let mut best: Option<(usize, Vec<Joined>, Vec<Block>)> = None;
+        for target in candidates {
+            let mut fits = Vec::new();
+            for (_, stack, yields) in &arms {
+                fits.push(self.fit(stack, yields, &target)?);
+            }
+            let cost = fits.iter().map(|fit| bytes(fit)).sum::<usize>();
+            if best.as_ref().is_none_or(|(least, ..)| cost < *least) {
+                best = Some((cost, target, fits));
+            }
+        }
+        let (_, target, fits) = best.expect("two candidates");
+        let mut blocks = arms.into_iter().zip(fits).map(|((mut block, ..), fit)| {
+            block.extend(fit);
+            block
+        });
+        let (then_block, else_block) = (blocks.next().expect("then"), blocks.next().expect("else"));
+        out.push(Item::If {
+            then: then_block,
+            otherwise: else_block,
+        });
+        self.stack = target
+            .iter()
+            .map(|slot| match *slot {
+                Joined::Keep(v) => Slot::Value(v),
+                Joined::Result(i) => Slot::Value(inst.results[i]),
+                Joined::Junk => Slot::Junk,
+            })
+            .collect();
+        self.drop_dead(out);
+        Ok(())
+    }
+
+    /// The instructions that turn an arm's final `stack` into `target`, where the arm yields
+    /// `yields`.
+    fn fit(&self, stack: &[Slot], yields: &[ValueId], target: &[Joined]) -> Result<Block> {
+        let wanted: Vec<Option<ValueId>> = target
+            .iter()
+            .map(|slot| match *slot {
+                Joined::Keep(v) => Some(v),
+                Joined::Result(i) => Some(yields[i]),
+                Joined::Junk => None,
+            })
+            .collect();
+        let needed = |v: ValueId| wanted.contains(&Some(v));
+        let dead = |slot: Slot| match slot {
+            Slot::Value(v) => !needed(v),
+            Slot::Junk => true,
+        };
+        let mut prefix = 0;
+        while prefix < stack.len().min(wanted.len()) {
+            let fits = match wanted[prefix] {
+                Some(v) => stack[prefix] == Slot::Value(v),
+                None => dead(stack[prefix]),
+            };
+            if !fits {
+                break;
+            }
+            prefix += 1;
+        }
+        let mut fitter = Scheduler {
+            function: self.function,
+            remaining: HashMap::new(),
+            stack: stack.to_vec(),
+        };
+        let mut out = Block::new();
+        let rest = &wanted[prefix..];
+        let kept: Vec<Slot> = stack[prefix..]
+            .iter()
+            .copied()
+            .filter(|&s| !dead(s))
+            .collect();
+        let only_junk = rest.iter().all(Option::is_some)
+            && kept
+                == rest
+                    .iter()
+                    .map(|v| Slot::Value(v.expect("checked")))
+                    .collect::<Vec<_>>();
+        if only_junk {
+            let mut depth = 0;
+            for _ in prefix..stack.len() {
+                let slot = fitter.stack.len() - 1 - depth;
+                match dead(fitter.stack[slot]) {
+                    true => fitter.remove(depth, &mut out),
+                    false => depth += 1,
+                }
+            }
+            return Ok(out);
+        }
+        let mut original = stack.len() - prefix;
+        for (built, want) in rest.iter().enumerate() {
+            let Some(v) = *want else {
+                out.push(int(0));
+                fitter.stack.push(Slot::Junk);
+                continue;
+            };
+            if let Some(depth) = fitter.depth_below(v, built, original) {
+                fitter.reach(depth, false, &mut out);
+                original -= 1;
+            } else if let Some(depth) = fitter.depth(v, fitter.stack.len()) {
+                fitter.reach(depth, true, &mut out);
+            } else {
+                let push = self.push_of(v);
+                let push =
+                    push.ok_or_else(|| format!("v{} is missing at an `if`'s end", v.index()))?;
+                out.push(Item::Push(push));
+                fitter.stack.push(Slot::Value(v));
+            }
+        }
+        for _ in 0..original {
+            fitter.remove(rest.len(), &mut out);
+        }
+        Ok(out)
+    }
+
+    /// The depth of the shallowest `value` among the `original` items under the top `built`.
+    fn depth_below(&self, value: ValueId, built: usize, original: usize) -> Option<usize> {
+        let mut slots = self.stack.iter().rev().skip(built).take(original);
+        slots
+            .position(|&slot| slot == Slot::Value(value))
+            .map(|i| i + built)
+    }
+
+    /// Removes the item at `depth`.
+    fn remove(&mut self, depth: usize, out: &mut Block) {
+        match depth {
+            0 => out.push(Item::Op(Opcode::Drop)),
+            1 => out.push(Item::Op(Opcode::Nip)),
+            _ => {
+                out.extend([int(depth), Item::Op(Opcode::Roll), Item::Op(Opcode::Drop)]);
+            }
+        }
+        let slot = self.stack.len() - 1 - depth;
+        self.stack.remove(slot);
+    }
+}
+
+/// An arm's own end as a joined layout: each value used after the `if` once, each yield, and
+/// junk elsewhere; yields not on the stack go on top.
+fn natural(stack: &[Slot], yields: &[ValueId], live: &dyn Fn(ValueId) -> bool) -> Vec<Joined> {
+    let mut layout = Vec::new();
+    let mut kept = Vec::new();
+    let mut placed = vec![false; yields.len()];
+    for &slot in stack {
+        let joined = match slot {
+            Slot::Value(v) if live(v) && !kept.contains(&v) => {
+                kept.push(v);
+                Joined::Keep(v)
+            }
+            Slot::Value(v) => match (0..yields.len()).find(|&i| yields[i] == v && !placed[i]) {
+                Some(i) => {
+                    placed[i] = true;
+                    Joined::Result(i)
+                }
+                None => Joined::Junk,
+            },
+            Slot::Junk => Joined::Junk,
+        };
+        layout.push(joined);
+    }
+    layout.extend(
+        (0..yields.len())
+            .filter(|&i| !placed[i])
+            .map(Joined::Result),
+    );
+    layout
+}
+
+fn int(number: usize) -> Item {
+    Item::Push(Push::Literal(Literal::Int(number.to_string())))
+}
+
+/// The bytes `push` takes in the script.
+fn push_bytes(push: &Push) -> usize {
+    match push {
+        Push::Literal(Literal::Int(number)) => match number.parse::<i128>() {
+            Ok(-1..=16) => 1,
+            Ok(n) => {
+                let bits = 128 - n.unsigned_abs().leading_zeros();
+                1 + usize::try_from(bits / 8 + 1).expect("at most 17")
+            }
+            Err(_) => 9,
+        },
+        Push::Literal(Literal::Bytes(bytes)) => match bytes.len() {
+            0 => 1,
+            len @ 1..=75 => 1 + len,
+            len => 2 + len,
+        },
+        Push::Constructor(_) | Push::Contract { .. } => 33,
+    }
+}
+
+/// The bytes `block` takes in the script.
+pub(crate) fn bytes(block: &[Item]) -> usize {
+    block
+        .iter()
+        .map(|item| match item {
+            Item::Push(push) => push_bytes(push),
+            Item::Op(_) => 1,
+            Item::If { then, otherwise } => {
+                let otherwise = match otherwise.is_empty() {
+                    true => 0,
+                    false => 1 + bytes(otherwise),
+                };
+                2 + bytes(then) + otherwise
+            }
+        })
+        .sum()
+}
