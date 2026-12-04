@@ -28,6 +28,24 @@ const PRELUDE: &str = "\
 (declare-fun cat (Item Item) Item)
 (declare-const MAX Int)
 (assert (>= MAX 9223372036854775807))
+(declare-fun substr (Item Int Int) Item)
+(declare-fun rev (Item) Item)
+(declare-fun inv (Item) Item)
+(declare-fun band (Item Item) Item)
+(declare-fun bor (Item Item) Item)
+(declare-fun bxor (Item Item) Item)
+(declare-fun b2n (Item) Int)
+(declare-fun n2b (Int Int) Item)
+(declare-fun checksig_ok (Item Item) Bool)
+(declare-fun checksig (Item Item) Bool)
+(declare-fun checksigfromstack_ok (Item Item Item) Bool)
+(declare-fun checksigfromstack (Item Item Item) Bool)
+(declare-fun packet_ok (Item) Bool)
+(declare-fun packet (Item) Item)
+(declare-fun packet_found (Item) Bool)
+(declare-fun inputpacket_ok (Item Item) Bool)
+(declare-fun inputpacket (Item Item) Item)
+(declare-fun inputpacket_found (Item Item) Bool)
 (declare-fun sha256 (Item) Item)
 (declare-fun ripemd160 (Item) Item)
 (declare-fun sha1 (Item) Item)
@@ -408,6 +426,138 @@ impl Machine<'_> {
         Ok(true)
     }
 
+    /// Pops a number the VM reads as four bytes and rejects when negative.
+    fn count(&mut self) -> Result<Int, Stop> {
+        let count = self.number()?;
+        let bounds = [literal(0).le(&count), count.le(&literal(i32::MAX))];
+        self.ok.push(Bool::and(&bounds));
+        Ok(count)
+    }
+
+    /// Pushes an item the VM builds when every condition since `mark` holds. The facts are
+    /// guarded by those conditions for the reason `know` gives.
+    fn built(&mut self, mark: usize, item: Item, size: &Int, facts: &[Bool]) {
+        let exists = Bool::all(&self.ok[mark..]);
+        self.know(&item, &exists);
+        let facts = [&[item.size().equals(size)], facts].concat();
+        self.facts.insert(exists.implies(&Bool::and(&facts)));
+        self.stack.push(Slot::Raw(item));
+    }
+
+    /// Slices, bitwise opcodes and conversions, as unknown functions of known size.
+    fn slices(&mut self, op: Opcode) -> Result<bool, Stop> {
+        let mark = self.ok.len();
+        match op {
+            Opcode::Substr | Opcode::Left | Opcode::Right => {
+                let count = self.count()?;
+                let begin = match op {
+                    Opcode::Substr => Some(self.count()?),
+                    _ => None,
+                };
+                let top = self.pop()?;
+                let (size, item) = (self.size(&top), self.item(&top));
+                let begin = begin.unwrap_or_else(|| match op {
+                    Opcode::Right => size.sub(&count),
+                    _ => literal(0),
+                });
+                let inside = [literal(0).le(&begin), begin.add(&count).le(&size)];
+                self.ok.push(Bool::and(&inside));
+                let whole = Bool::and(&[begin.is(0), count.equals(&size)]);
+                let slice = item.substr(&begin, &count);
+                let same = whole.implies(&slice.equals(&item));
+                self.built(mark, slice, &count, &[same]);
+            }
+            Opcode::ReverseBytes | Opcode::Invert => {
+                let function = if op == Opcode::Invert { "inv" } else { "rev" };
+                let top = self.pop()?;
+                let (size, item) = (self.size(&top), self.item(&top));
+                let mapped = item.map(function);
+                let back = mapped.map(function).equals(&item);
+                self.built(mark, mapped, &size, &[back]);
+            }
+            Opcode::And | Opcode::Or | Opcode::Xor => {
+                let function = match op {
+                    Opcode::And => "band",
+                    Opcode::Or => "bor",
+                    _ => "bxor",
+                };
+                let (right, left) = (self.pop()?, self.pop()?);
+                let (size, other) = (self.size(&left), self.size(&right));
+                let (left, right) = (self.item(&left), self.item(&right));
+                self.ok.push(size.equals(&other));
+                let joined = left.pair(function, &right);
+                let mut facts = vec![joined.equals(&right.pair(function, &left))];
+                if op != Opcode::Xor {
+                    facts.push(left.equals(&right).implies(&joined.equals(&left)));
+                }
+                self.built(mark, joined, &size, &facts);
+            }
+            Opcode::Bin2Num => {
+                let top = self.pop()?;
+                let (size, item) = (self.size(&top), self.item(&top));
+                let number = item.number();
+                let encoded = smt::nsize(&number);
+                self.facts.insert(Bool::and(&[
+                    self.in_range(&number),
+                    size_facts(&number, &encoded),
+                    encoded.le(&size),
+                    item.isnum().implies(&number.equals(&item.val())),
+                ]));
+                self.stack.push(Slot::Num(number));
+            }
+            Opcode::Num2Bin => {
+                let size = self.count()?;
+                let top = self.pop()?;
+                let encoded = self.size(&top);
+                let item = self.item(&top);
+                self.ok.push(item.isnum());
+                let number = item.val();
+                let limits = [encoded.le(&size), size.le(&literal(MAX_ELEMENT_SIZE))];
+                self.ok.push(Bool::and(&limits));
+                let fixed = Item::fixed(&number, &size);
+                let facts = [
+                    size.equals(&encoded).implies(&fixed.equals(&item)),
+                    fixed.number().equals(&number),
+                ];
+                self.built(mark, fixed, &size, &facts);
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// Opcodes the interpreter does not run, so rewrites over them are proven and never
+    /// learned. Each is an unknown function of the items it pops and of the transaction,
+    /// which holds for a signature check as long as the signature budget is not counted.
+    fn opaque(&mut self, op: Opcode) -> Result<bool, Stop> {
+        let (name, pops, pushes_item) = match op {
+            Opcode::CheckSig | Opcode::CheckSigVerify => ("checksig", 2, false),
+            Opcode::CheckSigFromStack => ("checksigfromstack", 3, false),
+            Opcode::InspectPacket => ("packet", 1, true),
+            Opcode::InspectInputPacket => ("inputpacket", 2, true),
+            _ => return Ok(false),
+        };
+        let mut arguments = Vec::new();
+        for _ in 0..pops {
+            let slot = self.pop()?;
+            arguments.push(self.item(&slot));
+        }
+        let ok = Bool::over(&format!("{name}_ok"), &arguments);
+        self.ok.push(ok.clone());
+        if pushes_item {
+            let item = Item::over(name, &arguments);
+            self.know(&item, &ok);
+            self.stack.push(Slot::Raw(item));
+            self.push_bool(&Bool::over(&format!("{name}_found"), &arguments));
+        } else {
+            self.push_bool(&Bool::over(name, &arguments));
+        }
+        if op == Opcode::CheckSigVerify {
+            self.verify()?;
+        }
+        Ok(true)
+    }
+
     /// The hashes, as unknown functions of known size.
     fn hash(&mut self, op: Opcode) -> Result<bool, Stop> {
         if !crate::vm::HASHES.contains(&op) {
@@ -543,6 +693,8 @@ impl Machine<'_> {
         let modelled = self.constant(op)
             || self.shuffle(op)?
             || self.bytes(op)?
+            || self.slices(op)?
+            || self.opaque(op)?
             || self.hash(op)?
             || self.inspect(op)?
             || self.unary(op)?
@@ -839,6 +991,69 @@ mod tests {
     }
 
     #[test]
+    fn proves_rewrites_over_slices_and_conversions() {
+        if !solver() {
+            return;
+        }
+        for (lhs, rhs) in [
+            (&[ReverseBytes, ReverseBytes][..], &[][..]),
+            (&[Invert, Invert], &[]),
+            (&[Swap, Xor], &[Xor]),
+            (&[Dup, And], &[]),
+            (&[Size, Left], &[]),
+            (&[Size, Right], &[]),
+            (&[Int0, Swap, Substr], &[Left]),
+            (&[Int0, Left, Size, Nip], &[Drop, Int0]),
+            (&[Invert, Size, Nip], &[Size, Nip]),
+            (&[Add1, Bin2Num], &[Add1]),
+            (&[Bin2Num, Bin2Num], &[Bin2Num]),
+            (&[Size, Num2Bin, Bin2Num], &[Int0, Add]),
+        ] {
+            let proof = prove(lhs, rhs, Domain::Bytes);
+            assert!(proof.is_ok(), "{lhs:?} => {rhs:?}: {proof:?}");
+        }
+        for (lhs, rhs) in [
+            (&[ReverseBytes][..], &[][..]),
+            (&[Dup, Xor], &[]),
+            (&[Bin2Num], &[]),
+            (&[Int1, Left], &[Int1, Right]),
+            (&[Int0, Num2Bin], &[Drop, Int0]),
+            (&[Size, Num2Bin], &[]),
+            (&[Swap, Substr], &[Substr]),
+        ] {
+            let proof = prove(lhs, rhs, Domain::Bytes);
+            assert!(proof.is_err(), "{lhs:?} => {rhs:?}");
+        }
+    }
+
+    #[test]
+    fn opaque_opcodes_are_functions_of_what_they_pop() {
+        if !solver() {
+            return;
+        }
+        for (lhs, rhs, holds) in [
+            (
+                &[Dup2, CheckSig, Rot, Rot, CheckSig][..],
+                &[CheckSig, Dup][..],
+                true,
+            ),
+            (&[CheckSig, Drop], &[Drop2], false),
+            (&[Swap, CheckSig], &[CheckSig], false),
+            (&[CheckSigFromStack, Verify], &[CheckSig, Verify], false),
+            (&[InspectPacket, Drop2], &[Drop], false),
+            (&[InspectPacket, NotEqual0], &[InspectPacket], true),
+            (
+                &[Int0, InspectPacket, Int0, InspectInputPacket],
+                &[Int0, InspectPacket, Dup2],
+                false,
+            ),
+        ] {
+            let proof = prove(lhs, rhs, Domain::Bytes);
+            assert_eq!(proof.is_ok(), holds, "{lhs:?} => {rhs:?}: {proof:?}");
+        }
+    }
+
+    #[test]
     fn a_proof_assumes_no_more_than_it_needs() {
         if !solver() {
             return;
@@ -905,24 +1120,14 @@ mod tests {
         let table = arkade_compiler::REWRITES
             .iter()
             .map(|(from, to)| (from.to_vec(), to.to_vec()));
-        let mut unmodelled = Vec::new();
         for (from, to) in table.chain(dropped) {
-            match prove(&from, &to, Domain::Bytes) {
-                Ok(assumed) => assert_eq!(assumed.to_string(), "", "{from:?}"),
-                Err(reason) if reason.ends_with("is not modelled") => unmodelled.push(from),
-                Err(reason) => panic!("{from:?} => {to:?}: {reason}"),
-            }
+            let assumed = prove(&from, &to, Domain::Bytes);
+            assert_eq!(
+                assumed.map(|assumed| assumed.to_string()),
+                Ok(String::new()),
+                "{from:?}"
+            );
         }
-        assert_eq!(
-            unmodelled,
-            [
-                vec![InspectPacket, Int1, EqualVerify],
-                vec![InspectInputPacket, Int1, EqualVerify],
-                vec![CheckSig, Verify],
-                vec![CheckSig, NotEqual0],
-                vec![CheckSigFromStack, NotEqual0],
-            ]
-        );
     }
 
     /// What the VM knows about an item of these bytes.

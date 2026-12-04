@@ -108,6 +108,11 @@ impl Bool {
         Bool(apply(function, [argument]))
     }
 
+    /// An unknown predicate of items.
+    pub fn over(function: &str, arguments: &[Item]) -> Self {
+        Bool(apply(function, arguments))
+    }
+
     pub fn and<'a>(conditions: impl IntoIterator<Item = &'a Bool>) -> Self {
         Bool(apply("and", conditions))
     }
@@ -163,6 +168,31 @@ impl Item {
     /// An unknown function of one item.
     pub fn map(&self, function: &str) -> Self {
         Item(apply(function, [self]))
+    }
+
+    /// An unknown function of items.
+    pub fn over(function: &str, arguments: &[Item]) -> Self {
+        Item(apply(function, arguments))
+    }
+
+    /// An unknown function of two items.
+    pub fn pair(&self, function: &str, other: &Item) -> Self {
+        Item(apply(function, [self, other]))
+    }
+
+    /// `count` bytes from `begin`.
+    pub fn substr(&self, begin: &Int, count: &Int) -> Self {
+        Item(format!("(substr {self} {begin} {count})"))
+    }
+
+    /// A number in `size` bytes.
+    pub fn fixed(number: &Int, size: &Int) -> Self {
+        Item(apply("n2b", [number, size]))
+    }
+
+    /// The number the bytes encode once redundant top bytes are dropped.
+    pub fn number(&self) -> Int {
+        Int(apply("b2n", [self]))
     }
 
     /// An unknown function of one integer.
