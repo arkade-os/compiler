@@ -1056,7 +1056,7 @@ impl Loaded {
             .file(path)
             .expect("a loaded file is in the HIR");
         let checked = (&self.program, file);
-        let compiled = match validator::validate(&module.contract, checked, true).first() {
+        let compiled = match validator::validate(checked, true).first() {
             Some(issue) => Err(diagnostics::located(&issue.to_string(), issue.span, source)),
             None => self
                 .emit(path, &reached, &paths, options, levels, contracts)

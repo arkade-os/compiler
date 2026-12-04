@@ -16,7 +16,7 @@ use std::ops::{Index, IndexMut};
 
 use crate::compiler::constants::ConstantError;
 use crate::diagnostics::Span;
-use crate::models::{Contract, TypeName};
+use crate::models::{Attribute, Contract, TypeName};
 use crate::parser::Selection;
 use body::{Body, BodySourceMap, Res, TapBody, Type};
 
@@ -116,6 +116,8 @@ pub(crate) struct File {
     pub(crate) names: BTreeMap<String, DefId>,
     pub(crate) structs: Vec<DefId>,
     pub(crate) contract: Option<DefId>,
+    /// See [`Contract::attributed`].
+    pub(crate) attributes: Vec<(Span, Vec<Attribute>)>,
 }
 
 impl File {
@@ -367,6 +369,9 @@ impl Program {
             names: BTreeMap::new(),
             structs: Vec::new(),
             contract: None,
+            attributes: (module.ast.attributed().into_iter())
+                .map(|(span, attributes)| (span, attributes.to_vec()))
+                .collect(),
         });
         let contract = &module.ast;
         for definition in &contract.structs {

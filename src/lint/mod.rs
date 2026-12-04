@@ -79,7 +79,7 @@ pub(crate) fn check(contract: &Contract, (program, file): (&hir::Program, hir::F
     signatures::check(program, file, &mut findings);
     functions::check(contract, (program, file), &mut findings);
     expressions::check(contract, (program, file), &mut findings);
-    Lints(attributes::levels(contract, findings))
+    Lints(attributes::levels(&program.files[file], findings))
 }
 
 /// A literal or constant timelock without blocks(n) or seconds(n) is pushed raw.

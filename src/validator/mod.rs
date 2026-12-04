@@ -7,7 +7,7 @@ use std::fmt;
 use crate::diagnostics::Span;
 use crate::hir;
 use crate::lint::attributes;
-use crate::models::{Contract, RESERVED_PLACEHOLDERS};
+use crate::models::RESERVED_PLACEHOLDERS;
 use crate::types::{self, ArkType};
 
 mod assets;
@@ -79,10 +79,8 @@ fn locate(issues: &mut [ValidationIssue], span: Span) {
     }
 }
 
-/// The errors in `file`; `contract`, its AST, gives only the attributes, which the HIR does not
-/// keep.
+/// The errors in `file`.
 pub(crate) fn validate(
-    contract: &Contract,
     (program, file): (&hir::Program, hir::FileId),
     require_entrypoint: bool,
 ) -> Vec<ValidationIssue> {
@@ -99,7 +97,7 @@ pub(crate) fn validate(
     check_unused(program, file, &mut issues);
     body::check(program, file, &mut issues);
     assets::check(program, file, &mut issues);
-    for (_, attributes) in contract.attributed() {
+    for (_, attributes) in &program.files[file].attributes {
         for attribute in attributes {
             if let Some((error, span)) = attributes::error(attribute) {
                 issues.push(error.at(span));
@@ -254,7 +252,7 @@ mod tests {
     use crate::models::{self, ARTIFACT_FORMAT_VERSION};
     use crate::models::{AbiFunctionGroup, AbiLeaf, Contract, Function, Parameter, WitnessElement};
     use crate::models::{LocatedStatement, Statement};
-    use crate::{builtins, parser, types};
+    use crate::{builtins, parser};
 
     #[test]
     fn output_validation_checks_constructor_placeholders() {
@@ -290,9 +288,7 @@ mod tests {
             ast: contract.clone(),
             imports: Vec::new(),
         });
-        let mut contract = contract.clone();
-        types::annotate(&mut contract);
-        super::validate(&contract, (&program, file), true)
+        super::validate((&program, file), true)
     }
 
     #[test]
