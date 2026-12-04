@@ -1,6 +1,6 @@
 A hash of two or more `bytes`, `pubkey` or `signature` parameters joined with `+`.
 
-Their lengths vary, so `a + b` and `a' + b'` can be the same bytes for different values. A signature or commitment over the hash then also covers the other values.
+Their lengths vary, so `a + b` and `a' + b'` can be the same bytes for different values. Whatever signs or commits to the hash then also covers the other values.
 
 Fix: give the parts a fixed length, such as `bytes32`, or hash each part separately.
 
