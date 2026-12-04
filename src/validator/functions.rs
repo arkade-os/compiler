@@ -16,7 +16,7 @@ use crate::hir::body::{Body, BodySourceMap, Expr, ExprId, LocalId, Res, Root, St
 use crate::hir::ty::Ty;
 use crate::hir::typeck::Types;
 use crate::hir::{consts, DefId, DefKind, FileId, Program};
-use crate::models::{ArraySize, TypeName};
+use crate::models::TypeName;
 use crate::operators::OperatorClass;
 use crate::types::{self, ArkType};
 
@@ -195,17 +195,8 @@ impl Checker<'_> {
         Some(self.spelled(written, &self.program.ty(ty)))
     }
 
-    /// `written`, a type declared where `ty` resolves it, with array sizes folded and each
-    /// struct named as this file names it.
     fn spelled(&self, written: &TypeName, ty: &Ty) -> TypeName {
-        match (written, ty) {
-            (TypeName::Array(element, _), Ty::Array(element_ty, len)) => TypeName::Array(
-                Box::new(self.spelled(element, element_ty)),
-                ArraySize::Fixed(*len),
-            ),
-            (TypeName::Named(_), Ty::Struct(_)) => TypeName::from(&self.ark(ty)),
-            _ => written.clone(),
-        }
+        self.program.spelled(self.file, written, ty)
     }
 
     fn calls(&self, expr: ExprId, value_position: bool, issues: &mut Vec<ValidationIssue>) {
@@ -263,6 +254,7 @@ impl Checker<'_> {
         if let Expr::StructLiteral {
             ty: Some(_),
             fields,
+            ..
         } = self.node(expr)
         {
             if let ArkType::Struct(name) = self.ty(expr) {

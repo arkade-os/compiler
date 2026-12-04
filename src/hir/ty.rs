@@ -203,6 +203,19 @@ impl Program {
         }
     }
 
+    /// `written`, a type declared where `ty` resolves it, with array sizes folded and each
+    /// struct named as `file` names it.
+    pub(crate) fn spelled(&self, file: FileId, written: &TypeName, ty: &Ty) -> TypeName {
+        match (written, ty) {
+            (TypeName::Array(element, _), Ty::Array(element_ty, len)) => TypeName::Array(
+                Box::new(self.spelled(file, element, element_ty)),
+                ArraySize::Fixed(*len),
+            ),
+            (TypeName::Named(_), Ty::Struct(_)) => TypeName::from(&self.ark_type(file, ty)),
+            _ => written.clone(),
+        }
+    }
+
     /// The type `constant` reads as: its literal value's, as an integer, boolean or sized bytes,
     /// or else the type it declares.
     pub(crate) fn constant_ty(&self, constant: DefId) -> Ty {

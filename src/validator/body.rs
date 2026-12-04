@@ -1670,9 +1670,13 @@ impl<'a> Checker<'a> {
                     self.literal(element, value, context, issues);
                 }
             }
-            (Expr::StructLiteral { ty: None, fields }, _, ArkType::Struct(name)) => {
-                self.fields(name, fields, context, issues)
-            }
+            (
+                Expr::StructLiteral {
+                    ty: None, fields, ..
+                },
+                _,
+                ArkType::Struct(name),
+            ) => self.fields(name, fields, context, issues),
             _ => {
                 let actual = self.ty(value);
                 if !expected_type.accepts(&actual) {
@@ -1808,7 +1812,7 @@ impl<'a> Checker<'a> {
                 };
                 format!("{} {op} {}", operand(*left), operand(*right))
             }
-            Expr::StructLiteral { ty, fields } => {
+            Expr::StructLiteral { ty, fields, .. } => {
                 let fields: Vec<String> = (fields.iter())
                     .map(|(field, value)| format!("{field}: {}", self.text(*value)))
                     .collect();

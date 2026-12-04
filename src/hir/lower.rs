@@ -284,6 +284,7 @@ impl<'a> Lowerer<'a> {
             },
             ExprKind::ArrayLiteral(elements) => Expr::ArrayLiteral(self.exprs(elements)),
             ExprKind::StructLiteral { name, fields } => Expr::StructLiteral {
+                name: name.clone(),
                 ty: name.as_ref().map(|name| {
                     let ty = self.ty(&TypeName::Named(name.clone()));
                     if let Type::Struct(res) = ty {
@@ -418,6 +419,7 @@ impl<'a> Lowerer<'a> {
                 self.record(names.first(), contract);
                 Expr::ContractInstance {
                     contract,
+                    name: contract_name.clone(),
                     args: self.exprs(args),
                 }
             }

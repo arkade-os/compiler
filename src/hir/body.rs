@@ -174,6 +174,8 @@ pub(crate) enum Expr {
     },
     ArrayLiteral(Vec<ExprId>),
     StructLiteral {
+        /// The struct a named literal names, as written.
+        name: Option<String>,
         ty: Option<Type>,
         fields: Vec<(String, ExprId)>,
     },
@@ -259,6 +261,8 @@ pub(crate) enum Expr {
     },
     ContractInstance {
         contract: Res,
+        /// The contract as written.
+        name: String,
         args: Vec<ExprId>,
     },
     Cast {

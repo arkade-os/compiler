@@ -171,6 +171,8 @@ pub(crate) struct Program {
     pub(crate) private: HashSet<DefId>,
     /// The static helpers, which cannot read the constructor.
     pub(crate) statics: HashSet<DefId>,
+    /// The static helpers another file may call.
+    pub(crate) exported: HashSet<DefId>,
     /// Each function's body and each constant's value.
     pub(crate) bodies: HashMap<DefId, (Body, BodySourceMap)>,
     pub(crate) tapscripts: HashMap<DefId, (TapBody, BodySourceMap)>,
@@ -396,6 +398,9 @@ impl Program {
                 }
                 if function.is_static {
                     self.statics.insert(def);
+                }
+                if function.is_exported {
+                    self.exported.insert(def);
                 }
             }
             self.children.insert(owner, members);

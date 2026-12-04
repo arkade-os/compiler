@@ -244,7 +244,12 @@ impl Typeck<'_> {
                     self.types.exprs.insert(value, array);
                 }
             }
-            (Expr::StructLiteral { ty: own, fields }, Ty::Struct(_) | Ty::Builtin(_)) => {
+            (
+                Expr::StructLiteral {
+                    ty: own, fields, ..
+                },
+                Ty::Struct(_) | Ty::Builtin(_),
+            ) => {
                 let own = own.as_ref().map(|own| self.program.ty(own));
                 let struct_ty = own.unwrap_or_else(|| ty.clone());
                 for (field, value) in fields {
