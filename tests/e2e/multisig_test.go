@@ -51,7 +51,7 @@ func checkMultisigSpends(t *testing.T, code string, values map[string][]byte, ca
 }
 
 func TestArkadeScriptThresholdMultisig(t *testing.T) {
-	checkMultisigSpends(t, `pragma arkade ^0.1.0;
+	checkMultisigSpends(t, `pragma arkade ^0.2.0;
 contract TwoOfThree(pubkey a, pubkey b, pubkey c) {
     function spend(signature aSig, signature bSig, signature cSig) {
         require(checkMultisig([a, b, c], [aSig, bSig, cSig], 2));
@@ -65,7 +65,7 @@ contract TwoOfThree(pubkey a, pubkey b, pubkey c) {
 }
 
 func TestArkadeScriptRuntimeThresholdMultisig(t *testing.T) {
-	const code = `pragma arkade ^0.1.0;
+	const code = `pragma arkade ^0.2.0;
 contract KOfThree(pubkey a, pubkey b, pubkey c, int k) {
     function spend(signature aSig, signature bSig, signature cSig) {
         require(checkMultisig([a, b, c], [aSig, bSig, cSig], k));
@@ -93,7 +93,7 @@ contract KOfThree(pubkey a, pubkey b, pubkey c, int k) {
 }
 
 func TestArkadeScriptRuntimeIndexedMultisig(t *testing.T) {
-	const code = `pragma arkade ^0.1.0;
+	const code = `pragma arkade ^0.2.0;
 struct Signers { pubkey[2] keys; }
 contract Select(Signers[2] sets, int k) {
     private function at(int i) int { return i; }

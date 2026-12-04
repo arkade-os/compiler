@@ -264,6 +264,44 @@ this.tunnel(outputIndex, {script: true, value: true, assets: true}, [feeAsset])
 - Tunneling is only available in Arkade Script functions.
 - It does not check the proof message's type, timing, packet preservation, or a unique input-to-output mapping.
 
+## Renewal
+
+A long-lived contract needs a renewal path: an Arkade Script function without the owner's signature, by which anyone can move its virtual output into a new batch before it expires. The `requireRenewal()` statement makes the checks every such path shares:
+
+```solidity
+function renew() {
+    requireRenewal(renewalWindow, {script: true, value: false, assets: true});
+    require(tx.outputs[this.activeInputIndex - 1].value + maxFee >= tx.input.current.value, "fee");
+}
+```
+
+`requireRenewal(window, policy, exceptions)` takes three optional arguments, in this order:
+
+| Argument | Value | Without it |
+|---|---|---|
+| `window` | An `int`: how many seconds before expiry the path opens | `86400`, one day |
+| `policy` | The [`this.tunnel`](#continuation) policy, with its three compile-time boolean fields | Script, value and assets are all preserved |
+| `exceptions` | The `this.tunnel` list of excepted `AssetId` values, allowed only after a policy | No asset is excepted |
+
+`requireRenewal(window, policy, exceptions);` compiles to the same Arkade Script as these four statements, in this order:
+
+```solidity
+require(checkTime(this.expiry - window));
+require(tx.proof.field("type") == "register");
+require(tx.proof.field("onchain_output_indexes") == "[]");
+require(this.tunnel(this.activeInputIndex - 1, policy, exceptions));
+```
+
+So the spend fails unless the operator's clock is within `window` seconds of `this.expiry` or past it, the operator is checking a proof that registers for a batch with no onchain output, and output `this.activeInputIndex - 1`, which a proof pairs with the input being spent, continues that input as `this.tunnel` requires.
+
+- `requireRenewal(...);` is a statement, like a call to a void helper, not a value: it cannot be a `require` condition or part of an expression.
+- Its four checks share the statement's source location and carry no message, so a debug file maps a failure to the `requireRenewal(...);` statement without naming the check.
+- A constant `window` below 1 is a compile error, since such a path never opens before expiry.
+- Renewal is only available in Arkade Script functions and the helpers and library functions they call.
+- The no-onchain-output check covers the whole proof, so a proof that also exits an unrelated output onchain is rejected. A proof whose `onchain_output_indexes` is `null` fails it too, since the VM treats null as a missing field: a Go client must send an empty slice, not nil, as arkd's client library already does.
+- It does not bound the fee: a policy that leaves out `value` needs a check of its own, such as the fee check above.
+- The function checks no signature, so the [`unsigned-spend-path` lint](../lints.md) reports it.
+
 ## Arithmetic and curves
 
 | Builtin | Returns |
@@ -303,6 +341,7 @@ These constant operands are checked at compile time, and a value outside the ran
 | `int2bytes` size | 0 to 520 |
 | `checkTime` timestamp, `modExp` exponent | 0 or more |
 | `modExp` modulus | 1 or more |
+| `requireRenewal` window | 1 or more |
 | Any `modExp` operand | At most 64 Script-number bytes |
 | `merkleRoot` proof | A multiple of 32 bytes |
 

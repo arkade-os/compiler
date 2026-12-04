@@ -13,8 +13,11 @@
 //! These tests catch regressions where the compiler silently emits structurally
 //! broken output without failing.
 
+use crate::common;
+use arkade_compiler::models::ContractJson;
 use arkade_compiler::{analyze_file, compile_file};
 use std::fs;
+use std::path::Path;
 use std::path::PathBuf;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -23,13 +26,13 @@ fn examples_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples")
 }
 
-fn compile_example(filename: &str) -> arkade_compiler::models::ContractJson {
+fn compile_example(filename: &str) -> ContractJson {
     let path = examples_dir().join(filename);
     compile_file(path).unwrap_or_else(|e| panic!("failed to compile {filename}: {e}"))
 }
 
 /// Assert every structural invariant on a compiled `ContractJson`.
-fn assert_output_invariants(output: &arkade_compiler::models::ContractJson, filename: &str) {
+fn assert_output_invariants(output: &ContractJson, filename: &str) {
     assert!(
         !output.name.is_empty(),
         "{filename}: contractName must not be empty"
@@ -125,9 +128,9 @@ fn fingerprint_identifies_artifact_content() {
     let mut pinned = first.clone();
     pinned.fingerprint = None;
     pinned.updated_at = None;
-    let digest = |artifact: &arkade_compiler::ContractJson| {
+    let sha256_of = |bytes: &[u8]| {
         use sha2::Digest;
-        let digest = sha2::Sha256::digest(serde_json::to_vec(artifact).unwrap());
+        let digest = sha2::Sha256::digest(bytes);
         format!(
             "sha256:{}",
             digest
@@ -136,16 +139,23 @@ fn fingerprint_identifies_artifact_content() {
                 .collect::<String>()
         )
     };
+    let digest = |artifact: &arkade_compiler::ContractJson| {
+        sha256_of(&serde_json::to_vec(artifact).unwrap())
+    };
     assert_eq!(digest(&pinned), fingerprint);
-    let mut code = pinned.clone();
-    (code.code_hash, code.source, code.compiler) = (None, None, None);
-    assert_eq!(Some(digest(&code)), first.code_hash);
+    // `codeHash` hashes the name-free canonical copy, pinned here exactly.
+    let single_sig = arkade_compiler::compile("contract SingleSig(pubkey user) {\n  function spend(signature userSig) { require(checkSig(userSig, user)); }\n}\n").unwrap();
+    let canonical = r#"{"formatVersion":1,"contractName":"","constructorInputs":[{"name":"$0","type":"pubkey"}],"functions":[{"name":"$0","arkade":{"inputs":[{"name":"$0","type":"signature"}],"asm":["<$0>","OP_CHECKSIG"]},"leaves":[{"name":"$0","witness":[{"name":"$0","type":"signature","encoding":"schnorr-64","injected":true}],"asm":["<OPERATOR_KEY:$0>","OP_CHECKSIG"]}]}]}"#;
+    assert_eq!(
+        single_sig.code_hash.as_deref(),
+        Some(sha256_of(canonical.as_bytes()).as_str())
+    );
     // This value pins the artifact's exact serialization, including field order, with the
     // compiler version fixed so releases leave it unchanged.
     pinned.compiler.as_mut().unwrap().version = "0.0.0".into();
     assert_eq!(
         digest(&pinned),
-        "sha256:9cc92f65be1f7ed85f2f58890b6b1718df435d9730669c727d436820db414900"
+        "sha256:7d5202a2912d27e3bb85c10cd4f3a0b6b84431ab3296390b0f4bfb8d5f60e79f"
     );
     assert_eq!(first.fingerprint, second.fingerprint);
     let commented = arkade_compiler::compile(&format!("{source}\n// comment\n")).unwrap();
@@ -154,7 +164,7 @@ fn fingerprint_identifies_artifact_content() {
     let unoptimized = arkade_compiler::compile_sources_with_options(
         "main.ark",
         &[("main.ark".to_string(), source.to_string())].into(),
-        crate::common::options(false),
+        common::options(false),
     )
     .unwrap();
     assert_ne!(first.fingerprint, unoptimized.fingerprint);
@@ -196,10 +206,7 @@ fn roundtrip_nft_mint() {
         ("mint", "recipientScriptPubKey"),
         ("transfer", "newOwnerScriptPubKey"),
     ] {
-        let arkade = crate::common::group(&output, function)
-            .arkade
-            .as_ref()
-            .unwrap();
+        let arkade = common::group(&output, function).arkade.as_ref().unwrap();
         assert!(arkade
             .inputs
             .iter()
@@ -275,7 +282,7 @@ fn collect_ark_files(dir: &PathBuf) -> Vec<PathBuf> {
 /// A library is imported by contracts. It is not a compile entry.
 /// The parser's flag covers a library with a leading attribute, and it ignores
 /// the word `library` inside a comment.
-fn is_library(path: &std::path::Path) -> bool {
+fn is_library(path: &Path) -> bool {
     analyze_file(path)
         .contract()
         .is_some_and(|contract| contract.is_library)

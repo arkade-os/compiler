@@ -1,16 +1,340 @@
-//! Tapscript (L1 leaf) compilation: closure assembly, validation, and ASM
-//! emission. Pure functions over `NamedTapscript`; ABI wiring lives in mod.rs.
+//! L1 tapscript leaves: checks each tapscript against the closure shapes the operator recognizes, emits
+//! its leaf assembly and witness, and groups leaves with their Arkade Script functions into the
+//! artifact's spend groups.
 
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{error, fmt};
+
+use super::error::{CompileErrorKind, InternalError};
+use crate::diagnostics::CompileError;
 use crate::models::{
-    AbiFunctionGroup, AbiLeaf, ArkadeScript, Contract, HashFn, KeyExpr, NamedTapscript, Parameter,
-    TapItem, TapOperand, TimeUnit, WitnessElement,
+    self, AbiFunctionGroup, AbiLeaf, ArkadeScript, Contract, HashFn, KeyExpr, NamedTapscript,
+    Parameter, Path, TapItem, TapOperand, TimeUnit, WitnessElement, OPERATOR, OPERATOR_EXIT_DELAY,
 };
-use crate::models::{OPERATOR, OPERATOR_EXIT_DELAY};
 use crate::opcodes::{
     OP_CHECKLOCKTIMEVERIFY, OP_CHECKSEQUENCEVERIFY, OP_CHECKSIG, OP_CHECKSIGVERIFY, OP_DROP,
     OP_EQUAL, OP_EQUALVERIFY, OP_SIZE, OP_VERIFY,
 };
-use crate::types::{bytes_of_width, digest_accepts, ArkType};
+use crate::types::{self, bytes_of_width, digest_accepts, ArkType};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TapscriptError {
+    ConditionAfterMultisig {
+        tapscript: String,
+    },
+    ConditionAfterTimelock {
+        tapscript: String,
+    },
+    SecondCondition {
+        tapscript: String,
+    },
+    TimelockAfterMultisig {
+        tapscript: String,
+    },
+    SecondTimelock {
+        tapscript: String,
+    },
+    SecondSignatureCheck {
+        tapscript: String,
+    },
+    MissingSignatureCheck {
+        tapscript: String,
+    },
+    ConditionWithCltv {
+        tapscript: String,
+    },
+    EmptyKeySet {
+        tapscript: String,
+    },
+    PrivateFunctionBinding {
+        tapscript: String,
+    },
+    TweakToOtherFunction {
+        tapscript: String,
+        func: String,
+    },
+    CsvDelayOnFunctionLeaf {
+        tapscript: String,
+    },
+    MissingFunctionTweak {
+        tapscript: String,
+    },
+    TweakTargetsDiffer {
+        tapscript: String,
+    },
+    InputInLeafScript {
+        tapscript: String,
+        name: String,
+        role: &'static str,
+    },
+    UnknownKey {
+        tapscript: String,
+        key: Path,
+    },
+    InvalidTweakBase {
+        tapscript: String,
+        base: String,
+        func: String,
+    },
+    UnknownTweakFunction {
+        tapscript: String,
+        base: String,
+        func: String,
+    },
+    AmbiguousTweakTargets {
+        tapscript: String,
+        base: String,
+    },
+    SignatureCountMismatch {
+        tapscript: String,
+        keys: usize,
+        signatures: usize,
+    },
+    UndeclaredSignature {
+        tapscript: String,
+        signature: Path,
+    },
+    PreimageNotInput {
+        tapscript: String,
+        preimage: String,
+        constructor: bool,
+    },
+    HashValueNotParameter {
+        tapscript: String,
+        hash: String,
+    },
+    HashValueType {
+        tapscript: String,
+        hash_fn: &'static str,
+        hash: String,
+        found: String,
+        expected: &'static str,
+    },
+    ExitDelayWithUnit {
+        tapscript: String,
+    },
+    /// `raw` is the constructor parameter that could be pushed without the unit.
+    TimelockNotInteger {
+        tapscript: String,
+        call: &'static str,
+        operand: String,
+        raw: Option<String>,
+    },
+    TimelockNotOperand {
+        tapscript: String,
+        value: String,
+    },
+    TimelockType {
+        tapscript: String,
+        value: String,
+        found: String,
+    },
+    TimelockOutOfRange {
+        tapscript: String,
+        call: &'static str,
+        operand: String,
+        expected: &'static str,
+    },
+    ForfeitWithoutOperator {
+        tapscript: String,
+    },
+}
+
+impl fmt::Display for TapscriptError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TapscriptError::ConditionAfterMultisig { tapscript } => write!(
+                f,
+                "tapscript `{tapscript}`: condition must come before the multisig (out of order)"
+            ),
+            TapscriptError::ConditionAfterTimelock { tapscript } => write!(
+                f,
+                "tapscript `{tapscript}`: condition must come before the timelock (out of order)"
+            ),
+            TapscriptError::SecondCondition { tapscript } => write!(
+                f,
+                "tapscript `{tapscript}`: at most one condition (single hashlock) is allowed"
+            ),
+            TapscriptError::TimelockAfterMultisig { tapscript } => write!(
+                f,
+                "tapscript `{tapscript}`: timelock must come before the multisig (out of order)"
+            ),
+            TapscriptError::SecondTimelock { tapscript } => write!(
+                f,
+                "tapscript `{tapscript}`: only one timelock (CSV or CLTV) per leaf"
+            ),
+            TapscriptError::SecondSignatureCheck { tapscript } => write!(
+                f,
+                "tapscript `{tapscript}`: only one checkSig/checkMultisig suffix per leaf"
+            ),
+            TapscriptError::MissingSignatureCheck { tapscript } => write!(
+                f,
+                "tapscript `{tapscript}`: missing checkSig/checkMultisig suffix (no multisig)"
+            ),
+            TapscriptError::ConditionWithCltv { tapscript } => write!(
+                f,
+                "tapscript `{tapscript}`: condition + CLTV is not a recognized closure shape; \
+                 split into two tapscripts (one ConditionMultisig forfeit, one CLTV forfeit)"
+            ),
+            TapscriptError::EmptyKeySet { tapscript } => {
+                write!(f, "tapscript `{tapscript}`: empty key set (F1)")
+            }
+            TapscriptError::PrivateFunctionBinding { tapscript } => write!(
+                f,
+                "tapscript '{tapscript}' cannot bind to a private function"
+            ),
+            TapscriptError::TweakToOtherFunction { tapscript, func } => write!(
+                f,
+                "function-bound tapscript `{tapscript}` may tweak keys only to `{tapscript}`, not \
+                 `{func}`"
+            ),
+            TapscriptError::CsvDelayOnFunctionLeaf { tapscript } => write!(
+                f,
+                "tapscript `{tapscript}` has a CSV delay, so it sits beside `{tapscript}`'s default \
+                 leaf, which is named `{tapscript}`; give the tapscript another name, and it still \
+                 joins `{tapscript}`'s spend group through its tweak"
+            ),
+            TapscriptError::MissingFunctionTweak { tapscript } => write!(
+                f,
+                "function-bound tapscript `{tapscript}` must tweak a key to `{tapscript}`, e.g. \
+                 tweak(operator, {tapscript})"
+            ),
+            TapscriptError::TweakTargetsDiffer { tapscript } => write!(
+                f,
+                "tapscript `{tapscript}`: keys may be tweaked to only one Arkade Script function"
+            ),
+            TapscriptError::InputInLeafScript {
+                tapscript,
+                name,
+                role,
+            } => write!(
+                f,
+                "tapscript `{tapscript}`: `{name}` is a tapscript input, but a {role} is part of \
+                 the leaf script, which is fixed when the address is made; take it from a \
+                 constructor parameter"
+            ),
+            TapscriptError::UnknownKey { tapscript, key } => {
+                write!(f, "unknown key `{key}` in tapscript `{tapscript}`")
+            }
+            TapscriptError::InvalidTweakBase {
+                tapscript,
+                base,
+                func,
+            } => write!(
+                f,
+                "tweak({base}, {func}) in tapscript `{tapscript}`: `{base}` is not `operator` or a \
+                 constructor pubkey"
+            ),
+            TapscriptError::UnknownTweakFunction {
+                tapscript,
+                base,
+                func,
+            } => write!(
+                f,
+                "tweak({base}, {func}) in tapscript `{tapscript}`: no function named `{func}`"
+            ),
+            TapscriptError::AmbiguousTweakTargets { tapscript, base } => write!(
+                f,
+                "ambiguous constructor tweak targets for `{base}` in tapscript `{tapscript}`"
+            ),
+            TapscriptError::SignatureCountMismatch {
+                tapscript,
+                keys,
+                signatures,
+            } => write!(
+                f,
+                "tapscript `{tapscript}`: checkSig/checkMultisig has {keys} key(s) but \
+                 {signatures} signature(s); signatures must align 1:1 with keys"
+            ),
+            TapscriptError::UndeclaredSignature {
+                tapscript,
+                signature,
+            } => write!(
+                f,
+                "tapscript `{tapscript}`: signature operand `{signature}` is not a declared \
+                 `signature` input"
+            ),
+            TapscriptError::PreimageNotInput {
+                tapscript,
+                preimage,
+                constructor,
+            } => {
+                write!(f, "tapscript `{tapscript}`: hash preimage `{preimage}` is ")?;
+                f.write_str(if *constructor {
+                    "a constructor parameter, but the leaf consumes its preimage from the \
+                     witness; declare it as a tapscript input"
+                } else {
+                    "not a tapscript input"
+                })
+            }
+            TapscriptError::HashValueNotParameter { tapscript, hash } => write!(
+                f,
+                "tapscript `{tapscript}`: hash value `{hash}` is not a scalar constructor parameter"
+            ),
+            TapscriptError::HashValueType {
+                tapscript,
+                hash_fn,
+                hash,
+                found,
+                expected,
+            } => write!(
+                f,
+                "tapscript `{tapscript}`: {hash_fn} value `{hash}` has type '{found}', expected \
+                 {expected}"
+            ),
+            TapscriptError::ExitDelayWithUnit { tapscript } => write!(
+                f,
+                "tapscript `{tapscript}`: operatorExitDelay has its own unit; write \
+                 older(operatorExitDelay)"
+            ),
+            TapscriptError::TimelockNotInteger {
+                tapscript,
+                call,
+                operand,
+                raw,
+            } => {
+                write!(
+                    f,
+                    "tapscript `{tapscript}`: {call}({operand}) takes an integer literal or \
+                     constant"
+                )?;
+                match raw {
+                    Some(value) => write!(f, "; pass `{value}` without a unit to push it raw"),
+                    None => Ok(()),
+                }
+            }
+            TapscriptError::TimelockNotOperand { tapscript, value } => write!(
+                f,
+                "tapscript `{tapscript}`: timelock `{value}` is not a literal or scalar \
+                 constructor parameter"
+            ),
+            TapscriptError::TimelockType {
+                tapscript,
+                value,
+                found,
+            } => write!(
+                f,
+                "tapscript `{tapscript}`: timelock `{value}` has type '{found}', expected 'int'"
+            ),
+            TapscriptError::TimelockOutOfRange {
+                tapscript,
+                call,
+                operand,
+                expected,
+            } => write!(
+                f,
+                "tapscript `{tapscript}`: {call}({operand}) must be {expected}"
+            ),
+            TapscriptError::ForfeitWithoutOperator { tapscript } => write!(
+                f,
+                "forfeit tapscript `{tapscript}` must include `operator` or `tweak(operator, fn)` \
+                 (the operator co-signs every offchain spend)"
+            ),
+        }
+    }
+}
+
+impl error::Error for TapscriptError {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClosureClass {
@@ -37,10 +361,9 @@ pub struct Closure {
     pub keys: Vec<KeyExpr>,
 }
 
-/// An operand the leaf script pushes. The script is fixed when the address is
-/// made, so no tapscript input can be one; inputs reach the leaf only as witness
-/// elements it consumes: the preimage and the signatures. `Constructor` takes
-/// any name; `LeafScript` is what keeps inputs out.
+/// An operand the leaf script pushes. The script is fixed when the address is made, so no
+/// tapscript input can be one; inputs reach the leaf only as witness elements. `Constructor`
+/// takes any name; `LeafScript` is what keeps inputs out.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pushed {
     /// Assembled as written: a number or a hex string.
@@ -69,28 +392,32 @@ impl Pushed {
     }
 }
 
-/// A closure whose pushed operands are resolved; what leaf emission reads. Its
-/// fields are private, so only this module builds one: `validate_arkd_rules`,
-/// once it has refused every tapscript input in a pushed slot, and the
-/// synthesized default leaf.
+/// A closure with resolved pushed operands. Its fields are private, so only this module builds
+/// one: `validate_arkd_rules`, once it has refused every tapscript input in a pushed slot, and
+/// the synthesized default leaf.
 #[derive(Debug, Clone)]
 pub struct LeafScript {
     /// The digest, the preimage width it pins, and the hash the preimage must match.
     condition: Option<(HashFn, Option<usize>, Pushed)>,
-    /// The bound, and whether it is a CSV rather than a CLTV.
-    timelock: Option<(Pushed, bool)>,
+    timelock: Option<(Pushed, TimelockKind)>,
     keys: Vec<Pushed>,
 }
 
-/// Assemble a tapscript body into exactly one closure, enforcing the
-/// `condition? · timelock? · multisig` template in source order. The compiler
-/// does not reorder; any out-of-order, duplicate, or unrepresentable
-/// combination is an error (§4.4, §5.2).
-pub fn assemble_closure(ts: &NamedTapscript) -> Result<Closure, String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TimelockKind {
+    /// `older`: relative, checked by `OP_CHECKSEQUENCEVERIFY`.
+    Csv,
+    /// `after`: absolute, checked by `OP_CHECKLOCKTIMEVERIFY`.
+    Cltv,
+}
+
+/// Enforces the `condition? · timelock? · multisig` template in source order. The compiler does
+/// not reorder, so any out-of-order, duplicate or unrepresentable combination is an error.
+pub(crate) fn assemble_closure(ts: &NamedTapscript) -> Result<Closure, TapscriptError> {
     let mut condition: Option<(HashFn, String)> = None;
     let mut preimage_width = None;
     let mut timelock: Option<(String, Option<TimeUnit>)> = None;
-    let mut is_csv = false; // older() → CSV; after() → CLTV
+    let mut is_csv = false;
     let mut multisig: Option<Vec<KeyExpr>> = None;
 
     for item in &ts.items {
@@ -101,22 +428,19 @@ pub fn assemble_closure(ts: &NamedTapscript) -> Result<Closure, String> {
                 hash,
             } => {
                 if multisig.is_some() {
-                    return Err(format!(
-                        "tapscript `{}`: condition must come before the multisig (out of order)",
-                        ts.name
-                    ));
+                    return Err(TapscriptError::ConditionAfterMultisig {
+                        tapscript: ts.name.clone(),
+                    });
                 }
                 if timelock.is_some() {
-                    return Err(format!(
-                        "tapscript `{}`: condition must come before the timelock (out of order)",
-                        ts.name
-                    ));
+                    return Err(TapscriptError::ConditionAfterTimelock {
+                        tapscript: ts.name.clone(),
+                    });
                 }
                 if condition.is_some() {
-                    return Err(format!(
-                        "tapscript `{}`: at most one condition (single hashlock) is allowed",
-                        ts.name
-                    ));
+                    return Err(TapscriptError::SecondCondition {
+                        tapscript: ts.name.clone(),
+                    });
                 }
                 condition = Some((hash_fn.clone(), hash.to_string()));
                 preimage_width = ts
@@ -131,37 +455,31 @@ pub fn assemble_closure(ts: &NamedTapscript) -> Result<Closure, String> {
             }
             TapItem::Older { value, unit } | TapItem::After { value, unit } => {
                 if multisig.is_some() {
-                    return Err(format!(
-                        "tapscript `{}`: timelock must come before the multisig (out of order)",
-                        ts.name
-                    ));
+                    return Err(TapscriptError::TimelockAfterMultisig {
+                        tapscript: ts.name.clone(),
+                    });
                 }
                 if timelock.is_some() {
-                    return Err(format!(
-                        "tapscript `{}`: only one timelock (CSV or CLTV) per leaf",
-                        ts.name
-                    ));
+                    return Err(TapscriptError::SecondTimelock {
+                        tapscript: ts.name.clone(),
+                    });
                 }
                 timelock = Some((value.to_string(), *unit));
                 is_csv = matches!(item, TapItem::Older { .. });
             }
             TapItem::Sig { keys, sigs: _ } => {
                 if multisig.is_some() {
-                    return Err(format!(
-                        "tapscript `{}`: only one checkSig/checkMultisig suffix per leaf",
-                        ts.name
-                    ));
+                    return Err(TapscriptError::SecondSignatureCheck {
+                        tapscript: ts.name.clone(),
+                    });
                 }
                 multisig = Some(keys.clone());
             }
         }
     }
 
-    let keys = multisig.ok_or_else(|| {
-        format!(
-            "tapscript `{}`: missing checkSig/checkMultisig suffix (no multisig)",
-            ts.name
-        )
+    let keys = multisig.ok_or_else(|| TapscriptError::MissingSignatureCheck {
+        tapscript: ts.name.clone(),
     })?;
 
     let class = match (&condition, &timelock, is_csv) {
@@ -171,11 +489,9 @@ pub fn assemble_closure(ts: &NamedTapscript) -> Result<Closure, String> {
         (Some(_), None, _) => ClosureClass::ConditionMultisig,
         (Some(_), Some(_), true) => ClosureClass::ConditionCsvMultisig,
         (Some(_), Some(_), false) => {
-            return Err(format!(
-                "tapscript `{}`: condition + CLTV is not a recognized closure shape; \
-                 split into two tapscripts (one ConditionMultisig forfeit, one CLTV forfeit)",
-                ts.name
-            ))
+            return Err(TapscriptError::ConditionWithCltv {
+                tapscript: ts.name.clone(),
+            })
         }
     };
 
@@ -187,27 +503,30 @@ pub fn assemble_closure(ts: &NamedTapscript) -> Result<Closure, String> {
 }
 
 /// Closure-shape acceptance beyond `assemble_closure`'s template check.
-pub fn validate_closure_shape(c: &Closure, ts_name: &str) -> Result<(), String> {
+pub(crate) fn validate_closure_shape(c: &Closure, ts_name: &str) -> Result<(), TapscriptError> {
     if c.keys.is_empty() {
-        return Err(format!("tapscript `{ts_name}`: empty key set (F1)"));
+        return Err(TapscriptError::EmptyKeySet {
+            tapscript: ts_name.to_string(),
+        });
     }
     Ok(())
 }
 
-/// Enforce the binding rule (§5.3): a leaf named after an Arkade Script function tweaks a key
-/// to that function, so the leaf binds its Arkade Script, and has no CSV delay, since a CSV
-/// leaf sits beside the function's default leaf, which carries that name. `contract` supplies
-/// the Arkade Script function names.
-pub fn resolve_binding(contract: &Contract, ts: &NamedTapscript) -> Result<(), String> {
+/// A leaf named after an Arkade Script function tweaks a key to that function, so the leaf binds
+/// its Arkade Script, and has no CSV delay, since a CSV leaf sits beside the function's default
+/// leaf, which carries that name.
+pub(crate) fn resolve_binding(
+    contract: &Contract,
+    ts: &NamedTapscript,
+) -> Result<(), TapscriptError> {
     if contract
         .functions
         .iter()
         .any(|f| f.is_private && f.name == ts.name)
     {
-        return Err(format!(
-            "tapscript '{}' cannot bind to a private function",
-            ts.name
-        ));
+        return Err(TapscriptError::PrivateFunctionBinding {
+            tapscript: ts.name.clone(),
+        });
     }
     if !contract
         .functions
@@ -225,36 +544,33 @@ pub fn resolve_binding(contract: &Contract, ts: &NamedTapscript) -> Result<(), S
         })
         .unwrap_or_default();
     match shared_tweak_func(&ts.name, keys)? {
-        Some(func) if func != ts.name => Err(format!(
-            "function-bound tapscript `{}` may tweak keys only to `{}`, not `{func}`",
-            ts.name, ts.name
-        )),
+        Some(func) if func != ts.name => Err(TapscriptError::TweakToOtherFunction {
+            tapscript: ts.name.clone(),
+            func,
+        }),
         Some(_)
             if ts
                 .items
                 .iter()
                 .any(|item| matches!(item, TapItem::Older { .. })) =>
         {
-            Err(format!(
-                "tapscript `{0}` has a CSV delay, so it sits beside `{0}`'s default leaf, which \
-                 is named `{0}`; give the tapscript another name, and it still joins `{0}`'s \
-                 spend group through its tweak",
-                ts.name
-            ))
+            Err(TapscriptError::CsvDelayOnFunctionLeaf {
+                tapscript: ts.name.clone(),
+            })
         }
         Some(_) => Ok(()),
-        None => Err(format!(
-            "function-bound tapscript `{0}` must tweak a key to `{0}`, e.g. tweak(operator, {0})",
-            ts.name
-        )),
+        None => Err(TapscriptError::MissingFunctionTweak {
+            tapscript: ts.name.clone(),
+        }),
     }
 }
 
-/// The one Arkade Script function this leaf tweaks a key to.
-///
-/// `tweak(base, func)` names `func`. A leaf can name only one function, so it has one `leaves`
-/// array to join.
-pub(crate) fn shared_tweak_func(ts_name: &str, keys: &[KeyExpr]) -> Result<Option<String>, String> {
+/// The one Arkade Script function this leaf tweaks a key to. A leaf joins one `leaves` array, so
+/// its tweaks may name only one function.
+pub(crate) fn shared_tweak_func(
+    ts_name: &str,
+    keys: &[KeyExpr],
+) -> Result<Option<String>, TapscriptError> {
     let mut target: Option<String> = None;
     for key in keys {
         let KeyExpr::Tweak { func, .. } = key else {
@@ -262,9 +578,9 @@ pub(crate) fn shared_tweak_func(ts_name: &str, keys: &[KeyExpr]) -> Result<Optio
         };
         if let Some(prev) = &target {
             if prev != func {
-                return Err(format!(
-                    "tapscript `{ts_name}`: keys may be tweaked to only one Arkade Script function"
-                ));
+                return Err(TapscriptError::TweakTargetsDiffer {
+                    tapscript: ts_name.to_string(),
+                });
             }
         } else {
             target = Some(func.clone());
@@ -289,25 +605,23 @@ pub(crate) fn keeps_default_leaf(contract: &Contract, func: &str) -> bool {
     })
 }
 
-/// arkd structural rules F2/F3/E1, and resolution of every operand the leaf
-/// script pushes (§5.3).
+/// The operator's structural rules, and resolution of every operand the leaf script pushes.
 pub fn validate_arkd_rules(
     contract: &Contract,
     ts: &NamedTapscript,
     c: &Closure,
-) -> Result<LeafScript, String> {
+) -> Result<LeafScript, TapscriptError> {
     let constructor_scope =
-        crate::types::build_scope_with_structs(&contract.parameters, &contract.structs);
+        types::build_scope_with_structs(&contract.parameters, &contract.structs);
     let is_input = |name: &str| ts.inputs.iter().any(|p| p.name == name);
     // The type of a scalar constructor binding the script pushes as `role`.
-    let fixed = |name: &str, role: &str| -> Result<Option<ArkType>, String> {
+    let fixed = |name: &str, role: &'static str| -> Result<Option<ArkType>, TapscriptError> {
         if is_input(name) {
-            return Err(format!(
-                "tapscript `{}`: `{name}` is a tapscript input, but a {role} is part of the \
-                 leaf script, which is fixed when the address is made; take it from a \
-                 constructor parameter",
-                ts.name
-            ));
+            return Err(TapscriptError::InputInLeafScript {
+                tapscript: ts.name.clone(),
+                name: name.to_string(),
+                role,
+            });
         }
         Ok(constructor_scope
             .get(name)
@@ -315,10 +629,7 @@ pub fn validate_arkd_rules(
             .cloned())
     };
 
-    let mut constructor_tweak_funcs: std::collections::BTreeMap<
-        String,
-        std::collections::BTreeSet<String>,
-    > = std::collections::BTreeMap::new();
+    let mut constructor_tweak_funcs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut keys = Vec::with_capacity(c.keys.len());
     for k in &c.keys {
         keys.push(match k {
@@ -326,27 +637,31 @@ pub fn validate_arkd_rules(
             KeyExpr::Literal(key) => Pushed::Literal(key.clone()),
             KeyExpr::Ident(id) => {
                 if fixed(&id.key(), "key")? != Some(ArkType::Bytes) {
-                    return Err(format!("unknown key `{id}` in tapscript `{}`", ts.name));
+                    return Err(TapscriptError::UnknownKey {
+                        tapscript: ts.name.clone(),
+                        key: id.clone(),
+                    });
                 }
                 Pushed::Constructor(id.key())
             }
             KeyExpr::Tweak { base, func } => {
                 if base != OPERATOR && fixed(base, "key")? != Some(ArkType::Bytes) {
-                    return Err(format!(
-                        "tweak({base}, {func}) in tapscript `{}`: `{base}` is not `operator` or a \
-                         constructor pubkey",
-                        ts.name
-                    ));
+                    return Err(TapscriptError::InvalidTweakBase {
+                        tapscript: ts.name.clone(),
+                        base: base.clone(),
+                        func: func.clone(),
+                    });
                 }
                 if !contract
                     .functions
                     .iter()
                     .any(|f| !f.is_private && &f.name == func)
                 {
-                    return Err(format!(
-                        "tweak({base}, {func}) in tapscript `{}`: no function named `{func}`",
-                        ts.name
-                    ));
+                    return Err(TapscriptError::UnknownTweakFunction {
+                        tapscript: ts.name.clone(),
+                        base: base.clone(),
+                        func: func.clone(),
+                    });
                 }
                 if base == OPERATOR {
                     Pushed::TweakedOperator(func.clone())
@@ -365,44 +680,36 @@ pub fn validate_arkd_rules(
     }
     for (base, funcs) in &constructor_tweak_funcs {
         if funcs.len() > 1 {
-            return Err(format!(
-                "ambiguous constructor tweak targets for `{base}` in tapscript `{}`",
-                ts.name
-            ));
+            return Err(TapscriptError::AmbiguousTweakTargets {
+                tapscript: ts.name.clone(),
+                base: base.clone(),
+            });
         }
     }
-    // Every tweak must name the same function.
     shared_tweak_func(&ts.name, &c.keys)?;
 
-    // A declared `signature` input.
     let sig_input = |name: &str| -> bool {
         ts.inputs
             .iter()
             .any(|p| p.name == name && p.param_type.name() == Some("signature"))
     };
 
-    // Signature-operand validation (§4.3, §8): every signature operand in a
-    // checkSig/checkMultisig must be a declared `signature` input, and the
-    // signature array must align 1:1 with the key set (the leaf's witness is
-    // unspendable otherwise — a missing or misaligned sig yields a witness ABI
-    // that cannot satisfy the closure).
+    // A missing or misaligned signature yields a witness that cannot satisfy the closure.
     for item in &ts.items {
         if let TapItem::Sig { keys, sigs, .. } = item {
             if sigs.len() != keys.len() {
-                return Err(format!(
-                    "tapscript `{}`: checkSig/checkMultisig has {} key(s) but {} signature(s); \
-                     signatures must align 1:1 with keys",
-                    ts.name,
-                    keys.len(),
-                    sigs.len()
-                ));
+                return Err(TapscriptError::SignatureCountMismatch {
+                    tapscript: ts.name.clone(),
+                    keys: keys.len(),
+                    signatures: sigs.len(),
+                });
             }
             for s in sigs {
                 if !sig_input(&s.key()) {
-                    return Err(format!(
-                        "tapscript `{}`: signature operand `{s}` is not a declared `signature` input",
-                        ts.name
-                    ));
+                    return Err(TapscriptError::UndeclaredSignature {
+                        tapscript: ts.name.clone(),
+                        signature: s.clone(),
+                    });
                 }
             }
         }
@@ -421,16 +728,11 @@ pub fn validate_arkd_rules(
             } => {
                 let preimage = preimage.key();
                 if !is_input(&preimage) {
-                    let why = if constructor_scope.contains_key(&preimage) {
-                        "a constructor parameter, but the leaf consumes its preimage from the \
-                         witness; declare it as a tapscript input"
-                    } else {
-                        "not a tapscript input"
-                    };
-                    return Err(format!(
-                        "tapscript `{}`: hash preimage `{preimage}` is {why}",
-                        ts.name
-                    ));
+                    return Err(TapscriptError::PreimageNotInput {
+                        tapscript: ts.name.clone(),
+                        constructor: constructor_scope.contains_key(&preimage),
+                        preimage,
+                    });
                 }
                 let (t, hash_operand) = match hash {
                     TapOperand::Literal(bytes) => (
@@ -439,10 +741,10 @@ pub fn validate_arkd_rules(
                     ),
                     TapOperand::Name(path) => {
                         let Some(t) = fixed(&path.key(), "hash value")? else {
-                            return Err(format!(
-                                "tapscript `{}`: hash value `{hash}` is not a scalar constructor parameter",
-                                ts.name
-                            ));
+                            return Err(TapscriptError::HashValueNotParameter {
+                                tapscript: ts.name.clone(),
+                                hash: hash.to_string(),
+                            });
                         };
                         (t, Pushed::Constructor(path.key()))
                     }
@@ -451,113 +753,114 @@ pub fn validate_arkd_rules(
                 // never equals a digest.
                 let unsized_literal = matches!(hash, TapOperand::Literal(_)) && t == ArkType::Bytes;
                 if unsized_literal || !digest_accepts(hash_fn, &t) {
-                    return Err(format!(
-                        "tapscript `{}`: {} value `{hash}` has type '{}', expected {}",
-                        ts.name,
-                        hash_fn.name(),
-                        t.as_str(),
-                        hash_fn.digest_type()
-                    ));
+                    return Err(TapscriptError::HashValueType {
+                        tapscript: ts.name.clone(),
+                        hash_fn: hash_fn.name(),
+                        hash: hash.to_string(),
+                        found: t.as_str(),
+                        expected: hash_fn.digest_type(),
+                    });
                 }
                 condition = Some((hash_fn.clone(), c.preimage_width, hash_operand));
             }
             TapItem::Older { value, unit } | TapItem::After { value, unit } => {
-                let csv = matches!(item, TapItem::Older { .. });
-                let call = if csv { "older" } else { "after" };
+                let (kind, call) = match item {
+                    TapItem::Older { .. } => (TimelockKind::Csv, "older"),
+                    TapItem::After { .. } => (TimelockKind::Cltv, "after"),
+                    TapItem::Hash { .. } | TapItem::Sig { .. } => {
+                        unreachable!("the outer arm matches only timelocks")
+                    }
+                };
                 let value = value.to_string();
                 let operand = match unit {
                     Some(TimeUnit::Blocks) => format!("blocks({value})"),
                     Some(TimeUnit::Seconds) => format!("seconds({value})"),
                     None => value.clone(),
                 };
-                timelock = Some((timelock_operand(&value, *unit, csv), csv));
-                if csv && value == OPERATOR_EXIT_DELAY {
+                timelock = Some((timelock_operand(&value, *unit, kind), kind));
+                if kind == TimelockKind::Csv && value == OPERATOR_EXIT_DELAY {
                     if unit.is_some() {
-                        return Err(format!(
-                            "tapscript `{}`: operatorExitDelay has its own unit; write older(operatorExitDelay)",
-                            ts.name
-                        ));
+                        return Err(TapscriptError::ExitDelayWithUnit {
+                            tapscript: ts.name.clone(),
+                        });
                     }
                     continue;
                 }
                 let Some(n) = timelock_number(&value) else {
                     let declared = fixed(&value, "timelock")?;
                     if unit.is_some() {
-                        let hint = if declared.is_some() {
-                            format!("; pass `{value}` without a unit to push it raw")
-                        } else {
-                            String::new()
-                        };
-                        return Err(format!(
-                            "tapscript `{}`: {call}({operand}) takes an integer literal or constant{hint}",
-                            ts.name
-                        ));
+                        return Err(TapscriptError::TimelockNotInteger {
+                            tapscript: ts.name.clone(),
+                            call,
+                            operand,
+                            raw: declared.map(|_| value),
+                        });
                     }
                     match declared {
                         None => {
-                            return Err(format!(
-                                "tapscript `{}`: timelock `{value}` is not a literal or scalar constructor parameter",
-                                ts.name
-                            ))
+                            return Err(TapscriptError::TimelockNotOperand {
+                                tapscript: ts.name.clone(),
+                                value,
+                            })
                         }
                         Some(t) if t != ArkType::Int => {
-                            return Err(format!(
-                                "tapscript `{}`: timelock `{value}` has type '{}', expected 'int'",
-                                ts.name,
-                                t.as_str()
-                            ))
+                            return Err(TapscriptError::TimelockType {
+                                tapscript: ts.name.clone(),
+                                value,
+                                found: t.as_str(),
+                            })
                         }
                         Some(_) => continue,
                     }
                 };
-                const MAX: i128 = u32::MAX as i128;
-                let (valid, expected) = match (csv, unit) {
+                let max = i128::from(u32::MAX);
+                let (valid, expected) = match (kind, unit) {
                     // BIP68 ignores bits 16-21 and 23-30, and bit 31 disables the lock.
-                    (true, None) => (
+                    (TimelockKind::Csv, None) => (
                         n & !(0xffff | 1 << 22) == 0,
                         "a BIP68 sequence that sets only the 16 value bits and the type flag \
                          (bit 22); write blocks(n) or seconds(n)",
                     ),
-                    (true, Some(TimeUnit::Blocks)) => {
+                    (TimelockKind::Csv, Some(TimeUnit::Blocks)) => {
                         ((1..=0xffff).contains(&n), "1..=65535 blocks")
                     }
-                    (true, Some(TimeUnit::Seconds)) => (
+                    (TimelockKind::Csv, Some(TimeUnit::Seconds)) => (
                         (1..=0xffff * 512).contains(&n) && n % 512 == 0,
                         "a multiple of 512 in 512..=33553920 seconds",
                     ),
-                    (false, None) => ((0..=MAX).contains(&n), "a locktime in 0..=4294967295"),
-                    (false, Some(TimeUnit::Blocks)) => (
+                    (TimelockKind::Cltv, None) => {
+                        ((0..=max).contains(&n), "a locktime in 0..=4294967295")
+                    }
+                    (TimelockKind::Cltv, Some(TimeUnit::Blocks)) => (
                         (1..500_000_000).contains(&n),
                         "a block height in 1..=499999999",
                     ),
-                    (false, Some(TimeUnit::Seconds)) => (
-                        (500_000_000..=MAX).contains(&n),
+                    (TimelockKind::Cltv, Some(TimeUnit::Seconds)) => (
+                        (500_000_000..=max).contains(&n),
                         "a Unix timestamp in 500000000..=4294967295",
                     ),
                 };
                 if !valid {
-                    return Err(format!(
-                        "tapscript `{}`: {call}({operand}) must be {expected}",
-                        ts.name
-                    ));
+                    return Err(TapscriptError::TimelockOutOfRange {
+                        tapscript: ts.name.clone(),
+                        call,
+                        operand,
+                        expected,
+                    });
                 }
             }
             TapItem::Sig { .. } => {}
         }
     }
 
-    // F2: forfeit closures must contain the operator key.
     if c.class.is_forfeit() && !c.keys.iter().any(KeyExpr::is_operator) {
-        return Err(format!(
-            "forfeit tapscript `{}` must include `operator` or `tweak(operator, fn)` (the operator \
-             co-signs every offchain spend)",
-            ts.name
-        ));
+        return Err(TapscriptError::ForfeitWithoutOperator {
+            tapscript: ts.name.clone(),
+        });
     }
 
-    // F3 (CLTV seconds vs block) is value-dependent and only decidable for
-    // literal locktimes with a known block-type policy; with literals-only and
-    // no policy source wired yet, defer to arkd. (Placeholder for future config.)
+    // LIMITATION: whether a CLTV may use seconds or blocks is left to the operator; check it here once
+    // the compiler has a source for that policy.
 
     Ok(LeafScript {
         condition,
@@ -583,12 +886,12 @@ fn timelock_number(value: &str) -> Option<i128> {
 /// A timelock operand: `operatorExitDelay` as the operator's unilateral exit delay,
 /// `seconds(n)` in a CSV as its BIP68 time-based sequence, any other number
 /// as-is, else the constructor parameter pushing the raw value.
-fn timelock_operand(value: &str, unit: Option<TimeUnit>, csv: bool) -> Pushed {
+fn timelock_operand(value: &str, unit: Option<TimeUnit>, kind: TimelockKind) -> Pushed {
     if value == OPERATOR_EXIT_DELAY {
         return Pushed::Operator("OPERATOR_EXIT_DELAY");
     }
     match timelock_number(value) {
-        Some(n) if csv && unit == Some(TimeUnit::Seconds) => {
+        Some(n) if kind == TimelockKind::Csv && unit == Some(TimeUnit::Seconds) => {
             Pushed::Literal(((n / 512) | (1 << 22)).to_string())
         }
         Some(n) => Pushed::Literal(n.to_string()),
@@ -596,7 +899,6 @@ fn timelock_operand(value: &str, unit: Option<TimeUnit>, csv: bool) -> Pushed {
     }
 }
 
-/// Emit the multisig suffix (N-of-N CHECKSIG chain).
 fn emit_multisig(keys: &[Pushed], asm: &mut Vec<String>) {
     for (i, k) in keys.iter().enumerate() {
         asm.push(k.asm());
@@ -608,11 +910,10 @@ fn emit_multisig(keys: &[Pushed], asm: &mut Vec<String>) {
     }
 }
 
-/// Assemble the full leaf ASM in arkd's closure byte order: condition? · timelock? · multisig.
+/// The operator's closure byte order: condition? · timelock? · multisig.
 pub fn emit_leaf_asm(script: &LeafScript) -> Vec<String> {
     let mut asm = Vec::new();
 
-    // Condition prefix.
     if let Some((hash_fn, preimage_width, hash)) = &script.condition {
         if let Some(width) = preimage_width {
             asm.extend([
@@ -627,13 +928,11 @@ pub fn emit_leaf_asm(script: &LeafScript) -> Vec<String> {
         asm.push(OP_VERIFY.to_string());
     }
 
-    // Timelock prefix.
-    if let Some((bound, csv)) = &script.timelock {
+    if let Some((bound, kind)) = &script.timelock {
         asm.push(bound.asm());
-        let op = if *csv {
-            OP_CHECKSEQUENCEVERIFY
-        } else {
-            OP_CHECKLOCKTIMEVERIFY
+        let op = match kind {
+            TimelockKind::Csv => OP_CHECKSEQUENCEVERIFY,
+            TimelockKind::Cltv => OP_CHECKLOCKTIMEVERIFY,
         };
         asm.push(op.to_string());
         asm.push(OP_DROP.to_string());
@@ -643,7 +942,6 @@ pub fn emit_leaf_asm(script: &LeafScript) -> Vec<String> {
     asm
 }
 
-/// Derive the leaf witness from the tapscript inputs, one entry per input.
 /// Tapscript inputs are scalars; the validator rejects array types here.
 pub fn leaf_witness(ts: &NamedTapscript) -> Vec<WitnessElement> {
     let mut out = Vec::new();
@@ -654,8 +952,8 @@ pub fn leaf_witness(ts: &NamedTapscript) -> Vec<WitnessElement> {
     out
 }
 
-fn injected_signature_names(ts: &NamedTapscript) -> std::collections::HashSet<String> {
-    let mut names = std::collections::HashSet::new();
+fn injected_signature_names(ts: &NamedTapscript) -> HashSet<String> {
+    let mut names = HashSet::new();
     for item in &ts.items {
         if let TapItem::Sig { keys, sigs, .. } = item {
             for (key, sig) in keys.iter().zip(sigs) {
@@ -683,12 +981,10 @@ pub(crate) struct CheckedLeaf {
     group_key: String,
 }
 
-/// Every check on one author-written leaf: closure shape, function binding, arkd
-/// rules and its spend group.
 pub(crate) fn check_tapscript(
     contract: &Contract,
     ts: &NamedTapscript,
-) -> Result<CheckedLeaf, String> {
+) -> Result<CheckedLeaf, TapscriptError> {
     let closure = assemble_closure(ts)?;
     validate_closure_shape(&closure, &ts.name)?;
     resolve_binding(contract, ts)?;
@@ -697,24 +993,19 @@ pub(crate) fn check_tapscript(
     Ok(CheckedLeaf { script, group_key })
 }
 
-/// Build the unified `functions[]` ABI: one group per Arkade Script function plus
-/// one group per pure-standalone leaf. `leaves` are the contract's tapscripts as
-/// `prepare` checked them, in declaration order. `scripts`
-/// holds each function's Arkade Script (built by mod.rs to avoid a cycle);
-/// it is consumed as groups are assembled.
+/// One group per public Arkade Script function, then one per standalone leaf. `leaves` are the
+/// contract's tapscripts as `prepare` checked them, in declaration order.
 pub(crate) fn build_function_groups(
     contract: &Contract,
     leaves: &[CheckedLeaf],
-    mut scripts: std::collections::HashMap<String, ArkadeScript>,
-) -> Result<Vec<AbiFunctionGroup>, String> {
-    // Resolve + validate every author-written tapscript; bucket by group key.
+    mut scripts: HashMap<String, ArkadeScript>,
+) -> Result<Vec<AbiFunctionGroup>, CompileError> {
     // A tweak joins that function's group. A leaf that tweaks nothing keeps its own name.
-    use std::collections::BTreeMap;
     let mut grouped: BTreeMap<String, Vec<AbiLeaf>> = BTreeMap::new();
 
     // A shorter list would silently drop leaves from the artifact.
     if leaves.len() != contract.tapscripts.len() {
-        return Err("internal compiler error: checked leaves do not match the tapscripts".into());
+        return Err(InternalError::LeavesMismatch.into());
     }
     for (ts, leaf) in contract.tapscripts.iter().zip(leaves) {
         let mut asm = emit_leaf_asm(&leaf.script);
@@ -731,7 +1022,6 @@ pub(crate) fn build_function_groups(
 
     let mut groups = Vec::new();
 
-    // One group per Arkade Script function, in declaration order.
     for f in contract.functions.iter().filter(|f| !f.is_private) {
         let arkade = scripts.remove(&f.name);
         let mut leaves = grouped.remove(&f.name).unwrap_or_default();
@@ -757,7 +1047,7 @@ pub(crate) fn build_function_groups(
     }
 
     if !grouped.is_empty() {
-        return Err("unassigned tapscript groups (compiler bug)".to_string());
+        return Err(CompileErrorKind::UnassignedTapscriptGroups.into());
     }
 
     Ok(groups)
@@ -766,11 +1056,14 @@ pub(crate) fn build_function_groups(
 fn resolve_constructor_field_placeholders(
     asm: &mut [String],
     contract: &Contract,
-) -> Result<(), String> {
+) -> Result<(), CompileErrorKind> {
     let replacements = contract
         .parameters
         .iter()
-        .map(|parameter| crate::models::flatten_parameter(parameter, &contract.structs))
+        .map(|parameter| {
+            let access = Path::new(&parameter.name);
+            models::flatten_value(&access, &parameter.param_type, &contract.structs)
+        })
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .flatten()
@@ -781,7 +1074,7 @@ fn resolve_constructor_field_placeholders(
                 format!("<{}>", leaf.emitted_name),
             )
         })
-        .collect::<std::collections::HashMap<_, _>>();
+        .collect::<HashMap<_, _>>();
     for token in asm {
         if let Some(replacement) = replacements.get(token) {
             *token = replacement.clone();
@@ -790,7 +1083,7 @@ fn resolve_constructor_field_placeholders(
     Ok(())
 }
 
-/// The §5.4 default leaf: checkSig(operatorSig, tweak(operator, fn)).
+/// `checkSig(operatorSig, tweak(operator, fn))`.
 fn synthesize_default_leaf(func: &str) -> AbiLeaf {
     let script = LeafScript {
         condition: None,
@@ -812,6 +1105,7 @@ fn synthesize_default_leaf(func: &str) -> AbiLeaf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diagnostics::Span;
     use crate::models::{Contract, Function, Parameter, Path};
 
     fn ts(items: Vec<TapItem>) -> NamedTapscript {
@@ -907,7 +1201,7 @@ mod tests {
         ]))
         .unwrap_err();
         assert!(
-            err.contains("condition") && err.contains("CLTV"),
+            matches!(err, TapscriptError::ConditionWithCltv { .. }),
             "got: {err}"
         );
     }
@@ -919,7 +1213,10 @@ mod tests {
             unit: None,
         }]))
         .unwrap_err();
-        assert!(err.contains("multisig"), "got: {err}");
+        assert!(
+            matches!(err, TapscriptError::MissingSignatureCheck { .. }),
+            "got: {err}"
+        );
     }
 
     #[test]
@@ -936,7 +1233,10 @@ mod tests {
             },
         ]))
         .unwrap_err();
-        assert!(err.contains("order"), "got: {err}");
+        assert!(
+            matches!(err, TapscriptError::ConditionAfterMultisig { .. }),
+            "got: {err}"
+        );
     }
 
     #[test]
@@ -974,7 +1274,7 @@ mod tests {
                 .map(|n| Function {
                     declaration: Default::default(),
                     name: (*n).into(),
-                    span: crate::diagnostics::Span { start: 0, end: 0 },
+                    span: Span { start: 0, end: 0 },
                     parameters: vec![],
                     statements: vec![],
                     is_private: false,
@@ -1048,7 +1348,10 @@ mod tests {
             vec![ident("operator"), ident("owner")],
         ] {
             let err = resolve_binding(&c, &named("claim", keys)).unwrap_err();
-            assert!(err.contains("must tweak a key to `claim`"), "got: {err}");
+            assert!(
+                matches!(err, TapscriptError::MissingFunctionTweak { .. }),
+                "got: {err}"
+            );
         }
     }
 
@@ -1058,7 +1361,7 @@ mod tests {
         let err =
             resolve_binding(&c, &named("claim", vec![tweak("operator", "refund")])).unwrap_err();
         assert!(
-            err.contains("may tweak keys only to `claim`, not `refund`"),
+            matches!(&err, TapscriptError::TweakToOtherFunction { func, .. } if func == "refund"),
             "got: {err}"
         );
     }
@@ -1102,7 +1405,10 @@ mod tests {
         let leaf = named("direct", vec![tweak("operator", "nope")]);
         let c = contract_with(&["claim"], vec![leaf.clone()]);
         let err = validate_arkd_rules(&c, &leaf, &closure_of(&leaf)).unwrap_err();
-        assert!(err.contains("no function named `nope`"), "got: {err}");
+        assert!(
+            matches!(&err, TapscriptError::UnknownTweakFunction { func, .. } if func == "nope"),
+            "got: {err}"
+        );
     }
 
     #[test]
@@ -1114,7 +1420,7 @@ mod tests {
         let c = contract_with(&["claim", "refund"], vec![leaf.clone()]);
         let err = validate_arkd_rules(&c, &leaf, &closure_of(&leaf)).unwrap_err();
         assert!(
-            err.contains("keys may be tweaked to only one Arkade Script function"),
+            matches!(err, TapscriptError::TweakTargetsDiffer { .. }),
             "got: {err}"
         );
     }
@@ -1166,7 +1472,7 @@ mod tests {
         resolve_binding(&c, &leaf).unwrap();
         let err = validate_arkd_rules(&c, &leaf, &cl).unwrap_err();
         assert!(
-            err.contains("must include `operator` or `tweak(operator, fn)`"),
+            matches!(err, TapscriptError::ForfeitWithoutOperator { .. }),
             "got: {err}"
         );
     }
@@ -1217,7 +1523,10 @@ mod tests {
         let cl = closure_of(&leaf);
         resolve_binding(&c, &leaf).unwrap();
         let err = validate_arkd_rules(&c, &leaf, &cl).unwrap_err();
-        assert!(err.contains("unknown key"), "got: {err}");
+        assert!(
+            matches!(err, TapscriptError::UnknownKey { .. }),
+            "got: {err}"
+        );
     }
 
     #[test]
@@ -1331,7 +1640,9 @@ mod tests {
             };
             let c = contract_with(&[], vec![leaf.clone()]);
             match (validate_arkd_rules(&c, &leaf, &closure_of(&leaf)), expected) {
-                (Err(err), Some(expected)) => assert!(err.contains(expected), "{value}: {err}"),
+                (Err(err), Some(expected)) => {
+                    assert!(err.to_string().contains(expected), "{value}: {err}")
+                }
                 (result, expected) => {
                     assert!(result.is_ok() && expected.is_none(), "{value}: {result:?}")
                 }
@@ -1342,21 +1653,23 @@ mod tests {
     #[test]
     fn only_csv_seconds_are_encoded() {
         use TimeUnit::{Blocks, Seconds};
-        let asm = |value, unit, csv| timelock_operand(value, unit, csv).asm();
-        assert_eq!(asm("1024", Some(Seconds), true), "4194306");
-        assert_eq!(asm("144", Some(Blocks), true), "144");
-        assert_eq!(asm("144", None, true), "144");
-        assert_eq!(asm("exitDelay", None, true), "<exitDelay>");
+        let asm = |value, unit, kind| timelock_operand(value, unit, kind).asm();
+        assert_eq!(asm("1024", Some(Seconds), TimelockKind::Csv), "4194306");
+        assert_eq!(asm("144", Some(Blocks), TimelockKind::Csv), "144");
+        assert_eq!(asm("144", None, TimelockKind::Csv), "144");
+        assert_eq!(asm("exitDelay", None, TimelockKind::Csv), "<exitDelay>");
         assert_eq!(
-            asm("operatorExitDelay", None, true),
+            asm("operatorExitDelay", None, TimelockKind::Csv),
             "<OPERATOR_EXIT_DELAY>"
         );
-        assert_eq!(asm("1700000000", Some(Seconds), false), "1700000000");
+        assert_eq!(
+            asm("1700000000", Some(Seconds), TimelockKind::Cltv),
+            "1700000000"
+        );
     }
 
     #[test]
     fn misaligned_sig_and_key_count_is_rejected() {
-        // 2 keys but 1 declared signature → witness cannot satisfy the closure.
         let leaf = NamedTapscript {
             span: Default::default(),
             declaration: Default::default(),
@@ -1376,12 +1689,14 @@ mod tests {
         let cl = closure_of(&leaf);
         resolve_binding(&c, &leaf).unwrap();
         let err = validate_arkd_rules(&c, &leaf, &cl).unwrap_err();
-        assert!(err.contains("align 1:1"), "got: {err}");
+        assert!(
+            matches!(err, TapscriptError::SignatureCountMismatch { .. }),
+            "got: {err}"
+        );
     }
 
     #[test]
     fn undeclared_signature_operand_is_rejected() {
-        // sig operand `ghostSig` is not declared as a `signature` input.
         let leaf = NamedTapscript {
             span: Default::default(),
             declaration: Default::default(),
@@ -1398,14 +1713,13 @@ mod tests {
         resolve_binding(&c, &leaf).unwrap();
         let err = validate_arkd_rules(&c, &leaf, &cl).unwrap_err();
         assert!(
-            err.contains("not a declared `signature` input"),
+            matches!(err, TapscriptError::UndeclaredSignature { .. }),
             "got: {err}"
         );
     }
 
     #[test]
     fn undeclared_timelock_operand_is_rejected() {
-        // after(typo) where `typo` is neither a literal nor a declared name.
         let leaf = NamedTapscript {
             span: Default::default(),
             declaration: Default::default(),
@@ -1424,12 +1738,14 @@ mod tests {
         let cl = closure_of(&leaf);
         resolve_binding(&c, &leaf).unwrap();
         let err = validate_arkd_rules(&c, &leaf, &cl).unwrap_err();
-        assert!(err.contains("timelock `typoDelay`"), "got: {err}");
+        assert!(
+            matches!(&err, TapscriptError::TimelockNotOperand { value, .. } if value == "typoDelay"),
+            "got: {err}"
+        );
     }
 
     #[test]
     fn undeclared_hash_value_is_rejected() {
-        // hash160(preimage) == typoHash where typoHash is not declared.
         let leaf = NamedTapscript {
             span: Default::default(),
             declaration: Default::default(),
@@ -1463,7 +1779,10 @@ mod tests {
         let cl = closure_of(&leaf);
         resolve_binding(&c, &leaf).unwrap();
         let err = validate_arkd_rules(&c, &leaf, &cl).unwrap_err();
-        assert!(err.contains("hash value `typoHash`"), "got: {err}");
+        assert!(
+            matches!(&err, TapscriptError::HashValueNotParameter { hash, .. } if hash == "typoHash"),
+            "got: {err}"
+        );
     }
 
     use crate::opcodes::{
@@ -1515,8 +1834,10 @@ mod tests {
                 OP_CHECKSIG.to_string(),
             ]
         );
-        // Signatures are witness, not script.
-        assert!(!asm.iter().any(|t| t.contains("Sig")));
+        assert!(
+            !asm.iter().any(|t| t.contains("Sig")),
+            "signatures are witness, not script"
+        );
         let w = leaf_witness(&leaf);
         let names: Vec<_> = w.iter().map(|e| e.name.clone()).collect();
         assert_eq!(names, vec!["preimage", "operatorSig"]);
@@ -1589,8 +1910,6 @@ mod tests {
         );
     }
 
-    /// `tweak(constructorPubkey, func)` binds that key to `func` on any leaf. A CSV leaf sits
-    /// beside the default leaf; a forfeit leaf, which includes the operator key, replaces it.
     #[test]
     fn constructor_tweak_binds_the_key_and_only_a_forfeit_leaf_replaces_the_default() {
         let late = r#"
@@ -1605,7 +1924,7 @@ mod tests {
         let claim = |leaves: &str| {
             let src = format!(
                 r#"
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 contract Demo(pubkey insurer) {{
   function claim() {{ require(tx.input.current.value >= 1, "funded"); }}{leaves}
 }}
@@ -1668,12 +1987,10 @@ contract Demo(pubkey insurer) {{
         }
     }
 
-    /// An author-written forfeit leaf replaces the default leaf. A CSV constructor tweak is
-    /// another leaf of the same function, and no default is added back.
     #[test]
     fn an_author_leaf_replaces_the_default_and_a_csv_tweak_joins_it() {
         let src = r#"
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 contract Demo(pubkey insurer) {
   function claim() {
     require(tx.input.current.value >= 1, "funded");
@@ -1713,7 +2030,7 @@ contract Demo(pubkey insurer) {
     #[test]
     fn constructor_tweak_rejects_an_unknown_base_or_function() {
         let unknown_base = r#"
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function race(signature ownerSig, signature insurerSig) tapscript {
@@ -1722,7 +2039,7 @@ contract Demo(pubkey insurer) {
 }
 "#;
         let no_emulator_role = r#"
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function race(signature operatorSig, signature emulatorSig) tapscript {
@@ -1731,7 +2048,7 @@ contract Demo(pubkey insurer) {
 }
 "#;
         let missing_fn = r#"
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function race(signature operatorSig, signature insurerSig) tapscript {
@@ -1740,7 +2057,7 @@ contract Demo(pubkey insurer) {
 }
 "#;
         let tapscript_fn = r#"
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function late(signature insurerSig) tapscript {
@@ -1750,7 +2067,7 @@ contract Demo(pubkey insurer) {
 }
 "#;
         let two_funcs = r#"
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function refund() { require(tx.input.current.value >= 1, "funded"); }
@@ -1778,7 +2095,7 @@ contract Demo(pubkey insurer) {
     #[test]
     fn a_tapscript_may_tweak_keys_to_only_one_function() {
         let two_keys = r#"
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 contract Demo(pubkey insurer, pubkey backup) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function refund() { require(tx.input.current.value >= 1, "funded"); }
@@ -1789,7 +2106,7 @@ contract Demo(pubkey insurer, pubkey backup) {
 }
 "#;
         let operator_and_constructor = r#"
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function refund() { require(tx.input.current.value >= 1, "funded"); }
@@ -1800,7 +2117,7 @@ contract Demo(pubkey insurer) {
 }
 "#;
         let name_matched = r#"
-pragma arkade ^0.1.0;
+pragma arkade ^0.2.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function refund() { require(tx.input.current.value >= 1, "funded"); }

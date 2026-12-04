@@ -1,23 +1,19 @@
-use clap::{CommandFactory, FromArgMatches, Parser as ClapParser};
-use std::fs;
-use std::path::Path;
+//! `arkadec`, the command-line compiler: writes an `.ark` file's JSON artifact, or checks it,
+//! explains lints and error codes, or lists the builtins.
+use std::collections::HashMap;
+use std::error::Error;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::{env, fs, iter, process};
 
+use arkade_compiler::errors::ErrorCode;
 use arkade_compiler::lint::{Level, Levels, Lint};
-use arkade_compiler::{analyze_file, CompileOptions, Severity};
+use arkade_compiler::models::ContractJson;
+use arkade_compiler::{
+    analyze_file_with_include_paths, diagnostics, Analysis, CompileOptions, Severity,
+};
+use clap::{CommandFactory, FromArgMatches, Parser as ClapParser};
 
-/// Arkade Compiler CLI
-///
-/// This is the command-line interface for the Arkade Compiler.
-/// It compiles Arkade Language source code (.ark files) into JSON output
-/// that represents Bitcoin Taproot scripts.
-///
-/// The JSON output includes:
-/// - Contract name
-/// - Constructor parameters
-/// - Spend groups with optional Arkade Scripts
-/// - L1 tapleaves and witness schemas
-
-// CLI arguments
 #[derive(ClapParser, Debug)]
 #[command(name = "arkadec")]
 #[command(version)]
@@ -31,9 +27,19 @@ struct Args {
     #[arg(short, long)]
     output: Option<String>,
 
+    /// Write `<ContractName>.json` for the contract and each contract it instantiates, directly or
+    /// through another one, into this existing directory
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["output", "check"])]
+    out_dir: Option<String>,
+
     /// Disable constant folding, static branch removal, and assembly optimizations
     #[arg(long)]
     no_optimize: bool,
+
+    /// Look up an import that does not start with `./` or `../`, when no file next to the
+    /// importing file has its path, under this folder; repeat to search several in order
+    #[arg(long, value_name = "DIR")]
+    include_path: Vec<PathBuf>,
 
     /// Report every error and warning, with its location, instead of writing an artifact;
     /// exits with status 1 when there is an error
@@ -75,16 +81,7 @@ struct Args {
     builtins: bool,
 }
 
-/// Main function for the Arkade Compiler CLI
-///
-/// This function:
-/// 1. Parses command-line arguments
-/// 2. Reads the source file
-/// 3. Parses the source code into an AST
-/// 4. Compiles the AST to a JSON structure
-/// 5. Writes the JSON to the output file
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Parse CLI arguments
+fn main() -> Result<(), Box<dyn Error>> {
     let matches = Args::command().get_matches();
     let args = Args::from_arg_matches(&matches)?;
     if let Some(explain) = &args.explain {
@@ -92,7 +89,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             format!("{:?}, {:?} by default", lint.category(), lint.level()).to_lowercase()
         };
         let Some(id) = explain else {
-            let codes = arkade_compiler::errors::ErrorCode::ALL
+            let codes = ErrorCode::ALL
                 .iter()
                 .map(|code| (code.id(), "error".to_string(), code.summary()));
             let rows: Vec<_> = Lint::ALL
@@ -111,7 +108,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             return Ok(());
         };
-        if let Ok(code) = id.parse::<arkade_compiler::errors::ErrorCode>() {
+        if let Ok(code) = id.parse::<ErrorCode>() {
             println!("{id}: error\n\n{}", code.explanation());
             return Ok(());
         }
@@ -125,7 +122,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    // Ensure file has .ark extension
     let file = args
         .file
         .as_deref()
@@ -133,6 +129,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let file_path = Path::new(file);
     if file_path.extension().unwrap_or_default() != "ark" {
         return Err("Input file must have .ark extension".into());
+    }
+    if let Some(dir) = args
+        .out_dir
+        .as_deref()
+        .filter(|dir| !Path::new(dir).is_dir())
+    {
+        return Err(format!("output directory '{dir}' is not an existing directory").into());
     }
 
     // Level flags apply in the order given, so a later one wins, except that a lint
@@ -158,24 +161,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    if let Some(dir) = args.include_path.iter().find(|dir| !dir.is_dir()) {
+        return Err(format!("include path '{}' is not a directory", dir.display()).into());
+    }
     let mut options = CompileOptions::default();
     options.optimize = !args.no_optimize;
+    let analysis = analyze_file_with_include_paths(file_path, &args.include_path);
     if args.check {
-        check(file_path, args.json, options, &levels)?;
+        check(analysis, args.json, options, &levels)?;
         return Ok(());
     }
 
-    let analysis = analyze_file(file_path);
     let diagnostics = analysis.diagnostics_with(&levels);
-    print_diagnostics(&analysis, &diagnostics, &mut std::io::stderr())?;
+    print_diagnostics(&analysis, &diagnostics, &mut io::stderr())?;
     if diagnostics.iter().any(|d| d.severity == Severity::Error) {
-        std::process::exit(1);
+        process::exit(1);
     }
-    let output = match analysis.compile_with(options, &levels) {
+    let (output, contracts) = match analysis.compile_with_contracts(options, &levels) {
         Ok(output) => output,
         Err(errors) => {
-            print_diagnostics(&analysis, &errors, &mut std::io::stderr())?;
-            std::process::exit(1);
+            print_diagnostics(&analysis, &errors, &mut io::stderr())?;
+            process::exit(1);
         }
     };
 
@@ -183,63 +189,97 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         print_report(&output);
     }
 
-    // Determine output path
-    let output_path = match args.output {
-        Some(path) => path,
+    let outputs: Vec<(&ContractJson, PathBuf)> = match &args.out_dir {
+        Some(dir) => {
+            let artifacts: Vec<_> = iter::once(&output).chain(&contracts).collect();
+            // Two contracts may declare one name, a filesystem that ignores case writes names
+            // that differ only in case into one file, and Windows opens a device, not a file, for
+            // these names whatever the extension. Each artifact has its own `codeHash`.
+            let mut names = HashMap::new();
+            for artifact in &artifacts {
+                let name = &artifact.name;
+                if matches!(
+                    name.to_ascii_uppercase().as_bytes(),
+                    b"CON"
+                        | b"PRN"
+                        | b"AUX"
+                        | b"NUL"
+                        | [b'C', b'O', b'M', b'0'..=b'9']
+                        | [b'L', b'P', b'T', b'0'..=b'9']
+                ) {
+                    return Err(format!("contract '{name}' has a name Windows reserves for a device, so its file in '{dir}' would not be written").into());
+                }
+                if let Some(other) = names.insert(name.to_lowercase(), name) {
+                    let clash = match other == name {
+                        true => format!("two different contracts are named '{name}'"),
+                        false => format!("contracts '{other}' and '{name}' differ only in case"),
+                    };
+                    return Err(format!("{clash}, so their files in '{dir}' would collide").into());
+                }
+            }
+            artifacts
+                .into_iter()
+                .map(|artifact| {
+                    (
+                        artifact,
+                        Path::new(dir).join(format!("{}.json", artifact.name)),
+                    )
+                })
+                .collect()
+        }
         None => {
             let stem = file_path.file_stem().unwrap_or_default().to_string_lossy();
-            format!("{stem}.json")
+            let path = args.output.unwrap_or_else(|| format!("{stem}.json"));
+            vec![(&output, PathBuf::from(path))]
         }
     };
 
-    // Write output JSON
-    let json = serde_json::to_string_pretty(&output)?;
-    fs::write(&output_path, json)?;
-
-    println!("Compilation successful. Output written to {output_path}");
-
-    if args.debug {
-        let debug_path = Path::new(&output_path).with_extension("debug.json");
-        fs::write(
-            &debug_path,
-            serde_json::to_string_pretty(&output.debug_info())?,
-        )?;
-        println!("Debug information written to {}", debug_path.display());
+    let mut status = "Compilation successful. ";
+    for (artifact, path) in outputs {
+        fs::write(&path, serde_json::to_string_pretty(artifact)?)?;
+        println!("{status}Output written to {}", path.display());
+        status = "";
+        if args.debug {
+            let debug_path = path.with_extension("debug.json");
+            fs::write(
+                &debug_path,
+                serde_json::to_string_pretty(&artifact.debug_info())?,
+            )?;
+            println!("Debug information written to {}", debug_path.display());
+        }
     }
 
     Ok(())
 }
 
-/// Print every diagnostic of the file at `path`, and exit with status 1 if one is an error.
+/// Print every diagnostic of `analysis`, and exit with status 1 if one is an error.
 fn check(
-    path: &Path,
+    analysis: Analysis,
     json: bool,
     options: CompileOptions,
     levels: &Levels,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let analysis = analyze_file(path);
+) -> Result<(), Box<dyn Error>> {
     let diagnostics = analysis.check_with(options, levels);
     if json {
         let diagnostics: Vec<_> = diagnostics
             .iter()
             .map(|d| {
-                let mut json = arkade_compiler::diagnostics::to_json(d, analysis.source(&d.file));
+                let mut json = diagnostics::to_json(d, analysis.source(&d.file));
                 json["file"] = shown(&d.file).into();
                 json
             })
             .collect();
         println!("{}", serde_json::to_string_pretty(&diagnostics)?);
     } else {
-        print_diagnostics(&analysis, &diagnostics, &mut std::io::stdout())?;
+        print_diagnostics(&analysis, &diagnostics, &mut io::stdout())?;
     }
     if diagnostics.iter().any(|d| d.severity == Severity::Error) {
-        std::process::exit(1);
+        process::exit(1);
     }
     Ok(())
 }
 
-/// One block per Arkade Script with its resource usage.
-fn print_report(output: &arkade_compiler::models::ContractJson) {
+fn print_report(output: &ContractJson) {
     let width = output
         .functions
         .iter()
@@ -261,7 +301,7 @@ fn print_report(output: &arkade_compiler::models::ContractJson) {
 
 /// `file` relative to the working directory, as diagnostics show it in text and JSON.
 fn shown(file: &str) -> String {
-    let cwd = std::env::current_dir().unwrap_or_default();
+    let cwd = env::current_dir().unwrap_or_default();
     let file = Path::new(file);
     file.strip_prefix(&cwd)
         .unwrap_or(file)
@@ -273,13 +313,13 @@ fn shown(file: &str) -> String {
 fn print_diagnostics(
     analysis: &arkade_compiler::Analysis,
     diagnostics: &[arkade_compiler::Diagnostic],
-    out: &mut impl std::io::Write,
-) -> std::io::Result<()> {
+    out: &mut impl Write,
+) -> io::Result<()> {
     for d in diagnostics {
         let mut location = shown(&d.file);
         let start = d.span.zip(analysis.source(&d.file));
-        if let Some((line, column)) = start
-            .and_then(|(span, source)| arkade_compiler::diagnostics::position(source, span.start))
+        if let Some((line, column)) =
+            start.and_then(|(span, source)| diagnostics::position(source, span.start))
         {
             location.push_str(&format!(":{line}:{column}"));
         }

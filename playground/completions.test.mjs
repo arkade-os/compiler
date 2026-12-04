@@ -59,6 +59,7 @@ assert.deepEqual(labels('tx.outputs[o].assets[0].'), ['amount', 'assetId']);
 assert(labels('tx.assetGroups[k].').includes('sumOutputs'));
 assert(labels('tx.input.current.').includes('value'));
 assert(labels('this.').includes('activeInputIndex'));
+assert(labels('').includes('requireRenewal'));
 assert(labels('group.', table).includes('controlIs'));
 assert.deepEqual(labels('group.inputs[j].', table), ['amount', 'index', 'txid', 'type']);
 assert.deepEqual(labels('tx.assetGroups[k].outputs[0].'), ['amount', 'index', 'type']);
@@ -101,6 +102,9 @@ for (const path of [
 const { tokenizer } = context.window.arkadeMonarch;
 const opensLints = text => new RegExp(`^(?:${tokenizer.root.find(rule => rule[1]?.next === '@lints')[0].source})`).test(text);
 assert(opensLints('@allow (unused-variable)') && !opensLints('@allow let'));
+const [from, as] = tokenizer.root.filter(rule => rule[1] === 'keyword').map(rule => rule[0]);
+assert(from.test('from "./a.ark"') && !from.test('from.x') && !from.test('fromage "x"'));
+assert(as.test('as B }') && as.test('as B, C') && !as.test('assets') && !as.test('as = 1;') && !as.test('as b;'));
 assert.equal('Unused_lint-2)'.match(tokenizer.lints[1][0])[0], 'Unused_lint-2');
 assert.equal(complete('', null).find(item => item.label === 'checkMultisig').insertText, 'checkMultisig([${1:pubkeys}], [${2:sigs}])');
 assert.deepEqual(labels('tx.input.current.'), ['arkadeScriptHash', 'arkadeWitnessHash', 'outpoint', 'script', 'sequence', 'value', 'witnessVersion']);
@@ -110,6 +114,7 @@ assert.equal(describe('require(', 'sha256', null).declaration, 'function sha256(
 assert.equal(describe('tx.outputs[o].assets.', 'lookup', null).key, 'tx.inputs[].assets.lookup');
 assert.equal(describe('tx.assetGroups.', 'lookup', null).declaration, 'function tx.assetGroups.lookup(AssetId assetId) AssetGroup');
 assert.equal(describe('tx.input.current.', 'value', null).key, 'tx.inputs[].value');
+assert.equal(describe('', 'requireRenewal', null).declaration, 'function requireRenewal(int window?, TunnelPolicy policy?, AssetId[] except?)');
 assert.equal(describe('tx.input.current.', 'assets', null), null);
 assert.equal(describe('tx.input.current.assets.', 'length', null), null);
 assert.deepEqual(labels('tx.input.current.assets.'), []);

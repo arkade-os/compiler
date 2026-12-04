@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/logo.png" alt="Arkade Compiler logo" width="400"></p>
+<p align="center"><img src="docs/banner.png" alt="Arkade: a contract language for Bitcoin" width="720"></p>
 
 # Arkade Compiler
 
@@ -45,7 +45,7 @@ contract SingleSig(pubkey user) {
 
 ## Quick start
 
-Try it without installing anything in the **[browser playground](https://arkade-os.github.io/compiler)**.
+Try it without installing anything in the **[browser playground](https://arkade.run)**. Files saved in the [previous playground](https://arkade-os.github.io/compiler) stay in that browser.
 
 To compile locally, install `arkadec` and run it on a contract:
 

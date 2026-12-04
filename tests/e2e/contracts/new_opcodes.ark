@@ -47,6 +47,15 @@ contract Continuation() {
         }, [tx.inputs[0].assets[0].assetId]));
     }
 
+    function renew() {
+        requireRenewal();
+    }
+
+    function renewForFee() {
+        requireRenewal(7200, {script: true, value: false, assets: true});
+        require(tx.outputs[this.activeInputIndex - 1].value + 100 >= tx.input.current.value);
+    }
+
     function pairing(ECPoint[2] g1, G2Point[2] g2) {
         require(ecPairing(g1, g2, 2));
     }

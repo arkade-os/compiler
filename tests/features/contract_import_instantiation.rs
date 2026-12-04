@@ -1,3 +1,5 @@
+use crate::common;
+use std::collections::BTreeMap;
 fn compile(source: &str) -> Result<arkade_compiler::ContractJson, arkade_compiler::Error> {
     let files = [
         ("main.ark", source),
@@ -10,7 +12,7 @@ fn compile(source: &str) -> Result<arkade_compiler::ContractJson, arkade_compile
     .into_iter()
     .map(|(path, code)| (path.to_string(), code.to_string()))
     .collect();
-    arkade_compiler::compile_sources_with_options("main.ark", &files, crate::common::options(false))
+    arkade_compiler::compile_sources_with_options("main.ark", &files, common::options(false))
 }
 
 use crate::common::{arkade_asm, arkade_asm_tokens, leaf_asm, leaf_asm_tokens};
@@ -350,6 +352,13 @@ contract ZeroArgUser(pubkey ownerPk) {
         spend_asm.contains("<CONTRACT:RandomNum()>"),
         "Expected <CONTRACT:RandomNum()> placeholder in {spend_asm:?}"
     );
+    // The canonical copy `codeHash` hashes keeps them too, naming the child by its `codeHash`.
+    let canonical = r#"{"formatVersion":1,"contractName":"","constructorInputs":[{"name":"$0","type":"pubkey"}],"functions":[{"name":"$0","arkade":{"inputs":[],"asm":["0","OP_INSPECTOUTPUTSCRIPTPUBKEY","OP_SWAP","<CONTRACT:CHILD()>","OP_1","OP_SWAP","OP_2","OP_ROLL","OP_EQUALVERIFY","OP_NUMEQUALVERIFY","OP_1"]},"leaves":[{"name":"$0","witness":[{"name":"$0","type":"signature","encoding":"schnorr-64","injected":true}],"asm":["<OPERATOR_KEY:$0>","OP_CHECKSIG"]}]}]}"#
+        .replace("CHILD", &result.contracts["RandomNum"]);
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(canonical);
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(result.code_hash, Some(format!("sha256:{hex}")));
 }
 
 // ─── Literal argument in constructor ─────────────────────────────────────────
@@ -679,4 +688,202 @@ fn test_instantiation_loops_are_rejected() {
         error.contains("circular import: a.ark -> b.ark -> a.ark"),
         "{error}"
     );
+}
+
+// ─── Rename-stable codeHash ───────────────────────────────────────────────────
+
+const GRAND: &str = "contract {Grand}(pubkey {k}) {\n  function {go}(signature {s}) { require(checkSig({s}, {k})); }\n}\n";
+const CHILD: &str = "import \"grand.ark\";\ncontract {Child}(pubkey {owner}) {\n  function {go}(signature {s}) {\n    require(tx.outputs[0].script == new {Grand}({owner}));\n    require(checkSig({s}, {owner}));\n  }\n}\n";
+const MAIN: &str = "pragma arkade ^0.2.0;\nimport \"child.ark\";\nstruct {Policy} { int {maximum}; }\ncontract {Main}(pubkey {user}, pubkey {insurer}, {Policy} {p}, pubkey[2] {keys}) {\n  function {claim}(signature {sig}, {Policy} {q}) {\n    require(tx.input.current.value >= {p}.{maximum});\n    require(tx.input.current.value >= {q}.{maximum});\n    require(tx.outputs[0].script == new {Child}({user}));\n    require(checkSig({sig}, {keys}[1]));\n  }\n  function {late}(signature {insurerSig}) tapscript {\n    require(older(blocks(10)));\n    require(checkSig({insurerSig}, tweak({insurer}, {claim})));\n  }\n}\n";
+
+const ORIGINAL: &[(&str, &str)] = &[
+    ("Grand", "Grand"),
+    ("k", "k"),
+    ("go", "go"),
+    ("s", "s"),
+    ("Child", "Child"),
+    ("owner", "owner"),
+    ("Policy", "Policy"),
+    ("maximum", "maximum"),
+    ("Main", "Main"),
+    ("user", "user"),
+    ("insurer", "insurer"),
+    ("p", "p"),
+    ("keys", "keys"),
+    ("claim", "claim"),
+    ("sig", "sig"),
+    ("q", "q"),
+    ("late", "late"),
+    ("insurerSig", "insurerSig"),
+];
+const RENAMED: &[(&str, &str)] = &[
+    ("Grand", "Root"),
+    ("k", "key"),
+    ("go", "run"),
+    ("s", "witnessSig"),
+    ("Child", "Kid"),
+    ("owner", "holder"),
+    ("Policy", "Rule"),
+    ("maximum", "cap"),
+    ("Main", "Primary"),
+    ("user", "alice"),
+    ("insurer", "bob"),
+    ("p", "rule"),
+    ("keys", "signers"),
+    ("claim", "take"),
+    ("sig", "takerSig"),
+    ("q", "limit"),
+    ("late", "slow"),
+    ("insurerSig", "bobSig"),
+];
+
+/// The fixture's `Main`, with `{name}` tokens filled from `names`.
+fn chain(names: &[(&str, &str)]) -> arkade_compiler::ContractJson {
+    let fill = |template: &str| {
+        names.iter().fold(template.to_string(), |text, (from, to)| {
+            text.replace(&format!("{{{from}}}"), to)
+        })
+    };
+    let files = [
+        ("grand.ark", GRAND),
+        ("child.ark", CHILD),
+        ("main.ark", MAIN),
+    ]
+    .map(|(path, template)| (path.to_string(), fill(template)))
+    .into();
+    arkade_compiler::compile_sources_with_options("main.ark", &files, common::options(true))
+        .unwrap()
+}
+
+#[test]
+fn code_hash_survives_renames() {
+    let (original, renamed) = (chain(ORIGINAL), chain(RENAMED));
+    assert_eq!(original.code_hash, renamed.code_hash);
+    assert_eq!(
+        original.contracts.get("Child"),
+        renamed.contracts.get("Kid")
+    );
+    assert_ne!(original.fingerprint, renamed.fingerprint);
+}
+
+#[test]
+fn code_hash_survives_renaming_imported_structs() {
+    // `Window` -> `Aperture` sorts it before `Policy`, which must not change its position.
+    let compile = |policy: &str, window: &str| {
+        let types =
+            format!("struct {policy} {{ int maximum; }}\nstruct {window} {{ int start; }}\n");
+        let main = format!("import \"types.ark\";\ncontract C({policy} p, {window} w, pubkey k) {{\n  function spend(signature s) {{\n    require(tx.input.current.value >= p.maximum);\n    require(tx.numOutputs >= w.start);\n    require(checkSig(s, k));\n  }}\n}}\n");
+        let files = [("types.ark", types), ("main.ark", main)]
+            .map(|(path, source)| (path.to_string(), source))
+            .into();
+        arkade_compiler::compile_sources("main.ark", &files).unwrap()
+    };
+    let (original, renamed) = (compile("Policy", "Window"), compile("Policy", "Aperture"));
+    assert_eq!(original.code_hash, renamed.code_hash);
+}
+
+#[test]
+fn code_hash_follows_parameter_positions() {
+    let body = "{\n  function spend(signature s, signature t) {\n    require(checkSig(s, a));\n    require(checkSig(t, b));\n  }\n}\n";
+    let first =
+        arkade_compiler::compile(&format!("contract C(pubkey a, pubkey b) {body}")).unwrap();
+    let swapped =
+        arkade_compiler::compile(&format!("contract C(pubkey b, pubkey a) {body}")).unwrap();
+    assert_ne!(first.code_hash, swapped.code_hash);
+}
+
+#[test]
+fn code_hash_tells_a_parameter_from_a_literal() {
+    let contract = |value: &str, outputs: &str| {
+        format!("contract C(pubkey k, int min) {{\n  function spend(signature s) {{\n    require(tx.input.current.value >= {value});\n    require(tx.numOutputs >= {outputs});\n    require(checkSig(s, k));\n  }}\n}}\n")
+    };
+    let read_first = arkade_compiler::compile(&contract("min", "0")).unwrap();
+    let read_second = arkade_compiler::compile(&contract("0", "min")).unwrap();
+    assert_ne!(read_first.code_hash, read_second.code_hash);
+}
+
+#[test]
+fn code_hash_ignores_import_order_and_unused_structs() {
+    // `Window` reaches `main.ark` directly and through `policy.ark`; `Limit` is only a function
+    // input; `Unused` and `Spare` are unused.
+    let types = "struct Window { int start; }\nstruct Unused { int u; }\n";
+    let policy =
+        "import \"types.ark\";\nstruct Limit { int cap; }\nstruct Policy { int maximum; Window w; }\n";
+    let compile = |head: &str| {
+        let main = format!("{head}contract C(Policy p, pubkey k) {{\n  function spend(signature s, Limit l) {{\n    require(tx.input.current.value >= p.w.start);\n    require(tx.numOutputs >= l.cap);\n    require(checkSig(s, k));\n  }}\n}}\n");
+        let files = [
+            ("types.ark", types),
+            ("policy.ark", policy),
+            ("main.ark", &main),
+        ]
+        .map(|(path, source)| (path.to_string(), source.to_string()))
+        .into();
+        arkade_compiler::compile_sources("main.ark", &files).unwrap()
+    };
+    let first = compile("import \"types.ark\";\nimport \"policy.ark\";\n");
+    let swapped = compile("import \"policy.ark\";\nimport \"types.ark\";\n");
+    let spare = compile("import \"policy.ark\";\nstruct Spare { int x; }\n");
+    assert_eq!(first.code_hash, swapped.code_hash);
+    assert_eq!(first.code_hash, spare.code_hash);
+    // The structs the ABI uses, each after the structs its fields use.
+    let names: Vec<_> = spare.structs.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Window", "Policy", "Limit"]);
+}
+
+// ─── Instantiated contracts' artifacts ────────────────────────────────────────
+
+#[test]
+fn compile_returns_each_instantiated_contract_once() {
+    // `Main` instantiates `Child` and `Grand`, `Child` instantiates `Grand`, and `Twin` is `Grand`
+    // under other names, so it shares its codeHash.
+    let grand =
+        "contract Grand(pubkey k) { function go(signature s) { require(checkSig(s, k)); } }";
+    let twin =
+        "contract Twin(pubkey key) { function run(signature sig) { require(checkSig(sig, key)); } }";
+    let child = "import \"grand.ark\";\ncontract Child(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new Grand(k)); require(checkSig(s, k)); } }";
+    let main = "import \"child.ark\";\nimport \"grand.ark\";\nimport \"twin.ark\";\ncontract Main(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new Child(k)); require(tx.outputs[1].script == new Grand(k)); require(tx.outputs[2].script == new Twin(k)); require(checkSig(s, k)); } }";
+    let files = [
+        ("grand.ark", grand),
+        ("twin.ark", twin),
+        ("child.ark", child),
+        ("main.ark", main),
+    ]
+    .map(|(path, source)| (path.to_string(), source.to_string()))
+    .into();
+    let (artifact, contracts) = arkade_compiler::analyze("main.ark", &files)
+        .compile_with_contracts(Default::default(), &Default::default())
+        .unwrap();
+    let names: Vec<_> = contracts.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Child", "Grand"]);
+    let pins = |pins: &[(&str, &str)]| -> BTreeMap<_, _> {
+        let hash = |name| {
+            contracts
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap()
+                .code_hash
+                .clone()
+        };
+        pins.iter()
+            .map(|&(pin, name)| (pin.to_string(), hash(name).unwrap()))
+            .collect()
+    };
+    assert_eq!(
+        artifact.contracts,
+        pins(&[("Child", "Child"), ("Grand", "Grand"), ("Twin", "Grand")])
+    );
+    assert_eq!(contracts[0].contracts, pins(&[("Grand", "Grand")]));
+    // Each is the artifact its file compiles to as the entry, whose source holds the files it
+    // reaches.
+    for contract in contracts.iter().chain([&artifact]) {
+        let source = contract.source.as_ref().unwrap();
+        let alone = arkade_compiler::compile_sources(&source.entry, &files).unwrap();
+        assert_eq!(contract.fingerprint, alone.fingerprint);
+    }
+    let bundle = |contract: &arkade_compiler::ContractJson| {
+        let files = &contract.source.as_ref().unwrap().files;
+        files.keys().cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(bundle(&contracts[0]), ["child.ark", "grand.ark"]);
+    assert_eq!(bundle(&contracts[1]), ["grand.ark"]);
 }
