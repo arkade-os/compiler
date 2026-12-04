@@ -10,9 +10,9 @@ pub mod diagnostics;
 pub mod errors;
 mod hir;
 mod imports;
-#[expect(
-    dead_code,
-    reason = "lowering from the HIR uses the IR in the next commits"
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "emission reads the IR in the next commits")
 )]
 mod ir;
 pub mod lint;

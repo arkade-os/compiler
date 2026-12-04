@@ -435,6 +435,13 @@ impl Analysis {
         }
     }
 
+    /// The HIR of every file loaded, and the entry file's id, when every file checked.
+    #[cfg_attr(not(test), expect(dead_code, reason = "emission reads the IR next"))]
+    pub(crate) fn program(&self) -> Option<(&hir::Program, hir::FileId)> {
+        let program = &self.loaded.as_ref().ok()?.program;
+        Some((program, program.file(&self.entry)?))
+    }
+
     /// Every parse, validation and type diagnostic, warnings included, with each lint at its
     /// own level. Independent problems in the entry file each get their own; diagnostics from
     /// imports name the imported file.

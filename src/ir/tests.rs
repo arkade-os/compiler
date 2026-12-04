@@ -1,4 +1,8 @@
+use std::fs;
+
 use super::*;
+use crate::hir::{Program, SourceFile};
+use crate::{imports, parser};
 
 fn int(function: &mut Function, region: RegionId, number: &str) -> ValueId {
     let literal = InstKind::Const(Literal::Int(number.to_string()));
@@ -188,4 +192,96 @@ fn select_and_insert_keep_one_element_type() {
     f.push_value(body, InstKind::Select, vec![p[0], p[1], p[2]], Ty::Int);
     let mixed = module(vec![f]).verify(true).unwrap_err();
     assert!(mixed.contains("Select"), "{mixed}");
+}
+
+/// Every example's entry file that lowers verifies.
+#[test]
+fn lowered_examples_verify() {
+    let mut lowered = 0;
+    for dir in fs::read_dir("examples").unwrap() {
+        for entry in fs::read_dir(dir.unwrap().path()).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "ark") {
+                continue;
+            }
+            let analysis = imports::analyze_file(&path, &[], false);
+            let Some((program, file)) = analysis.program() else {
+                continue;
+            };
+            if let Ok(module) = lower::lower(program, file) {
+                let verified = module.verify(false);
+                assert_eq!(verified, Ok(()), "{}\n{}", path.display(), module.print());
+                lowered += 1;
+            }
+        }
+    }
+    assert!(lowered > 0);
+}
+
+fn lowered(source: &str) -> String {
+    let mut program = Program::default();
+    let file = program.add(&SourceFile {
+        path: "main.ark".to_string(),
+        ast: parser::parse(source).expect("source parses"),
+        imports: Vec::new(),
+    });
+    let module = lower::lower(&program, file).expect("lowers");
+    module.verify(false).expect("verifies");
+    module.print()
+}
+
+#[test]
+fn locals_either_arm_assigns_are_the_if_results() {
+    let source = "contract C(int limit) { function spend(int a, bool flag) {
+        int fee;
+        int once;
+        let unused = 0;
+        if (flag) { fee = 1; once = 1; } else { fee = a; let inner = 2; }
+        require(fee < limit);
+    } }";
+    let expected = "\
+fn spend(v0: int, v1: bool) -> () {
+  v2: bool = OP_0NOTEQUAL v1
+  OP_EQUALVERIFY v1, v2
+  v3: int = const 0
+  v7: int = if v1 {
+    v4: int = const 1
+    v5: int = const 1
+    yield v4
+  } else {
+    v6: int = const 2
+    yield v0
+  }
+  v8: int = constructor limit
+  v9: bool = OP_LESSTHAN v7, v8
+  OP_VERIFY v9
+  yield
+}
+";
+    assert_eq!(lowered(source), expected);
+}
+
+#[test]
+fn an_array_written_at_a_runtime_index_is_checked_and_rebuilt() {
+    let source = "contract C() { function spend(int i) {
+        int[2] xs = [1, 2];
+        xs[i] = 5;
+        require(xs[0] == xs[1]);
+        require(xs != [i, i]);
+    } }";
+    let lowered = lowered(source);
+    assert!(
+        lowered.contains("OP_WITHIN v0, v4, v5\n  OP_VERIFY v6"),
+        "{lowered}"
+    );
+    assert!(
+        lowered.contains("v7: int, v8: int = insert v0, v3, [v1, v2]"),
+        "{lowered}"
+    );
+    assert!(lowered.contains("OP_NUMEQUAL v7, v8"), "{lowered}");
+    let composite = "v10: bool = OP_NUMEQUAL v7, v0
+  v11: bool = OP_NUMEQUAL v8, v0
+  v12: bool = OP_BOOLAND v10, v11
+  v13: bool = OP_NOT v12";
+    assert!(lowered.contains(composite), "{lowered}");
 }

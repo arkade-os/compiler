@@ -1,0 +1,754 @@
+//! Lowers a file's functions from the HIR into the IR. Structs and arrays split into a value per
+//! field and element, loops unroll, and each local becomes the value last assigned to it.
+
+use std::collections::HashMap;
+use std::{mem, result};
+
+use super::{Function, InstId, InstKind, Literal, Module, RegionId, Ty, ValueId};
+use crate::diagnostics::Span;
+use crate::hir::body::{Body, BodySourceMap, Expr, ExprId, LocalId, Place, Res, Root, Stmt};
+use crate::hir::body::{StmtId, Target};
+use crate::hir::ty::Ty as HirTy;
+use crate::hir::typeck::Types;
+use crate::hir::{consts, DefId, DefKind, FileId, Program};
+use crate::models::{self, Segment};
+use crate::opcodes::Opcode;
+use crate::operators::{BinaryOperator, OperatorClass};
+
+/// A value split into its leaves, or the types of one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Tree<T> {
+    Leaf(T),
+    Fields(Vec<(String, Tree<T>)>),
+    Elements(Vec<Tree<T>>),
+}
+
+impl<T: Clone> Tree<T> {
+    pub(crate) fn leaves(&self) -> Vec<T> {
+        match self {
+            Tree::Leaf(leaf) => vec![leaf.clone()],
+            Tree::Fields(fields) => fields.iter().flat_map(|(_, f)| f.leaves()).collect(),
+            Tree::Elements(elements) => elements.iter().flat_map(Tree::leaves).collect(),
+        }
+    }
+
+    /// This tree's shape with `leaves`, in order, for its leaves.
+    fn refill<U>(&self, leaves: &mut impl Iterator<Item = U>) -> Tree<U> {
+        match self {
+            Tree::Leaf(_) => Tree::Leaf(leaves.next().expect("a leaf per leaf")),
+            Tree::Fields(fields) => Tree::Fields(
+                (fields.iter())
+                    .map(|(name, field)| (name.clone(), field.refill(leaves)))
+                    .collect(),
+            ),
+            Tree::Elements(elements) => {
+                Tree::Elements(elements.iter().map(|e| e.refill(leaves)).collect())
+            }
+        }
+    }
+
+    fn field(&self, name: &str) -> Option<&Tree<T>> {
+        let Tree::Fields(fields) = self else {
+            return None;
+        };
+        fields
+            .iter()
+            .find(|(field, _)| field == name)
+            .map(|(_, f)| f)
+    }
+
+    fn element(&self, index: usize) -> Option<&Tree<T>> {
+        match self {
+            Tree::Elements(elements) => elements.get(index),
+            _ => None,
+        }
+    }
+}
+
+/// A construct lowering does not cover yet, by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unsupported(pub(crate) String);
+
+type Result<T> = result::Result<T, Unsupported>;
+
+fn unsupported<T>(what: impl Into<String>) -> Result<T> {
+    Err(Unsupported(what.into()))
+}
+
+/// Lowers every public function of `file`'s contract.
+pub(crate) fn lower(program: &Program, file: FileId) -> Result<Module> {
+    let mut module = Module::default();
+    let Some(contract) = program.files[file].contract else {
+        return Ok(module);
+    };
+    for function in program.children(contract, DefKind::Function) {
+        if program.private.contains(&function) || program.statics.contains(&function) {
+            continue;
+        }
+        let lowered = Lowerer::function(program, function)?;
+        module.functions.alloc(lowered);
+    }
+    Ok(module)
+}
+
+struct Lowerer<'a> {
+    program: &'a Program,
+    body: &'a Body,
+    map: &'a BodySourceMap,
+    types: &'a Types,
+    file: FileId,
+    function: Function,
+    /// Each local's current value; `None` until a declared local is assigned.
+    locals: HashMap<LocalId, Option<Tree<ValueId>>>,
+    /// The source of the expression being lowered, which each instruction it adds keeps.
+    origin: Option<(FileId, Span)>,
+}
+
+impl<'a> Lowerer<'a> {
+    fn function(program: &'a Program, def: DefId) -> Result<Function> {
+        let (body, map) = &program.bodies[&def];
+        let types = &program.typeck[&def];
+        let layouts = (body.params.iter())
+            .map(|&param| layout(program, &types.locals[&param]))
+            .collect::<Result<Vec<_>>>()?;
+        let params: Vec<Ty> = layouts.iter().flat_map(Tree::leaves).collect();
+        if program.types.contains_key(&def) {
+            return unsupported("a public function with a result");
+        }
+        let mut lowerer = Lowerer {
+            program,
+            body,
+            map,
+            types,
+            file: program.defs[def].file,
+            function: Function::new(&program.defs[def].name, &params, Vec::new()),
+            locals: HashMap::new(),
+            origin: None,
+        };
+        let mut leaves = lowerer.function.params().to_vec().into_iter();
+        for (&param, layout) in body.params.iter().zip(&layouts) {
+            let value = layout.refill(&mut leaves);
+            lowerer.locals.insert(param, Some(value));
+        }
+        let entry = lowerer.function.body;
+        lowerer.pin_witness(entry);
+        let Root::Statements(statements) = &body.root else {
+            return unsupported("a function without statements");
+        };
+        lowerer.block(entry, statements)?;
+        Ok(lowerer.function)
+    }
+
+    /// Witness inputs carry any bytes: each fixed-width one must have its width and each `bool`
+    /// be 0 or 1, so `require`, `if` and `==` agree on it.
+    fn pin_witness(&mut self, region: RegionId) {
+        for value in self.function.params().to_vec() {
+            match self.function.values[value].ty {
+                Ty::Bytes20 | Ty::Bytes32 => {
+                    let width = if self.function.values[value].ty == Ty::Bytes20 {
+                        20
+                    } else {
+                        32
+                    };
+                    let size = self.op(region, Opcode::Size, &[value], Ty::Int);
+                    let width = self.int(region, width);
+                    self.check(region, Opcode::EqualVerify, &[size, width]);
+                }
+                Ty::Bool => {
+                    let canonical = self.op(region, Opcode::NotEqual0, &[value], Ty::Bool);
+                    self.check(region, Opcode::EqualVerify, &[value, canonical]);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn block(&mut self, region: RegionId, statements: &[StmtId]) -> Result<()> {
+        for &statement in statements {
+            self.statement(region, statement)?;
+        }
+        Ok(())
+    }
+
+    fn statement(&mut self, region: RegionId, statement: StmtId) -> Result<()> {
+        match &self.body.stmts[statement] {
+            Stmt::Require { condition, .. } => {
+                let condition = self.scalar(region, *condition)?;
+                self.check(region, Opcode::Verify, &[condition]);
+            }
+            Stmt::Let { local, value, .. } => {
+                let value = self.expr(region, *value)?;
+                self.locals.insert(*local, Some(value));
+            }
+            Stmt::Declare { local, .. } => {
+                self.locals.insert(*local, None);
+            }
+            Stmt::Assign { target, value } => {
+                let value = self.expr(region, *value)?;
+                self.assign(region, target, value)?;
+            }
+            Stmt::If {
+                condition,
+                then,
+                otherwise,
+            } => {
+                let condition = self.scalar(region, *condition)?;
+                let otherwise = otherwise.as_deref().unwrap_or_default();
+                self.branch(region, condition, then, otherwise)?;
+            }
+            Stmt::ForCount { count, body } => {
+                for _ in 0..self.constant_index(*count)? {
+                    self.scoped(region, body)?;
+                }
+            }
+            Stmt::ForRange {
+                index,
+                start,
+                end,
+                body,
+            } => {
+                for i in self.constant_index(*start)?..self.constant_index(*end)? {
+                    let i = self.int(region, i);
+                    self.locals.insert(*index, Some(Tree::Leaf(i)));
+                    self.scoped(region, body)?;
+                }
+            }
+            Stmt::ForIn {
+                index,
+                value,
+                iterable,
+                body,
+            } => {
+                let Tree::Elements(elements) = self.expr(region, *iterable)? else {
+                    return unsupported("iterating over a value that is not an array");
+                };
+                for (i, element) in elements.into_iter().enumerate() {
+                    let i = self.int(region, i);
+                    self.locals.insert(*index, Some(Tree::Leaf(i)));
+                    self.locals.insert(*value, Some(element));
+                    self.scoped(region, body)?;
+                }
+            }
+            Stmt::Call(_) => return unsupported("a call statement"),
+            Stmt::Return(_) => return unsupported("a return"),
+        }
+        Ok(())
+    }
+
+    /// Lowers `statements`, whose own locals end with them.
+    fn scoped(&mut self, region: RegionId, statements: &[StmtId]) -> Result<()> {
+        let outer: Vec<LocalId> = self.locals.keys().copied().collect();
+        self.block(region, statements)?;
+        self.locals.retain(|local, _| outer.contains(local));
+        Ok(())
+    }
+
+    /// An `if` whose results are the locals either arm assigns, each arm yielding its values.
+    fn branch(
+        &mut self,
+        region: RegionId,
+        condition: ValueId,
+        then: &[StmtId],
+        otherwise: &[StmtId],
+    ) -> Result<()> {
+        let before = self.locals.clone();
+        let (branch, then_region, else_region) = self.push_if(region, condition, &[]);
+        self.scoped(then_region, then)?;
+        let after_then = mem::replace(&mut self.locals, before.clone());
+        self.scoped(else_region, otherwise)?;
+        let after_else = mem::replace(&mut self.locals, before.clone());
+
+        let mut joined: Vec<LocalId> = before.keys().copied().collect();
+        joined.sort_by_key(|local| local.index());
+        joined.retain(|local| {
+            let (a, b) = (&after_then[local], &after_else[local]);
+            a.is_some() && b.is_some() && (a != &before[local] || b != &before[local])
+        });
+        let mut results = Vec::new();
+        for local in &joined {
+            let then_value = after_then[local].clone().expect("assigned");
+            let else_value = after_else[local].clone().expect("assigned");
+            results.push((then_value, else_value));
+        }
+        let mut types = Vec::new();
+        for (then_value, else_value) in &results {
+            self.function.regions[then_region]
+                .yields
+                .extend(then_value.leaves());
+            self.function.regions[else_region]
+                .yields
+                .extend(else_value.leaves());
+            types.extend(
+                then_value
+                    .leaves()
+                    .iter()
+                    .map(|&v| self.function.values[v].ty),
+            );
+        }
+        for ty in types {
+            let def = super::Def::Result(branch, self.function.insts[branch].results.len());
+            let value = self.function.values.alloc(super::Value { ty, def });
+            self.function.insts[branch].results.push(value);
+        }
+        let mut outputs = self.function.insts[branch].results.clone().into_iter();
+        for (local, (then_value, _)) in joined.into_iter().zip(results) {
+            self.locals
+                .insert(local, Some(then_value.refill(&mut outputs)));
+        }
+        Ok(())
+    }
+
+    fn assign(&mut self, region: RegionId, target: &Target, value: Tree<ValueId>) -> Result<()> {
+        match target {
+            Target::Place(place) => {
+                let Res::Local(local) = place.res else {
+                    return unsupported("assigning to something other than a local");
+                };
+                let root = self.locals[&local].clone();
+                let updated = match root {
+                    Some(root) => replace(&root, &place.segments, value)?,
+                    None if place.segments.is_empty() => value,
+                    None => return unsupported("assigning into an unassigned local"),
+                };
+                self.locals.insert(local, Some(updated));
+            }
+            Target::ArrayIndex { array, index } => {
+                let Res::Local(local) = array.res else {
+                    return unsupported("assigning to something other than a local");
+                };
+                let root = self.locals[&local].clone().expect("an assigned array");
+                let Tree::Elements(elements) = at(&root, &array.segments)? else {
+                    return unsupported("indexing a value that is not an array");
+                };
+                let updated = self.insert(region, elements, *index, value)?;
+                let updated = replace(&root, &array.segments, updated)?;
+                self.locals.insert(local, Some(updated));
+            }
+            Target::Access(_) => return unsupported("assigning through a computed access"),
+        }
+        Ok(())
+    }
+
+    /// `elements` with the one at `index` replaced by `value`.
+    fn insert(
+        &mut self,
+        region: RegionId,
+        elements: &[Tree<ValueId>],
+        index: ExprId,
+        value: Tree<ValueId>,
+    ) -> Result<Tree<ValueId>> {
+        if let Ok(index) = self.constant_index(index) {
+            let mut elements = elements.to_vec();
+            let Some(slot) = elements.get_mut(index) else {
+                return unsupported("a constant index past the end");
+            };
+            *slot = value;
+            return Ok(Tree::Elements(elements));
+        }
+        let index = self.bounded_index(region, index, elements.len())?;
+        let columns: Vec<Vec<ValueId>> = elements.iter().map(Tree::leaves).collect();
+        let mut updated = vec![Vec::new(); elements.len()];
+        for (leaf, &new) in value.leaves().iter().enumerate() {
+            let column: Vec<ValueId> = columns.iter().map(|leaves| leaves[leaf]).collect();
+            let ty = self.function.values[new].ty;
+            let mut args = vec![index, new];
+            args.extend(&column);
+            let inst = self.push(region, InstKind::Insert, args, &vec![ty; column.len()]);
+            let results = self.function.insts[inst].results.clone();
+            for (element, result) in updated.iter_mut().zip(results) {
+                element.push(result);
+            }
+        }
+        let refilled = elements.iter().zip(updated);
+        let refilled = refilled.map(|(element, leaves)| element.refill(&mut leaves.into_iter()));
+        Ok(Tree::Elements(refilled.collect()))
+    }
+
+    fn scalar(&mut self, region: RegionId, expr: ExprId) -> Result<ValueId> {
+        match self.expr(region, expr)? {
+            Tree::Leaf(value) => Ok(value),
+            _ => unsupported("a struct or array where a single value belongs"),
+        }
+    }
+
+    fn expr(&mut self, region: RegionId, expr: ExprId) -> Result<Tree<ValueId>> {
+        let outer = self.origin;
+        if let Some(&span) = self.map.exprs.get(&expr) {
+            self.origin = Some((self.file, span));
+        }
+        let value = self.expr_kind(region, expr);
+        self.origin = outer;
+        value
+    }
+
+    fn expr_kind(&mut self, region: RegionId, expr: ExprId) -> Result<Tree<ValueId>> {
+        Ok(match &self.body.exprs[expr] {
+            Expr::Literal(text) => Tree::Leaf(self.literal(region, text, expr)?),
+            Expr::Path(place) => self.place(region, place)?,
+            Expr::ArrayIndex { array, index } => {
+                let root = self.place(region, array)?;
+                self.index(region, &root, *index)?
+            }
+            Expr::IndexAccess { value, index } => {
+                let value = self.expr(region, *value)?;
+                self.index(region, &value, *index)?
+            }
+            Expr::FieldAccess { value, field } => {
+                let value = self.expr(region, *value)?;
+                match value.field(field) {
+                    Some(field) => field.clone(),
+                    None => return unsupported(format!("the field `{field}`")),
+                }
+            }
+            Expr::ArrayLiteral(elements) => Tree::Elements(
+                (elements.iter())
+                    .map(|&element| self.expr(region, element))
+                    .collect::<Result<_>>()?,
+            ),
+            Expr::StructLiteral { fields, .. } => {
+                let ty = self.types.exprs[&expr].clone();
+                let layout = layout(self.program, &ty)?;
+                let Tree::Fields(order) = layout else {
+                    return unsupported("a struct literal of a type that is not a struct");
+                };
+                let mut lowered = Vec::new();
+                for (name, _) in order {
+                    let Some((_, value)) = fields.iter().find(|(field, _)| *field == name) else {
+                        return unsupported(format!("a struct literal without `{name}`"));
+                    };
+                    lowered.push((name, self.expr(region, *value)?));
+                }
+                Tree::Fields(lowered)
+            }
+            Expr::Unary { op, value } => {
+                let value = self.scalar(region, *value)?;
+                let ty = self.function.values[value].ty;
+                Tree::Leaf(self.op(region, op.opcode(), &[value], ty))
+            }
+            Expr::BinaryOp { left, op, right } => {
+                Tree::Leaf(self.binary(region, expr, *left, *op, *right)?)
+            }
+            other => {
+                return unsupported(
+                    format!("{other:?}")
+                        .split([' ', '(', '{'])
+                        .next()
+                        .unwrap_or_default(),
+                )
+            }
+        })
+    }
+
+    fn binary(
+        &mut self,
+        region: RegionId,
+        expr: ExprId,
+        left: ExprId,
+        op: BinaryOperator,
+        right: ExprId,
+    ) -> Result<ValueId> {
+        if op.class() == OperatorClass::Logical {
+            let left = self.scalar(region, left)?;
+            let (branch, then, otherwise) = self.push_if(region, left, &[Ty::Bool]);
+            let (evaluated, constant) = match op {
+                BinaryOperator::And => (then, otherwise),
+                _ => (otherwise, then),
+            };
+            let right = self.scalar(evaluated, right)?;
+            self.function.regions[evaluated].yields = vec![right];
+            let short = self.int(constant, usize::from(op == BinaryOperator::Or));
+            self.function.values[short].ty = Ty::Bool;
+            self.function.regions[constant].yields = vec![short];
+            return Ok(self.function.insts[branch].results[0]);
+        }
+        let (left, right) = (self.expr(region, left)?, self.expr(region, right)?);
+        if let (Tree::Leaf(left), Tree::Leaf(right)) = (&left, &right) {
+            let (left, right) = (*left, *right);
+            let numeric = |v: ValueId| matches!(self.function.values[v].ty, Ty::Int | Ty::Bool);
+            let ty = self.types.exprs.get(&expr).map_or(Ok(Ty::Bool), scalar)?;
+            if op == BinaryOperator::Add && !(numeric(left) && numeric(right)) {
+                return Ok(self.op(region, Opcode::Cat, &[left, right], ty));
+            }
+            let opcodes = op.opcodes_for(numeric(left) && numeric(right));
+            let mut value = self.op(region, opcodes[0], &[left, right], ty);
+            for &opcode in &opcodes[1..] {
+                value = self.op(region, opcode, &[value], ty);
+            }
+            return Ok(value);
+        }
+        if op.class() != OperatorClass::Equality {
+            return unsupported("ordering structs or arrays");
+        }
+        let mut equal = None;
+        for (left, right) in left.leaves().into_iter().zip(right.leaves()) {
+            let numeric = matches!(self.function.values[left].ty, Ty::Int | Ty::Bool);
+            let opcode = if numeric {
+                Opcode::NumEqual
+            } else {
+                Opcode::Equal
+            };
+            let leaf = self.op(region, opcode, &[left, right], Ty::Bool);
+            equal = Some(match equal {
+                None => leaf,
+                Some(all) => self.op(region, Opcode::BoolAnd, &[all, leaf], Ty::Bool),
+            });
+        }
+        let equal = equal.expect("a struct or array has a leaf");
+        Ok(match op {
+            BinaryOperator::Ne => self.op(region, Opcode::Not, &[equal], Ty::Bool),
+            _ => equal,
+        })
+    }
+
+    fn place(&mut self, region: RegionId, place: &Place) -> Result<Tree<ValueId>> {
+        let root = match place.res {
+            Res::Local(local) => match &self.locals[&local] {
+                Some(value) => value.clone(),
+                None => return unsupported("reading an unassigned local"),
+            },
+            Res::Def(def) => match self.program.defs[def].kind {
+                DefKind::Parameter => self.constructor(region, def)?,
+                DefKind::Constant => {
+                    let ty = scalar(&self.program.def_ty(def))?;
+                    let Some(Ok(value)) = self.program.constants.get(&def) else {
+                        return unsupported("a constant without a value");
+                    };
+                    let value = value.clone();
+                    Tree::Leaf(self.constant(region, &value, ty)?)
+                }
+                _ => return unsupported("a name of a declaration that is not a value"),
+            },
+            Res::Operator(_) => return unsupported("the operator's key or exit delay"),
+            Res::Err => return unsupported("an unresolved name"),
+        };
+        at(&root, &place.segments).cloned()
+    }
+
+    /// A constructor parameter's leaves, each named as the deployed contract fills it in.
+    fn constructor(&mut self, region: RegionId, def: DefId) -> Result<Tree<ValueId>> {
+        let layout = layout(self.program, &self.program.def_ty(def))?;
+        let names = names(&self.program.defs[def].name, &layout);
+        let mut values = Vec::new();
+        for (name, ty) in names.into_iter().zip(layout.leaves()) {
+            let kind = InstKind::Constructor(name);
+            values.push(self.push_value(region, kind, Vec::new(), ty));
+        }
+        Ok(layout.refill(&mut values.into_iter()))
+    }
+
+    fn index(
+        &mut self,
+        region: RegionId,
+        value: &Tree<ValueId>,
+        index: ExprId,
+    ) -> Result<Tree<ValueId>> {
+        let Tree::Elements(elements) = value else {
+            return unsupported("indexing a value that is not an array");
+        };
+        if let Ok(index) = self.constant_index(index) {
+            return match elements.get(index) {
+                Some(element) => Ok(element.clone()),
+                None => unsupported("a constant index past the end"),
+            };
+        }
+        let index = self.bounded_index(region, index, elements.len())?;
+        let columns: Vec<Vec<ValueId>> = elements.iter().map(Tree::leaves).collect();
+        let mut selected = Vec::new();
+        for leaf in 0..columns[0].len() {
+            let column: Vec<ValueId> = columns.iter().map(|leaves| leaves[leaf]).collect();
+            let ty = self.function.values[column[0]].ty;
+            let mut args = vec![index];
+            args.extend(column);
+            selected.push(self.push_value(region, InstKind::Select, args, ty));
+        }
+        Ok(elements[0].refill(&mut selected.into_iter()))
+    }
+
+    /// `index`, checked to be in `0..len`.
+    fn bounded_index(&mut self, region: RegionId, index: ExprId, len: usize) -> Result<ValueId> {
+        let index = self.scalar(region, index)?;
+        let (zero, len) = (self.int(region, 0), self.int(region, len));
+        let within = self.op(region, Opcode::Within, &[index, zero, len], Ty::Bool);
+        self.check(region, Opcode::Verify, &[within]);
+        Ok(index)
+    }
+
+    fn constant_index(&self, expr: ExprId) -> Result<usize> {
+        let value = consts::evaluate_expr(self.program, self.body, expr);
+        match value.ok().and_then(|value| value.parse().ok()) {
+            Some(index) => Ok(index),
+            None => unsupported("a bound or index that is not constant"),
+        }
+    }
+
+    fn literal(&mut self, region: RegionId, text: &str, expr: ExprId) -> Result<ValueId> {
+        let ty = scalar(&self.types.exprs[&expr])?;
+        self.constant(region, text, ty)
+    }
+
+    fn constant(&mut self, region: RegionId, text: &str, ty: Ty) -> Result<ValueId> {
+        let literal = match text {
+            "true" => Literal::Int("1".to_string()),
+            "false" => Literal::Int("0".to_string()),
+            _ => match text.strip_prefix("0x") {
+                Some(hex) => match decode_hex(hex) {
+                    Some(bytes) => Literal::Bytes(bytes),
+                    None => return unsupported(format!("the literal `{text}`")),
+                },
+                None => Literal::Int(text.to_string()),
+            },
+        };
+        Ok(self.push_value(region, InstKind::Const(literal), Vec::new(), ty))
+    }
+
+    fn int(&mut self, region: RegionId, number: usize) -> ValueId {
+        let literal = InstKind::Const(Literal::Int(number.to_string()));
+        self.push_value(region, literal, Vec::new(), Ty::Int)
+    }
+
+    fn push(
+        &mut self,
+        region: RegionId,
+        kind: InstKind,
+        args: Vec<ValueId>,
+        results: &[Ty],
+    ) -> InstId {
+        let inst = self.function.push(region, kind, args, results);
+        self.function.insts[inst].origin = self.origin;
+        inst
+    }
+
+    fn push_value(
+        &mut self,
+        region: RegionId,
+        kind: InstKind,
+        args: Vec<ValueId>,
+        ty: Ty,
+    ) -> ValueId {
+        let inst = self.push(region, kind, args, &[ty]);
+        self.function.insts[inst].results[0]
+    }
+
+    fn push_if(
+        &mut self,
+        region: RegionId,
+        condition: ValueId,
+        results: &[Ty],
+    ) -> (InstId, RegionId, RegionId) {
+        let (inst, then, otherwise) = self.function.push_if(region, condition, results);
+        self.function.insts[inst].origin = self.origin;
+        (inst, then, otherwise)
+    }
+
+    fn op(&mut self, region: RegionId, opcode: Opcode, args: &[ValueId], ty: Ty) -> ValueId {
+        self.push_value(region, InstKind::Op(opcode), args.to_vec(), ty)
+    }
+
+    fn check(&mut self, region: RegionId, opcode: Opcode, args: &[ValueId]) {
+        self.push(region, InstKind::Op(opcode), args.to_vec(), &[]);
+    }
+}
+
+fn at<'t, T>(tree: &'t Tree<T>, segments: &[Segment]) -> Result<&'t Tree<T>>
+where
+    T: Clone,
+{
+    let mut tree = tree;
+    for segment in segments {
+        let next = match segment {
+            Segment::Field(field) => tree.field(field),
+            Segment::Index(index) => tree.element(*index),
+        };
+        tree = match next {
+            Some(next) => next,
+            None => return unsupported("a field or constant index the value lacks"),
+        };
+    }
+    Ok(tree)
+}
+
+/// `tree` with the part at `segments` replaced by `value`.
+fn replace<T: Clone>(tree: &Tree<T>, segments: &[Segment], value: Tree<T>) -> Result<Tree<T>> {
+    let Some((first, rest)) = segments.split_first() else {
+        return Ok(value);
+    };
+    let mut tree = tree.clone();
+    let child = match (&mut tree, first) {
+        (Tree::Fields(fields), Segment::Field(name)) => fields
+            .iter_mut()
+            .find(|(field, _)| field == name)
+            .map(|(_, f)| f),
+        (Tree::Elements(elements), Segment::Index(index)) => elements.get_mut(*index),
+        _ => None,
+    };
+    let Some(child) = child else {
+        return unsupported("a field or constant index the value lacks");
+    };
+    *child = replace(child, rest, value)?;
+    Ok(tree)
+}
+
+/// The leaves of a value of type `ty`.
+pub(crate) fn layout(program: &Program, ty: &HirTy) -> Result<Tree<Ty>> {
+    Ok(match ty {
+        HirTy::Array(element, len) => {
+            let element = layout(program, element)?;
+            Tree::Elements(vec![element; *len])
+        }
+        HirTy::Struct(def) => Tree::Fields(
+            (program.children(*def, DefKind::Field))
+                .map(|field| {
+                    let name = program.defs[field].name.clone();
+                    layout(program, &program.def_ty(field)).map(|layout| (name, layout))
+                })
+                .collect::<Result<_>>()?,
+        ),
+        HirTy::Builtin(name) => match models::builtin_struct_fields(name) {
+            Some(fields) => Tree::Fields(
+                (fields.iter())
+                    .map(|(name, ty)| {
+                        layout(program, &HirTy::parse(ty)).map(|l| (name.to_string(), l))
+                    })
+                    .collect::<Result<_>>()?,
+            ),
+            None => return unsupported(format!("the type `{name}`")),
+        },
+        ty => Tree::Leaf(scalar(ty)?),
+    })
+}
+
+fn scalar(ty: &HirTy) -> Result<Ty> {
+    Ok(match ty {
+        HirTy::Int | HirTy::AssetGroup => Ty::Int,
+        HirTy::Bool => Ty::Bool,
+        HirTy::Bytes => Ty::Bytes,
+        HirTy::Bytes20 => Ty::Bytes20,
+        HirTy::Bytes32 => Ty::Bytes32,
+        HirTy::Pubkey => Ty::Pubkey,
+        HirTy::Signature => Ty::Signature,
+        ty => return unsupported(format!("a value of type {ty:?}")),
+    })
+}
+
+/// Each leaf's name under `root`, as the artifact spells constructor inputs: `ps.0.x`.
+fn names(root: &str, layout: &Tree<Ty>) -> Vec<String> {
+    match layout {
+        Tree::Leaf(_) => vec![root.to_string()],
+        Tree::Fields(fields) => (fields.iter())
+            .flat_map(|(name, field)| names(&format!("{root}.{name}"), field))
+            .collect(),
+        Tree::Elements(elements) => (elements.iter().enumerate())
+            .flat_map(|(index, element)| names(&format!("{root}.{index}"), element))
+            .collect(),
+    }
+}
+
+fn decode_hex(hex: &str) -> Option<Vec<u8>> {
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+        .collect()
+}
