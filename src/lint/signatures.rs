@@ -3,17 +3,19 @@
 
 use super::walk::{Visitor, Walk};
 use super::{Finding, FindingKind};
-use crate::models::{Contract, ExprKind, Expression, LocatedStatement, Statement};
+use crate::hir::body::{Expr, ExprId, Stmt, StmtId};
+use crate::hir::{FileId, Program};
 use crate::operators::{BinaryOperator, UnaryOperator};
+use crate::validator::body::{checkers, Checker};
 
-pub(super) fn check(contract: &Contract, findings: &mut Vec<Finding>) {
-    for function in contract.functions.iter().filter(|f| !f.is_imported()) {
+pub(super) fn check(program: &Program, file: FileId, findings: &mut Vec<Finding>) {
+    for (at, statements) in checkers(program, file) {
         let mut results = Results {
             root: false,
             branches: Vec::new(),
             findings: Vec::new(),
         };
-        Walk::default().statements(&function.statements, &mut results);
+        Walk::default().statements(&at, statements, &mut results);
         findings.append(&mut results.findings);
     }
 }
@@ -26,35 +28,33 @@ struct Results {
     findings: Vec<Finding>,
 }
 
-impl<'a> Visitor<'a> for Results {
-    fn statement(&mut self, statement: &'a LocatedStatement) {
-        self.root = matches!(statement.statement, Statement::IfElse { .. });
+impl Visitor for Results {
+    fn statement(&mut self, at: &Checker, statement: StmtId) {
+        self.root = matches!(at.body.stmts[statement], Stmt::If { .. });
     }
 
-    fn expression(&mut self, expression: &'a Expression) {
+    fn expression(&mut self, at: &Checker, expr: ExprId) {
         let branches = self.branches.last().copied().unwrap_or(self.root);
-        let children = match &expression.kind {
-            ExprKind::Builtin { builtin, .. }
+        let children = match at.node(expr) {
+            Expr::Builtin { builtin, .. }
                 if branches
                     && matches!(
                         builtin.name,
                         "checkSig" | "checkSigFromStack" | "checkMultisig"
                     ) =>
             {
-                self.findings.push(Finding::new(
-                    expression.span,
-                    FindingKind::SignatureMayFail {
-                        check: builtin.name,
-                    },
-                ));
+                let kind = FindingKind::SignatureMayFail {
+                    check: builtin.name,
+                };
+                self.findings.push(Finding::new(at.span(expr), kind));
                 false
             }
-            ExprKind::BinaryOp {
+            Expr::BinaryOp {
                 op: BinaryOperator::And,
                 ..
             } => branches,
-            ExprKind::BinaryOp { op, .. } => *op == BinaryOperator::Or || op.compares(),
-            ExprKind::Unary {
+            Expr::BinaryOp { op, .. } => *op == BinaryOperator::Or || op.compares(),
+            Expr::Unary {
                 op: UnaryOperator::Not,
                 ..
             } => true,
@@ -63,7 +63,7 @@ impl<'a> Visitor<'a> for Results {
         self.branches.push(children);
     }
 
-    fn leave_expression(&mut self, _expression: &'a Expression) {
+    fn leave_expression(&mut self, _at: &Checker, _expr: ExprId) {
         self.branches.pop();
     }
 }

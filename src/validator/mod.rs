@@ -11,7 +11,7 @@ use crate::models::{Contract, RESERVED_PLACEHOLDERS};
 use crate::types::{self, ArkType};
 
 mod assets;
-mod body;
+pub(crate) mod body;
 mod declarations;
 pub(crate) mod error;
 mod functions;

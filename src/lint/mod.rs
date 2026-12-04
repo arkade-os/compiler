@@ -75,10 +75,10 @@ pub(crate) fn check(contract: &Contract, (program, file): (&hir::Program, hir::F
     let mut findings = Vec::new();
     timelock_units(contract, &mut findings);
     unused::check(program, file, &mut findings);
-    inspections::check(contract, &mut findings);
-    signatures::check(contract, &mut findings);
-    functions::check(contract, &mut findings);
-    expressions::check(contract, &mut findings);
+    inspections::check(program, file, &mut findings);
+    signatures::check(program, file, &mut findings);
+    functions::check(contract, (program, file), &mut findings);
+    expressions::check(contract, (program, file), &mut findings);
     Lints(attributes::levels(contract, findings))
 }
 

@@ -67,14 +67,14 @@ enum Group {
     Expr(ExprId),
 }
 
-pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<ValidationIssue>) {
+pub(crate) fn check(program: &Program, file: FileId, issues: &mut Vec<ValidationIssue>) {
     for (mut checker, statements) in checkers(program, file) {
         checker.statements(statements, issues);
     }
 }
 
 /// A checker for each function `file` declares, with its statements.
-pub(super) fn checkers(program: &Program, file: FileId) -> Vec<(Checker<'_>, &[StmtId])> {
+pub(crate) fn checkers(program: &Program, file: FileId) -> Vec<(Checker<'_>, &[StmtId])> {
     let owner = program.files[file].contract;
     let functions = owner.into_iter().flat_map(|owner| {
         program
@@ -94,7 +94,7 @@ pub(super) fn checkers(program: &Program, file: FileId) -> Vec<(Checker<'_>, &[S
 }
 
 /// The expressions `statement` evaluates itself, in source order.
-pub(super) fn statement_exprs(body: &Body, statement: StmtId) -> Vec<ExprId> {
+pub(crate) fn statement_exprs(body: &Body, statement: StmtId) -> Vec<ExprId> {
     match &body.stmts[statement] {
         Stmt::Call(expr) | Stmt::Return(Some(expr)) => vec![*expr],
         Stmt::Require { condition, .. } => vec![*condition],
@@ -112,7 +112,7 @@ pub(super) fn statement_exprs(body: &Body, statement: StmtId) -> Vec<ExprId> {
 }
 
 /// The blocks nested in `statement`: an `if`'s arms or a loop's body.
-pub(super) fn blocks(body: &Body, statement: StmtId) -> Vec<&[StmtId]> {
+pub(crate) fn blocks(body: &Body, statement: StmtId) -> Vec<&[StmtId]> {
     match &body.stmts[statement] {
         Stmt::If {
             then, otherwise, ..
@@ -124,13 +124,13 @@ pub(super) fn blocks(body: &Body, statement: StmtId) -> Vec<&[StmtId]> {
     }
 }
 
-pub(super) struct Checker<'a> {
-    pub(super) program: &'a Program,
-    pub(super) file: FileId,
+pub(crate) struct Checker<'a> {
+    pub(crate) program: &'a Program,
+    pub(crate) file: FileId,
     owner: DefId,
-    pub(super) function: DefId,
-    pub(super) body: &'a Body,
-    pub(super) map: &'a BodySourceMap,
+    pub(crate) function: DefId,
+    pub(crate) body: &'a Body,
+    pub(crate) map: &'a BodySourceMap,
     types: &'a Types,
     /// Whether each local is initialized on every path to the statement being checked.
     initialized: HashMap<LocalId, bool>,
@@ -141,7 +141,7 @@ pub(super) struct Checker<'a> {
 }
 
 impl<'a> Checker<'a> {
-    pub(super) fn new(
+    pub(crate) fn new(
         program: &'a Program,
         file: FileId,
         owner: DefId,
@@ -163,25 +163,34 @@ impl<'a> Checker<'a> {
         }
     }
 
-    pub(super) fn ark(&self, ty: &Ty) -> ArkType {
+    pub(crate) fn ark(&self, ty: &Ty) -> ArkType {
         self.program.ark_type(self.file, ty)
     }
 
-    pub(super) fn ty(&self, expr: ExprId) -> ArkType {
+    pub(crate) fn ty(&self, expr: ExprId) -> ArkType {
         let ty = self.types.exprs.get(&expr);
         ty.map_or(ArkType::Unknown, |ty| self.ark(ty))
     }
 
-    pub(super) fn node(&self, expr: ExprId) -> &'a Expr {
+    pub(crate) fn node(&self, expr: ExprId) -> &'a Expr {
         &self.body.exprs[expr]
     }
 
-    pub(super) fn span(&self, expr: ExprId) -> Span {
+    pub(crate) fn span(&self, expr: ExprId) -> Span {
         self.map.exprs[&expr]
     }
 
-    pub(super) fn function_name(&self) -> String {
+    pub(crate) fn function_name(&self) -> String {
         self.program.defs[self.function].name.clone()
+    }
+
+    /// Whether `expr` is a literal or reads a whole constant, which the AST folds to one.
+    pub(crate) fn is_literal(&self, expr: ExprId) -> bool {
+        match self.node(expr) {
+            Expr::Literal(_) => true,
+            Expr::Path(place) => self.is_constant(place) && place.segments.is_empty(),
+            _ => false,
+        }
     }
 
     fn is_constant(&self, place: &Place) -> bool {
@@ -714,6 +723,11 @@ impl<'a> Checker<'a> {
     }
 
     /// The asset group access, or `.length` of bytes, `expr` is, as typing on the AST rewrote it.
+    /// Whether the AST rewrote `expr` into a node of its own, such as `size(b)` for `b.length`.
+    pub(crate) fn is_rewritten(&self, expr: ExprId) -> bool {
+        self.access(expr).is_some()
+    }
+
     fn access(&self, expr: ExprId) -> Option<Access> {
         let is_group = |group: &Group| match group {
             Group::Place(place) => self.binding(place).map(|b| b.ty) == Some(ArkType::AssetGroup),
@@ -1243,7 +1257,7 @@ impl<'a> Checker<'a> {
 
     /// The binding path `expr` reads, with a runtime index read as element 0, as the AST's
     /// `binding_path` gives it.
-    pub(super) fn access_path(&self, expr: ExprId) -> Option<Place> {
+    pub(crate) fn access_path(&self, expr: ExprId) -> Option<Place> {
         let index = |index: ExprId| {
             let literal = matches!(self.node(index), Expr::Literal(_));
             let value = consts::evaluate_expr(self.program, self.body, index).ok();
@@ -1631,7 +1645,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Check a struct or array literal against `expected`, the type its position needs.
-    pub(super) fn literal(
+    pub(crate) fn literal(
         &self,
         expected: &TypeName,
         value: ExprId,
@@ -1674,7 +1688,7 @@ impl<'a> Checker<'a> {
         locate(&mut issues[first..], self.span(value));
     }
 
-    pub(super) fn fields(
+    pub(crate) fn fields(
         &self,
         name: &str,
         fields: &[(String, ExprId)],
@@ -1768,7 +1782,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The function a call names, as written.
-    pub(super) fn callee(&self, expr: ExprId) -> String {
+    pub(crate) fn callee(&self, expr: ExprId) -> String {
         match self.node(expr) {
             Expr::Call { name, .. } => name.clone(),
             _ => String::new(),
@@ -1776,7 +1790,7 @@ impl<'a> Checker<'a> {
     }
 
     /// `expr` as diagnostics spell it, with a constant as its value, as `source_text` does.
-    pub(super) fn text(&self, expr: ExprId) -> String {
+    pub(crate) fn text(&self, expr: ExprId) -> String {
         match self.node(expr) {
             Expr::Literal(value) => value.clone(),
             Expr::Path(place) if self.is_constant(place) => {
