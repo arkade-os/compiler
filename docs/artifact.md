@@ -48,12 +48,12 @@ This artifact is `examples/htlc` compiled, with `"..."` marking omitted values:
 |---|---|
 | `formatVersion` | Artifact schema version |
 | `contractName` | The entry contract's name |
-| `structs` | The layouts of the user structs that constructor inputs, Arkade Script inputs and witness elements use, each after the structs its fields use, in order of first use, so clients can flatten parameters the way the compiler does; absent when there are none |
+| `structs` | The layouts of the user structs that constructor inputs, Arkade Script inputs and witness elements use, each after the structs its fields use, in order of first use, so clients can flatten parameters the way the compiler does, each named as in [Names](#names); absent when there are none |
 | `constructorInputs` | One entry per source parameter, declaration order; arrays keep their size in the type, structs keep their type name |
 | `functions[]` | Spend groups: `{ name, arkade?, leaves[] }` |
 | `arkade` | `{ inputs, asm }`; absent for groups made only of standalone leaves |
 | `leaves[]` | `{ name, witness, asm }`; `witness` lists spend-time values in source order, `injected: true` marks operator signatures |
-| `contracts` | The `codeHash` of each contract a `<CONTRACT:Name(...)>` placeholder names, keyed by name; absent when there is none |
+| `contracts` | The `codeHash` of each contract a `<CONTRACT:Name(...)>` placeholder names, keyed by that name (see [Names](#names)); absent when there is none |
 | `codeHash` | SHA-256 of the compact JSON of a canonical copy of the fields before it, `formatVersion` through `contracts`, which determine the scripts; the copy renames every identifier by position (see [Verifying artifacts](#verifying-artifacts)), so names are not covered, and `source`, `compiler`, `updatedAt` and `fingerprint` are left out; `fingerprint` covers the names |
 | `source` | `{ entry, files }`: original entry source and every recursively imported file, including comments |
 | `compiler.options` | Effective compilation settings; `optimize` enables constant folding, static branch removal, and assembly optimization for Arkade Scripts |
@@ -61,6 +61,12 @@ This artifact is `examples/htlc` compiled, with `"..."` marking omitted values:
 | `fingerprint` | SHA-256 of compact artifact JSON before `fingerprint` and `updatedAt` are added; includes source, ABI, compiler settings, unresolved script templates, `contracts`, and `codeHash` |
 
 Witness `encoding` values are `schnorr-64`, `raw`, `raw-20`, `raw-32` and `scriptnum`.
+
+## Names
+
+The artifact names each struct and instantiated contract the way the entry contract's file does: by the alias that file imports it under, otherwise by its declared name. This holds for the keys of `structs` and `contracts`, every type naming a struct in `structs`, `constructorInputs`, `arkade.inputs` and `witness`, and the name in each `<CONTRACT:Name(...)>` placeholder, so a placeholder and its `contracts` entry agree. A struct or contract the entry file does not name, such as a struct that only another struct's field uses or a contract that only a library helper instantiates, keeps its declared name.
+
+Two files may declare the same name (see [Aliases](language/modules.md#aliases)), but no two structs and no two contracts share a name in one artifact: compilation fails instead, at the import that reaches one of them, and importing one under an alias in the entry file fixes it. Names stay identifiers. `contractName` is the entry contract's declared name, and since `codeHash` covers no names, an alias never changes it.
 
 ## Verifying artifacts
 
@@ -95,7 +101,7 @@ Names are not covered, so an artifact that matches `contracts.Name`, recomputed 
 
 What changes the `codeHash`:
 
-- These edits keep the `codeHash`: comments, formatting, renaming the contract, a function, a constructor or function parameter, a witness, a struct, a struct field or an instantiated contract, reordering struct declarations or imports, and declaring or importing a struct that `structs` leaves out.
+- These edits keep the `codeHash`: comments, formatting, renaming the contract, a function, a constructor or function parameter, a witness, a struct, a struct field or an instantiated contract, importing a declaration under an alias, reordering struct declarations or imports, and declaring or importing a struct that `structs` leaves out.
 - Reordering parameters, functions or leaves changes it, since positions bind arguments and order leaves, and so does any change to the scripts, the parameter, input or witness types, the struct layouts, the witness encodings or `injected`.
 - An instantiated contract's `codeHash` is part of the instantiating contract's `codeHash`, so the pin covers indirect instantiations too.
 
@@ -116,7 +122,7 @@ A leaf's `witness` is not its stack order. The leaf script consumes the preimage
 
 The `source` bundle contains the entry file and every loaded dependency, preserving their text verbatim, including comments.
 
-- Paths are normalized and relative; native compilation strips the common directory prefix.
+- Paths are normalized and relative; native compilation strips the common directory prefix, except that a file found under an include path, and each file it imports relatively, keeps its path from that folder (see [Lookup](language/modules.md#lookup)).
 - Standalone compilation produces a one-file bundle with entry `main.ark`.
 - Recompile a bundle with the same compiler version using `compile_sources_with_options(&source.entry, &source.files, options)`, with `options` from `compiler.options`. `compile_sources` always optimizes, so it reproduces only an optimized artifact.
 

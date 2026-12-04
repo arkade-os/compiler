@@ -120,20 +120,40 @@ impl Symbols {
         visible
     }
 
-    /// Record `contract`, typed, as `file`; `constants` are the constant references folded away.
+    /// Record `contract`, typed, as `file`, which imports the names each of `imports` selects
+    /// from its dependency, under their aliases; `constants` are the constant references folded
+    /// away.
     pub(crate) fn collect(
         &mut self,
         file: &str,
         source: &str,
         contract: &Contract,
         own_structs: &HashSet<String>,
-        dependencies: &[String],
+        imports: &[(String, Span, parser::Selection)],
         constants: &[(Path, Span)],
     ) {
         let mut names = Names::default();
         // A dependency that failed before its names were recorded has none.
-        for exports in dependencies.iter().filter_map(|d| self.exports.get(d)) {
-            names.globals.extend(exports.clone());
+        for (dependency, _, selection) in imports {
+            let Some(exports) = self.exports.get(dependency) else {
+                continue;
+            };
+            for (name, &id) in exports {
+                // A member such as `Fees.DELAY` comes with its owner.
+                let (declaration, member) = name.split_once('.').unwrap_or((name, ""));
+                let local = match selection {
+                    None => declaration,
+                    Some(listed) => match listed.iter().find(|n| n.name == declaration) {
+                        Some(listed) => listed.local().0,
+                        None => continue,
+                    },
+                };
+                let name = match member {
+                    "" => local.to_string(),
+                    member => format!("{local}.{member}"),
+                };
+                names.globals.insert(name, id);
+            }
         }
         let mut collector = Collector {
             symbols: self,
@@ -215,6 +235,29 @@ impl Symbols {
             .globals
             .insert(file.to_string(), names.globals.clone());
         collector.scopes.push(names.globals);
+        // A listed name and its alias each refer to the declaration.
+        for (dependency, _, selection) in imports {
+            let exports = collector.symbols.exports.get(dependency);
+            for listed in selection.iter().flatten() {
+                let Some(&definition) = exports.and_then(|exports| exports.get(&listed.name))
+                else {
+                    continue;
+                };
+                for span in [
+                    Some(listed.span),
+                    listed.alias.as_ref().map(|(_, span)| *span),
+                ] {
+                    collector
+                        .symbols
+                        .references
+                        .extend(span.map(|span| Reference {
+                            file: file.to_string(),
+                            span,
+                            definition,
+                        }));
+                }
+            }
+        }
         for (path, span) in constants {
             let start = collector.token(span.start);
             collector.qualified(start, &path.key());

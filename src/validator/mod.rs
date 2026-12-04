@@ -473,6 +473,14 @@ fn validate_source_identifier(name: &str, context: Declared, issues: &mut Vec<Va
         let (context, name) = (context.clone(), name.to_string());
         issues.push(ValidationError::PlaceholderName { context, name }.into());
     }
+    if is_reserved_word(name) {
+        let name = name.to_string();
+        issues.push(ValidationError::ReservedName { context, name }.into());
+    }
+}
+
+/// Whether `name` is a keyword or a builtin type name, reserved as a source identifier.
+pub(crate) fn is_reserved_word(name: &str) -> bool {
     const RESERVED: &[&str] = &[
         "int",
         "bool",
@@ -504,10 +512,7 @@ fn validate_source_identifier(name: &str, context: Declared, issues: &mut Vec<Va
         "tx",
         "this",
     ];
-    if RESERVED.contains(&name) {
-        let name = name.to_string();
-        issues.push(ValidationError::ReservedName { context, name }.into());
-    }
+    RESERVED.contains(&name)
 }
 
 /// Reject parameters and tapscript inputs that are never read: an unread witness

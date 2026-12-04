@@ -126,7 +126,7 @@ pub struct Contract {
     pub functions: Vec<Function>,
     /// Tapscript (L1 leaf) declarations, parsed from `function … tapscript { }`.
     pub tapscripts: Vec<NamedTapscript>,
-    /// Imported source file paths (declared via `import "path.ark";`)
+    /// Imported source file paths, from `import "path.ark";` and `import { ... } from "path.ark";`.
     pub imports: Vec<String>,
     /// Compile-time constants declared in the contract body.
     pub constants: Vec<Constant>,
