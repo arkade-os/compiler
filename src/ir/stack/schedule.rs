@@ -473,9 +473,21 @@ impl Scheduler<'_> {
         let after = without(&without(&before, &then_uses), &else_uses);
         let entry = self.stack.clone();
         let mut arms = Vec::new();
+        // Opposite an arm that only yields, the other keeps what dies in it and writes its
+        // results in place, as a variable updated in one arm.
+        let empty = |arm: RegionId| self.function.regions[arm].insts.is_empty();
+        let keeps = empty(then) != empty(otherwise);
         for (arm, other) in [(then, &else_uses), (otherwise, &then_uses)] {
             self.stack = entry.clone();
             self.remaining = without(&before, other);
+            if keeps && !empty(arm) {
+                let other = if arm == then { otherwise } else { then };
+                for &value in &self.function.regions[other].yields {
+                    if entry.contains(&Slot::Value(value)) {
+                        *self.remaining.entry(value).or_default() += 1;
+                    }
+                }
+            }
             let mut block = Block::new();
             self.region(arm, &mut block)?;
             let yields = self.function.regions[arm].yields.clone();
@@ -536,6 +548,14 @@ impl Scheduler<'_> {
     /// The instructions that turn an arm's final `stack` into `target`, where the arm yields
     /// `yields`.
     fn fit(&self, stack: &[Slot], yields: &[ValueId], target: &[Joined]) -> Result<Block> {
+        let rebuilt = self.rebuild(stack, yields, target)?;
+        Ok(match self.put_in_place(stack, &wanted(yields, target)) {
+            Some(put) if bytes(&put) < bytes(&rebuilt) => put,
+            _ => rebuilt,
+        })
+    }
+
+    fn rebuild(&self, stack: &[Slot], yields: &[ValueId], target: &[Joined]) -> Result<Block> {
         let wanted: Vec<Option<ValueId>> = target
             .iter()
             .map(|slot| match *slot {
@@ -616,6 +636,40 @@ impl Scheduler<'_> {
         Ok(out)
     }
 
+    /// Turns `stack` into `wanted` by writing each top item into the slot that wants it with
+    /// `OP_PUT` and dropping what no slot wants, as a value updated in place, or `None`.
+    fn put_in_place(&self, stack: &[Slot], wanted: &[Option<ValueId>]) -> Option<Block> {
+        let mut stack = stack.to_vec();
+        let mut out = Block::new();
+        for &v in wanted.iter().flatten() {
+            if !stack.contains(&Slot::Value(v)) {
+                out.push(Item::Push(self.push_of(v)?));
+                stack.push(Slot::Value(v));
+            }
+        }
+        let fits = |stack: &[Slot], at: usize| match wanted[at] {
+            Some(v) => stack[at] == Slot::Value(v),
+            None => true,
+        };
+        let unwanted = |slot: Slot| match slot {
+            Slot::Value(v) => !wanted.contains(&Some(v)),
+            Slot::Junk => true,
+        };
+        while stack.len() > wanted.len() {
+            let top = stack.pop().expect("longer than wanted");
+            let free = (0..wanted.len())
+                .find(|&at| wanted[at].map(Slot::Value) == Some(top) && unwanted(stack[at]));
+            match free {
+                Some(at) => {
+                    out.extend([int(stack.len() - 1 - at), Item::Op(Opcode::Put)]);
+                    stack[at] = top;
+                }
+                None => out.push(Item::Op(Opcode::Drop)),
+            }
+        }
+        (stack.len() == wanted.len() && (0..wanted.len()).all(|at| fits(&stack, at))).then_some(out)
+    }
+
     /// The depth of the shallowest `value` among the `original` items under the top `built`.
     fn depth_below(&self, value: ValueId, built: usize, original: usize) -> Option<usize> {
         let mut slots = self.stack.iter().rev().skip(built).take(original);
@@ -636,6 +690,16 @@ impl Scheduler<'_> {
         let slot = self.stack.len() - 1 - depth;
         self.stack.remove(slot);
     }
+}
+
+/// The value each slot of `target` holds, or `None` for junk.
+fn wanted(yields: &[ValueId], target: &[Joined]) -> Vec<Option<ValueId>> {
+    let value = |slot: &Joined| match *slot {
+        Joined::Keep(v) => Some(v),
+        Joined::Result(i) => Some(yields[i]),
+        Joined::Junk => None,
+    };
+    target.iter().map(value).collect()
 }
 
 /// An arm's own end as a joined layout: each value used after the `if` once, each yield, and

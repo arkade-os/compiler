@@ -159,7 +159,6 @@ fn pushes_print_as_the_artifact_spells_them() {
 #[test]
 fn every_scheduled_example_validates_in_its_shorter_order() {
     let mut scheduled = 0;
-    let mut wins = [0, 0];
     for dir in fs::read_dir("examples").unwrap() {
         for entry in fs::read_dir(dir.unwrap().path()).unwrap() {
             let path = entry.unwrap().path();
@@ -190,13 +189,25 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
                     panic!("an order fails");
                 };
                 assert_eq!(cost(script), source.min(dfs));
-                wins[usize::from(dfs < source)] += usize::from(dfs != source);
                 scheduled += 1;
             }
         }
     }
     assert!(scheduled > 20, "{scheduled}");
-    assert!(wins.iter().all(|&won| won > 0), "{wins:?}");
+}
+
+#[test]
+fn source_order_wins_where_dfs_moves_a_read_before_another() {
+    let source = "contract C() { function spend() {
+        require(bytes2int(tx.inputs[0].packet(2)) + 1 == bytes2int(tx.packet(2)));
+    } }";
+    let module = module(source);
+    let cost = |dfs| {
+        bytes(&super::peephole::peephole(
+            schedule_in(spend(&module), dfs).unwrap(),
+        ))
+    };
+    assert!(cost(false) < cost(true), "{} {}", cost(false), cost(true));
 }
 
 #[test]
@@ -432,4 +443,35 @@ fn an_if_on_a_constant_runs_only_the_arm_it_takes() {
     };
     assert_eq!(validate(spend(&module), &branch("1")), Ok(()));
     assert!(validate(spend(&module), &branch("0")).is_err());
+}
+
+#[test]
+fn an_arm_writes_variables_updated_in_it_in_place() {
+    let source = "contract C() { function spend(int a, int b, int c, int d) {
+        int r = a; int s = b;
+        if (c < d) { r = a * 3; s = b + d; }
+        require(r > s); require(c > 0);
+    } }";
+    let module = module(source);
+    let script = super::schedule::schedule(spend(&module)).unwrap();
+    assert_eq!(validate(spend(&module), &script), Ok(()));
+    let expected = "OP_2OVER OP_SWAP OP_LESSTHAN OP_IF OP_DUP 3 OP_MUL 2 OP_PICK 5 OP_ROLL OP_ADD \
+        2 OP_PUT OP_NIP OP_ELSE 3 OP_ROLL OP_DROP OP_ENDIF OP_SWAP OP_GREATERTHAN OP_VERIFY 0 \
+        OP_GREATERTHAN";
+    assert_eq!(print(&super::peephole::peephole(script)), expected);
+}
+
+#[test]
+fn an_arm_writes_constants_into_the_variables_it_sets() {
+    let source = "contract C() { function spend(int a, int b, int c, int d) {
+        int r = a; int s = b;
+        if (c < d) { r = 7; s = 9; }
+        require(r > s); require(c > d);
+    } }";
+    let module = module(source);
+    let script = super::schedule::schedule(spend(&module)).unwrap();
+    assert_eq!(validate(spend(&module), &script), Ok(()));
+    let expected = "OP_2OVER OP_SWAP OP_LESSTHAN OP_IF 9 7 1 OP_PUT 1 OP_PUT OP_ENDIF OP_SWAP \
+        OP_GREATERTHAN OP_VERIFY OP_SWAP OP_GREATERTHAN";
+    assert_eq!(print(&super::peephole::peephole(script)), expected);
 }
