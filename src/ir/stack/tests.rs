@@ -354,3 +354,63 @@ fn the_operand_of_op_size_is_moved_not_copied() {
         "{printed}"
     );
 }
+
+/// The emitter's assembly as items, to cost it as the scheduler costs its own.
+fn items(asm: &[String]) -> Block {
+    let item = |token: &String| match Opcode::ALL.iter().find(|op| op.name() == token) {
+        Some(&opcode) => Item::Op(opcode),
+        None if token.starts_with('<') => Item::Push(Push::Constructor(token.clone())),
+        None => match token.strip_prefix("0x") {
+            Some(hex) => {
+                let digits = (0..hex.len()).step_by(2).map(|i| &hex[i..i + 2]);
+                let bytes = digits.map(|byte| u8::from_str_radix(byte, 16).expect("hex"));
+                Item::Push(Push::Literal(Literal::Bytes(bytes.collect())))
+            }
+            None => int(token),
+        },
+    };
+    asm.iter().map(item).collect()
+}
+
+#[test]
+fn no_example_function_is_longer_than_the_emitter_makes_it() {
+    let mut longer = Vec::new();
+    for dir in fs::read_dir("examples").unwrap() {
+        for entry in fs::read_dir(dir.unwrap().path()).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "ark") {
+                continue;
+            }
+            let analysis = imports::analyze_file(&path, &[], false);
+            let (Some((program, file)), Ok(artifact)) =
+                (analysis.program(), crate::compile_file(&path))
+            else {
+                continue;
+            };
+            let module = lower::lower(program, file).expect("lowers");
+            let module = module.inline().gvn().split_checks();
+            for (_, function) in module.functions.iter() {
+                let Ok(script) = super::schedule::schedule(function) else {
+                    continue;
+                };
+                let emitted = artifact.functions.iter().find(|f| f.name == function.name);
+                let asm = &emitted
+                    .and_then(|f| f.arkade.as_ref())
+                    .expect("emitted")
+                    .asm;
+                let (old, new) = (
+                    bytes(&items(asm)),
+                    bytes(&super::peephole::peephole(script)),
+                );
+                if new > old {
+                    longer.push(format!(
+                        "{} {}: {old} -> {new}",
+                        path.display(),
+                        function.name
+                    ));
+                }
+            }
+        }
+    }
+    assert!(longer.is_empty(), "{longer:#?}");
+}
