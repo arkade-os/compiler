@@ -20,7 +20,7 @@ cargo run --release -p arkade-superopt -- harvest examples/*/*.ark tests/e2e/con
 - `harvest` compiles contracts and counts where the learned rewrites match the Arkade Script of
   their functions, so the rewrites worth adding to the compiler come first. A file ending in
   `.asm` is read as assembly instead, which is how to measure a script the compiler did not
-  build. A rewrite never spans a token `superopt` does not model, such as a placeholder. Each
+  build. A rewrite never spans a token `superopt` does not model, such as `OP_IF`. Each
   domain ends with the bytes its rewrites leave, and the bytes the proven ones among the listed
   rewrites leave.
 
@@ -28,6 +28,13 @@ A script is opcodes and pushes, spelled as the compiler's assembly spells them: 
 decimal, other bytes as `0x` and hex digits. A push of an item that an opcode pushes is that
 opcode, as the VM requires. A rewrite saves bytes, so a push costs its length and the one to
 three bytes that announce it.
+
+A placeholder such as `<pk>` is a push of an item nobody knows yet: any item of up to 520 bytes,
+the same wherever the name repeats. Its size is unknown too, so it counts as one byte and a
+rewrite never pushes a placeholder more often than the script it replaces. Learned rewrites
+number their placeholders in the order they appear, `<0> <1> OP_SWAP` to `<1> <0>`, and match
+any names. The test stacks give each placeholder twelve kinds of item; the VM replay does not
+cover placeholders.
 
 ## What it models
 

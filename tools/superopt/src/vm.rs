@@ -117,11 +117,15 @@ pub fn opcodes() -> impl Iterator<Item = Opcode> {
     OPCODES.into_iter().chain(assets::OPCODES)
 }
 
-/// One instruction of a script: an opcode, or a push of an item that no opcode pushes.
+/// One instruction of a script: an opcode, a push of an item that no opcode pushes, or a
+/// placeholder.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Token {
     Op(Opcode),
     Push(Item),
+    /// A push of an item that is only known when the contract is instantiated. Placeholders
+    /// of one number push the same item.
+    Param(usize),
 }
 
 impl From<Opcode> for Token {
@@ -141,20 +145,21 @@ impl Token {
         }
     }
 
-    /// The item a push leaves on the stack.
+    /// The item a push of a constant leaves on the stack.
     pub fn pushed(&self) -> Option<Item> {
         let small = |op| SMALL_INTS.iter().position(|small| small == op);
         match self {
+            Token::Param(_) => None,
             Token::Push(item) => Some(Item::clone(item)),
             Token::Op(Opcode::Negate1) => Some(Rc::from([0x81])),
             Token::Op(op) => small(op).map(|value| encode(&value.into()).expect("small")),
         }
     }
 
-    /// The bytes the token takes in a script.
+    /// The bytes the token takes in a script, or the least a placeholder can take.
     pub fn size(&self) -> usize {
         match self {
-            Token::Op(_) => 1,
+            Token::Op(_) | Token::Param(_) => 1,
             Token::Push(item) => match item.len() {
                 len @ ..=75 => 1 + len,
                 len @ ..=255 => 2 + len,
@@ -169,6 +174,7 @@ impl std::fmt::Display for Token {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Token::Op(op) => f.write_str(op.name()),
+            Token::Param(number) => write!(f, "<{number}>"),
             Token::Push(item) => match decode(item) {
                 Ok(number) => write!(f, "{number}"),
                 Err(_) => {
@@ -184,7 +190,7 @@ impl std::fmt::Debug for Token {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Token::Op(op) => write!(f, "{op:?}"),
-            Token::Push(_) => write!(f, "Push({self})"),
+            Token::Push(_) | Token::Param(_) => write!(f, "Push({self})"),
         }
     }
 }
@@ -476,6 +482,57 @@ pub fn env(index: usize) -> &'static Env {
     &ENVS[index % ENVS.len()]
 }
 
+/// What a script runs in besides its stack: a transaction, and the test stack's number,
+/// which decides the items its placeholders push.
+#[derive(Clone, Copy)]
+pub struct World<'a> {
+    pub env: &'a Env,
+    index: usize,
+}
+
+impl<'a> From<&'a Env> for World<'a> {
+    fn from(env: &'a Env) -> Self {
+        World { env, index: 0 }
+    }
+}
+
+pub fn world(index: usize) -> World<'static> {
+    World {
+        env: env(index),
+        index,
+    }
+}
+
+impl World<'_> {
+    /// The item a placeholder pushes. In the first world placeholders push different items
+    /// that no test stack holds, which is what a proof by moves needs.
+    fn param(&self, number: usize) -> Item {
+        let tag = number.to_le_bytes();
+        if self.index == 0 {
+            return [b"<", &tag[..], b">"].concat().into();
+        }
+        let seed = u64::from_le_bytes(tag) ^ (self.index as u64).rotate_left(32);
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        state ^= state >> 29;
+        state = state.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let (pick, fill) = ((state >> 40) % 12, state.to_le_bytes()[1]);
+        match pick {
+            0 => Rc::from([]),
+            1 => Rc::from([1]),
+            2 => Rc::from([2]),
+            3 => Rc::from([0x81]),
+            4 => Rc::from([0]),
+            5 => Rc::from([0, 0x80]),
+            6 => Rc::from([fill | 1]),
+            7 => Rc::from([fill, 1]),
+            8 => Rc::from([fill | 1; 20]),
+            9 => Rc::from([fill | 1; 32]),
+            10 => Rc::from([2; 33]),
+            _ => Rc::from([fill | 1; MAX_ELEMENT_SIZE]),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Halt {
     /// The script fails whatever lies below the known items.
@@ -645,14 +702,13 @@ fn fixed(number: &BigInt, size: usize) -> Result<Item, Halt> {
     Ok(bytes.into())
 }
 
-pub fn step(token: &Token, stack: &mut Vec<Item>, env: &Env) -> Result<(), Halt> {
+pub fn step(token: &Token, stack: &mut Vec<Item>, world: World) -> Result<(), Halt> {
     match token {
-        Token::Op(op) => opcode(*op, stack, env),
-        Token::Push(item) => {
-            stack.push(Item::clone(item));
-            Ok(())
-        }
+        Token::Op(op) => return opcode(*op, stack, world.env),
+        Token::Push(item) => stack.push(Item::clone(item)),
+        Token::Param(number) => stack.push(world.param(*number)),
     }
+    Ok(())
 }
 
 /// The items one opcode leaves in place of `stack`, when it succeeds on it.
@@ -876,15 +932,16 @@ fn opcode(op: Opcode, stack: &mut Vec<Item>, env: &Env) -> Result<(), Halt> {
 
 /// The stack `script` leaves, or `None` when it fails, with the most items it held above
 /// where it started.
-pub fn run(
+pub fn run<'a>(
     script: &[Token],
     stack: &[Item],
-    env: &Env,
+    world: impl Into<World<'a>>,
 ) -> Result<(Option<Vec<Item>>, usize), Halt> {
+    let world = world.into();
     let mut items = stack.to_vec();
     let mut peak = 0;
     for token in script {
-        match step(token, &mut items, env) {
+        match step(token, &mut items, world) {
             Ok(()) => peak = peak.max(items.len().saturating_sub(stack.len())),
             Err(Halt::Fail) => return Ok((None, peak)),
             Err(Halt::Deep) => return Err(Halt::Deep),

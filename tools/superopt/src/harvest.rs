@@ -8,7 +8,7 @@ pub type Table = HashMap<Vec<Token>, Vec<Token>>;
 
 /// The maximal runs of at least two tokens that `parse` recognises. Any other token, such as a
 /// placeholder or `OP_IF`, ends a run: no rewrite may span it.
-pub fn runs(asm: &[String], parse: impl Fn(&str) -> Option<Token>) -> Vec<Vec<Token>> {
+pub fn runs(asm: &[String], mut parse: impl FnMut(&str) -> Option<Token>) -> Vec<Vec<Token>> {
     let ops: Vec<Option<Token>> = asm.iter().map(|token| parse(token)).collect();
     ops.split(Option::is_none)
         .filter(|run| run.len() >= 2)
@@ -16,9 +16,26 @@ pub fn runs(asm: &[String], parse: impl Fn(&str) -> Option<Token>) -> Vec<Vec<To
         .collect()
 }
 
+/// `window` with its placeholders numbered in the order they first appear, as a learned
+/// rewrite numbers them, and the numbers they had.
+fn schematic(window: &[Token]) -> (Vec<Token>, Vec<usize>) {
+    let mut numbers = Vec::new();
+    let rename = |token: &Token| match token {
+        Token::Param(number) => {
+            let known = numbers.iter().position(|other| other == number);
+            Token::Param(known.unwrap_or_else(|| {
+                numbers.push(*number);
+                numbers.len() - 1
+            }))
+        }
+        other => other.clone(),
+    };
+    (window.iter().map(rename).collect(), numbers)
+}
+
 pub fn hits(run: &[Token], lhs: &[Token]) -> usize {
     run.windows(lhs.len().max(1))
-        .filter(|window| window == &lhs)
+        .filter(|window| schematic(window).0 == lhs)
         .count()
 }
 
@@ -30,14 +47,19 @@ pub fn rewrite(run: &[Token], table: &Table) -> Vec<Token> {
     let mut done: Vec<Token> = Vec::with_capacity(run.len());
     while let Some(token) = pending.pop_front() {
         done.push(token);
-        let matched = (1..=longest.min(done.len()))
-            .find_map(|len| table.get(&done[done.len() - len..]).map(|rhs| (len, rhs)));
-        if let Some((len, rhs)) = matched {
+        let matched = (1..=longest.min(done.len())).find_map(|len| {
+            let (window, numbers) = schematic(&done[done.len() - len..]);
+            table.get(&window).map(|rhs| (len, rhs, numbers))
+        });
+        if let Some((len, rhs, numbers)) = matched {
             done.truncate(done.len() - len);
             // The replacement goes back through the loop: it can complete a window that
             // starts before it.
             for token in rhs.iter().rev() {
-                pending.push_front(token.clone());
+                pending.push_front(match token {
+                    Token::Param(number) => Token::Param(numbers[*number]),
+                    other => other.clone(),
+                });
             }
         }
     }
@@ -64,6 +86,17 @@ mod tests {
             runs(&asm, parse),
             [script(&[Dup, Swap]), script(&[Int1, Add])]
         );
+    }
+
+    #[test]
+    fn a_rewrite_matches_placeholders_whatever_their_numbers() {
+        let param = Token::Param;
+        let swapped = vec![param(0), param(1), Swap.into()];
+        let table = Table::from([(swapped.clone(), vec![param(1), param(0)])]);
+        let run = vec![param(4), param(2), Swap.into(), Dup.into()];
+        assert_eq!(hits(&run, &swapped), 1);
+        assert_eq!(rewrite(&run, &table), [param(2), param(4), Dup.into()]);
+        assert_eq!(hits(&[param(3), param(3), Swap.into()], &swapped), 0);
     }
 
     #[test]

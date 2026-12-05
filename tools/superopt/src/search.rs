@@ -239,7 +239,7 @@ fn advance(states: &[Outcome], token: &Token) -> Option<Vec<Outcome>> {
                 return Some(None);
             };
             let mut stack = stack.clone();
-            match vm::step(token, &mut stack, vm::env(index)) {
+            match vm::step(token, &mut stack, vm::world(index)) {
                 Ok(()) => Some(Some(stack)),
                 Err(Halt::Fail) => Some(None),
                 Err(Halt::Deep) => None,
@@ -249,6 +249,30 @@ fn advance(states: &[Outcome], token: &Token) -> Option<Vec<Outcome>> {
 }
 
 type Pruned = HashSet<Vec<Token>>;
+
+/// Whether `script` numbers its placeholders in the order they first appear. Scripts that
+/// only differ in how they number them are one left side.
+fn in_order(script: &[Token]) -> bool {
+    let mut next = 0;
+    script.iter().all(|token| match token {
+        Token::Param(number) if *number == next => {
+            next += 1;
+            true
+        }
+        Token::Param(number) => *number < next,
+        _ => true,
+    })
+}
+
+/// Whether `rhs` pushes each placeholder no more often than `lhs`. A placeholder's size is
+/// unknown, so another copy of one may cost more than the rewrite saves.
+fn keeps_placeholders(lhs: &[Token], rhs: &[Token]) -> bool {
+    let count = |script: &[Token], token| script.iter().filter(|other| *other == token).count();
+    let params = rhs.iter().filter(|token| matches!(token, Token::Param(_)));
+    params
+        .into_iter()
+        .all(|token| count(rhs, token) <= count(lhs, token))
+}
 
 /// Calls `leaf` with every script that extends `script` by `remaining` bytes, contains no
 /// pruned window, and stays within the known items.
@@ -313,6 +337,7 @@ fn moves_only(script: &[Token]) -> bool {
                 Drop | Drop2 | Dup | Dup2 | Dup3 | Nip | Over | Over2 | Rot | Rot2 | Swap | Swap2
                 | Tuck,
             ) => true,
+            Token::Param(_) => true,
             // A pushed depth is not an item the script leaves.
             _ if token.pushed().is_some() => {
                 matches!(tokens.next(), Some(Token::Op(Pick | Roll | Put)))
@@ -332,7 +357,7 @@ fn top(stack: &[Item], depth: usize) -> &[Item] {
 
 fn compare(lhs: &[Token], rhs: &[Token], checks: &[Vec<Item>]) -> Verdict {
     let run =
-        |script, index: usize, depth| vm::run(script, top(&checks[index], depth), vm::env(index));
+        |script, index: usize, depth| vm::run(script, top(&checks[index], depth), vm::world(index));
     let reads = |depth: usize| {
         (0..FINGERPRINTS.min(checks.len())).all(|index| run(lhs, index, depth).is_ok())
     };
@@ -358,7 +383,7 @@ fn compare(lhs: &[Token], rhs: &[Token], checks: &[Vec<Item>]) -> Verdict {
     }
     let distinct = distinct(checks[0].len());
     let result =
-        |script| vm::run(script, top(&distinct, depth), vm::env(0)).map(|(outcome, _)| outcome);
+        |script| vm::run(script, top(&distinct, depth), vm::world(0)).map(|(outcome, _)| outcome);
     let proven = moves_only(lhs) && moves_only(rhs) && result(lhs) == result(rhs);
     Verdict::Equivalent {
         depth,
@@ -406,10 +431,12 @@ pub fn learn(alphabet: &[Token], max_len: usize) -> Learned {
         for len in 0..=max_len {
             let mut leaf = |script: &[Token], outcomes: &[Outcome], pruned: &mut Pruned| {
                 let fails = |(index, stack): (usize, &Vec<Item>)| {
-                    matches!(vm::run(script, stack, vm::env(index)), Ok((None, _)))
+                    matches!(vm::run(script, stack, vm::world(index)), Ok((None, _)))
                 };
                 if outcomes.iter().all(Option::is_none) && checks.iter().enumerate().all(fails) {
-                    learned.dead.push((domain, script.to_vec()));
+                    if in_order(script) {
+                        learned.dead.push((domain, script.to_vec()));
+                    }
                     pruned.insert(script.to_vec());
                     return ControlFlow::Continue(());
                 }
@@ -417,7 +444,11 @@ pub fn learn(alphabet: &[Token], max_len: usize) -> Learned {
                     Entry::Vacant(entry) => {
                         entry.insert(script.to_vec());
                     }
-                    Entry::Occupied(entry) if vm::size(entry.get()) < vm::size(script) => {
+                    Entry::Occupied(entry)
+                        if vm::size(entry.get()) < vm::size(script)
+                            && in_order(script)
+                            && keeps_placeholders(script, entry.get()) =>
+                    {
                         let verdict = compare(script, entry.get(), &checks);
                         if matches!(verdict, Verdict::Equivalent { .. }) {
                             pruned.insert(script.to_vec());
@@ -462,14 +493,14 @@ pub fn optimize(
     let target = fingerprints
         .iter()
         .enumerate()
-        .map(|(index, stack)| vm::run(script, stack, vm::env(index)).map(|(outcome, _)| outcome))
+        .map(|(index, stack)| vm::run(script, stack, vm::world(index)).map(|(outcome, _)| outcome))
         .collect::<Result<Vec<Outcome>, Halt>>()?;
     let start: Vec<Outcome> = fingerprints.into_iter().map(Some).collect();
     let checks = stacks(domain, CHECKS, true, depth);
     let mut found = None;
     for len in 0..below {
         let mut leaf = |candidate: &[Token], outcomes: &[Outcome], _: &mut Pruned| {
-            if outcomes != target {
+            if outcomes != target || !keeps_placeholders(script, candidate) {
                 return ControlFlow::Continue(());
             }
             let verdict = compare(script, candidate, &checks);
@@ -507,7 +538,7 @@ pub fn vectors(alphabet: &[Token], mut emit: impl FnMut(&[Token], &[Item], usize
             if script.len() == 1 && round % 2 == 1 {
                 stack[DEPTH - 3..].fill_with(|| number(rng.below(3)));
             }
-            if let Ok((outcome, _)) = vm::run(&script, &stack, vm::env(index)) {
+            if let Ok((outcome, _)) = vm::run(&script, &stack, vm::world(index)) {
                 emit(&script, &stack, index % vm::envs().len(), &outcome);
             }
         }
@@ -671,6 +702,29 @@ mod tests {
             super::check(&deep(65, Pick), &[], Domain::Bytes),
             Verdict::Deep
         );
+    }
+
+    #[test]
+    fn placeholders_are_learned_once_and_never_copied() {
+        let (a, b) = (Token::Param(0), Token::Param(1));
+        let alphabet = [a.clone(), b.clone(), Swap.into(), Dup.into(), Drop.into()];
+        let rules = learn(&alphabet, 3).rules;
+        let rhs = |lhs: &[Token]| {
+            let found = rules
+                .iter()
+                .find(|rule| rule.domain == Domain::Bytes && rule.lhs == lhs);
+            found.map(|rule| rule.rhs.clone())
+        };
+        let swap = |first: &Token, second: &Token| vec![first.clone(), second.clone(), Swap.into()];
+        assert_eq!(rhs(&swap(&a, &b)), Some(vec![b.clone(), a.clone()]));
+        assert_eq!(rhs(&swap(&b, &a)), None);
+        assert_eq!(rhs(&[a.clone(), Drop.into()]), Some(vec![]));
+        let copied = [a.clone(), Dup.into(), Dup.into()];
+        assert!(!keeps_placeholders(
+            &copied,
+            &[a.clone(), a.clone(), a.clone()]
+        ));
+        assert!(keeps_placeholders(&swap(&a, &b), &[b, a]));
     }
 
     #[test]

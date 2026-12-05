@@ -46,6 +46,7 @@ const PRELUDE: &str = "\
 (declare-fun inputpacket_ok (Item Item) Bool)
 (declare-fun inputpacket (Item Item) Item)
 (declare-fun inputpacket_found (Item Item) Bool)
+(declare-fun param (Int) Item)
 (declare-fun bytes (Int) Item)
 (declare-fun code (Item) Int)
 (declare-fun sha256 (Item) Item)
@@ -950,6 +951,11 @@ fn execute(
         match token {
             Token::Op(op) => machine.step(*op)?,
             Token::Push(item) => machine.push(item),
+            Token::Param(number) => {
+                let item = Item::of("param", &literal(*number));
+                machine.know(&item, &Bool::constant(true));
+                machine.stack.push(Slot::Raw(item));
+            }
         }
     }
     Ok(Run {
@@ -1561,6 +1567,7 @@ mod tests {
         let len = std::env::var("SUPEROPT_AUDIT_LEN").map_or(2, |len| len.parse().unwrap());
         let ops = [Negate1, Int0, Int1, Int2].into_iter().chain(vm::opcodes());
         let pushes = [&[17][..], &[0]].map(Token::push);
+        let pushes = pushes.into_iter().chain([Token::Param(0), Token::Param(1)]);
         let alphabet: Vec<Token> = ops.map(Token::from).chain(pushes).collect();
         let refuted = crate::search::learn(&alphabet, len).refuted;
         assert!(!refuted.is_empty());
@@ -1568,6 +1575,38 @@ mod tests {
             assert!(
                 super::prove(&lhs, &rhs, domain).is_err(),
                 "{domain:?}: {lhs:?} => {rhs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_placeholder_is_an_unknown_item() {
+        if !solver() {
+            return;
+        }
+        let (a, b) = (Token::Param(0), Token::Param(1));
+        let with = |param: &Token, ops: &[Opcode]| [vec![param.clone()], script(ops)].concat();
+        let proven = [
+            (with(&a, &[Equal, Verify]), with(&a, &[EqualVerify])),
+            (with(&a, &[Dup, Add]), with(&a, &[Mul2])),
+            (
+                vec![a.clone(), b.clone(), Swap.into()],
+                vec![b.clone(), a.clone()],
+            ),
+        ];
+        for (lhs, rhs) in proven {
+            let result = super::prove(&lhs, &rhs, Domain::Bytes);
+            assert!(result.is_ok(), "{lhs:?} => {rhs:?}: {result:?}");
+        }
+        let refuted = [
+            (vec![a.clone()], vec![b]),
+            (with(&a, &[Size, Nip]), script(&[Int1])),
+            (with(&a, &[Int0, Add]), vec![a]),
+        ];
+        for (lhs, rhs) in refuted {
+            assert!(
+                super::prove(&lhs, &rhs, Domain::Int).is_err(),
+                "{lhs:?} => {rhs:?}"
             );
         }
     }
