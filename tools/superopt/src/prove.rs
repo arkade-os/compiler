@@ -1569,7 +1569,7 @@ mod tests {
         let pushes = [&[17][..], &[0]].map(Token::push);
         let pushes = pushes.into_iter().chain([Token::Param(0), Token::Param(1)]);
         let alphabet: Vec<Token> = ops.map(Token::from).chain(pushes).collect();
-        let refuted = crate::search::learn(&alphabet, len).refuted;
+        let refuted = crate::search::learn(&alphabet, len, 1).refuted;
         assert!(!refuted.is_empty());
         for (domain, lhs, rhs) in refuted {
             assert!(

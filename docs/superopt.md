@@ -24,6 +24,9 @@ cargo run --release -p arkade-superopt -- harvest examples/*/*.ark tests/e2e/con
   domain ends with the bytes its rewrites leave, and the bytes the proven ones among the listed
   rewrites leave.
 
+`learn` and `harvest` take `--jobs` for the number of threads to search and prove on. The
+output is the same for any number.
+
 A script is opcodes and pushes, spelled as the compiler's assembly spells them: a number in
 decimal, other bytes as `0x` and hex digits. A push of an item that an opcode pushes is that
 opcode, as the VM requires. A rewrite saves bytes, so a push costs its length and the one to

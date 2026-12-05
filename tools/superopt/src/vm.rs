@@ -1,7 +1,7 @@
 //! The subset of Arkade Script without branches or signatures, executed on the top items of
 //! a stack whose lower part is unknown.
 
-use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::LazyLock;
 
 use arkade_compiler::opcodes::Opcode;
@@ -9,7 +9,7 @@ use num_bigint::{BigInt, Sign};
 
 use crate::assets::{self, AssetId, AssetInput, AssetOutput, Control, Group, Packet};
 
-pub type Item = Rc<[u8]>;
+pub type Item = Arc<[u8]>;
 
 pub const MAX_ELEMENT_SIZE: usize = 520;
 const MAX_INDEX_SIZE: usize = 4;
@@ -151,7 +151,7 @@ impl Token {
         match self {
             Token::Param(_) => None,
             Token::Push(item) => Some(Item::clone(item)),
-            Token::Op(Opcode::Negate1) => Some(Rc::from([0x81])),
+            Token::Op(Opcode::Negate1) => Some(Arc::from([0x81])),
             Token::Op(op) => small(op).map(|value| encode(&value.into()).expect("small")),
         }
     }
@@ -517,18 +517,18 @@ impl World<'_> {
         state = state.wrapping_mul(0xbf58_476d_1ce4_e5b9);
         let (pick, fill) = ((state >> 40) % 12, state.to_le_bytes()[1]);
         match pick {
-            0 => Rc::from([]),
-            1 => Rc::from([1]),
-            2 => Rc::from([2]),
-            3 => Rc::from([0x81]),
-            4 => Rc::from([0]),
-            5 => Rc::from([0, 0x80]),
-            6 => Rc::from([fill | 1]),
-            7 => Rc::from([fill, 1]),
-            8 => Rc::from([fill | 1; 20]),
-            9 => Rc::from([fill | 1; 32]),
-            10 => Rc::from([2; 33]),
-            _ => Rc::from([fill | 1; MAX_ELEMENT_SIZE]),
+            0 => Arc::from([]),
+            1 => Arc::from([1]),
+            2 => Arc::from([2]),
+            3 => Arc::from([0x81]),
+            4 => Arc::from([0]),
+            5 => Arc::from([0, 0x80]),
+            6 => Arc::from([fill | 1]),
+            7 => Arc::from([fill, 1]),
+            8 => Arc::from([fill | 1; 20]),
+            9 => Arc::from([fill | 1; 32]),
+            10 => Arc::from([2; 33]),
+            _ => Arc::from([fill | 1; MAX_ELEMENT_SIZE]),
         }
     }
 }
@@ -572,7 +572,7 @@ pub fn decode(item: &[u8]) -> Result<BigInt, Halt> {
 pub fn encode(number: &BigInt) -> Result<Item, Halt> {
     let (sign, mut bytes) = number.to_bytes_le();
     if sign == Sign::NoSign {
-        return Ok(Rc::from([]));
+        return Ok(Arc::from([]));
     }
     let sign_bit = if sign == Sign::Minus { 0x80 } else { 0 };
     let last = bytes.len() - 1;
@@ -614,12 +614,12 @@ pub(crate) fn push_number(stack: &mut Vec<Item>, number: &BigInt) -> Result<(), 
 }
 
 fn push_bool(stack: &mut Vec<Item>, value: bool) {
-    stack.push(if value { Rc::from([1]) } else { Rc::from([]) });
+    stack.push(if value { Arc::from([1]) } else { Arc::from([]) });
 }
 
 fn peek(stack: &[Item], depth: usize) -> Result<Item, Halt> {
     let index = stack.len().checked_sub(depth + 1).ok_or(Halt::Deep)?;
-    Ok(Rc::clone(&stack[index]))
+    Ok(Arc::clone(&stack[index]))
 }
 
 fn copy(stack: &mut Vec<Item>, depth: usize, count: usize) -> Result<(), Halt> {
@@ -666,7 +666,7 @@ fn push_script(stack: &mut Vec<Item>, script: &[u8]) -> Result<(), Halt> {
 /// The number that `bytes` encode once redundant top bytes are dropped.
 fn minimal(bytes: &[u8]) -> Result<Item, Halt> {
     let Some((&last, rest)) = bytes.split_last() else {
-        return Ok(Rc::from([]));
+        return Ok(Arc::from([]));
     };
     let mut magnitude = [rest, &[last & 0x7f]].concat();
     magnitude.truncate(
@@ -747,7 +747,7 @@ fn opcode(op: Opcode, stack: &mut Vec<Item>, env: &Env) -> Result<(), Halt> {
         Opcode::Tuck => {
             let top = pop(stack)?;
             let below = pop(stack)?;
-            stack.extend([Rc::clone(&top), below, top]);
+            stack.extend([Arc::clone(&top), below, top]);
         }
         Opcode::IfDup => {
             let top = peek(stack, 0)?;

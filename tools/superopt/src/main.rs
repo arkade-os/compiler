@@ -3,6 +3,7 @@
 
 mod assets;
 mod harvest;
+mod jobs;
 mod prove;
 mod search;
 mod smt;
@@ -41,6 +42,9 @@ enum Command {
         /// Ask Z3 to prove each rewrite that moves alone do not prove.
         #[arg(long)]
         prove: bool,
+        /// Threads to search and prove on. The output does not depend on it.
+        #[arg(long, default_value_t = 1)]
+        jobs: usize,
     },
     /// Report the weakest domain in which RHS can replace LHS, with a stack for each
     /// domain where it cannot.
@@ -54,6 +58,9 @@ enum Command {
         contracts: Vec<PathBuf>,
         #[arg(long, default_value_t = 3)]
         max_len: usize,
+        /// Threads to search and prove on. The output does not depend on it.
+        #[arg(long, default_value_t = 1)]
+        jobs: usize,
     },
     /// Print scripts with their results as JSON lines, to compare against the VM.
     #[command(hide = true)]
@@ -163,19 +170,34 @@ fn describe(
     }
 }
 
-fn learn(max_len: usize, consts: &[String], rust: bool, prove: bool) -> Result<(), String> {
+fn learn(
+    max_len: usize,
+    consts: &[String],
+    rust: bool,
+    prove: bool,
+    jobs: usize,
+) -> Result<(), String> {
     let pushed = |text: &String| constant(text).ok_or_else(|| format!("{text} is no constant"));
     let mut alphabet = consts.iter().map(pushed).collect::<Result<Vec<_>, _>>()?;
     alphabet.extend(vm::opcodes().map(Token::from));
     let started = Instant::now();
-    let learned = search::learn(&alphabet, max_len);
+    let learned = search::learn(&alphabet, max_len, jobs);
+    let asked = |rule: &search::Rule| {
+        let by_moves = matches!(rule.verdict, Verdict::Equivalent { proven: true, .. });
+        (prove && !rust && !by_moves).then(|| prove::prove(&rule.lhs, &rule.rhs, rule.domain))
+    };
+    let mut proofs = jobs::each(jobs, &learned.rules, asked).into_iter();
     for domain in Domain::ALL {
         println!("// {}", domain.name());
-        for rule in learned.rules.iter().filter(|rule| rule.domain == domain) {
+        for rule in &learned.rules {
+            let proof = proofs.next().flatten();
+            if rule.domain != domain {
+                continue;
+            }
             if rust {
                 println!("(&{:?}, &{:?}),", rule.lhs, rule.rhs);
             } else {
-                let solver = || prove.then(|| prove::prove(&rule.lhs, &rule.rhs, domain));
+                let solver = || proof;
                 println!(
                     "{} => {}  // {}",
                     asm(&rule.lhs),
@@ -259,7 +281,7 @@ fn optimize(script: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn harvest(contracts: &[PathBuf], max_len: usize) -> Result<(), String> {
+fn harvest(contracts: &[PathBuf], max_len: usize, jobs: usize) -> Result<(), String> {
     let mut names = Vec::new();
     let mut parse = |text: &str| {
         let spelled = text.starts_with("OP_") || text.starts_with('<') || constant(text).is_some();
@@ -306,7 +328,7 @@ fn harvest(contracts: &[PathBuf], max_len: usize) -> Result<(), String> {
         alphabet.extend([Token::Param(0), Token::Param(1)]);
     }
     alphabet.extend(vm::opcodes().map(Token::from));
-    let learned = search::learn(&alphabet, max_len);
+    let learned = search::learn(&alphabet, max_len, jobs);
 
     let before: usize = runs.iter().map(|(_, run)| vm::size(run)).sum();
     let (mut table, mut proven) = (harvest::Table::new(), harvest::Table::new());
@@ -326,9 +348,12 @@ fn harvest(contracts: &[PathBuf], max_len: usize) -> Result<(), String> {
         matched.sort_by_key(|&(total, rule, _)| {
             std::cmp::Reverse(total * (vm::size(&rule.lhs) - vm::size(&rule.rhs)))
         });
-        for (total, rule, first) in matched {
+        let asked = |&(_, rule, _): &(usize, &search::Rule, &str)| {
             let by_moves = matches!(rule.verdict, Verdict::Equivalent { proven: true, .. });
-            let proof = (!by_moves).then(|| prove::prove(&rule.lhs, &rule.rhs, domain));
+            (!by_moves).then(|| prove::prove(&rule.lhs, &rule.rhs, domain))
+        };
+        let proofs = jobs::each(jobs, &matched, asked);
+        for ((total, rule, first), proof) in matched.into_iter().zip(proofs) {
             if proof.as_ref().is_none_or(Result::is_ok) {
                 proven.insert(rule.lhs.clone(), rule.rhs.clone());
             }
@@ -423,9 +448,14 @@ fn main() -> ExitCode {
             consts,
             rust,
             prove,
-        } => learn(max_len, &consts, rust, prove),
+            jobs,
+        } => learn(max_len, &consts, rust, prove, jobs),
         Command::Check { lhs, rhs } => check(&lhs, &rhs),
-        Command::Harvest { contracts, max_len } => harvest(&contracts, max_len),
+        Command::Harvest {
+            contracts,
+            max_len,
+            jobs,
+        } => harvest(&contracts, max_len, jobs),
         Command::Optimize { script } => optimize(&script),
         Command::Vectors => {
             vectors();
