@@ -11,19 +11,27 @@ cargo run --release -p arkade-superopt -- optimize "OP_2 OP_PICK OP_2 OP_PICK"
 cargo run --release -p arkade-superopt -- harvest examples/*/*.ark tests/e2e/contracts/*.ark
 ```
 
-- `learn` lists every rewrite from a script of at most `--max-len` opcodes to a shorter one, and
-  the shortest scripts that always fail. `--rust` prints the rewrites as rewrite table entries.
+- `learn` lists every rewrite from a script of at most `--max-len` bytes to a shorter one, and
+  the shortest scripts that always fail. `--consts` names the constants the scripts may push.
+  `--rust` prints the rewrites as rewrite table entries.
 - `check` reports the weakest domain in which the second script can replace the first, and a
   stack that tells them apart in each domain where it cannot.
 - `optimize` searches for the shortest replacement of one script in each domain.
 - `harvest` compiles contracts and counts where the learned rewrites match the Arkade Script of
   their functions, so the rewrites worth adding to the compiler come first. A file ending in
   `.asm` is read as assembly instead, which is how to measure a script the compiler did not
-  build. A rewrite never spans a token `superopt` does not model.
+  build. A rewrite never spans a token `superopt` does not model, such as a placeholder. Each
+  domain ends with the bytes its rewrites leave, and the bytes the proven ones among the listed
+  rewrites leave.
+
+A script is opcodes and pushes, spelled as the compiler's assembly spells them: a number in
+decimal, other bytes as `0x` and hex digits. A push of an item that an opcode pushes is that
+opcode, as the VM requires. A rewrite saves bytes, so a push costs its length and the one to
+three bytes that announce it.
 
 ## What it models
 
-Stack shuffles, BigNum arithmetic, comparisons, `OP_CAT`, `OP_SIZE`, verification, slices
+Pushes, stack shuffles, BigNum arithmetic, comparisons, `OP_CAT`, `OP_SIZE`, verification, slices
 (`OP_SUBSTR`, `OP_LEFT`, `OP_RIGHT`), `OP_REVERSEBYTES`, the bitwise opcodes, `OP_BIN2NUM`,
 `OP_NUM2BIN`, the five hashes, and the reads of the transaction's version, locktime, id, weight,
 inputs, outputs, extension packets and asset groups: the opcodes in `tools/superopt/src/vm.rs`
@@ -112,4 +120,4 @@ Two tests keep the model honest. No candidate that the test stacks refute may be
 the facts must admit what the VM does: for the vectors that `scripts/e2e.sh` replays on the VM,
 with every item pinned to its real value, the solver must find the VM's result possible.
 `SUPEROPT_AUDIT_EVERY=1` checks every vector instead of one in a hundred, and
-`SUPEROPT_AUDIT_LEN=3` refutes candidates up to three opcodes.
+`SUPEROPT_AUDIT_LEN=3` refutes candidates up to three bytes.

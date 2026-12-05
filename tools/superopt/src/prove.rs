@@ -14,7 +14,7 @@ use num_bigint::BigInt;
 
 use crate::search::{Domain, DEPTH};
 use crate::smt::{self, Bool, Int, Item};
-use crate::vm::{MAX_ELEMENT_SIZE, SMALL_INTS};
+use crate::vm::{self, Token, MAX_ELEMENT_SIZE, SMALL_INTS};
 
 const PRELUDE: &str = "\
 (set-option :timeout 5000)
@@ -46,6 +46,8 @@ const PRELUDE: &str = "\
 (declare-fun inputpacket_ok (Item Item) Bool)
 (declare-fun inputpacket (Item Item) Item)
 (declare-fun inputpacket_found (Item Item) Bool)
+(declare-fun bytes (Int) Item)
+(declare-fun code (Item) Int)
 (declare-fun sha256 (Item) Item)
 (declare-fun ripemd160 (Item) Item)
 (declare-fun sha1 (Item) Item)
@@ -277,7 +279,10 @@ impl Machine<'_> {
     fn size(&mut self, slot: &Slot) -> Int {
         let number = match slot {
             Slot::Raw(item) => return item.size(),
-            Slot::Const(value) => literal(*value),
+            Slot::Const(value) => {
+                let encoded = vm::encode(&BigInt::from(*value)).expect("64 bits fit in an item");
+                return literal(encoded.len());
+            }
             Slot::Num(number) => number.clone(),
         };
         let size = smt::nsize(&number);
@@ -364,6 +369,29 @@ impl Machine<'_> {
             .insert(version.is(-1).implies(&program.size().is(32)));
         self.stack.push(Slot::Raw(program));
         self.read(version, -1, 16);
+    }
+
+    /// Pushes a constant: a number, or bytes that are known to be no number and to differ
+    /// from every other constant.
+    fn push(&mut self, bytes: &vm::Item) {
+        let Ok(number) = vm::decode(bytes) else {
+            let marked = [&bytes[..], &[1]].concat();
+            let code = literal(BigInt::from_bytes_le(num_bigint::Sign::Plus, &marked));
+            let item = Item::of("bytes", &code);
+            self.know(&item, &Bool::constant(true));
+            self.facts.insert(Bool::and(&[
+                Int::call("code", &[&item]).equals(&code),
+                item.size().equals(&literal(bytes.len())),
+                item.isnum().not(),
+                item.truthy().iff(&Bool::constant(vm::is_true(bytes))),
+            ]));
+            return self.stack.push(Slot::Raw(item));
+        };
+        self.facts.insert(self.in_range(&literal(number.clone())));
+        self.stack.push(match i64::try_from(&number) {
+            Ok(value) => Slot::Const(value),
+            Err(_) => Slot::Num(literal(number)),
+        });
     }
 
     fn constant(&mut self, op: Opcode) -> bool {
@@ -902,7 +930,7 @@ struct Run {
 }
 
 fn execute(
-    script: &[Opcode],
+    script: &[Token],
     inputs: &[Item],
     fits: bool,
     facts: &mut BTreeSet<Bool>,
@@ -918,8 +946,11 @@ fn execute(
     for input in inputs {
         machine.know(input, &Bool::constant(true));
     }
-    for &op in script {
-        machine.step(op)?;
+    for token in script {
+        match token {
+            Token::Op(op) => machine.step(*op)?,
+            Token::Push(item) => machine.push(item),
+        }
     }
     Ok(Run {
         ok: Bool::all(&machine.ok),
@@ -966,7 +997,7 @@ fn unmodelled(stop: Stop) -> String {
 }
 
 /// The items `script` reads.
-fn depth(script: &[Opcode]) -> Result<usize, String> {
+fn depth(script: &[Token]) -> Result<usize, String> {
     for depth in 0..=DEPTH {
         let (mut facts, mut items) = (BTreeSet::new(), BTreeSet::new());
         match execute(script, &names(depth), false, &mut facts, &mut items) {
@@ -980,7 +1011,7 @@ fn depth(script: &[Opcode]) -> Result<usize, String> {
 
 /// The query whose second `check-sat` is `unsat` exactly when the solver proves `rhs` can
 /// replace `lhs` under `assumed`, or why there is none.
-fn query(lhs: &[Opcode], rhs: &[Opcode], assumed: &Assumption) -> Result<String, String> {
+fn query(lhs: &[Token], rhs: &[Token], assumed: &Assumption) -> Result<String, String> {
     let inputs = names(assumed.kinds.len());
     let (mut facts, mut items) = (BTreeSet::new(), BTreeSet::new());
     let mut run = |script| execute(script, &inputs, assumed.fits, &mut facts, &mut items);
@@ -1034,7 +1065,7 @@ fn solve(smt: &str) -> Result<Vec<String>, String> {
     Ok(answer.lines().map(str::to_string).collect())
 }
 
-fn holds(lhs: &[Opcode], rhs: &[Opcode], assumed: &Assumption) -> Result<(), String> {
+fn holds(lhs: &[Token], rhs: &[Token], assumed: &Assumption) -> Result<(), String> {
     let answers = solve(&query(lhs, rhs, assumed)?)?;
     match answers.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["sat", "unsat"] => Ok(()),
@@ -1045,7 +1076,7 @@ fn holds(lhs: &[Opcode], rhs: &[Opcode], assumed: &Assumption) -> Result<(), Str
 
 /// When Z3 proves that `rhs` can replace `lhs` in `domain`, the least it had to assume about
 /// each item; else why the rewrite is not proven.
-pub fn prove(lhs: &[Opcode], rhs: &[Opcode], domain: Domain) -> Result<Assumption, String> {
+pub fn prove(lhs: &[Token], rhs: &[Token], domain: Domain) -> Result<Assumption, String> {
     let mut assumed = Assumption::uniform(domain, depth(lhs)?);
     holds(lhs, rhs, &assumed)?;
     let weaker = |assumed: &Assumption| holds(lhs, rhs, assumed).is_ok();
@@ -1074,8 +1105,12 @@ mod tests {
 
     use super::*;
     use crate::search::Outcome;
-    use crate::vm;
+    use crate::vm::script;
     use Opcode::*;
+
+    fn prove(lhs: &[Opcode], rhs: &[Opcode], domain: Domain) -> Result<Assumption, String> {
+        super::prove(&script(lhs), &script(rhs), domain)
+    }
 
     fn solver() -> bool {
         let found = Command::new("z3").arg("--version").output().is_ok();
@@ -1161,6 +1196,50 @@ mod tests {
             (&[Int0, InspectInputSequence], &[Int0, InspectOutputValue]),
         ] {
             let proof = prove(lhs, rhs, Domain::Bytes);
+            assert!(proof.is_err(), "{lhs:?} => {rhs:?}");
+        }
+    }
+
+    #[test]
+    fn proves_rewrites_with_pushes() {
+        if !solver() {
+            return;
+        }
+        let push = |item: &[u8]| Token::push(item);
+        let ops = |ops: &[Opcode]| script(ops);
+        let (raw, other, big) = (push(&[1, 0]), push(&[2, 0]), push(&[1; 9]));
+        for (lhs, rhs) in [
+            (vec![Int16.into(), Add1.into()], vec![push(&[17])]),
+            (vec![push(&[17]), Drop.into()], vec![]),
+            (
+                vec![Int0.into(), push(&[32]), Substr.into()],
+                vec![push(&[32]), Left.into()],
+            ),
+            (vec![raw.clone(), Size.into(), Nip.into()], ops(&[Int2])),
+            (vec![raw.clone(), other.clone(), Equal.into()], ops(&[Int0])),
+            (vec![raw.clone(), raw.clone(), Equal.into()], ops(&[Int1])),
+            (vec![raw.clone(), Verify.into()], vec![]),
+            (
+                vec![big.clone(), Int0.into(), Add.into()],
+                vec![big.clone()],
+            ),
+        ] {
+            let proof = super::prove(&lhs, &rhs, Domain::Bytes);
+            assert!(proof.is_ok(), "{lhs:?} => {rhs:?}: {proof:?}");
+        }
+        for (lhs, rhs) in [
+            (
+                vec![raw.clone(), Int0.into(), Add.into()],
+                vec![raw.clone()],
+            ),
+            (vec![raw.clone(), Equal.into()], vec![other, Equal.into()]),
+            (vec![push(&[0, 0]), Verify.into()], vec![]),
+            (
+                vec![push(&[17]), Equal.into()],
+                vec![push(&[18]), Equal.into()],
+            ),
+        ] {
+            let proof = super::prove(&lhs, &rhs, Domain::Bytes);
             assert!(proof.is_err(), "{lhs:?} => {rhs:?}");
         }
     }
@@ -1376,7 +1455,7 @@ mod tests {
     /// and the size limit pinned to their real values. `None` when the model or the solver
     /// cannot say.
     fn admits(
-        script: &[Opcode],
+        script: &[Token],
         stack: &[vm::Item],
         env: &vm::Env,
         outcome: &Outcome,
@@ -1452,11 +1531,9 @@ mod tests {
             return;
         }
         let every = std::env::var("SUPEROPT_AUDIT_EVERY").map_or(100, |n| n.parse().unwrap());
-        let alphabet: Vec<Opcode> = [Negate1]
-            .into_iter()
-            .chain(SMALL_INTS)
-            .chain(vm::opcodes())
-            .collect();
+        let ops = [Negate1].into_iter().chain(SMALL_INTS).chain(vm::opcodes());
+        let pushes = [&[17][..], &[0x80, 0], &[0], &[0xde, 0xad]].map(Token::push);
+        let alphabet: Vec<Token> = ops.map(Token::from).chain(pushes).collect();
         let (mut seen, mut checked, mut undecided) = (0, 0, 0);
         crate::search::vectors(&alphabet, |script, stack, env, outcome| {
             seen += 1;
@@ -1482,15 +1559,14 @@ mod tests {
             return;
         }
         let len = std::env::var("SUPEROPT_AUDIT_LEN").map_or(2, |len| len.parse().unwrap());
-        let alphabet: Vec<Opcode> = [Negate1, Int0, Int1, Int2]
-            .into_iter()
-            .chain(vm::opcodes())
-            .collect();
+        let ops = [Negate1, Int0, Int1, Int2].into_iter().chain(vm::opcodes());
+        let pushes = [&[17][..], &[0]].map(Token::push);
+        let alphabet: Vec<Token> = ops.map(Token::from).chain(pushes).collect();
         let refuted = crate::search::learn(&alphabet, len).refuted;
         assert!(!refuted.is_empty());
         for (domain, lhs, rhs) in refuted {
             assert!(
-                prove(&lhs, &rhs, domain).is_err(),
+                super::prove(&lhs, &rhs, domain).is_err(),
                 "{domain:?}: {lhs:?} => {rhs:?}"
             );
         }

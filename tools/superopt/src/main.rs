@@ -14,26 +14,27 @@ use std::time::Instant;
 
 use arkade_compiler::opcodes::Opcode;
 use clap::Parser;
+use num_bigint::BigInt;
 use serde_json::json;
 
 use search::{Domain, Outcome, Verdict, DEPTH};
-use vm::{Item, SMALL_INTS};
+use vm::{Item, Token, SMALL_INTS};
 
 #[derive(Parser)]
 #[command(name = "superopt", about = "Learn peephole rewrites for Arkade Script")]
 enum Command {
-    /// List the rewrites from every script of at most MAX_LEN opcodes to a shorter one.
+    /// List the rewrites from every script of at most MAX_LEN bytes to a shorter one.
     Learn {
         #[arg(long, default_value_t = 3)]
         max_len: usize,
-        /// Constants the scripts may push, from -1 to 16.
+        /// Constants the scripts may push: numbers, or bytes as 0x and hex digits.
         #[arg(
             long,
             value_delimiter = ',',
             default_value = "-1,0,1,2,3",
             allow_negative_numbers = true
         )]
-        consts: Vec<i8>,
+        consts: Vec<String>,
         /// Print the rewrites as entries of the compiler's rewrite table.
         #[arg(long)]
         rust: bool,
@@ -47,7 +48,7 @@ enum Command {
     /// Search for the shortest script that can replace SCRIPT, in each domain.
     Optimize { script: String },
     /// Compile contracts and report which learned rewrites match the Arkade Script of their
-    /// functions, and how many opcodes each domain's rewrites would remove.
+    /// functions, and how many bytes each domain's rewrites would remove.
     Harvest {
         #[arg(required = true)]
         contracts: Vec<PathBuf>,
@@ -59,37 +60,41 @@ enum Command {
     Vectors,
 }
 
-fn constant(value: i8) -> Result<Opcode, String> {
-    match usize::try_from(value) {
-        Ok(value) => SMALL_INTS.get(value).copied(),
-        Err(_) => (value == -1).then_some(Opcode::Negate1),
-    }
-    .ok_or_else(|| format!("no opcode pushes {value}"))
+/// The push an assembly token spells: a number, or bytes as `0x` and hex digits.
+fn constant(text: &str) -> Option<Token> {
+    let Some(digits) = text.strip_prefix("0x") else {
+        let number: BigInt = text.parse().ok()?;
+        return vm::encode(&number).ok().map(|item| Token::push(&item));
+    };
+    let byte = |at: usize| u8::from_str_radix(digits.get(at..at + 2)?, 16).ok();
+    let bytes: Option<Vec<u8>> = (0..digits.len()).step_by(2).map(byte).collect();
+    bytes
+        .filter(|bytes| bytes.len() <= vm::MAX_ELEMENT_SIZE)
+        .map(|bytes| Token::push(&bytes))
 }
 
-fn supported() -> impl Iterator<Item = Opcode> {
-    [Opcode::Negate1]
-        .into_iter()
-        .chain(SMALL_INTS)
-        .chain(vm::opcodes())
+fn supported() -> impl Iterator<Item = Token> {
+    let ops = [Opcode::Negate1].into_iter().chain(SMALL_INTS);
+    ops.chain(vm::opcodes()).map(Token::from)
 }
 
-fn parse(asm: &str) -> Result<Vec<Opcode>, String> {
-    asm.split_whitespace()
-        .map(|token| {
-            supported()
-                .find(|op| op.name() == token || op.name().strip_prefix("OP_") == Some(token))
-                .ok_or_else(|| format!("{token} is not an opcode superopt models"))
-        })
-        .collect()
+/// An assembly token, where an opcode may leave out `OP_`.
+fn token(text: &str) -> Option<Token> {
+    let named = |op: &Token| [text, &format!("OP_{text}")].contains(&op.to_string().as_str());
+    supported().find(named).or_else(|| constant(text))
 }
 
-fn asm(script: &[Opcode]) -> String {
+fn parse(asm: &str) -> Result<Vec<Token>, String> {
+    let known = |text| token(text).ok_or_else(|| format!("superopt does not model {text}"));
+    asm.split_whitespace().map(known).collect()
+}
+
+fn asm(script: &[Token]) -> String {
     if script.is_empty() {
         return "(nothing)".to_string();
     }
-    let names: Vec<&str> = script.iter().map(|op| op.name()).collect();
-    names.join(" ")
+    let tokens: Vec<String> = script.iter().map(Token::to_string).collect();
+    tokens.join(" ")
 }
 
 fn hex(item: &Item) -> String {
@@ -149,12 +154,10 @@ fn describe(
     }
 }
 
-fn learn(max_len: usize, consts: &[i8], rust: bool, prove: bool) -> Result<(), String> {
-    let mut alphabet = consts
-        .iter()
-        .map(|&value| constant(value))
-        .collect::<Result<Vec<_>, _>>()?;
-    alphabet.extend(vm::opcodes());
+fn learn(max_len: usize, consts: &[String], rust: bool, prove: bool) -> Result<(), String> {
+    let pushed = |text: &String| constant(text).ok_or_else(|| format!("{text} is no constant"));
+    let mut alphabet = consts.iter().map(pushed).collect::<Result<Vec<_>, _>>()?;
+    alphabet.extend(vm::opcodes().map(Token::from));
     let started = Instant::now();
     let learned = search::learn(&alphabet, max_len);
     for domain in Domain::ALL {
@@ -204,14 +207,19 @@ fn check(lhs: &str, rhs: &str) -> Result<(), String> {
 
 fn optimize(script: &str) -> Result<(), String> {
     let script = parse(script)?;
-    let mut alphabet: Vec<Opcode> = ["-1", "0", "1", "2", "3"]
+    let mut alphabet: Vec<Token> = ["-1", "0", "1", "2", "3"]
         .iter()
-        .filter_map(|value| value.parse().ok().and_then(|value| constant(value).ok()))
+        .filter_map(|text| constant(text))
         .collect();
-    alphabet.extend(vm::opcodes());
-    alphabet.extend(script.iter().filter(|op| SMALL_INTS.contains(op)));
-    alphabet.dedup();
-    let mut below = script.len();
+    let pushes = script.iter().filter(|token| token.pushed().is_some());
+    for push in pushes.cloned() {
+        if !alphabet.contains(&push) {
+            alphabet.push(push);
+        }
+    }
+    alphabet.extend(vm::opcodes().map(Token::from));
+    let size = vm::size(&script);
+    let mut below = size;
     for domain in Domain::ALL {
         let found = search::optimize(&script, domain, &alphabet, below)
             .map_err(|_| format!("the script reads more than {DEPTH} items"))?;
@@ -223,18 +231,19 @@ fn optimize(script: &str) -> Result<(), String> {
                 asm(&shorter),
                 describe(&verdict, solver)
             );
-            below = shorter.len();
+            below = vm::size(&shorter);
         }
     }
-    if below == script.len() {
+    if below == size {
         println!("no shorter script found");
     }
     Ok(())
 }
 
 fn harvest(contracts: &[PathBuf], max_len: usize) -> Result<(), String> {
-    let parse = |token: &str| supported().find(|op| op.name() == token);
-    let mut runs: Vec<(String, Vec<Opcode>)> = Vec::new();
+    let parse =
+        |text: &str| token(text).filter(|_| text.starts_with("OP_") || constant(text).is_some());
+    let mut runs: Vec<(String, Vec<Token>)> = Vec::new();
     for path in contracts {
         if path.extension().is_some_and(|extension| extension == "asm") {
             let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
@@ -260,19 +269,22 @@ fn harvest(contracts: &[PathBuf], max_len: usize) -> Result<(), String> {
             runs.extend(found.into_iter().map(|run| (name.clone(), run)));
         }
     }
-    let used = |op: &Opcode| runs.iter().any(|(_, run)| run.contains(op));
-    let mut alphabet: Vec<Opcode> = [Opcode::Negate1].into_iter().chain(SMALL_INTS).collect();
-    alphabet.retain(|op| {
-        used(op)
-            || ["-1", "0", "1", "2"]
-                .iter()
-                .any(|value| value.parse().ok().and_then(|value| constant(value).ok()) == Some(*op))
-    });
-    alphabet.extend(vm::opcodes());
+    let mut alphabet: Vec<Token> = ["-1", "0", "1", "2"]
+        .iter()
+        .filter_map(|text| constant(text))
+        .collect();
+    // A push a rewrite cannot contain is left out: it only slows the search.
+    let pushes = runs.iter().flat_map(|(_, run)| run);
+    for push in pushes.filter(|token| token.pushed().is_some() && token.size() < max_len) {
+        if !alphabet.contains(push) {
+            alphabet.push(push.clone());
+        }
+    }
+    alphabet.extend(vm::opcodes().map(Token::from));
     let learned = search::learn(&alphabet, max_len);
 
-    let before: usize = runs.iter().map(|(_, run)| run.len()).sum();
-    let mut table = harvest::Table::new();
+    let before: usize = runs.iter().map(|(_, run)| vm::size(run)).sum();
+    let (mut table, mut proven) = (harvest::Table::new(), harvest::Table::new());
     for domain in Domain::ALL {
         println!("// {}", domain.name());
         let mut matched: Vec<(usize, &search::Rule, &str)> = learned
@@ -280,33 +292,40 @@ fn harvest(contracts: &[PathBuf], max_len: usize) -> Result<(), String> {
             .iter()
             .filter(|rule| rule.domain == domain)
             .filter_map(|rule| {
-                let count = |run: &Vec<Opcode>| harvest::hits(run, &rule.lhs);
+                let count = |run: &Vec<Token>| harvest::hits(run, &rule.lhs);
                 let total: usize = runs.iter().map(|(_, run)| count(run)).sum();
                 let (first, _) = runs.iter().find(|(_, run)| count(run) > 0)?;
                 Some((total, rule, first.as_str()))
             })
             .collect();
         matched.sort_by_key(|&(total, rule, _)| {
-            std::cmp::Reverse(total * (rule.lhs.len() - rule.rhs.len()))
+            std::cmp::Reverse(total * (vm::size(&rule.lhs) - vm::size(&rule.rhs)))
         });
         for (total, rule, first) in matched {
-            let solver = || Some(prove::prove(&rule.lhs, &rule.rhs, domain));
+            let by_moves = matches!(rule.verdict, Verdict::Equivalent { proven: true, .. });
+            let proof = (!by_moves).then(|| prove::prove(&rule.lhs, &rule.rhs, domain));
+            if proof.as_ref().is_none_or(Result::is_ok) {
+                proven.insert(rule.lhs.clone(), rule.rhs.clone());
+            }
             println!(
                 "{total:4}x  {} => {}  // {}, first in {first}",
                 asm(&rule.lhs),
                 asm(&rule.rhs),
-                describe(&rule.verdict, solver)
+                describe(&rule.verdict, || proof)
             );
         }
         let rules = learned.rules.iter().filter(|rule| rule.domain == domain);
         table.extend(rules.map(|rule| (rule.lhs.clone(), rule.rhs.clone())));
-        let after: usize = runs
-            .iter()
-            .map(|(_, run)| harvest::rewrite(run, &table).len())
-            .sum();
+        let after = |table: &harvest::Table| -> usize {
+            let rewritten = |(_, run): &(String, Vec<Token>)| harvest::rewrite(run, table);
+            runs.iter().map(|run| vm::size(&rewritten(run))).sum()
+        };
         println!(
-            "// {before} modelled opcodes become {after} with the rewrites down to {}",
-            domain.name()
+            "// {before} modelled bytes become {} with the rewrites down to {}, {} with the \
+             proven ones listed",
+            after(&table),
+            domain.name(),
+            after(&proven)
         );
     }
     Ok(())
@@ -343,10 +362,26 @@ fn vectors() {
         "{}",
         json!({ "envs": vm::envs().iter().map(env).collect::<Vec<_>>() })
     );
-    let alphabet: Vec<Opcode> = supported().collect();
+    let pushes = [
+        "17",
+        "-2",
+        "128",
+        "65536",
+        "0x00",
+        "0x80",
+        "0x0100",
+        "0xdeadbeef",
+    ];
+    let longest = Token::push(&[7; vm::MAX_ELEMENT_SIZE]);
+    let pushes = pushes.iter().filter_map(|text| constant(text));
+    let alphabet: Vec<Token> = supported().chain(pushes).chain([longest]).collect();
+    let spell = |token: &Token| match token {
+        Token::Op(op) => op.name().to_string(),
+        Token::Push(item) => format!("0x{}", hex(item)),
+    };
     search::vectors(&alphabet, |script, stack, env, outcome| {
         let vector = json!({
-            "script": script.iter().map(|op| op.name()).collect::<Vec<_>>(),
+            "script": script.iter().map(spell).collect::<Vec<_>>(),
             "env": env,
             "stack": items(stack),
             "result": outcome.as_deref().map(items),
@@ -377,5 +412,21 @@ fn main() -> ExitCode {
             eprintln!("error: {message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assembly_spells_pushes_as_numbers_or_hex() {
+        let script = parse("ADD OP_ADD 0 16 17 -2 0x00 0x81 0xdead00").unwrap();
+        assert_eq!(
+            asm(&script),
+            "OP_ADD OP_ADD OP_0 OP_16 17 -2 0x00 OP_1NEGATE 44510"
+        );
+        assert_eq!(parse(&asm(&script)), Ok(script));
+        assert!(parse("<pk>").is_err() && parse("0x0").is_err() && parse("OP_IF").is_err());
     }
 }
