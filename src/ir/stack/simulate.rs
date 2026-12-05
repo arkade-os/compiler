@@ -85,6 +85,23 @@ impl Terms {
         self.run(Opcode::Verify, vec![result], path, applied)
     }
 
+    fn show(&self, term: TermId) -> String {
+        let all = |terms: &[TermId]| terms.iter().map(|&t| self.show(t)).collect::<Vec<_>>();
+        match &self.terms[term] {
+            Term::Input(index) => format!("in{index}"),
+            Term::Push(push) => super::print(&[super::Item::Push(push.clone())]),
+            Term::Apply(opcode, args) => format!("{}({})", opcode.name(), all(args).join(", ")),
+            Term::Out(applied, 0) => self.show(*applied),
+            Term::Out(applied, index) => format!("{}.{index}", self.show(*applied)),
+            Term::Phi(c, a, b) => format!(
+                "({} ? {} : {})",
+                self.show(*c),
+                self.show(*a),
+                self.show(*b)
+            ),
+        }
+    }
+
     /// Result `index` of `application`, as a literal when its operands are literals.
     fn out(&mut self, application: TermId, index: usize) -> TermId {
         if let (0, Some(literal)) = (index, self.evaluate(application)) {
@@ -213,10 +230,20 @@ fn same_applications(
     expected: &[(Path, TermId)],
     actual: &[(Path, TermId)],
 ) -> Result {
-    let expected = dominating(&terms.split(expected));
-    let actual = dominating(&terms.split(actual));
-    if expected != actual {
-        return Err(format!("applies {actual:?}, not {expected:?}"));
+    let (expected, actual) = (terms.split(expected), terms.split(actual));
+    let (expected_set, actual_set) = (dominating(&expected), dominating(&actual));
+    if expected_set != actual_set {
+        let show = |events: &[(Path, TermId)], other: &BTreeSet<_>| {
+            let only = events.iter().filter(|(path, term)| {
+                let path: Vec<_> = path.iter().map(|&(c, arm)| (c.index(), arm)).collect();
+                !other.contains(&(path, term.index()))
+            });
+            let shown = only.map(|(path, term)| format!("{path:?} {}", terms.show(*term)));
+            shown.collect::<Vec<_>>().join("; ")
+        };
+        let extra = show(&actual, &expected_set);
+        let missing = show(&expected, &actual_set);
+        return Err(format!("also applies {extra}; does not apply {missing}"));
     }
     Ok(())
 }
