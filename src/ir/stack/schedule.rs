@@ -260,7 +260,11 @@ impl Scheduler<'_> {
                         args = reversed;
                     }
                 }
-                self.operands(&args, out)?;
+                if *opcode == Opcode::Size {
+                    self.kept(args[0], out)?;
+                } else {
+                    self.operands(&args, out)?;
+                }
                 out.push(Item::Op(*opcode));
                 let operand = self.stack.len() - inst.args.len();
                 let kept = match opcode {
@@ -346,6 +350,25 @@ impl Scheduler<'_> {
         let top = self.stack[self.stack.len() - args.len()..].iter().copied();
         if !top.eq(args.iter().map(|&arg| Slot::Value(arg))) {
             return Err(format!("the operands {args:?} are not on top"));
+        }
+        Ok(())
+    }
+
+    /// Moves `value` to the top for an opcode that leaves it there, so it is never copied.
+    fn kept(&mut self, value: ValueId, out: &mut Block) -> Result {
+        *self
+            .remaining
+            .get_mut(&value)
+            .ok_or("a use was not counted")? -= 1;
+        match self.depth(value, self.stack.len()) {
+            Some(depth) => self.reach(depth, false, out),
+            None => {
+                let push = self.push_of(value);
+                out.push(Item::Push(
+                    push.ok_or("a kept operand is not on the stack")?,
+                ));
+                self.stack.push(Slot::Value(value));
+            }
         }
         Ok(())
     }
