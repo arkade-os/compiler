@@ -289,12 +289,34 @@ impl Scheduler<'_> {
         out: &mut Block,
     ) -> Result {
         let inst = &self.function.insts[id];
-        self.operands(&inst.args, out)?;
-        self.stack.pop();
         let mut then_uses = HashMap::new();
         count_uses(self.function, then, &mut then_uses);
         let mut else_uses = HashMap::new();
         count_uses(self.function, otherwise, &mut else_uses);
+        // A constant used here and elsewhere is pushed once before the `if` rather than in each
+        // place: one push plus a reach of at most 3 bytes per use.
+        let elsewhere = |value: &ValueId| {
+            let inside = then_uses.get(value).unwrap_or(&0) + else_uses.get(value).unwrap_or(&0);
+            let both = then_uses.contains_key(value) && else_uses.contains_key(value);
+            both || self.remaining.get(value).is_some_and(|&all| all > inside)
+        };
+        let mut shared: Vec<ValueId> = then_uses
+            .keys()
+            .chain(else_uses.keys())
+            .filter(|value| elsewhere(value))
+            .filter(|&&value| self.depth(value, self.stack.len()).is_none())
+            .copied()
+            .collect();
+        shared.sort_by_key(|value| value.index());
+        shared.dedup();
+        for value in shared {
+            if let Some(push) = self.push_of(value).filter(|push| push_bytes(push) > 4) {
+                out.push(Item::Push(push));
+                self.stack.push(Slot::Value(value));
+            }
+        }
+        self.operands(&inst.args, out)?;
+        self.stack.pop();
         let without = |remaining: &HashMap<ValueId, usize>, uses: &HashMap<ValueId, usize>| {
             let mut remaining = remaining.clone();
             for (value, count) in uses {

@@ -2,7 +2,7 @@
 //! `simulate` checks it against the IR, and it prints as the assembly the artifact holds.
 
 mod schedule;
-mod simulate;
+pub(crate) mod simulate;
 #[cfg(test)]
 mod tests;
 

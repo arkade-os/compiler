@@ -13,7 +13,7 @@ fn module(source: &str) -> Module {
         ast: parser::parse(source).expect("source parses"),
         imports: Vec::new(),
     });
-    lower::lower(&program, file).expect("lowers").inline()
+    lower::lower(&program, file).expect("lowers").inline().gvn()
 }
 
 fn spend(module: &Module) -> &Function {
@@ -38,6 +38,7 @@ fn a_script_that_computes_the_function_validates() {
         ops(&[Add, NumEqual]),
         ops(&[Swap, Add, Swap, NumEqual]),
         ops(&[Add, NumEqualVerify, Int1]),
+        ops(&[Dup2, Add, Drop, Add, NumEqual]),
     ] {
         let result = validate(spend(&module), &script);
         assert_eq!(result, Ok(()), "{}", print(&script));
@@ -120,10 +121,13 @@ fn each_arm_of_an_if_runs_under_its_condition() {
     let otherwise = vec![int("1")];
     let good = script(then.clone(), otherwise.clone());
     assert_eq!(validate(spend(&module), &good), Ok(()), "{}", print(&good));
+    let rechecked = script([check.clone(), then.clone()].concat(), otherwise.clone());
+    assert_eq!(validate(spend(&module), &rechecked), Ok(()));
+    let hoisted = [check.clone(), script(ops(&[Dup]), otherwise.clone())].concat();
     let swapped = script(otherwise.clone(), then.clone());
     let unbalanced = script(then.clone(), [otherwise.clone(), vec![int("1")]].concat());
     let unchecked = script([ops(&[Dup])].concat(), [check, otherwise].concat());
-    for script in [swapped, unbalanced, unchecked] {
+    for script in [swapped, unbalanced, unchecked, hoisted] {
         assert!(
             validate(spend(&module), &script).is_err(),
             "{}",
@@ -164,7 +168,7 @@ fn every_scheduled_example_validates() {
             let Some((program, file)) = analysis.program() else {
                 continue;
             };
-            let module = lower::lower(program, file).expect("lowers").inline();
+            let module = lower::lower(program, file).expect("lowers").inline().gvn();
             for (_, function) in module.functions.iter() {
                 let Ok(script) = super::schedule::schedule(function) else {
                     continue;
@@ -222,4 +226,28 @@ fn the_arms_of_an_if_meet_on_the_cheaper_layout() {
     assert_eq!(validate(spend(&module), &script), Ok(()));
     let expected = "1 OP_PICK 1 OP_GREATERTHAN OP_IF OP_DROP OP_ELSE OP_NIP OP_ENDIF 9 OP_LESSTHAN";
     assert_eq!(print(&script), expected);
+}
+
+#[test]
+fn a_large_constant_used_in_more_than_one_place_is_pushed_once() {
+    let arms = "if (g) { require(checkSig(t, k)); } else { require(checkSig(s, k)); }";
+    for body in [
+        format!("if (f) {{ require(checkSig(s, k)); }} {arms}"),
+        arms.to_string(),
+    ] {
+        let source = format!(
+            "contract C(pubkey k) {{
+                function spend(signature s, signature t, bool f, bool g) {{ {body} }}
+            }}"
+        );
+        let module = module(&source);
+        let script = super::schedule::schedule(spend(&module)).expect("schedules");
+        assert_eq!(validate(spend(&module), &script), Ok(()));
+        assert_eq!(
+            print(&script).matches("<k>").count(),
+            1,
+            "{}",
+            print(&script)
+        );
+    }
 }

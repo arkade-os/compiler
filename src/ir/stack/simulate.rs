@@ -1,12 +1,12 @@
 //! Translation validation: runs the IR and the scheduled script over symbolic terms and checks
 //! that each path applies the same operations and leaves the same result.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::result;
 
 use super::{Item, Push};
 use crate::arena::{Arena, Idx};
-use crate::ir::{Function, InstKind, Literal, RegionId, ValueId};
+use crate::ir::{Function, InstKind, Literal, RegionId, ValueId, COMMUTATIVE};
 use crate::opcodes::Opcode;
 
 pub(crate) type TermId = Idx<Term>;
@@ -89,20 +89,6 @@ impl Terms {
     }
 }
 
-const COMMUTATIVE: [Opcode; 11] = [
-    Opcode::Add,
-    Opcode::Mul,
-    Opcode::BoolAnd,
-    Opcode::Equal,
-    Opcode::NumEqual,
-    Opcode::NumNotEqual,
-    Opcode::Min,
-    Opcode::Max,
-    Opcode::And,
-    Opcode::Or,
-    Opcode::Xor,
-];
-
 /// The conditions an operation runs under, each with the arm taken.
 type Path = Vec<(TermId, bool)>;
 
@@ -128,22 +114,52 @@ pub(crate) fn validate(function: &Function, script: &[Item]) -> Result {
         let verify = terms.apply(Opcode::Verify, vec![result]);
         actual.applied.push((Vec::new(), verify));
     }
-    let sorted = |trace: Trace| {
-        let mut applied = trace.applied;
-        applied.sort_by_key(|(path, term)| {
-            let path: Vec<_> = path.iter().map(|&(c, arm)| (c.index(), arm)).collect();
-            (path, term.index())
-        });
-        applied
-    };
-    let (expected, actual) = (sorted(expected), sorted(actual));
-    if expected != actual {
+    same_applications(&expected.applied, &actual.applied)
+}
+
+/// Checks that `after` yields what `before` yields and applies the same operations.
+pub(crate) fn equivalent(before: &Function, after: &Function) -> Result {
+    let mut terms = Terms::default();
+    let expected = trace_ir(before, &mut terms)?;
+    let actual = trace_ir(after, &mut terms)?;
+    if expected.stack != actual.stack {
         return Err(format!(
-            "the script applies {actual:?}, not {expected:?}\n{:?}",
-            terms.terms.iter().collect::<Vec<_>>()
+            "yields {:?}, not {:?}",
+            actual.stack, expected.stack
         ));
     }
+    same_applications(&expected.applied, &actual.applied)
+}
+
+fn same_applications(expected: &[(Path, TermId)], actual: &[(Path, TermId)]) -> Result {
+    let (expected, actual) = (dominating(expected), dominating(actual));
+    if expected != actual {
+        return Err(format!("applies {actual:?}, not {expected:?}"));
+    }
     Ok(())
+}
+
+/// The applications not already applied on a prefix of their path. Operations are pure, so
+/// one that ran on every way to a point need not run again there.
+fn dominating(applied: &[(Path, TermId)]) -> BTreeSet<(Vec<(usize, bool)>, usize)> {
+    let mut set: BTreeSet<_> = applied
+        .iter()
+        .map(|(path, term)| {
+            let path: Vec<_> = path.iter().map(|&(c, arm)| (c.index(), arm)).collect();
+            (path, term.index())
+        })
+        .collect();
+    let covered: Vec<_> = set
+        .iter()
+        .filter(|(path, term)| {
+            (0..path.len()).any(|len| set.contains(&(path[..len].to_vec(), *term)))
+        })
+        .cloned()
+        .collect();
+    for entry in covered {
+        set.remove(&entry);
+    }
+    set
 }
 
 /// Runs `script` from a stack holding `inputs` parameters.

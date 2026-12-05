@@ -212,6 +212,14 @@ fn lowered_examples_verify() {
             if let Ok(module) = lower::lower(program, file) {
                 let inlined = module.inline();
                 assert_eq!(inlined.verify(true), Ok(()), "{}", path.display());
+                let numbered = inlined.gvn();
+                assert_eq!(numbered.verify(true), Ok(()), "{}", path.display());
+                let pairs = inlined.functions.iter().zip(numbered.functions.iter());
+                for ((_, before), (_, after)) in pairs {
+                    let result = stack::simulate::equivalent(before, after);
+                    let untraced = result.as_ref().is_err_and(|e| e.contains("not supported"));
+                    assert!(result.is_ok() || untraced, "{}: {result:?}", path.display());
+                }
                 let verified = module.verify(false);
                 assert_eq!(verified, Ok(()), "{}\n{}", path.display(), module.print());
                 lowered += 1;
@@ -456,4 +464,59 @@ fn an_inlined_callee_takes_arguments_in_order_and_keeps_its_sources() {
         .iter()
         .find(|(_, inst)| inst.kind == InstKind::Op(Opcode::Sub));
     assert!(sub.expect("the subtraction").1.origin.is_some());
+}
+
+#[test]
+fn value_numbering_reuses_what_is_computed_on_every_way_here() {
+    let source = "contract C(pubkey owner) {
+        function spend(signature s, int a, int b, bool f) {
+            require(checkSig(s, owner));
+            int x = 0;
+            if (f) { require(checkSig(s, owner)); x = b + a; require(a + b > 1); }
+            require(a + b > x);
+        }
+    }";
+    let before = parse(source).inline();
+    let after = before.gvn();
+    assert_eq!(after.verify(true), Ok(()));
+    let (_, function) = after.functions.iter().next().expect("spend");
+    let (_, original) = before.functions.iter().next().expect("spend");
+    assert_eq!(stack::simulate::equivalent(original, function), Ok(()));
+    let expected = "fn spend(v0: signature, v1: int, v2: int, v3: bool) -> () {
+  v4: bool = OP_0NOTEQUAL v3
+  OP_EQUALVERIFY v3, v4
+  v5: pubkey = constructor owner
+  v6: bool = OP_CHECKSIG v0, v5
+  OP_VERIFY v6
+  v7: int = const 0
+  v10: int = const 1
+  v8: int = if v3 {
+    v9: int = OP_ADD v2, v1
+    v11: bool = OP_GREATERTHAN v9, v10
+    OP_VERIFY v11
+    yield v9
+  } else {
+    yield v7
+  }
+  v12: int = OP_ADD v1, v2
+  v13: bool = OP_GREATERTHAN v12, v8
+  OP_VERIFY v13
+  yield
+}
+";
+    assert_eq!(after.print(), expected);
+}
+
+#[test]
+fn functions_that_yield_different_values_are_not_equivalent() {
+    let yielding = |number: &str| {
+        let mut f = Function::new("f", &[Ty::Int], vec![Ty::Int]);
+        let body = f.body;
+        let value = int(&mut f, body, number);
+        f.regions[body].yields = vec![value];
+        f
+    };
+    let equivalent = stack::simulate::equivalent;
+    assert_eq!(equivalent(&yielding("1"), &yielding("1")), Ok(()));
+    assert!(equivalent(&yielding("1"), &yielding("2")).is_err());
 }

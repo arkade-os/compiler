@@ -1,6 +1,7 @@
 //! The Arkade IR: each function is a tree of regions over SSA values. An `if` is one instruction
 //! that owns a region per arm and whose results are what the arms yield, so it is one `OP_IF`.
 
+mod gvn;
 mod inline;
 pub(crate) mod lower;
 mod print;
@@ -74,7 +75,7 @@ pub(crate) struct Inst {
     pub(crate) origin: Option<(FileId, Span)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum InstKind {
     Const(Literal),
     /// A constructor argument, filled in when the contract is deployed.
@@ -116,6 +117,21 @@ pub(crate) enum Literal {
     Int(String),
     Bytes(Vec<u8>),
 }
+
+/// Opcodes whose result does not depend on the order of their operands.
+pub(crate) const COMMUTATIVE: [Opcode; 11] = [
+    Opcode::Add,
+    Opcode::Mul,
+    Opcode::BoolAnd,
+    Opcode::Equal,
+    Opcode::NumEqual,
+    Opcode::NumNotEqual,
+    Opcode::Min,
+    Opcode::Max,
+    Opcode::And,
+    Opcode::Or,
+    Opcode::Xor,
+];
 
 impl Function {
     pub(crate) fn new(name: &str, params: &[Ty], results: Vec<Ty>) -> Function {
