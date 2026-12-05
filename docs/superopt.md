@@ -27,6 +27,11 @@ cargo run --release -p arkade-superopt -- harvest examples/*/*.ark tests/e2e/con
 `learn` and `harvest` take `--jobs` for the number of threads to search and prove on. The
 output is the same for any number.
 
+They also take `--record FILE`, which appends the proven rewrites of the run to the file, one
+a line, and leaves out a rewrite whose left side the file already holds. `learn` only proves
+with `--prove`, and `harvest` only proves the rewrites it matched. `tools/superopt/rewrites.txt`
+is such a file, kept from runs over the example contracts.
+
 A script is opcodes and pushes, spelled as the compiler's assembly spells them: a number in
 decimal, other bytes as `0x` and hex digits. A push of an item that an opcode pushes is that
 opcode, as the VM requires. A rewrite saves bytes, so a push costs its length and the one to

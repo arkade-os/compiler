@@ -9,7 +9,9 @@ mod search;
 mod smt;
 mod vm;
 
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -45,6 +47,9 @@ enum Command {
         /// Threads to search and prove on. The output does not depend on it.
         #[arg(long, default_value_t = 1)]
         jobs: usize,
+        /// Append the proven rewrites to FILE, except those whose left side it holds.
+        #[arg(long, value_name = "FILE")]
+        record: Option<PathBuf>,
     },
     /// Report the weakest domain in which RHS can replace LHS, with a stack for each
     /// domain where it cannot.
@@ -61,6 +66,9 @@ enum Command {
         /// Threads to search and prove on. The output does not depend on it.
         #[arg(long, default_value_t = 1)]
         jobs: usize,
+        /// Append the proven rewrites to FILE, except those whose left side it holds.
+        #[arg(long, value_name = "FILE")]
+        record: Option<PathBuf>,
     },
     /// Print scripts with their results as JSON lines, to compare against the VM.
     #[command(hide = true)]
@@ -170,13 +178,62 @@ fn describe(
     }
 }
 
+/// A file of proven rewrites, one a line, that only grows.
+struct Record {
+    path: PathBuf,
+    known: HashSet<String>,
+    added: Vec<String>,
+}
+
+impl Record {
+    fn open(path: &Path) -> Result<Record, String> {
+        let text = match std::fs::read_to_string(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            text => text.map_err(|error| format!("{}: {error}", path.display()))?,
+        };
+        let lhs = |line: &str| Some(line.split_once(": ")?.1.split_once(" => ")?.0.to_string());
+        Ok(Record {
+            path: path.to_path_buf(),
+            known: text.lines().filter_map(lhs).collect(),
+            added: Vec::new(),
+        })
+    }
+
+    fn add(&mut self, rule: &search::Rule, notes: &str) {
+        let (lhs, rhs) = (asm(&rule.lhs), asm(&rule.rhs));
+        if self.known.insert(lhs.clone()) {
+            let domain = rule.domain.name();
+            self.added
+                .push(format!("{domain}: {lhs} => {rhs}  // {notes}\n"));
+        }
+    }
+
+    fn save(self) -> Result<(), String> {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path);
+        let written = file.and_then(|mut file| file.write_all(self.added.concat().as_bytes()));
+        written.map_err(|error| format!("{}: {error}", self.path.display()))?;
+        let (added, path) = (self.added.len(), self.path.display());
+        eprintln!("{added} new proven rewrites recorded in {path}");
+        Ok(())
+    }
+}
+
+struct Run<'a> {
+    jobs: usize,
+    record: Option<&'a Path>,
+}
+
 fn learn(
     max_len: usize,
     consts: &[String],
     rust: bool,
     prove: bool,
-    jobs: usize,
+    Run { jobs, record }: Run,
 ) -> Result<(), String> {
+    let mut record = record.map(Record::open).transpose()?;
     let pushed = |text: &String| constant(text).ok_or_else(|| format!("{text} is no constant"));
     let mut alphabet = consts.iter().map(pushed).collect::<Result<Vec<_>, _>>()?;
     alphabet.extend(vm::opcodes().map(Token::from));
@@ -197,13 +254,13 @@ fn learn(
             if rust {
                 println!("(&{:?}, &{:?}),", rule.lhs, rule.rhs);
             } else {
-                let solver = || proof;
-                println!(
-                    "{} => {}  // {}",
-                    asm(&rule.lhs),
-                    asm(&rule.rhs),
-                    describe(&rule.verdict, solver)
-                );
+                let holds = matches!(rule.verdict, Verdict::Equivalent { proven: true, .. })
+                    || matches!(proof, Some(Ok(_)));
+                let notes = describe(&rule.verdict, || proof);
+                println!("{} => {}  // {notes}", asm(&rule.lhs), asm(&rule.rhs));
+                if let Some(record) = record.as_mut().filter(|_| holds) {
+                    record.add(rule, &notes);
+                }
             }
         }
     }
@@ -220,7 +277,7 @@ fn learn(
         learned.refuted.len(),
         started.elapsed()
     );
-    Ok(())
+    record.map_or(Ok(()), Record::save)
 }
 
 fn check(lhs: &str, rhs: &str) -> Result<(), String> {
@@ -281,7 +338,8 @@ fn optimize(script: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn harvest(contracts: &[PathBuf], max_len: usize, jobs: usize) -> Result<(), String> {
+fn harvest(contracts: &[PathBuf], max_len: usize, Run { jobs, record }: Run) -> Result<(), String> {
+    let mut record = record.map(Record::open).transpose()?;
     let mut names = Vec::new();
     let mut parse = |text: &str| {
         let spelled = text.starts_with("OP_") || text.starts_with('<') || constant(text).is_some();
@@ -354,14 +412,18 @@ fn harvest(contracts: &[PathBuf], max_len: usize, jobs: usize) -> Result<(), Str
         };
         let proofs = jobs::each(jobs, &matched, asked);
         for ((total, rule, first), proof) in matched.into_iter().zip(proofs) {
-            if proof.as_ref().is_none_or(Result::is_ok) {
+            let holds = proof.as_ref().is_none_or(Result::is_ok);
+            let notes = describe(&rule.verdict, || proof);
+            if holds {
                 proven.insert(rule.lhs.clone(), rule.rhs.clone());
+                if let Some(record) = &mut record {
+                    record.add(rule, &notes);
+                }
             }
             println!(
-                "{total:4}x  {} => {}  // {}, first in {first}",
+                "{total:4}x  {} => {}  // {notes}, first in {first}",
                 asm(&rule.lhs),
-                asm(&rule.rhs),
-                describe(&rule.verdict, || proof)
+                asm(&rule.rhs)
             );
         }
         let rules = learned.rules.iter().filter(|rule| rule.domain == domain);
@@ -378,7 +440,7 @@ fn harvest(contracts: &[PathBuf], max_len: usize, jobs: usize) -> Result<(), Str
             after(&proven)
         );
     }
-    Ok(())
+    record.map_or(Ok(()), Record::save)
 }
 
 /// One JSON line for the test transactions, then one for each script, stack and result.
@@ -449,13 +511,21 @@ fn main() -> ExitCode {
             rust,
             prove,
             jobs,
-        } => learn(max_len, &consts, rust, prove, jobs),
+            record,
+        } => {
+            let record = record.as_deref();
+            learn(max_len, &consts, rust, prove, Run { jobs, record })
+        }
         Command::Check { lhs, rhs } => check(&lhs, &rhs),
         Command::Harvest {
             contracts,
             max_len,
             jobs,
-        } => harvest(&contracts, max_len, jobs),
+            record,
+        } => {
+            let record = record.as_deref();
+            harvest(&contracts, max_len, Run { jobs, record })
+        }
         Command::Optimize { script } => optimize(&script),
         Command::Vectors => {
             vectors();
@@ -474,6 +544,34 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_only_takes_left_sides_it_does_not_hold() {
+        let path = std::env::temp_dir().join(format!("superopt-record-{}", std::process::id()));
+        std::fs::write(
+            &path,
+            "bytes: OP_SWAP OP_SWAP => (nothing)  // proven by moves\n",
+        )
+        .unwrap();
+        let rule = |lhs: &str, rhs: &str| search::Rule {
+            domain: Domain::Num,
+            lhs: parse(lhs, &mut Vec::new()).unwrap(),
+            rhs: parse(rhs, &mut Vec::new()).unwrap(),
+            verdict: Verdict::Deep,
+        };
+        let mut record = Record::open(&path).unwrap();
+        record.add(&rule("SWAP SWAP", "DUP DROP"), "proven by z3");
+        record.add(&rule("0 ADD", ""), "proven by z3");
+        record.add(&rule("0 ADD", "NOT NOT"), "proven by z3");
+        record.save().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let lines = [
+            "bytes: OP_SWAP OP_SWAP => (nothing)  // proven by moves",
+            "num: OP_0 OP_ADD => (nothing)  // proven by z3",
+        ];
+        assert_eq!(text.lines().collect::<Vec<_>>(), lines);
+    }
 
     #[test]
     fn assembly_spells_pushes_as_numbers_or_hex() {
