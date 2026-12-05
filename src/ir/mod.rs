@@ -120,12 +120,15 @@ pub(crate) enum Literal {
 }
 
 /// Opcodes whose result does not depend on the order of their operands.
-pub(crate) const COMMUTATIVE: [Opcode; 11] = [
+pub(crate) const COMMUTATIVE: [Opcode; 14] = [
     Opcode::Add,
     Opcode::Mul,
     Opcode::BoolAnd,
+    Opcode::BoolOr,
     Opcode::Equal,
+    Opcode::EqualVerify,
     Opcode::NumEqual,
+    Opcode::NumEqualVerify,
     Opcode::NumNotEqual,
     Opcode::Min,
     Opcode::Max,

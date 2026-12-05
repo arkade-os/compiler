@@ -205,7 +205,11 @@ impl Scheduler<'_> {
                 InstKind::Op(Opcode::CheckSigVerify) => Some(Opcode::CheckSig),
                 _ => return Ok(false),
             };
-            self.operands(&inst.args, out)?;
+            let InstKind::Op(fused) = inst.kind else {
+                unreachable!("matched above");
+            };
+            let args = self.cheaper_order(fused, &inst.args)?;
+            self.operands(&args, out)?;
             if let Some(opcode) = unverified {
                 out.push(Item::Op(opcode));
             }
@@ -247,19 +251,7 @@ impl Scheduler<'_> {
                 Ok(())
             }
             InstKind::Op(opcode) => {
-                let mut args = inst.args.clone();
-                if COMMUTATIVE.contains(opcode) {
-                    let mut swapped = self.clone();
-                    let cost = |scheduler: &mut Self, args: &[ValueId]| {
-                        let mut block = Block::new();
-                        let fetched = scheduler.operands(args, &mut block);
-                        fetched.map(|()| bytes(&peephole(block)))
-                    };
-                    let reversed: Vec<ValueId> = args.iter().rev().copied().collect();
-                    if cost(&mut swapped, &reversed)? < cost(&mut self.clone(), &args)? {
-                        args = reversed;
-                    }
-                }
+                let args = self.cheaper_order(*opcode, &inst.args)?;
                 if *opcode == Opcode::Size {
                     self.kept(args[0], out)?;
                 } else {
@@ -352,6 +344,23 @@ impl Scheduler<'_> {
             return Err(format!("the operands {args:?} are not on top"));
         }
         Ok(())
+    }
+
+    /// `args`, or for a commutative `opcode` the reverse if bringing it to the top is cheaper.
+    fn cheaper_order(&self, opcode: Opcode, args: &[ValueId]) -> Result<Vec<ValueId>> {
+        let reversed: Vec<ValueId> = args.iter().rev().copied().collect();
+        if !COMMUTATIVE.contains(&opcode) {
+            return Ok(args.to_vec());
+        }
+        let cost = |args: &[ValueId]| {
+            let mut block = Block::new();
+            let fetched = self.clone().operands(args, &mut block);
+            fetched.map(|()| bytes(&peephole(block)))
+        };
+        Ok(match cost(&reversed)? < cost(args)? {
+            true => reversed,
+            false => args.to_vec(),
+        })
     }
 
     /// Moves `value` to the top for an opcode that leaves it there, so it is never copied.

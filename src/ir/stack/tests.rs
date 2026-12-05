@@ -414,3 +414,16 @@ fn no_example_function_is_longer_than_the_emitter_makes_it() {
     }
     assert!(longer.is_empty(), "{longer:#?}");
 }
+
+#[test]
+fn a_fused_equality_takes_its_operands_in_either_order() {
+    let source = "contract C() { function spend(int a, bool f) { require(f); require(a > 1); } }";
+    let module = module(source);
+    let script = super::schedule::schedule(spend(&module)).expect("schedules");
+    assert_eq!(validate(spend(&module), &script), Ok(()));
+    let printed = print(&super::peephole::peephole(script));
+    assert!(
+        printed.starts_with("OP_OVER OP_0NOTEQUAL 2 OP_PICK OP_EQUALVERIFY"),
+        "{printed}"
+    );
+}
