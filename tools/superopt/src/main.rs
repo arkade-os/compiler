@@ -386,7 +386,12 @@ fn harvest(contracts: &[PathBuf], max_len: usize, Run { jobs, record }: Run) -> 
         alphabet.extend([Token::Param(0), Token::Param(1)]);
     }
     alphabet.extend(vm::opcodes().map(Token::from));
-    let learned = search::learn(&alphabet, max_len, jobs);
+    // Only the windows the scripts hold can match, so the longest ones are judged alone. A
+    // window of that length that only appears once another rewrite is applied is missed,
+    // which the totals show; judging windows as `harvest::rewrite` meets them would find it.
+    let mut learned = search::learn(&alphabet, max_len.saturating_sub(1), jobs);
+    let longest = harvest::windows(runs.iter().map(|(_, run)| run), max_len);
+    search::widen(&mut learned, &alphabet, &longest, jobs);
 
     let before: usize = runs.iter().map(|(_, run)| vm::size(run)).sum();
     let (mut table, mut proven) = (harvest::Table::new(), harvest::Table::new());

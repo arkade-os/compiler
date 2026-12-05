@@ -18,7 +18,7 @@ pub fn runs(asm: &[String], mut parse: impl FnMut(&str) -> Option<Token>) -> Vec
 
 /// `window` with its placeholders numbered in the order they first appear, as a learned
 /// rewrite numbers them, and the numbers they had.
-fn schematic(window: &[Token]) -> (Vec<Token>, Vec<usize>) {
+pub fn schematic(window: &[Token]) -> (Vec<Token>, Vec<usize>) {
     let mut numbers = Vec::new();
     let rename = |token: &Token| match token {
         Token::Param(number) => {
@@ -31,6 +31,25 @@ fn schematic(window: &[Token]) -> (Vec<Token>, Vec<usize>) {
         other => other.clone(),
     };
     (window.iter().map(rename).collect(), numbers)
+}
+
+/// The different windows of `size` bytes in `runs`, with their placeholders numbered as a
+/// learned rewrite numbers them.
+pub fn windows<'a>(runs: impl IntoIterator<Item = &'a Vec<Token>>, size: usize) -> Vec<Vec<Token>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut found = Vec::new();
+    for run in runs {
+        for start in 0..run.len() {
+            let fits = |end: &usize| crate::vm::size(&run[start..*end]) == size;
+            if let Some(end) = (start + 1..=run.len()).find(fits) {
+                let (window, _) = schematic(&run[start..end]);
+                if seen.insert(window.clone()) {
+                    found.push(window);
+                }
+            }
+        }
+    }
+    found
 }
 
 pub fn hits(run: &[Token], lhs: &[Token]) -> usize {
@@ -97,6 +116,27 @@ mod tests {
         assert_eq!(hits(&run, &swapped), 1);
         assert_eq!(rewrite(&run, &table), [param(2), param(4), Dup.into()]);
         assert_eq!(hits(&[param(3), param(3), Swap.into()], &swapped), 0);
+    }
+
+    #[test]
+    fn windows_are_counted_in_bytes_and_listed_once() {
+        let wide = Token::push(&[17]);
+        let run = vec![
+            Dup.into(),
+            wide.clone(),
+            Token::Param(5),
+            Dup.into(),
+            wide.clone(),
+            Token::Param(7),
+        ];
+        let found = windows([&run], 4);
+        let (dup, param) = (Token::from(Dup), Token::Param(0));
+        let expected = [
+            vec![dup.clone(), wide.clone(), param.clone()],
+            vec![wide.clone(), param.clone(), dup.clone()],
+            vec![param, dup, wide],
+        ];
+        assert_eq!(found, expected);
     }
 
     #[test]

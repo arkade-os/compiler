@@ -413,6 +413,8 @@ pub struct Learned {
     pub dead: Vec<(Domain, Vec<Token>)>,
     /// Candidates the fingerprint stacks matched and the larger set told apart.
     pub refuted: Vec<(Domain, Vec<Token>, Vec<Token>)>,
+    /// For each domain, the first script with each fingerprint.
+    shortest: Vec<HashMap<u64, Vec<Token>>>,
 }
 
 /// Rewrites from scripts of at most `max_len` bytes over `alphabet` to shorter ones. No rule's
@@ -475,8 +477,115 @@ pub fn learn(alphabet: &[Token], max_len: usize, jobs: usize) -> Learned {
                 }
             }
         }
+        learned.shortest.push(shortest);
     }
     learned
+}
+
+/// Adds the rewrites of `windows`, scripts over `alphabet` that are longer than the ones
+/// `learned` covers, to shorter scripts. It finds what `learn` would for those scripts,
+/// without judging every other script of their length.
+pub fn widen(learned: &mut Learned, alphabet: &[Token], windows: &[Vec<Token>], jobs: usize) {
+    let depth = reach(alphabet);
+    for (index, domain) in Domain::ALL.into_iter().enumerate() {
+        let weaker = |other: Domain| Domain::ALL[..=index].contains(&other);
+        let rules = learned.rules.iter().filter(|rule| weaker(rule.domain));
+        let dead = learned.dead.iter().filter(|(domain, _)| weaker(*domain));
+        let reduced: HashSet<&[Token]> = rules
+            .map(|rule| &rule.lhs[..])
+            .chain(dead.map(|(_, script)| &script[..]))
+            .collect();
+        let reducible = |window: &&Vec<Token>| {
+            let ends = |start: usize| (start + 1..=window.len()).map(move |end| (start, end));
+            let mut parts = (0..window.len()).flat_map(ends);
+            parts.any(|(start, end)| {
+                let (part, _) = crate::harvest::schematic(&window[start..end]);
+                reduced.contains(&part[..])
+            })
+        };
+        let open: Vec<&Vec<Token>> = windows.iter().filter(|window| !reducible(window)).collect();
+        let start = stacks(domain, FINGERPRINTS, false, depth);
+        let checks = stacks(domain, CHECKS, true, depth);
+        let shortest = &learned.shortest[index];
+        let judge = |chunk: &&[&Vec<Token>]| {
+            let (start, checks) = (own(&start), own(&checks));
+            let mut found = Vec::new();
+            for window in chunk.iter() {
+                let run = |(index, stack): (usize, &Vec<Item>)| {
+                    Ok(vm::run(window, stack, vm::world(index))?.0)
+                };
+                let outcomes: Result<Vec<Outcome>, Halt> =
+                    start.iter().enumerate().map(run).collect();
+                if let Ok(outcomes) = outcomes {
+                    found.extend(judge(domain, window, &outcomes, &checks, shortest));
+                }
+            }
+            found
+        };
+        let chunks: Vec<&[&Vec<Token>]> = open.chunks(32).collect();
+        for find in crate::jobs::each(jobs, &chunks, judge)
+            .into_iter()
+            .flatten()
+        {
+            if let Find::Rule(rule) = find {
+                learned.rules.push(rule);
+            }
+        }
+    }
+}
+
+/// Stacks of items of their own, which keep a thread from sharing reference counts with
+/// the others.
+fn own(stacks: &[Vec<Item>]) -> Vec<Vec<Item>> {
+    let stack = |stack: &Vec<Item>| stack.iter().map(|item| Item::from(&item[..])).collect();
+    stacks.iter().map(stack).collect()
+}
+
+fn owned(token: &Token) -> Token {
+    token
+        .pushed()
+        .map_or(token.clone(), |item| Token::push(&item))
+}
+
+/// What `script` with these `outcomes` on the fingerprint stacks is, given the first
+/// shorter script with each fingerprint.
+fn judge(
+    domain: Domain,
+    script: &[Token],
+    outcomes: &[Outcome],
+    checks: &[Vec<Item>],
+    shortest: &HashMap<u64, Vec<Token>>,
+) -> Option<Find> {
+    let fails = |(index, stack): (usize, &Vec<Item>)| {
+        matches!(vm::run(script, stack, vm::world(index)), Ok((None, _)))
+    };
+    if outcomes.iter().all(Option::is_none) && checks.iter().enumerate().all(fails) {
+        return Some(Find::Dead(script.to_vec()));
+    }
+    let print = fingerprint(outcomes);
+    let Some(shorter) = shortest.get(&print) else {
+        return Some(Find::Fresh(print, script.to_vec()));
+    };
+    let rewrites = vm::size(shorter) < vm::size(script)
+        && in_order(script)
+        && keeps_placeholders(script, shorter);
+    if !rewrites {
+        return None;
+    }
+    let (lhs, rhs) = (
+        script.to_vec(),
+        shorter.iter().map(owned).collect::<Vec<Token>>(),
+    );
+    match compare(script, &rhs, checks) {
+        Verdict::Deep => None,
+        Verdict::Differs { .. } => Some(Find::Refuted(lhs, rhs)),
+        verdict => Some(Find::Rule(Rule {
+            domain,
+            lhs,
+            rhs,
+            verdict,
+        })),
+    }
 }
 
 /// What `learn` finds out about one script.
@@ -498,16 +607,9 @@ fn extend(
     shortest: &HashMap<u64, Vec<Token>>,
     pruned: &Pruned,
 ) -> Vec<Find> {
-    // Items of its own keep a thread from sharing reference counts with the others.
-    let own = |item: &Item| Item::from(&item[..]);
-    let owned = |token: &Token| {
-        token
-            .pushed()
-            .map_or(token.clone(), |item| Token::push(&item))
-    };
     let alphabet: Vec<Token> = alphabet.iter().map(owned).collect();
-    let stack = |stack: &Vec<Item>| stack.iter().map(own).collect::<Vec<Item>>();
-    let checks: Vec<Vec<Item>> = checks.iter().map(stack).collect();
+    let checks = own(checks);
+    let stack = |stack: &Vec<Item>| own(std::slice::from_ref(stack)).remove(0);
     let mut states: Vec<Outcome> = start
         .iter()
         .map(|state| state.as_ref().map(stack))
@@ -523,38 +625,9 @@ fn extend(
     let mut found = Vec::new();
     let mut seen = HashSet::new();
     let mut leaf = |script: &[Token], outcomes: &[Outcome]| {
-        let fails = |(index, stack): (usize, &Vec<Item>)| {
-            matches!(vm::run(script, stack, vm::world(index)), Ok((None, _)))
-        };
-        if outcomes.iter().all(Option::is_none) && checks.iter().enumerate().all(fails) {
-            found.push(Find::Dead(script.to_vec()));
-            return ControlFlow::Continue(());
-        }
-        let print = fingerprint(outcomes);
-        let Some(shorter) = shortest.get(&print) else {
-            if seen.insert(print) {
-                found.push(Find::Fresh(print, script.to_vec()));
-            }
-            return ControlFlow::Continue(());
-        };
-        let rewrites = vm::size(shorter) < vm::size(script)
-            && in_order(script)
-            && keeps_placeholders(script, shorter);
-        if rewrites {
-            let rhs: Vec<Token> = shorter.iter().map(owned).collect();
-            let verdict = compare(script, &rhs, &checks);
-            let lhs = script.to_vec();
-            if matches!(verdict, Verdict::Equivalent { .. }) {
-                found.push(Find::Rule(Rule {
-                    domain,
-                    lhs,
-                    rhs,
-                    verdict,
-                }));
-            } else if matches!(verdict, Verdict::Differs { .. }) {
-                found.push(Find::Refuted(lhs, rhs));
-            }
-        }
+        let find = judge(domain, script, outcomes, &checks, shortest);
+        let mut again = |find: &Find| matches!(find, Find::Fresh(print, _) if !seen.insert(*print));
+        found.extend(find.filter(|find| !again(find)));
         ControlFlow::Continue(())
     };
     let remaining = len - vm::size(&script);
@@ -825,7 +898,47 @@ mod tests {
         .concat();
         let (one, many) = (learn(&alphabet, 3, 1), learn(&alphabet, 3, 4));
         assert!(!one.rules.is_empty() && !one.dead.is_empty() && !one.refuted.is_empty());
-        assert_eq!(format!("{one:?}"), format!("{many:?}"));
+        let found = |learned: &Learned| {
+            let Learned {
+                rules,
+                dead,
+                refuted,
+                ..
+            } = learned;
+            format!("{rules:?} {dead:?} {refuted:?}")
+        };
+        assert_eq!(found(&one), found(&many));
+    }
+
+    #[test]
+    fn widening_finds_what_learning_the_longer_scripts_would() {
+        let alphabet = [
+            script(&[Int0, Int1, Swap, Dup, Drop, Add, Not, Verify]),
+            vec![Token::Param(0)],
+        ]
+        .concat();
+        let full = learn(&alphabet, 3, 1);
+        let long = |rule: &&Rule| vm::size(&rule.lhs) == 3;
+        let windows: Vec<Vec<Token>> = full
+            .rules
+            .iter()
+            .filter(long)
+            .map(|rule| rule.lhs.clone())
+            .collect();
+        assert!(windows.len() > 10);
+        let mut widened = learn(&alphabet, 2, 1);
+        widen(&mut widened, &alphabet, &windows, 2);
+        widen(&mut widened, &alphabet, &[script(&[Dup, Swap, Add])], 2);
+        let rules = |learned: &Learned| {
+            let mut rules: Vec<String> = learned
+                .rules
+                .iter()
+                .map(|rule| format!("{rule:?}"))
+                .collect();
+            rules.sort();
+            rules
+        };
+        assert_eq!(rules(&widened), rules(&full));
     }
 
     #[test]
