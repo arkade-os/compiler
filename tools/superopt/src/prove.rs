@@ -27,7 +27,7 @@ const PRELUDE: &str = "\
 (declare-fun enc (Int) Item)
 (declare-fun cat (Item Item) Item)
 (declare-const MAX Int)
-(assert (>= MAX 9223372036854775807))
+(assert (>= MAX 18446744073709551615))
 (declare-fun substr (Item Int Int) Item)
 (declare-fun rev (Item) Item)
 (declare-fun inv (Item) Item)
@@ -70,6 +70,42 @@ const PRELUDE: &str = "\
 (declare-fun out_version (Int) Int)
 (declare-fun out_script_ok (Int) Bool)
 (assert (and (<= 0 current) (< current inputs) (<= inputs 2147483647) (<= 0 outputs)))
+(declare-const assets Bool)
+(declare-const groups Int)
+(declare-fun group_id_ok (Int) Bool)
+(declare-fun group_txid (Int) Item)
+(declare-fun group_gidx (Int) Int)
+(declare-fun ctrl_ok (Int) Bool)
+(declare-fun ctrl_txid (Int) Item)
+(declare-fun ctrl_gidx (Int) Int)
+(declare-fun ctrl_found (Int) Bool)
+(declare-fun metadata_ok (Int) Bool)
+(declare-fun metadata (Int) Item)
+(declare-fun group_in_count (Int) Int)
+(declare-fun group_out_count (Int) Int)
+(declare-fun group_in_sum (Int) Int)
+(declare-fun group_out_sum (Int) Int)
+(declare-fun group_out_vout (Int Int) Int)
+(declare-fun group_out_amount (Int Int) Int)
+(declare-fun find_ok (Item Int) Bool)
+(declare-fun find (Item Int) Int)
+(declare-fun find_found (Item Int) Bool)
+(declare-fun in_asset_count (Int) Int)
+(declare-fun in_asset_ok (Int Int) Bool)
+(declare-fun in_asset_txid (Int Int) Item)
+(declare-fun in_asset_gidx (Int Int) Int)
+(declare-fun in_asset_amount (Int Int) Int)
+(declare-fun in_lookup_ok (Int Item Int) Bool)
+(declare-fun in_lookup (Int Item Int) Int)
+(declare-fun in_lookup_found (Int Item Int) Bool)
+(declare-fun out_asset_count (Int) Int)
+(declare-fun out_asset_ok (Int Int) Bool)
+(declare-fun out_asset_txid (Int Int) Item)
+(declare-fun out_asset_gidx (Int Int) Int)
+(declare-fun out_asset_amount (Int Int) Int)
+(declare-fun out_lookup_ok (Int Item Int) Bool)
+(declare-fun out_lookup (Int Item Int) Int)
+(declare-fun out_lookup_found (Int Item Int) Bool)
 (define-fun tdiv ((a Int) (b Int)) Int
   (ite (>= a 0)
     (ite (> b 0) (div a b) (- (div a (- b))))
@@ -426,11 +462,19 @@ impl Machine<'_> {
         Ok(true)
     }
 
+    /// Pops a number the VM reads as four bytes.
+    fn small(&mut self) -> Result<Int, Stop> {
+        let number = self.number()?;
+        let most = literal(i32::MAX);
+        self.ok
+            .push(Bool::and(&[most.neg().le(&number), number.le(&most)]));
+        Ok(number)
+    }
+
     /// Pops a number the VM reads as four bytes and rejects when negative.
     fn count(&mut self) -> Result<Int, Stop> {
-        let count = self.number()?;
-        let bounds = [literal(0).le(&count), count.le(&literal(i32::MAX))];
-        self.ok.push(Bool::and(&bounds));
+        let count = self.small()?;
+        self.ok.push(literal(0).le(&count));
         Ok(count)
     }
 
@@ -526,9 +570,10 @@ impl Machine<'_> {
         Ok(true)
     }
 
-    /// Opcodes the interpreter does not run, so rewrites over them are proven and never
-    /// learned. Each is an unknown function of the items it pops and of the transaction,
-    /// which holds for a signature check as long as the signature budget is not counted.
+    /// Signature checks and packet reads, as unknown functions of the items they pop and of
+    /// the transaction, which a signature check is as long as the signature budget is not
+    /// counted. The interpreter does not run the signature checks, so rewrites over them are
+    /// proven and never learned.
     fn opaque(&mut self, op: Opcode) -> Result<bool, Stop> {
         let (name, pops, pushes_item) = match op {
             Opcode::CheckSig | Opcode::CheckSigVerify => ("checksig", 2, false),
@@ -572,6 +617,135 @@ impl Machine<'_> {
             Opcode::Sha1 => self.derive(item.map("sha1"), 20),
             Opcode::Hash160 => self.derive(inner.map("ripemd160"), 20),
             _ => self.derive(inner.map("sha256"), 32),
+        }
+        Ok(true)
+    }
+
+    /// Pops the transaction id and group index that name an asset.
+    fn asset_id(&mut self) -> Result<(Item, Int), Stop> {
+        let index = self.count()?;
+        self.ok.push(index.le(&literal(u16::MAX)));
+        let slot = self.pop()?;
+        let (size, txid) = (self.size(&slot), self.item(&slot));
+        self.ok.push(size.is(32));
+        Ok((txid, index))
+    }
+
+    /// Reads of the asset groups, as unknown functions of the indexes they pop. Each fails
+    /// in a transaction without assets.
+    fn assets(&mut self, op: Opcode) -> Result<bool, Stop> {
+        use Opcode::*;
+        if !crate::assets::OPCODES.contains(&op) {
+            return Ok(false);
+        }
+        self.ok.push(Bool::named("assets"));
+        let (short, amount, count) = (u64::from(u16::MAX), u64::MAX, u64::MAX >> 1);
+        let side = match op {
+            InspectInAssetCount | InspectInAssetAt | InspectInAssetLookup => "in",
+            _ => "out",
+        };
+        match op {
+            InspectNumAssetGroups => self.read(Int::named("groups"), 0, count),
+            InspectAssetGroupAssetId => {
+                let group = self.position("groups")?;
+                self.ok.push(Bool::of("group_id_ok", &group));
+                self.derive(Item::of("group_txid", &group), 32);
+                self.read(Int::of("group_gidx", &group), 0, short);
+            }
+            InspectAssetGroupCtrl => {
+                let group = self.position("groups")?;
+                self.ok.push(Bool::of("ctrl_ok", &group));
+                let found = Bool::of("ctrl_found", &group);
+                let (txid, index) = (Item::of("ctrl_txid", &group), Int::of("ctrl_gidx", &group));
+                self.know(&txid, &Bool::constant(true));
+                self.facts.insert(Bool::and(&[
+                    txid.size().equals(&literal(32).mul(&found.flag())),
+                    found.not().implies(&index.is(0)),
+                ]));
+                self.stack.push(Slot::Raw(txid));
+                self.read(index, 0, short);
+                self.push_bool(&found);
+            }
+            InspectAssetGroupMetadataHash => {
+                let group = self.position("groups")?;
+                self.ok.push(Bool::of("metadata_ok", &group));
+                self.derive(Item::of("metadata", &group), 32);
+            }
+            InspectAssetGroupNum | InspectAssetGroupSum => {
+                let source = self.index(op)?;
+                let group = self.position("groups")?;
+                let total = if op == InspectAssetGroupSum {
+                    "sum"
+                } else {
+                    "count"
+                };
+                let sides: &[&str] = match source {
+                    0 => &["in"],
+                    1 => &["out"],
+                    2 => &["in", "out"],
+                    _ => &[],
+                };
+                self.ok.push(Bool::constant(!sides.is_empty()));
+                for side in sides {
+                    let total = Int::of(&format!("group_{side}_{total}"), &group);
+                    let bounds = [literal(0).le(&total), self.in_range(&total)];
+                    self.facts.insert(Bool::and(&bounds));
+                    self.stack.push(Slot::Num(total));
+                }
+            }
+            InspectAssetGroup => {
+                // An input pushes its intent only when it has one, so only an output leaves
+                // a stack of known height.
+                if self.index(op)? != 1 {
+                    return Err(Stop::Unsupported(op));
+                }
+                let output = self.count()?;
+                let group = self.position("groups")?;
+                self.ok.push(output.lt(&Int::of("group_out_count", &group)));
+                self.stack.push(Slot::Const(1));
+                self.read(Int::call("group_out_vout", &[&group, &output]), 0, short);
+                self.read(Int::call("group_out_amount", &[&group, &output]), 0, amount);
+            }
+            FindAssetGroupByAssetId => {
+                let (txid, index) = self.asset_id()?;
+                let id: [&dyn std::fmt::Display; 2] = [&txid, &index];
+                self.ok.push(Bool::call("find_ok", &id));
+                let (group, found) = (Int::call("find", &id), Bool::call("find_found", &id));
+                self.facts.insert(Bool::and(&[
+                    found.implies(&group.lt(&Int::named("groups"))),
+                    found.not().implies(&group.is(0)),
+                ]));
+                self.read(group, 0, count);
+                self.push_bool(&found);
+            }
+            InspectInAssetCount | InspectOutAssetCount => {
+                let index = self.small()?;
+                self.read(Int::of(&format!("{side}_asset_count"), &index), 0, count);
+            }
+            InspectInAssetAt | InspectOutAssetAt => {
+                let nth = self.count()?;
+                let index = self.small()?;
+                let at: [&dyn std::fmt::Display; 2] = [&index, &nth];
+                let read = |field: &str| format!("{side}_asset_{field}");
+                self.ok.push(Bool::and(&[
+                    nth.lt(&Int::of(&read("count"), &index)),
+                    Bool::call(&read("ok"), &at),
+                ]));
+                self.derive(Item::call(&read("txid"), &at), 32);
+                self.read(Int::call(&read("gidx"), &at), 0, short);
+                self.read(Int::call(&read("amount"), &at), 0, amount);
+            }
+            _ => {
+                let (txid, group) = self.asset_id()?;
+                let index = self.small()?;
+                let at: [&dyn std::fmt::Display; 3] = [&index, &txid, &group];
+                let read = |field: &str| format!("{side}_lookup{field}");
+                self.ok.push(Bool::call(&read("_ok"), &at));
+                let (held, found) = (Int::call(&read(""), &at), Bool::call(&read("_found"), &at));
+                self.facts.insert(found.not().implies(&held.is(0)));
+                self.read(held, 0, amount);
+                self.push_bool(&found);
+            }
         }
         Ok(true)
     }
@@ -696,6 +870,7 @@ impl Machine<'_> {
             || self.slices(op)?
             || self.opaque(op)?
             || self.hash(op)?
+            || self.assets(op)?
             || self.inspect(op)?
             || self.unary(op)?
             || self.within(op)?
@@ -991,6 +1166,58 @@ mod tests {
     }
 
     #[test]
+    fn proves_rewrites_that_read_assets() {
+        if !solver() {
+            return;
+        }
+        let sum = InspectAssetGroupSum;
+        for (lhs, rhs) in [
+            (
+                &[Dup, Int1, sum, Swap, Int0, sum, Sub][..],
+                &[Int2, sum, Swap, Sub][..],
+            ),
+            (&[Dup, Int0, sum, Swap, Int1, sum], &[Int2, sum]),
+            (
+                &[InspectAssetGroupCtrl, Nip, Nip, NotEqual0],
+                &[InspectAssetGroupCtrl, Nip, Nip],
+            ),
+            (
+                &[InspectNumAssetGroups, Int0, LessThan],
+                &[InspectNumAssetGroups, Drop, Int0],
+            ),
+            (
+                &[InspectOutAssetLookup, Dup, Verify, Verify],
+                &[InspectOutAssetLookup, Verify],
+            ),
+            (
+                &[InspectAssetGroupMetadataHash, Size, Nip],
+                &[InspectAssetGroupMetadataHash, Size, Nip, Abs],
+            ),
+            (
+                &[Int1, InspectAssetGroup, Drop2],
+                &[Int1, InspectAssetGroup, Drop2, Verify, Int1],
+            ),
+        ] {
+            let proof = prove(lhs, rhs, Domain::Bytes);
+            assert!(proof.is_ok(), "{lhs:?} => {rhs:?}: {proof:?}");
+        }
+        for (lhs, rhs) in [
+            (&[InspectNumAssetGroups, Drop][..], &[][..]),
+            (&[InspectInAssetLookup], &[InspectOutAssetLookup]),
+            (&[InspectOutAssetLookup, Verify, Drop], &[Drop2, Drop]),
+            (&[Int0, sum], &[Int1, sum]),
+            (
+                &[InspectAssetGroupCtrl, Drop, Size, Nip, Int0, GreaterThan],
+                &[InspectAssetGroupCtrl, Drop2, Int1],
+            ),
+            (&[InspectOutAssetCount, Drop], &[Drop]),
+        ] {
+            let proof = prove(lhs, rhs, Domain::Bytes);
+            assert!(proof.is_err(), "{lhs:?} => {rhs:?}");
+        }
+    }
+
+    #[test]
     fn proves_rewrites_over_slices_and_conversions() {
         if !solver() {
             return;
@@ -1165,6 +1392,8 @@ mod tests {
             pinned("inputs", env.inputs.len()),
             pinned("outputs", env.outputs.len()),
             pinned("current", env.current),
+            pinned("groups", env.groups.len()),
+            Bool::named("assets").iff(&Bool::constant(!env.groups.is_empty())),
         ])
         .assert();
         // Equal bytes are one item, and different bytes are different items.
@@ -1226,7 +1455,7 @@ mod tests {
         let alphabet: Vec<Opcode> = [Negate1]
             .into_iter()
             .chain(SMALL_INTS)
-            .chain(vm::OPCODES)
+            .chain(vm::opcodes())
             .collect();
         let (mut seen, mut checked, mut undecided) = (0, 0, 0);
         crate::search::vectors(&alphabet, |script, stack, env, outcome| {
@@ -1255,7 +1484,7 @@ mod tests {
         let len = std::env::var("SUPEROPT_AUDIT_LEN").map_or(2, |len| len.parse().unwrap());
         let alphabet: Vec<Opcode> = [Negate1, Int0, Int1, Int2]
             .into_iter()
-            .chain(crate::vm::OPCODES)
+            .chain(vm::opcodes())
             .collect();
         let refuted = crate::search::learn(&alphabet, len).refuted;
         assert!(!refuted.is_empty());

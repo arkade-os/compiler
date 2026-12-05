@@ -5,10 +5,13 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/arkade-os/arkd/pkg/ark-lib/asset"
+	"github.com/arkade-os/arkd/pkg/ark-lib/extension"
 	"github.com/arkade-os/emulator/pkg/arkade"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
@@ -28,22 +31,28 @@ type superoptEnv struct {
 		Vout     uint32
 		Sequence uint32
 		Coin     superoptCoin
+		// The script of the extension output of the Arkade transaction that made the coin:
+		// nil when the operator does not have the transaction, empty when it has no extension.
+		Extension *string
 	}
 	Outputs []superoptCoin
 }
 
-type superoptPrevOuts map[wire.OutPoint]*wire.TxOut
-
-func (f superoptPrevOuts) FetchPrevOutput(outpoint wire.OutPoint) *wire.TxOut {
-	return f[outpoint]
+type superoptPrevOuts struct {
+	outs map[wire.OutPoint]*wire.TxOut
+	txs  map[wire.OutPoint]*wire.MsgTx
 }
 
-func (f superoptPrevOuts) FetchPrevOutArkTx(wire.OutPoint) *wire.MsgTx {
-	return nil
+func (f superoptPrevOuts) FetchPrevOutput(outpoint wire.OutPoint) *wire.TxOut {
+	return f.outs[outpoint]
+}
+
+func (f superoptPrevOuts) FetchPrevOutArkTx(outpoint wire.OutPoint) *wire.MsgTx {
+	return f.txs[outpoint]
 }
 
 func (f superoptPrevOuts) FetchVtxoPrevOutPkScript(outpoint wire.OutPoint) []byte {
-	if out := f[outpoint]; out != nil {
+	if out := f.outs[outpoint]; out != nil {
 		return out.PkScript
 	}
 	return nil
@@ -83,18 +92,28 @@ func TestSuperoptInterpreterMatchesVM(t *testing.T) {
 	}
 	txs := make([]*wire.MsgTx, len(header.Envs))
 	prevOuts := make([]superoptPrevOuts, len(header.Envs))
+	assets := make([]asset.Packet, len(header.Envs))
 	for index, env := range header.Envs {
 		txs[index] = wire.NewMsgTx(env.Version)
 		txs[index].LockTime = env.Locktime
-		prevOuts[index] = superoptPrevOuts{}
+		prevOuts[index] = superoptPrevOuts{
+			outs: map[wire.OutPoint]*wire.TxOut{}, txs: map[wire.OutPoint]*wire.MsgTx{},
+		}
 		for _, input := range env.Inputs {
 			var hash chainhash.Hash
 			copy(hash[:], unhex([]string{input.Txid})[0])
 			outpoint := wire.OutPoint{Hash: hash, Index: input.Vout}
 			txs[index].AddTxIn(&wire.TxIn{PreviousOutPoint: outpoint, Sequence: input.Sequence})
-			prevOuts[index][outpoint] = &wire.TxOut{
+			prevOuts[index].outs[outpoint] = &wire.TxOut{
 				Value:    input.Coin.Value,
 				PkScript: unhex([]string{input.Coin.Script})[0],
+			}
+			if input.Extension != nil {
+				prevTx := wire.NewMsgTx(env.Version)
+				if *input.Extension != "" {
+					prevTx.AddTxOut(&wire.TxOut{PkScript: unhex([]string{*input.Extension})[0]})
+				}
+				prevOuts[index].txs[outpoint] = prevTx
 			}
 		}
 		for _, output := range env.Outputs {
@@ -102,6 +121,14 @@ func TestSuperoptInterpreterMatchesVM(t *testing.T) {
 				Value:    output.Value,
 				PkScript: unhex([]string{output.Script})[0],
 			})
+		}
+		// The interpreter serialized the asset groups into the extension output, so parsing
+		// them back here also checks that serialization.
+		ext, err := extension.NewExtensionFromTx(txs[index])
+		if err == nil {
+			assets[index] = ext.GetAssetPacket()
+		} else if !errors.Is(err, extension.ErrExtensionNotFound) {
+			t.Fatalf("transaction %d: %v", index, err)
 		}
 	}
 	count := 0
@@ -128,6 +155,9 @@ func TestSuperoptInterpreterMatchesVM(t *testing.T) {
 		)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if assets[vector.Env] != nil {
+			engine.SetAssetPacket(assets[vector.Env])
 		}
 		engine.SetStack(unhex(vector.Stack))
 		var failure error

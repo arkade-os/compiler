@@ -11,6 +11,7 @@ use arkade_compiler::opcodes::Opcode;
 use clap::ValueEnum;
 use num_bigint::BigInt;
 
+use crate::assets;
 use crate::vm::{self, Halt, Item, MAX_ELEMENT_SIZE, SMALL_INTS};
 
 /// Items of each test stack. A script that reaches deeper is out of scope.
@@ -144,23 +145,22 @@ fn any(pool: &[Item], fresh: bool, rng: &mut Rng) -> Item {
     })
 }
 
-/// The items a script can read from `env` that belong to the domain.
-fn readable(env: &vm::Env, domain: Domain, pool: &[Item]) -> Vec<Item> {
-    let belongs = |item: &Item| match domain {
+fn belongs(item: &Item, domain: Domain, pool: &[Item]) -> bool {
+    match domain {
         Domain::Bytes => true,
         Domain::Bool => pool.contains(item),
         Domain::Num | Domain::Int => vm::decode(item).is_ok(),
-    };
-    env.items().into_iter().filter(belongs).collect()
+    }
 }
 
 /// `count` stacks of `DEPTH` items from the domain, top last. `fresh` mixes in numbers that
 /// are not in the pool.
 ///
-/// Chance rarely makes the two top items equal and never makes one an item of the
-/// transaction or the other's hash, and each of those decides a comparison. So a third of
-/// the stacks get equal tops, a sixth an item of their transaction, and in `bytes` a sixth
-/// a hash.
+/// Chance rarely makes the two top items equal or the top three small enough to be the
+/// indexes a read takes, and never makes one an item of the transaction or the other's
+/// hash; each of those decides a comparison or a read. So a quarter of the stacks get equal
+/// tops, and an eighth each get an item of their transaction, an asset of it under the
+/// index that holds it, small tops, and in `bytes` a hash.
 fn stacks(domain: Domain, count: usize, fresh: bool) -> Vec<Vec<Item>> {
     let pool = pool(domain);
     let (top, below) = (DEPTH - 1, DEPTH - 2);
@@ -173,18 +173,30 @@ fn stacks(domain: Domain, count: usize, fresh: bool) -> Vec<Vec<Item>> {
     while stacks.len() < count {
         let fresh = fresh && domain != Domain::Bool;
         let mut stack: Vec<Item> = (0..DEPTH).map(|_| any(&pool, fresh, &mut rng)).collect();
-        match rng.below(6) {
+        match rng.below(8) {
             0 | 1 => stack[below] = Item::clone(&stack[top]),
             2 => {
-                let read = readable(vm::env(stacks.len()), domain, &pool);
+                let mut read = vm::env(stacks.len()).items();
+                read.retain(|item| belongs(item, domain, &pool));
                 if !read.is_empty() {
                     stack[top - rng.below(2)] = Item::clone(&read[rng.below(read.len())]);
+                }
+            }
+            4 => {
+                let mut held = assets::references(vm::env(stacks.len()));
+                held.retain(|items| items.iter().all(|item| belongs(item, domain, &pool)));
+                if !held.is_empty() {
+                    stack[DEPTH - 3..].clone_from_slice(&held[rng.below(held.len())]);
                 }
             }
             3 if domain == Domain::Bytes => {
                 let hash = vm::HASHES[rng.below(vm::HASHES.len())];
                 let (from, to) = [(top, below), (below, top)][rng.below(2)];
                 stack[to] = vm::hash(hash, &stack[from]).into();
+            }
+            5 => {
+                let bound = if domain == Domain::Bool { 2 } else { 3 };
+                stack[DEPTH - 3..].fill_with(|| number(rng.below(bound)));
             }
             _ => {}
         }
@@ -402,7 +414,7 @@ pub fn learn(alphabet: &[Opcode], max_len: usize) -> Learned {
                                 rhs: entry.get().clone(),
                                 verdict,
                             });
-                        } else {
+                        } else if matches!(verdict, Verdict::Differs { .. }) {
                             let pair = (domain, script.to_vec(), entry.get().clone());
                             learned.refuted.push(pair);
                         }
@@ -465,7 +477,7 @@ pub fn optimize(
 pub fn vectors(alphabet: &[Opcode], mut emit: impl FnMut(&[Opcode], &[Item], usize, &Outcome)) {
     let checks = stacks(Domain::Bytes, CHECKS, true);
     let mut rng = Rng(0x2545_f491_4f6c_dd1d);
-    let singles = alphabet.iter().map(|&op| (vec![op], 200));
+    let singles = alphabet.iter().map(|&op| (vec![op], 400));
     let random: Vec<_> = (0..3000)
         .map(|_| {
             let len = 2 + rng.below(4);
@@ -474,11 +486,15 @@ pub fn vectors(alphabet: &[Opcode], mut emit: impl FnMut(&[Opcode], &[Item], usi
         })
         .collect();
     for (script, count) in singles.chain(random) {
-        for _ in 0..count {
+        for round in 0..count {
             let index = rng.below(checks.len());
-            let stack = &checks[index];
-            if let Ok((outcome, _)) = vm::run(&script, stack, vm::env(index)) {
-                emit(&script, stack, index % vm::envs().len(), &outcome);
+            let mut stack = checks[index].clone();
+            // Most reads reject any index that is not small, so an opcode alone gets them.
+            if script.len() == 1 && round % 2 == 1 {
+                stack[DEPTH - 3..].fill_with(|| number(rng.below(3)));
+            }
+            if let Ok((outcome, _)) = vm::run(&script, &stack, vm::env(index)) {
+                emit(&script, &stack, index % vm::envs().len(), &outcome);
             }
         }
     }
@@ -487,13 +503,12 @@ pub fn vectors(alphabet: &[Opcode], mut emit: impl FnMut(&[Opcode], &[Item], usi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vm::OPCODES;
     use Opcode::*;
 
     fn alphabet() -> Vec<Opcode> {
         [Negate1, Int0, Int1, Int2]
             .into_iter()
-            .chain(OPCODES)
+            .chain(vm::opcodes())
             .collect()
     }
 

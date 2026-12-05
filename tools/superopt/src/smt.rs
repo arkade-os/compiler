@@ -9,6 +9,13 @@ macro_rules! sort {
         #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
         pub struct $name(String);
 
+        impl $name {
+            /// An unknown function of terms of any sorts.
+            pub fn call(function: &str, arguments: &[&dyn fmt::Display]) -> Self {
+                $name(apply(function, arguments))
+            }
+        }
+
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(&self.0)
@@ -101,6 +108,10 @@ impl Int {
 impl Bool {
     pub fn constant(value: bool) -> Self {
         Bool(value.to_string())
+    }
+
+    pub fn named(name: &str) -> Self {
+        Bool(name.to_string())
     }
 
     /// An unknown predicate of one integer.

@@ -1,11 +1,13 @@
-//! The pure subset of Arkade Script: stack shuffles, BigNum arithmetic, comparisons and
-//! verification, executed on the top items of a stack whose lower part is unknown.
+//! The subset of Arkade Script without branches or signatures, executed on the top items of
+//! a stack whose lower part is unknown.
 
 use std::rc::Rc;
 use std::sync::LazyLock;
 
 use arkade_compiler::opcodes::Opcode;
 use num_bigint::{BigInt, Sign};
+
+use crate::assets::{self, AssetId, AssetInput, AssetOutput, Control, Group, Packet};
 
 pub type Item = Rc<[u8]>;
 
@@ -32,8 +34,7 @@ pub const SMALL_INTS: [Opcode; 17] = [
     Opcode::Int16,
 ];
 
-/// Every opcode `step` executes besides the constants `OP_1NEGATE` and `SMALL_INTS`.
-pub const OPCODES: [Opcode; 75] = [
+const OPCODES: [Opcode; 75] = [
     Opcode::Drop,
     Opcode::Drop2,
     Opcode::Dup,
@@ -111,28 +112,41 @@ pub const OPCODES: [Opcode; 75] = [
     Opcode::InspectOutputScriptPubKey,
 ];
 
+/// Every opcode `step` executes besides the constants `OP_1NEGATE` and `SMALL_INTS`.
+pub fn opcodes() -> impl Iterator<Item = Opcode> {
+    OPCODES.into_iter().chain(assets::OPCODES)
+}
+
+#[derive(Default)]
 pub struct Coin {
     pub value: u64,
     pub script: Vec<u8>,
 }
 
+#[derive(Default)]
 pub struct Input {
     pub txid: [u8; 32],
     pub vout: u32,
     pub sequence: u32,
     pub coin: Coin,
+    /// The packets of the Arkade transaction that made the coin, when the operator has it.
+    pub packets: Option<Vec<Packet>>,
 }
 
 /// The transaction a script runs in, as far as the modelled opcodes read it.
+#[derive(Default)]
 pub struct Env {
     pub version: u32,
     pub locktime: u32,
     pub current: usize,
     pub inputs: Vec<Input>,
     pub outputs: Vec<Coin>,
+    pub groups: Vec<Group>,
+    /// The packets of the extension output, the asset groups among them.
+    pub packets: Vec<Packet>,
 }
 
-fn sha256(bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn sha256(bytes: &[u8]) -> Vec<u8> {
     <sha2::Sha256 as sha2::Digest>::digest(bytes).to_vec()
 }
 
@@ -159,6 +173,27 @@ pub fn hash(op: Opcode, bytes: &[u8]) -> Vec<u8> {
 }
 
 impl Env {
+    /// The transaction with an output that carries `groups` and `packets`.
+    pub fn carrying(mut self, groups: Vec<Group>, mut packets: Vec<Packet>) -> Env {
+        if !groups.is_empty() {
+            packets.insert(0, assets::packet(&groups));
+        }
+        if !packets.is_empty() {
+            let script = assets::extension(&packets);
+            self.outputs.push(Coin { value: 0, script });
+        }
+        Env {
+            groups,
+            packets,
+            ..self
+        }
+    }
+
+    pub fn txid(&self) -> [u8; 32] {
+        let hash = sha256(&sha256(&self.serialized()));
+        hash.try_into().expect("a hash is 32 bytes")
+    }
+
     /// Every item a script can read from the transaction. A test stack that never holds
     /// one of them cannot tell a comparison with it from a constant.
     pub fn items(&self) -> Vec<Item> {
@@ -191,6 +226,16 @@ impl Env {
             reads.iter().map(|&op| (op, Vec::new())).collect();
         scripts.extend(indexed(&inputs, self.inputs.len()));
         scripts.extend(indexed(&outputs, self.outputs.len()));
+        // Asset and packet reads pop up to three small numbers and leave the rest.
+        let small = |value: usize| encode(&BigInt::from(value)).expect("small");
+        for operands in 0..27 {
+            let stack = vec![
+                small(operands / 9),
+                small(operands / 3 % 3),
+                small(operands % 3),
+            ];
+            scripts.extend(assets::OPCODES.map(|op| (op, stack.clone())));
+        }
         scripts
             .into_iter()
             .flat_map(|(op, stack)| run(&[op], &stack, self).ok().and_then(|(items, _)| items))
@@ -201,6 +246,14 @@ impl Env {
     /// The serialization without witnesses, which the transaction id and weight are of.
     fn serialized(&self) -> Vec<u8> {
         let count = |len: usize| u8::try_from(len).expect("test transactions are small");
+        let compact = |len: usize| match u8::try_from(len) {
+            Ok(short @ ..=0xfc) => vec![short],
+            _ => [
+                &[0xfd][..],
+                &u16::try_from(len).expect("small").to_le_bytes(),
+            ]
+            .concat(),
+        };
         let mut bytes = self.version.to_le_bytes().to_vec();
         bytes.push(count(self.inputs.len()));
         for input in &self.inputs {
@@ -212,7 +265,7 @@ impl Env {
         bytes.push(count(self.outputs.len()));
         for output in &self.outputs {
             bytes.extend(output.value.to_le_bytes());
-            bytes.push(count(output.script.len()));
+            bytes.extend(compact(output.script.len()));
             bytes.extend(&output.script);
         }
         bytes.extend(self.locktime.to_le_bytes());
@@ -248,9 +301,12 @@ static ENVS: LazyLock<Vec<Env>> = LazyLock::new(|| {
     let values = [0, 1, 2, 127, 128, 330, 546, 32_768, 2_100_000_000_000_000];
     let word = || words[below(words.len())];
     let fill = std::cell::Cell::new(0);
+    let next = || {
+        fill.set(fill.get() % 250 + 1);
+        fill.get()
+    };
     let coin = || {
-        fill.set(fill.get() + 1);
-        let fill = fill.get();
+        let fill = next();
         let script = match below(5) {
             0 => vec![0x6a, 0x01, fill],
             1 => [&[0x00, 0x14][..], &[fill; 20]].concat(),
@@ -260,6 +316,51 @@ static ENVS: LazyLock<Vec<Env>> = LazyLock::new(|| {
         let value = values[below(values.len())];
         Coin { value, script }
     };
+    let short = |bound: usize| u16::try_from(below(bound)).expect("small");
+    let amounts = [1, 2, 127, 128, 1000, 1 << 32, u64::MAX];
+    let amount = || amounts[below(amounts.len())];
+    let id = || AssetId {
+        txid: [next(); 32],
+        index: short(3),
+    };
+    // A packet holds an index once, and its inputs are all of one kind.
+    let group = |groups: usize| {
+        let (first, issued, intent) = (short(3), below(3) == 0, below(2) == 0);
+        let outputs = (first..first + short(3) + u16::from(issued))
+            .map(|vout| AssetOutput {
+                vout,
+                amount: amount(),
+            })
+            .collect();
+        let input = |vin| AssetInput {
+            intent: intent.then(|| [next(); 32]),
+            vin,
+            amount: amount(),
+        };
+        let control = match below(3) {
+            0 => None,
+            1 => Some(Control::Id(id())),
+            _ => Some(Control::Group(short(groups))),
+        };
+        Group {
+            id: (!issued).then(id),
+            control: control.filter(|_| issued),
+            metadata: (0..below(3))
+                .map(|_| (vec![next()], vec![next(); 2]))
+                .collect(),
+            inputs: (first..first + short(3) * u16::from(!issued))
+                .map(input)
+                .collect(),
+            outputs,
+        }
+    };
+    // The operator's parser rejects an extension that ends in an empty packet.
+    let packets = || -> Vec<Packet> {
+        (1..=3)
+            .filter(|_| below(2) == 0)
+            .map(|kind| (kind, vec![kind; 1 + below(3)]))
+            .collect()
+    };
     let env = || {
         let inputs: Vec<Input> = (0..=below(3))
             .map(|_| Input {
@@ -267,15 +368,19 @@ static ENVS: LazyLock<Vec<Env>> = LazyLock::new(|| {
                 vout: word(),
                 sequence: word(),
                 coin: coin(),
+                packets: (below(3) > 0).then(packets),
             })
             .collect();
+        let groups = below(4);
         Env {
             version: word(),
             locktime: word(),
             current: below(inputs.len()),
             inputs,
             outputs: (0..below(4)).map(|_| coin()).collect(),
+            ..Env::default()
         }
+        .carrying((0..groups).map(|_| group(groups)).collect(), packets())
     };
     (0..16).map(|_| env()).collect()
 });
@@ -343,7 +448,7 @@ pub fn encode(number: &BigInt) -> Result<Item, Halt> {
     Ok(bytes.into())
 }
 
-fn pop(stack: &mut Vec<Item>) -> Result<Item, Halt> {
+pub(crate) fn pop(stack: &mut Vec<Item>) -> Result<Item, Halt> {
     stack.pop().ok_or(Halt::Deep)
 }
 
@@ -351,16 +456,20 @@ fn pop_number(stack: &mut Vec<Item>) -> Result<BigInt, Halt> {
     decode(&pop(stack)?)
 }
 
-/// The operand of `OP_PICK`, `OP_ROLL` and `OP_PUT`, which the VM reads as a 4-byte number.
-fn pop_index(stack: &mut Vec<Item>) -> Result<usize, Halt> {
+/// An operand the VM reads as a 4-byte number, as it does every index.
+pub(crate) fn pop_int(stack: &mut Vec<Item>) -> Result<i64, Halt> {
     let item = pop(stack)?;
     if item.len() > MAX_INDEX_SIZE {
         return Err(Halt::Fail);
     }
-    usize::try_from(decode(&item)?).map_err(|_| Halt::Fail)
+    Ok(i64::try_from(decode(&item)?).expect("4 bytes fit in 64 bits"))
 }
 
-fn push_number(stack: &mut Vec<Item>, number: &BigInt) -> Result<(), Halt> {
+fn pop_index(stack: &mut Vec<Item>) -> Result<usize, Halt> {
+    usize::try_from(pop_int(stack)?).map_err(|_| Halt::Fail)
+}
+
+pub(crate) fn push_number(stack: &mut Vec<Item>, number: &BigInt) -> Result<(), Halt> {
     stack.push(encode(number)?);
     Ok(())
 }
@@ -596,7 +705,7 @@ pub fn step(op: Opcode, stack: &mut Vec<Item>, env: &Env) -> Result<(), Halt> {
             let number = pop_number(stack)?;
             stack.push(fixed(&number, size)?);
         }
-        Opcode::Txid => stack.push(sha256(&sha256(&env.serialized())).into()),
+        Opcode::Txid => stack.push(env.txid().into()),
         Opcode::TxWeight => push_number(stack, &BigInt::from(env.serialized().len() * 4))?,
         Opcode::InspectVersion => push_number(stack, &BigInt::from(env.version))?,
         Opcode::InspectLockTime => push_number(stack, &BigInt::from(env.locktime))?,
@@ -628,6 +737,7 @@ pub fn step(op: Opcode, stack: &mut Vec<Item>, env: &Env) -> Result<(), Halt> {
                 push_script(stack, &output.script)?;
             }
         }
+        op if assets::OPCODES.contains(&op) => assets::step(op, stack, env)?,
         Opcode::Within => {
             let max = pop_number(stack)?;
             let min = pop_number(stack)?;
@@ -784,8 +894,10 @@ mod tests {
                 vout: 1,
                 sequence: 2,
                 coin: coin(5, &[0x6a]),
+                packets: None,
             }],
             outputs: vec![coin(6, &[&[0x51, 0x20][..], &[4; 32]].concat())],
+            ..Env::default()
         };
         let items = |script: &[Opcode]| run(script, &[], &env).unwrap().0;
         let numbers = |script| -> Vec<Vec<u8>> {
