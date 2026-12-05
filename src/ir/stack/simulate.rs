@@ -365,7 +365,7 @@ impl Machine<'_> {
 }
 
 /// The number `OP_1NEGATE`, `OP_0` … `OP_16` push.
-fn small_int(opcode: Opcode) -> Option<i64> {
+pub(super) fn small_int(opcode: Opcode) -> Option<i64> {
     use Opcode::{
         Int0, Int1, Int10, Int11, Int12, Int13, Int14, Int15, Int16, Int2, Int3, Int4, Int5, Int6,
         Int7, Int8, Int9, Negate1,

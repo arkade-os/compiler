@@ -1,6 +1,7 @@
 //! Arkade Script as a tree whose `if`s hold their arms. The scheduler builds it from the IR,
 //! `simulate` checks it against the IR, and it prints as the assembly the artifact holds.
 
+mod peephole;
 mod schedule;
 pub(crate) mod simulate;
 #[cfg(test)]

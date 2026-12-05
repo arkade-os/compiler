@@ -35,6 +35,7 @@ mod functions;
 mod ir;
 mod references;
 pub(crate) use ir::{Op, Spanned};
+pub(crate) use optimization::{BOOLEAN_RESULTS, REWRITES};
 mod introspection;
 pub(crate) mod leaf;
 mod loops;

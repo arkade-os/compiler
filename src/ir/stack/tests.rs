@@ -1,7 +1,8 @@
+use super::schedule::{bytes, schedule_in};
 use super::simulate::{trace_script, validate, Term, Terms};
 use super::{print, Block, Item, Push};
 use crate::hir::{Program, SourceFile};
-use crate::ir::{lower, Function, Literal, Module};
+use crate::ir::{lower, Function, InstKind, Literal, Module};
 use crate::opcodes::Opcode::{self, *};
 use crate::{imports, parser};
 use std::fs;
@@ -156,8 +157,9 @@ fn pushes_print_as_the_artifact_spells_them() {
 }
 
 #[test]
-fn every_scheduled_example_validates() {
+fn every_scheduled_example_validates_in_its_shorter_order() {
     let mut scheduled = 0;
+    let mut wins = [0, 0];
     for dir in fs::read_dir("examples").unwrap() {
         for entry in fs::read_dir(dir.unwrap().path()).unwrap() {
             let path = entry.unwrap().path();
@@ -182,11 +184,19 @@ fn every_scheduled_example_validates() {
                     function.name,
                     print(&script)
                 );
+                let cost = |script| bytes(&super::peephole::peephole(script));
+                let orders = [false, true].map(|dfs| schedule_in(function, dfs).map(cost));
+                let [Ok(source), Ok(dfs)] = orders else {
+                    panic!("an order fails");
+                };
+                assert_eq!(cost(script), source.min(dfs));
+                wins[usize::from(dfs < source)] += usize::from(dfs != source);
                 scheduled += 1;
             }
         }
     }
     assert!(scheduled > 20, "{scheduled}");
+    assert!(wins.iter().all(|&won| won > 0), "{wins:?}");
 }
 
 #[test]
@@ -250,4 +260,76 @@ fn a_large_constant_used_in_more_than_one_place_is_pushed_once() {
             print(&script)
         );
     }
+}
+
+#[test]
+fn the_peephole_rewrites_each_straight_run_of_the_tree() {
+    let arms = Item::If {
+        then: vec![int("1"), Item::Op(Roll)],
+        otherwise: vec![int("2"), Item::Op(Roll)],
+    };
+    let block = vec![
+        int("0"),
+        Item::Op(Pick),
+        int("1"),
+        arms,
+        Item::Op(Roll),
+        int("1"),
+        Item::Op(Add),
+        Item::Op(Equal),
+        Item::Op(NotEqual0),
+        Item::Op(Verify),
+    ];
+    let expected = "OP_DUP 1 OP_IF OP_SWAP OP_ELSE OP_ROT OP_ENDIF OP_ROLL OP_1ADD OP_EQUALVERIFY";
+    assert_eq!(print(&super::peephole::peephole(block)), expected);
+}
+
+#[test]
+fn dfs_order_computes_each_value_just_before_its_first_use() {
+    let source = "contract C() { function spend(int a, int b) {
+        int x = a * 2; require(b > 1); require(x > 3);
+    } }";
+    let sunk_module = module(source);
+    let function = spend(&sunk_module);
+    let opcodes = |dfs| {
+        let order = super::schedule::order(function, function.body, dfs);
+        let ops = order
+            .iter()
+            .filter_map(|&id| match function.insts[id].kind {
+                InstKind::Op(opcode) => Some(opcode),
+                _ => None,
+            });
+        ops.collect::<Vec<_>>()
+    };
+    let checks = [GreaterThan, Verify, GreaterThan, Verify];
+    assert_eq!(opcodes(false), [[Mul].as_slice(), &checks].concat());
+    let sunk = [&checks[..2], &[Mul], &checks[2..]].concat();
+    assert_eq!(opcodes(true), sunk);
+    let source = "contract C() { function spend(int a, int b, bool f) {
+        int x = a * 2; require(b > 1); if (f) { require(x > 3); }
+    } }";
+    let guarded = module(source);
+    let function = spend(&guarded);
+    let order = super::schedule::order(function, function.body, true);
+    let kinds = order.iter().map(|&id| &function.insts[id].kind);
+    let kinds: Vec<_> = kinds
+        .filter(|kind| !matches!(kind, InstKind::Const(_)))
+        .collect();
+    let last = &kinds[kinds.len() - 2..];
+    assert!(
+        matches!(last, [InstKind::Op(Mul), InstKind::If { .. }]),
+        "{kinds:?}"
+    );
+}
+
+#[test]
+fn commutative_operands_are_taken_in_the_order_they_lie() {
+    let source = "contract C() { function spend(int a, int b) { require(a + b > 1); } }";
+    let module = module(source);
+    let script = super::schedule::schedule(spend(&module)).expect("schedules");
+    assert_eq!(validate(spend(&module), &script), Ok(()));
+    assert_eq!(
+        print(&super::peephole::peephole(script)),
+        "OP_ADD 1 OP_GREATERTHAN"
+    );
 }

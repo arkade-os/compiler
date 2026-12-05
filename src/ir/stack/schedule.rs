@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 use std::{mem, result};
 
+use super::peephole::peephole;
 use super::{Block, Item, Push};
-use crate::ir::{Def, Function, InstId, InstKind, Literal, RegionId, ValueId};
+use crate::ir::{Def, Function, InstId, InstKind, Literal, RegionId, ValueId, COMMUTATIVE};
 use crate::opcodes::Opcode;
 
 type Result<T = ()> = result::Result<T, String>;
@@ -26,7 +27,20 @@ enum Joined {
     Junk,
 }
 
+/// The shorter, after peephole, of the schedules in source order and in DFS postorder; neither
+/// order is shorter on every function.
 pub(crate) fn schedule(function: &Function) -> Result<Block> {
+    let source = schedule_in(function, false)?;
+    let dfs = schedule_in(function, true)?;
+    let cost = |block: &Block| bytes(&peephole(block.clone()));
+    Ok(if cost(&dfs) < cost(&source) {
+        dfs
+    } else {
+        source
+    })
+}
+
+pub(super) fn schedule_in(function: &Function, dfs: bool) -> Result<Block> {
     let mut uses = HashMap::new();
     count_uses(function, function.body, &mut uses);
     let params = function
@@ -39,9 +53,10 @@ pub(crate) fn schedule(function: &Function) -> Result<Block> {
         function,
         remaining: uses,
         stack: params,
+        dfs,
     };
     let mut out = Block::new();
-    let insts = &function.regions[function.body].insts;
+    let insts = order(function, function.body, dfs);
     let (last, body) = match insts.split_last() {
         Some((&last, body)) => (Some(last), body),
         None => (None, &insts[..]),
@@ -51,17 +66,15 @@ pub(crate) fn schedule(function: &Function) -> Result<Block> {
     }
     let mut endings = Vec::new();
     for keep_result in [true, false] {
-        let mut ending = Scheduler {
-            function,
-            remaining: scheduler.remaining.clone(),
-            stack: scheduler.stack.clone(),
-        };
+        let mut ending = scheduler.clone();
         let mut block = Block::new();
         if ending.finish(last, keep_result, &mut block)? {
             endings.push(block);
         }
     }
-    let ending = endings.into_iter().min_by_key(|block| bytes(block));
+    let ending = endings
+        .into_iter()
+        .min_by_key(|block| bytes(&peephole(block.clone())));
     out.extend(ending.expect("the ending that verifies always applies"));
     Ok(out)
 }
@@ -83,11 +96,98 @@ fn count_uses(function: &Function, region: RegionId, uses: &mut HashMap<ValueId,
     }
 }
 
+/// `region`'s instructions in DFS postorder from what nothing else in it uses, in source order,
+/// then from its yields, so each value is computed just before its first use.
+pub(super) fn order(function: &Function, region: RegionId, dfs: bool) -> Vec<InstId> {
+    if !dfs {
+        return function.regions[region].insts.clone();
+    }
+    let insts = &function.regions[region].insts;
+    let mut needs: HashMap<InstId, Vec<InstId>> = HashMap::new();
+    let mut used = HashMap::new();
+    for &id in insts {
+        let inst = &function.insts[id];
+        let mut args = inst.args.clone();
+        if let InstKind::If { then, otherwise } = inst.kind {
+            free_uses(function, then, &mut args);
+            free_uses(function, otherwise, &mut args);
+        }
+        let local = args
+            .iter()
+            .filter_map(|&arg| match function.values[arg].def {
+                Def::Result(def, _) if function.insts[def].region == region => Some(def),
+                _ => None,
+            });
+        let local: Vec<InstId> = local.collect();
+        for &def in &local {
+            used.insert(def, true);
+        }
+        needs.insert(id, local);
+    }
+    let yields = function.regions[region].yields.iter();
+    let yielded = yields.filter_map(|&value| match function.values[value].def {
+        Def::Result(def, _) if function.insts[def].region == region => Some(def),
+        _ => None,
+    });
+    let roots = insts.iter().copied().filter(|id| !used.contains_key(id));
+    let roots: Vec<InstId> = roots.chain(yielded).collect();
+    let mut ordered = Vec::with_capacity(insts.len());
+    let mut visited = HashMap::new();
+    for root in roots {
+        let mut stack = vec![(root, 0)];
+        while let Some((id, next)) = stack.pop() {
+            if next == 0 && visited.insert(id, ()).is_some() {
+                continue;
+            }
+            match needs[&id].get(next) {
+                Some(&dep) => {
+                    stack.push((id, next + 1));
+                    if !visited.contains_key(&dep) {
+                        stack.push((dep, 0));
+                    }
+                }
+                None => ordered.push(id),
+            }
+        }
+    }
+    ordered
+}
+
+/// Appends the values `region` and its arms use but do not define.
+fn free_uses(function: &Function, region: RegionId, uses: &mut Vec<ValueId>) {
+    let mut inner = HashMap::new();
+    count_uses(function, region, &mut inner);
+    let mut free: Vec<ValueId> = inner
+        .into_keys()
+        .filter(|&value| !defined_within(function, value, region))
+        .collect();
+    free.sort_by_key(|value| value.index());
+    uses.extend(free);
+}
+
+fn defined_within(function: &Function, value: ValueId, region: RegionId) -> bool {
+    let mut at = match function.values[value].def {
+        Def::Param(at, _) => at,
+        Def::Result(inst, _) => function.insts[inst].region,
+    };
+    loop {
+        if at == region {
+            return true;
+        }
+        match function.regions[at].parent {
+            Some(parent) => at = function.insts[parent].region,
+            None => return false,
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Scheduler<'a> {
     function: &'a Function,
     /// Uses of each value not yet scheduled on this path.
     remaining: HashMap<ValueId, usize>,
     stack: Vec<Slot>,
+    dfs: bool,
 }
 
 impl Scheduler<'_> {
@@ -130,7 +230,7 @@ impl Scheduler<'_> {
     }
 
     fn region(&mut self, region: RegionId, out: &mut Block) -> Result {
-        for &inst in &self.function.regions[region].insts {
+        for inst in order(self.function, region, self.dfs) {
             self.inst(inst, out)?;
         }
         Ok(())
@@ -147,7 +247,20 @@ impl Scheduler<'_> {
                 Ok(())
             }
             InstKind::Op(opcode) => {
-                self.operands(&inst.args, out)?;
+                let mut args = inst.args.clone();
+                if COMMUTATIVE.contains(opcode) {
+                    let mut swapped = self.clone();
+                    let cost = |scheduler: &mut Self, args: &[ValueId]| {
+                        let mut block = Block::new();
+                        let fetched = scheduler.operands(args, &mut block);
+                        fetched.map(|()| bytes(&peephole(block)))
+                    };
+                    let reversed: Vec<ValueId> = args.iter().rev().copied().collect();
+                    if cost(&mut swapped, &reversed)? < cost(&mut self.clone(), &args)? {
+                        args = reversed;
+                    }
+                }
+                self.operands(&args, out)?;
                 out.push(Item::Op(*opcode));
                 let operand = self.stack.len() - inst.args.len();
                 let kept = match opcode {
@@ -419,6 +532,7 @@ impl Scheduler<'_> {
             function: self.function,
             remaining: HashMap::new(),
             stack: stack.to_vec(),
+            dfs: self.dfs,
         };
         let mut out = Block::new();
         let rest = &wanted[prefix..];
