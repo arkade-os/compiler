@@ -212,7 +212,7 @@ fn lowered_examples_verify() {
             if let Ok(module) = lower::lower(program, file) {
                 let inlined = module.inline();
                 assert_eq!(inlined.verify(true), Ok(()), "{}", path.display());
-                let numbered = inlined.gvn().split_checks();
+                let numbered = module.optimized();
                 assert_eq!(numbered.verify(true), Ok(()), "{}", path.display());
                 let pairs = inlined.functions.iter().zip(numbered.functions.iter());
                 for ((_, before), (_, after)) in pairs {
@@ -611,4 +611,150 @@ fn a_conjunction_of_values_that_may_not_be_0_or_1_is_checked_whole() {
     let mut module = Module::default();
     module.functions.alloc(f);
     assert!(module.split_checks().print().contains("OP_BOOLAND"));
+}
+
+#[test]
+fn the_evaluator_folds_as_the_source_folder_does() {
+    use crate::compiler::constants::binary;
+    use crate::operators::BinaryOperator::*;
+    let pairs = [
+        (Add, Opcode::Add),
+        (Sub, Opcode::Sub),
+        (Mul, Opcode::Mul),
+        (Div, Opcode::Div),
+        (Rem, Opcode::Mod),
+        (Shl, Opcode::LShift),
+        (Shr, Opcode::RShift),
+        (Lt, Opcode::LessThan),
+        (Le, Opcode::LessThanOrEqual),
+        (Gt, Opcode::GreaterThan),
+        (Ge, Opcode::GreaterThanOrEqual),
+    ];
+    let edges = [
+        0,
+        1,
+        -1,
+        2,
+        -7,
+        127,
+        128,
+        -128,
+        255,
+        1 << 31,
+        1 << 62,
+        i128::MAX,
+        i128::MIN,
+    ];
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut random = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        i128::from(i64::from_ne_bytes(seed.to_ne_bytes())) >> (seed % 64)
+    };
+    let numbers: Vec<i128> = edges
+        .into_iter()
+        .chain((0..200).map(|_| random()))
+        .collect();
+    for &a in &numbers {
+        for &b in &numbers {
+            for (op, opcode) in pairs {
+                let args = [Literal::Int(a.to_string()), Literal::Int(b.to_string())];
+                let folded = eval::eval(opcode, &args).map(|literal| match literal {
+                    Literal::Int(number) => number,
+                    Literal::Bytes(_) => unreachable!("numbers fold to numbers"),
+                });
+                let expected = binary(a.to_string(), op, b.to_string()).ok();
+                let expected = expected.map(|value| match value.as_str() {
+                    "true" => "1".to_string(),
+                    "false" => "0".to_string(),
+                    _ => value,
+                });
+                // The VM fails on MIN % -1 where Rust wraps to 0.
+                if (op, a, b) != (Rem, i128::MIN, -1) {
+                    assert_eq!(folded, expected, "{a} {op:?} {b}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_evaluator_reads_items_as_the_vm_does() {
+    use eval::eval;
+    let int = |n: &str| Literal::Int(n.to_string());
+    let bytes = |b: &[u8]| Literal::Bytes(b.to_vec());
+    let equal = |a, b| eval(Opcode::Equal, &[a, b]);
+    assert_eq!(equal(int("0"), bytes(&[])), Some(int("1")));
+    assert_eq!(equal(int("-1"), bytes(&[0x81])), Some(int("1")));
+    assert_eq!(equal(int("128"), bytes(&[0x80, 0x00])), Some(int("1")));
+    assert_eq!(equal(int("-128"), bytes(&[0x80, 0x80])), Some(int("1")));
+    assert_eq!(equal(int("1"), bytes(&[0x01, 0x00])), Some(int("0")));
+    let add = |a, b| eval(Opcode::Add, &[a, b]);
+    assert_eq!(add(bytes(&[0x01, 0x00]), int("1")), None);
+    assert_eq!(add(bytes(&[0x80]), int("1")), None);
+    assert_eq!(add(bytes(&[0xff, 0x80]), int("1")), Some(int("-254")));
+    assert_eq!(eval(Opcode::Div, &[int("-7"), int("2")]), Some(int("-3")));
+    assert_eq!(eval(Opcode::Mod, &[int("-7"), int("2")]), Some(int("-1")));
+    assert_eq!(eval(Opcode::Div, &[int("1"), int("0")]), None);
+    assert_eq!(eval(Opcode::NotEqual0, &[int("-5")]), Some(int("1")));
+    assert_eq!(
+        eval(Opcode::Within, &[int("5"), int("1"), int("5")]),
+        Some(int("0"))
+    );
+    assert_eq!(eval(Opcode::Sha256, &[int("1")]), None);
+    assert_eq!(eval(Opcode::Size, &[int("-128")]), Some(int("2")));
+}
+
+#[test]
+fn constants_fold_and_a_branch_on_a_constant_keeps_its_arm() {
+    let source = "contract C() { function spend(int n) {
+        require(n > (3 - 3));
+        if (2 > 1) { require(n < -5 * 2); } else { require(n < 1); }
+        require(true);
+        require(n != 7 / 0);
+        bytes b = 0x0102030405060708090a0b0c0d0e0f1011121314;
+        require(bytes20(b) == 0x0102030405060708090a0b0c0d0e0f1011121314);
+        bytes key = 0x021111111111111111111111111111111111111111111111111111111111111111;
+        require(pubkey(key) == key);
+    } }";
+    let before = parse(source).inline();
+    let after = before.fold();
+    assert_eq!(after.verify(true), Ok(()));
+    let (_, function) = after.functions.iter().next().expect("spend");
+    let (_, original) = before.functions.iter().next().expect("spend");
+    assert_eq!(stack::simulate::equivalent(original, function), Ok(()));
+    let expected = "fn spend(v0: int) -> () {
+  v1: int = const 3
+  v2: int = const 3
+  v3: int = const 0
+  v4: bool = OP_GREATERTHAN v0, v3
+  OP_VERIFY v4
+  v5: int = const 2
+  v6: int = const 1
+  v7: bool = const 1
+  v8: int = const 5
+  v9: int = const -5
+  v10: int = const 2
+  v11: int = const -10
+  v12: bool = OP_LESSTHAN v0, v11
+  OP_VERIFY v12
+  v13: bool = const 1
+  v14: int = const 7
+  v15: int = const 0
+  v16: int = OP_DIV v14, v15
+  v17: bool = OP_NUMNOTEQUAL v0, v16
+  OP_VERIFY v17
+  v18: bytes20 = const 0x0102030405060708090a0b0c0d0e0f1011121314
+  v19: int = const 20
+  v20: int = const 20
+  v21: bytes20 = const 0x0102030405060708090a0b0c0d0e0f1011121314
+  v22: bool = const 1
+  v23: bytes = const 0x021111111111111111111111111111111111111111111111111111111111111111
+  v24: pubkey = cast v23
+  v25: bool = const 1
+  yield
+}
+";
+    assert_eq!(after.print(), expected);
 }

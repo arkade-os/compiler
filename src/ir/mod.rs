@@ -2,6 +2,8 @@
 //! that owns a region per arm and whose results are what the arms yield, so it is one `OP_IF`.
 
 mod checks;
+pub(crate) mod eval;
+mod fold;
 mod gvn;
 mod inline;
 pub(crate) mod lower;
@@ -136,6 +138,13 @@ pub(crate) const COMMUTATIVE: [Opcode; 14] = [
     Opcode::Or,
     Opcode::Xor,
 ];
+
+impl Module {
+    /// The entry functions, each with every call inlined and the IR passes applied in order.
+    pub(crate) fn optimized(&self) -> Module {
+        self.inline().fold().gvn().split_checks()
+    }
+}
 
 impl Function {
     pub(crate) fn new(name: &str, params: &[Ty], results: Vec<Ty>) -> Function {

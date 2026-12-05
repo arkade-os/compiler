@@ -7,6 +7,7 @@ use std::result;
 use super::{Item, Push};
 use crate::arena::{Arena, Idx};
 use crate::compiler::BOOLEAN_RESULTS;
+use crate::ir::eval::{eval, truth};
 use crate::ir::{Function, InstKind, Literal, RegionId, ValueId, COMMUTATIVE};
 use crate::opcodes::Opcode;
 
@@ -73,13 +74,48 @@ impl Terms {
             Opcode::CheckSigVerify => Opcode::CheckSig,
             opcode => {
                 let application = self.apply(opcode, args);
-                applied.push((path.clone(), application));
+                if !self.passes(application) {
+                    applied.push((path.clone(), application));
+                }
                 return application;
             }
         };
         let compared = self.run(unfused, args, path, applied);
-        let result = self.intern(Term::Out(compared, 0));
+        let result = self.out(compared, 0);
         self.run(Opcode::Verify, vec![result], path, applied)
+    }
+
+    /// Result `index` of `application`, as a literal when its operands are literals.
+    fn out(&mut self, application: TermId, index: usize) -> TermId {
+        if let (0, Some(literal)) = (index, self.evaluate(application)) {
+            return self.intern(Term::Push(Push::Literal(literal)));
+        }
+        self.intern(Term::Out(application, index))
+    }
+
+    fn evaluate(&self, application: TermId) -> Option<Literal> {
+        let Term::Apply(opcode, args) = &self.terms[application] else {
+            return None;
+        };
+        let literals = args.iter().map(|&arg| self.literal(arg));
+        eval(*opcode, &literals.collect::<Option<Vec<_>>>()?)
+    }
+
+    pub(crate) fn literal(&self, term: TermId) -> Option<Literal> {
+        match &self.terms[term] {
+            Term::Push(Push::Literal(literal)) => Some(literal.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether `application` is certain to succeed: an opcode on literals, or a check of 1.
+    fn passes(&self, application: TermId) -> bool {
+        match &self.terms[application] {
+            Term::Apply(Opcode::Verify, args) => {
+                self.literal(args[0]).and_then(|literal| truth(&literal)) == Some(true)
+            }
+            _ => self.evaluate(application).is_some(),
+        }
     }
 
     /// `applied` with each check of a conjunction as a check of each operand, and without
@@ -248,6 +284,11 @@ impl Machine<'_> {
                 Item::Op(opcode) => self.op(*opcode)?,
                 Item::If { then, otherwise } => {
                     let condition = self.pop()?;
+                    let known = self.terms.literal(condition).and_then(|c| truth(&c));
+                    if let Some(taken) = known {
+                        self.block(if taken { then } else { otherwise })?;
+                        continue;
+                    }
                     let entry = (self.stack.clone(), self.alt.clone());
                     self.path.push((condition, true));
                     self.block(then)?;
@@ -381,7 +422,7 @@ impl Machine<'_> {
             Size => {
                 let item = *self.stack.last().ok_or("the stack is empty")?;
                 let applied = self.applied(Size, vec![item]);
-                let size = self.terms.intern(Term::Out(applied, 0));
+                let size = self.terms.out(applied, 0);
                 self.stack.push(size);
             }
             opcode => {
@@ -397,7 +438,7 @@ impl Machine<'_> {
                 let args = self.stack.split_off(start);
                 let applied = self.applied(opcode, args);
                 for index in 0..pushes {
-                    let out = self.terms.intern(Term::Out(applied, index));
+                    let out = self.terms.out(applied, index);
                     self.stack.push(out);
                 }
             }
@@ -478,20 +519,25 @@ impl IrTracer<'_> {
                 InstKind::Op(opcode) => {
                     let applied = self.terms.run(*opcode, args, &self.path, &mut self.applied);
                     (0..inst.results.len())
-                        .map(|index| self.terms.intern(Term::Out(applied, index)))
+                        .map(|index| self.terms.out(applied, index))
                         .collect()
                 }
                 InstKind::If { then, otherwise } => {
                     let condition = args[0];
-                    self.path.push((condition, true));
-                    let then = self.region(*then)?;
-                    self.path.last_mut().expect("pushed above").1 = false;
-                    let otherwise = self.region(*otherwise)?;
-                    self.path.pop();
-                    let joined = then.into_iter().zip(otherwise);
-                    joined
-                        .map(|(a, b)| self.terms.phi(condition, a, b))
-                        .collect()
+                    let known = self.terms.literal(condition).and_then(|c| truth(&c));
+                    if let Some(taken) = known {
+                        self.region(if taken { *then } else { *otherwise })?
+                    } else {
+                        self.path.push((condition, true));
+                        let then = self.region(*then)?;
+                        self.path.last_mut().expect("pushed above").1 = false;
+                        let otherwise = self.region(*otherwise)?;
+                        self.path.pop();
+                        let joined = then.into_iter().zip(otherwise);
+                        joined
+                            .map(|(a, b)| self.terms.phi(condition, a, b))
+                            .collect()
+                    }
                 }
                 kind => return Err(format!("tracing {kind:?} is not supported yet")),
             };

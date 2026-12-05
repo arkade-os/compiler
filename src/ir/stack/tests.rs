@@ -14,11 +14,7 @@ fn module(source: &str) -> Module {
         ast: parser::parse(source).expect("source parses"),
         imports: Vec::new(),
     });
-    lower::lower(&program, file)
-        .expect("lowers")
-        .inline()
-        .gvn()
-        .split_checks()
+    lower::lower(&program, file).expect("lowers").optimized()
 }
 
 fn spend(module: &Module) -> &Function {
@@ -174,11 +170,7 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
             let Some((program, file)) = analysis.program() else {
                 continue;
             };
-            let module = lower::lower(program, file)
-                .expect("lowers")
-                .inline()
-                .gvn()
-                .split_checks();
+            let module = lower::lower(program, file).expect("lowers").optimized();
             for (_, function) in module.functions.iter() {
                 let Ok(script) = super::schedule::schedule(function) else {
                     continue;
@@ -388,7 +380,7 @@ fn no_example_function_is_longer_than_the_emitter_makes_it() {
                 continue;
             };
             let module = lower::lower(program, file).expect("lowers");
-            let module = module.inline().gvn().split_checks();
+            let module = module.optimized();
             for (_, function) in module.functions.iter() {
                 let Ok(script) = super::schedule::schedule(function) else {
                     continue;
@@ -426,4 +418,18 @@ fn a_fused_equality_takes_its_operands_in_either_order() {
         printed.starts_with("OP_OVER OP_0NOTEQUAL 2 OP_PICK OP_EQUALVERIFY"),
         "{printed}"
     );
+}
+
+#[test]
+fn an_if_on_a_constant_runs_only_the_arm_it_takes() {
+    let module = module(SUM);
+    let branch = |condition: &str| {
+        let arms = Item::If {
+            then: ops(&[Add, NumEqual]),
+            otherwise: ops(&[Sub, NumEqual]),
+        };
+        vec![int(condition), arms]
+    };
+    assert_eq!(validate(spend(&module), &branch("1")), Ok(()));
+    assert!(validate(spend(&module), &branch("0")).is_err());
 }
