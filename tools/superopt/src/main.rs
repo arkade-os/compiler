@@ -1,6 +1,7 @@
 //! Learns peephole rewrites for Arkade Script: `learn` lists every rewrite up to a length,
 //! `check` compares two scripts, `optimize` searches for a shorter equivalent of one.
 
+mod assets;
 mod harvest;
 mod prove;
 mod search;
@@ -16,7 +17,7 @@ use clap::Parser;
 use serde_json::json;
 
 use search::{Domain, Outcome, Verdict, DEPTH};
-use vm::{Item, OPCODES, SMALL_INTS};
+use vm::{Item, SMALL_INTS};
 
 #[derive(Parser)]
 #[command(name = "superopt", about = "Learn peephole rewrites for Arkade Script")]
@@ -70,7 +71,7 @@ fn supported() -> impl Iterator<Item = Opcode> {
     [Opcode::Negate1]
         .into_iter()
         .chain(SMALL_INTS)
-        .chain(OPCODES)
+        .chain(vm::opcodes())
 }
 
 fn parse(asm: &str) -> Result<Vec<Opcode>, String> {
@@ -153,7 +154,7 @@ fn learn(max_len: usize, consts: &[i8], rust: bool, prove: bool) -> Result<(), S
         .iter()
         .map(|&value| constant(value))
         .collect::<Result<Vec<_>, _>>()?;
-    alphabet.extend(OPCODES);
+    alphabet.extend(vm::opcodes());
     let started = Instant::now();
     let learned = search::learn(&alphabet, max_len);
     for domain in Domain::ALL {
@@ -207,7 +208,7 @@ fn optimize(script: &str) -> Result<(), String> {
         .iter()
         .filter_map(|value| value.parse().ok().and_then(|value| constant(value).ok()))
         .collect();
-    alphabet.extend(OPCODES);
+    alphabet.extend(vm::opcodes());
     alphabet.extend(script.iter().filter(|op| SMALL_INTS.contains(op)));
     alphabet.dedup();
     let mut below = script.len();
@@ -260,14 +261,14 @@ fn harvest(contracts: &[PathBuf], max_len: usize) -> Result<(), String> {
         }
     }
     let used = |op: &Opcode| runs.iter().any(|(_, run)| run.contains(op));
-    let mut alphabet: Vec<Opcode> = supported().filter(|op| !OPCODES.contains(op)).collect();
+    let mut alphabet: Vec<Opcode> = [Opcode::Negate1].into_iter().chain(SMALL_INTS).collect();
     alphabet.retain(|op| {
         used(op)
             || ["-1", "0", "1", "2"]
                 .iter()
                 .any(|value| value.parse().ok().and_then(|value| constant(value).ok()) == Some(*op))
     });
-    alphabet.extend(OPCODES);
+    alphabet.extend(vm::opcodes());
     let learned = search::learn(&alphabet, max_len);
 
     let before: usize = runs.iter().map(|(_, run)| run.len()).sum();
@@ -317,11 +318,16 @@ fn vectors() {
     let bytes = |bytes: &[u8]| hex(&Item::from(bytes));
     let coin = |coin: &vm::Coin| json!({ "value": coin.value, "script": bytes(&coin.script) });
     let input = |input: &vm::Input| {
+        let extension = |packets: &Vec<assets::Packet>| match packets.is_empty() {
+            true => String::new(),
+            false => bytes(&assets::extension(packets)),
+        };
         json!({
             "txid": bytes(&input.txid),
             "vout": input.vout,
             "sequence": input.sequence,
             "coin": coin(&input.coin),
+            "extension": input.packets.as_ref().map(extension),
         })
     };
     let env = |env: &vm::Env| {

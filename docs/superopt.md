@@ -25,13 +25,17 @@ cargo run --release -p arkade-superopt -- harvest examples/*/*.ark tests/e2e/con
 
 Stack shuffles, BigNum arithmetic, comparisons, `OP_CAT`, `OP_SIZE`, verification, slices
 (`OP_SUBSTR`, `OP_LEFT`, `OP_RIGHT`), `OP_REVERSEBYTES`, the bitwise opcodes, `OP_BIN2NUM`,
-`OP_NUM2BIN`, the five hashes, and the reads of the transaction's version, locktime, id, weight, inputs and outputs:
-the opcodes in `tools/superopt/src/vm.rs`. It does not model `OP_IF`, the alt stack, signatures,
-packets, assets or `OP_DEPTH`, and it only considers scripts that read at most six stack items at
-depths that do not depend on the items.
+`OP_NUM2BIN`, the five hashes, and the reads of the transaction's version, locktime, id, weight,
+inputs, outputs, extension packets and asset groups: the opcodes in `tools/superopt/src/vm.rs`
+and `tools/superopt/src/assets.rs`. It does not model `OP_IF`, the alt stack, signatures or
+`OP_DEPTH`, and it only considers scripts that read at most six stack items at depths that do not
+depend on the items.
 
-Scripts run in sixteen transactions built from edge values. Test stacks also hold items of the
-transaction and hashes of their own items, since chance never produces either.
+Scripts run in sixteen transactions built from edge values. Most carry an extension output with
+asset groups and other packets, serialized as the operator parses them, and some of their inputs
+come from an Arkade transaction with packets of its own. Test stacks also hold items of the
+transaction, the assets it moves under the indexes that hold them, small indexes and hashes of
+their own items, since chance rarely or never produces any of these.
 
 The interpreter is checked against the Arkade VM: `scripts/e2e.sh` replays every modelled
 opcode and random scripts on boundary stacks and requires the same result.
@@ -78,7 +82,9 @@ Each rewrite has one of three statuses:
   non-minimal encodings and equal operands. A tested rewrite is a candidate; do not add it to
   the compiler. One that reads the transaction is weaker still: it only has to agree on sixteen
   transactions, so `OP_INSPECTNUMINPUTS OP_1 OP_GREATERTHAN` passes for `OP_INSPECTNUMINPUTS
-  OP_2DIV` because none has four inputs.
+  OP_2DIV` because none has four inputs, and `OP_REVERSEBYTES OP_INSPECTASSETGROUPASSETID`
+  passes for `OP_INSPECTASSETGROUPASSETID` because none has the 129 groups it takes for a
+  two-byte index to be valid.
 
 A proof by z3 reports the least it had to assume: which items must be numbers or 0 and 1, and
 whether results are taken to fit in an item. The compiler knows the types of the items it
@@ -87,16 +93,20 @@ emits, so a rewrite that needs one item to be a number can be applied where that
 
 The solver sees items as opaque values with a numeric reading, a size and a truth value, and
 only the facts about them that `prove.rs` asserts. Every such fact must hold in the VM. Hashes
-and reads of the transaction are unknown functions with known sizes and ranges. The tests also
-prove every entry of the compiler's own rewrite table.
+and reads of the transaction, its packets and its assets are unknown functions with known sizes
+and ranges. The tests also prove every entry of the compiler's own rewrite table.
 
-`OP_CHECKSIG`, `OP_CHECKSIGVERIFY`, `OP_CHECKSIGFROMSTACK`, `OP_INSPECTPACKET` and
-`OP_INSPECTINPUTPACKET` exist only in the solver's model, as unknown functions of the items they
-pop and of the transaction. The interpreter does not run them, so `learn` never proposes a
-rewrite over them and nothing checks their model against the VM. The model does not count the
-signature budget, so a proof may remove a signature check but says nothing about adding one. It does
-not model `OP_IFDUP` or a computed `OP_PICK`, `OP_ROLL` or `OP_PUT` depth, and it may give up on
-products and quotients of two unknowns.
+`OP_CHECKSIG`, `OP_CHECKSIGVERIFY` and `OP_CHECKSIGFROMSTACK` exist only in the solver's model,
+as unknown functions of the items they pop and of the transaction. The interpreter does not run
+them, so `learn` never proposes a rewrite over them and nothing checks their model against the
+VM. The model does not count the signature budget, so a proof may remove a signature check but
+says nothing about adding one.
+
+The model covers `OP_INSPECTASSETGROUPNUM`, `OP_INSPECTASSETGROUPSUM` and `OP_INSPECTASSETGROUP`
+only when the source they pop is a constant, and `OP_INSPECTASSETGROUP` only for outputs, since
+an input pushes one item more when an intent spends it. It does not model `OP_IFDUP` or a
+computed `OP_PICK`, `OP_ROLL` or `OP_PUT` depth, and it may give up on products and quotients of
+two unknowns.
 
 Two tests keep the model honest. No candidate that the test stacks refute may be proven. And
 the facts must admit what the VM does: for the vectors that `scripts/e2e.sh` replays on the VM,
