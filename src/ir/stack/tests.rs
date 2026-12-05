@@ -341,3 +341,16 @@ fn commutative_operands_are_taken_in_the_order_they_lie() {
         "OP_ADD 1 OP_GREATERTHAN"
     );
 }
+
+#[test]
+fn the_operand_of_op_size_is_moved_not_copied() {
+    let source = "contract C() { function spend(bytes32 h, int a) { require(sha256(h) == h); } }";
+    let module = module(source);
+    let script = super::schedule::schedule(spend(&module)).expect("schedules");
+    assert_eq!(validate(spend(&module), &script), Ok(()));
+    let printed = print(&super::peephole::peephole(script));
+    assert!(
+        printed.starts_with("OP_SIZE 32 OP_EQUALVERIFY"),
+        "{printed}"
+    );
+}
