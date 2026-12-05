@@ -117,6 +117,88 @@ pub fn opcodes() -> impl Iterator<Item = Opcode> {
     OPCODES.into_iter().chain(assets::OPCODES)
 }
 
+/// One instruction of a script: an opcode, or a push of an item that no opcode pushes.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum Token {
+    Op(Opcode),
+    Push(Item),
+}
+
+impl From<Opcode> for Token {
+    fn from(op: Opcode) -> Self {
+        Token::Op(op)
+    }
+}
+
+impl Token {
+    /// The token that pushes `item`. The VM rejects a data push of an item an opcode pushes.
+    pub fn push(item: &[u8]) -> Token {
+        match item {
+            [] => Opcode::Int0.into(),
+            [0x81] => Opcode::Negate1.into(),
+            [value @ 1..=16] => SMALL_INTS[usize::from(*value)].into(),
+            _ => Token::Push(item.into()),
+        }
+    }
+
+    /// The item a push leaves on the stack.
+    pub fn pushed(&self) -> Option<Item> {
+        let small = |op| SMALL_INTS.iter().position(|small| small == op);
+        match self {
+            Token::Push(item) => Some(Item::clone(item)),
+            Token::Op(Opcode::Negate1) => Some(Rc::from([0x81])),
+            Token::Op(op) => small(op).map(|value| encode(&value.into()).expect("small")),
+        }
+    }
+
+    /// The bytes the token takes in a script.
+    pub fn size(&self) -> usize {
+        match self {
+            Token::Op(_) => 1,
+            Token::Push(item) => match item.len() {
+                len @ ..=75 => 1 + len,
+                len @ ..=255 => 2 + len,
+                len => 3 + len,
+            },
+        }
+    }
+}
+
+/// A number prints in decimal and other bytes in hex, as the compiler's assembly spells them.
+impl std::fmt::Display for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Token::Op(op) => f.write_str(op.name()),
+            Token::Push(item) => match decode(item) {
+                Ok(number) => write!(f, "{number}"),
+                Err(_) => {
+                    f.write_str("0x")?;
+                    item.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+                }
+            },
+        }
+    }
+}
+
+impl std::fmt::Debug for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Token::Op(op) => write!(f, "{op:?}"),
+            Token::Push(_) => write!(f, "Push({self})"),
+        }
+    }
+}
+
+/// The bytes `script` takes, which is what a rewrite saves.
+pub fn size(script: &[Token]) -> usize {
+    script.iter().map(Token::size).sum()
+}
+
+#[cfg(test)]
+pub fn script(ops: &[Opcode]) -> Vec<Token> {
+    ops.iter().map(|&op| op.into()).collect()
+}
+
 #[derive(Default)]
 pub struct Coin {
     pub value: u64,
@@ -238,7 +320,7 @@ impl Env {
         }
         scripts
             .into_iter()
-            .flat_map(|(op, stack)| run(&[op], &stack, self).ok().and_then(|(items, _)| items))
+            .flat_map(|(op, stack)| execute(op, &stack, self))
             .flatten()
             .collect()
     }
@@ -563,7 +645,23 @@ fn fixed(number: &BigInt, size: usize) -> Result<Item, Halt> {
     Ok(bytes.into())
 }
 
-pub fn step(op: Opcode, stack: &mut Vec<Item>, env: &Env) -> Result<(), Halt> {
+pub fn step(token: &Token, stack: &mut Vec<Item>, env: &Env) -> Result<(), Halt> {
+    match token {
+        Token::Op(op) => opcode(*op, stack, env),
+        Token::Push(item) => {
+            stack.push(Item::clone(item));
+            Ok(())
+        }
+    }
+}
+
+/// The items one opcode leaves in place of `stack`, when it succeeds on it.
+fn execute(op: Opcode, stack: &[Item], env: &Env) -> Option<Vec<Item>> {
+    let mut items = stack.to_vec();
+    opcode(op, &mut items, env).ok().map(|()| items)
+}
+
+fn opcode(op: Opcode, stack: &mut Vec<Item>, env: &Env) -> Result<(), Halt> {
     if let Some(value) = SMALL_INTS.iter().position(|&small| small == op) {
         return push_number(stack, &BigInt::from(value));
     }
@@ -779,14 +877,14 @@ pub fn step(op: Opcode, stack: &mut Vec<Item>, env: &Env) -> Result<(), Halt> {
 /// The stack `script` leaves, or `None` when it fails, with the most items it held above
 /// where it started.
 pub fn run(
-    script: &[Opcode],
+    script: &[Token],
     stack: &[Item],
     env: &Env,
 ) -> Result<(Option<Vec<Item>>, usize), Halt> {
     let mut items = stack.to_vec();
     let mut peak = 0;
-    for &op in script {
-        match step(op, &mut items, env) {
+    for token in script {
+        match step(token, &mut items, env) {
             Ok(()) => peak = peak.max(items.len().saturating_sub(stack.len())),
             Err(Halt::Fail) => return Ok((None, peak)),
             Err(Halt::Deep) => return Err(Halt::Deep),
@@ -805,7 +903,7 @@ mod tests {
 
     fn eval(script: &[Opcode], stack: &[i64]) -> Result<Option<Vec<i64>>, Halt> {
         let stack: Vec<Item> = stack.iter().map(|&value| number(value)).collect();
-        let (result, _) = run(script, &stack, env(0))?;
+        let (result, _) = run(&super::script(script), &stack, env(0))?;
         Ok(result.map(|items| {
             items
                 .iter()
@@ -834,11 +932,33 @@ mod tests {
     }
 
     #[test]
+    fn a_push_is_an_opcode_where_one_pushes_the_item() {
+        assert_eq!(Token::push(&[]), Opcode::Int0.into());
+        assert_eq!(Token::push(&[16]), Opcode::Int16.into());
+        assert_eq!(Token::push(&[0x81]), Opcode::Negate1.into());
+        for (item, size, spelled) in [
+            (&[17][..], 2, "17"),
+            (&[0], 2, "0x00"),
+            (&[0x80, 0], 3, "128"),
+            (&[9; 75], 76, ""),
+            (&[9; 76], 78, ""),
+            (&[9; 256], 259, ""),
+        ] {
+            let token = Token::push(item);
+            assert_eq!(token.size(), size);
+            assert_eq!(token.pushed().as_deref(), Some(item));
+            assert!(token.to_string().starts_with(spelled), "{token}");
+            assert_eq!(run(&[token], &[], env(0)).unwrap().0.unwrap()[0][..], *item);
+        }
+    }
+
+    #[test]
     fn results_past_the_element_size_fail() {
         let max = [&[0xff; MAX_ELEMENT_SIZE - 1][..], &[0x7f]].concat();
         let stack = [Item::from(max)];
-        assert_eq!(run(&[Opcode::Add1], &stack, env(0)).unwrap().0, None);
-        assert!(run(&[Opcode::Sub1], &stack, env(0)).unwrap().0.is_some());
+        let run = |op: Opcode| run(&[op.into()], &stack, env(0)).unwrap().0;
+        assert_eq!(run(Opcode::Add1), None);
+        assert!(run(Opcode::Sub1).is_some());
     }
 
     #[test]
@@ -899,7 +1019,7 @@ mod tests {
             outputs: vec![coin(6, &[&[0x51, 0x20][..], &[4; 32]].concat())],
             ..Env::default()
         };
-        let items = |script: &[Opcode]| run(script, &[], &env).unwrap().0;
+        let items = |script: &[Opcode]| run(&super::script(script), &[], &env).unwrap().0;
         let numbers = |script| -> Vec<Vec<u8>> {
             items(script)
                 .unwrap()
@@ -929,7 +1049,7 @@ mod tests {
         use Opcode::*;
         let bytes = |script: &[Opcode], stack: &[&[u8]]| {
             let stack: Vec<Item> = stack.iter().map(|&item| item.into()).collect();
-            let result = run(script, &stack, env(0)).unwrap().0;
+            let result = run(&super::script(script), &stack, env(0)).unwrap().0;
             result.map(|items| items.iter().map(|item| item.to_vec()).collect::<Vec<_>>())
         };
         assert_eq!(

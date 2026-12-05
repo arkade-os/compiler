@@ -395,7 +395,7 @@ pub fn references(env: &Env) -> Vec<[Item; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vm::{run, Input};
+    use crate::vm::{run, script, Input};
     use Opcode::*;
 
     fn env() -> Env {
@@ -441,7 +441,7 @@ mod tests {
 
     fn read(script: &[Opcode], stack: &[&[u8]]) -> Option<Vec<Vec<u8>>> {
         let stack: Vec<Item> = stack.iter().map(|&item| item.into()).collect();
-        let result = run(script, &stack, &env()).unwrap().0;
+        let result = run(&self::script(script), &stack, &env()).unwrap().0;
         result.map(|items| items.iter().map(|item| item.to_vec()).collect())
     }
 

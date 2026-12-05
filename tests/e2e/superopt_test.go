@@ -14,6 +14,7 @@ import (
 	"github.com/arkade-os/arkd/pkg/ark-lib/extension"
 	"github.com/arkade-os/emulator/pkg/arkade"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
@@ -142,13 +143,27 @@ func TestSuperoptInterpreterMatchesVM(t *testing.T) {
 		if err := json.Unmarshal(lines.Bytes(), &vector); err != nil {
 			t.Fatal(err)
 		}
-		script := make([]byte, len(vector.Script))
-		for index, name := range vector.Script {
+		var script []byte
+		for _, name := range vector.Script {
+			if data, pushed := strings.CutPrefix(name, "0x"); pushed {
+				// txscript.ScriptBuilder would turn a push of the byte 0x00 into OP_0.
+				item := unhex([]string{data})[0]
+				switch size := len(item); {
+				case size <= 75:
+					script = append(script, byte(size))
+				case size <= 255:
+					script = append(script, txscript.OP_PUSHDATA1, byte(size))
+				default:
+					script = append(script, txscript.OP_PUSHDATA2, byte(size), byte(size>>8))
+				}
+				script = append(script, item...)
+				continue
+			}
 			opcode, ok := arkade.OpcodeByName[name]
 			if !ok {
 				t.Fatalf("the VM has no opcode %s", name)
 			}
-			script[index] = opcode
+			script = append(script, opcode)
 		}
 		engine, err := arkade.NewEngine(
 			script, txs[vector.Env], header.Envs[vector.Env].Current, nil, nil, 0, prevOuts[vector.Env],

@@ -12,10 +12,28 @@ use clap::ValueEnum;
 use num_bigint::BigInt;
 
 use crate::assets;
-use crate::vm::{self, Halt, Item, MAX_ELEMENT_SIZE, SMALL_INTS};
+use crate::vm::{self, Halt, Item, Token, MAX_ELEMENT_SIZE};
 
-/// Items of each test stack. A script that reaches deeper is out of scope.
+/// Items of each test stack, unless the scripts can push a deeper `OP_PICK`, `OP_ROLL` or
+/// `OP_PUT` depth. A script that reaches deeper is out of scope.
 pub const DEPTH: usize = 6;
+/// The deepest such depth a test stack is grown for.
+const DEEPEST: usize = 64;
+/// Items a script reaches besides the one at a pushed depth.
+const BESIDE: usize = 3;
+pub const MAX_DEPTH: usize = DEEPEST + BESIDE;
+
+/// The items a test stack needs for scripts that push `tokens`.
+fn reach<'a>(tokens: impl IntoIterator<Item = &'a Token>) -> usize {
+    let depth = |token: &Token| {
+        let pushed = vm::decode(&token.pushed()?).ok()?;
+        usize::try_from(pushed)
+            .ok()
+            .filter(|&depth| depth <= DEEPEST)
+    };
+    let deepest = tokens.into_iter().filter_map(depth).max();
+    deepest.map_or(DEPTH, |depth| DEPTH.max(depth + BESIDE))
+}
 const FINGERPRINTS: usize = 96;
 const CHECKS: usize = 2048;
 
@@ -114,9 +132,9 @@ fn pool(domain: Domain) -> Vec<Item> {
 
 /// Pairwise different items: scripts that only move items agree on every stack once they
 /// agree on this one.
-fn distinct() -> Vec<Item> {
+fn distinct(depth: usize) -> Vec<Item> {
     (1001..)
-        .take(DEPTH)
+        .take(depth)
         .map(|value: i32| number(value))
         .collect()
 }
@@ -153,7 +171,7 @@ fn belongs(item: &Item, domain: Domain, pool: &[Item]) -> bool {
     }
 }
 
-/// `count` stacks of `DEPTH` items from the domain, top last. `fresh` mixes in numbers that
+/// `count` stacks of `depth` items from the domain, top last. `fresh` mixes in numbers that
 /// are not in the pool.
 ///
 /// Chance rarely makes the two top items equal or the top three small enough to be the
@@ -161,18 +179,18 @@ fn belongs(item: &Item, domain: Domain, pool: &[Item]) -> bool {
 /// hash; each of those decides a comparison or a read. So a quarter of the stacks get equal
 /// tops, and an eighth each get an item of their transaction, an asset of it under the
 /// index that holds it, small tops, and in `bytes` a hash.
-fn stacks(domain: Domain, count: usize, fresh: bool) -> Vec<Vec<Item>> {
+fn stacks(domain: Domain, count: usize, fresh: bool, depth: usize) -> Vec<Vec<Item>> {
     let pool = pool(domain);
-    let (top, below) = (DEPTH - 1, DEPTH - 2);
+    let (top, below) = (depth - 1, depth - 2);
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let mut stacks = Vec::with_capacity(count);
     if domain == Domain::Bytes {
-        stacks.push(distinct());
+        stacks.push(distinct(depth));
     }
-    stacks.extend(pool.iter().map(|item| vec![Item::clone(item); DEPTH]));
+    stacks.extend(pool.iter().map(|item| vec![Item::clone(item); depth]));
     while stacks.len() < count {
         let fresh = fresh && domain != Domain::Bool;
-        let mut stack: Vec<Item> = (0..DEPTH).map(|_| any(&pool, fresh, &mut rng)).collect();
+        let mut stack: Vec<Item> = (0..depth).map(|_| any(&pool, fresh, &mut rng)).collect();
         match rng.below(8) {
             0 | 1 => stack[below] = Item::clone(&stack[top]),
             2 => {
@@ -186,7 +204,7 @@ fn stacks(domain: Domain, count: usize, fresh: bool) -> Vec<Vec<Item>> {
                 let mut held = assets::references(vm::env(stacks.len()));
                 held.retain(|items| items.iter().all(|item| belongs(item, domain, &pool)));
                 if !held.is_empty() {
-                    stack[DEPTH - 3..].clone_from_slice(&held[rng.below(held.len())]);
+                    stack[depth - 3..].clone_from_slice(&held[rng.below(held.len())]);
                 }
             }
             3 if domain == Domain::Bytes => {
@@ -196,7 +214,7 @@ fn stacks(domain: Domain, count: usize, fresh: bool) -> Vec<Vec<Item>> {
             }
             5 => {
                 let bound = if domain == Domain::Bool { 2 } else { 3 };
-                stack[DEPTH - 3..].fill_with(|| number(rng.below(bound)));
+                stack[depth - 3..].fill_with(|| number(rng.below(bound)));
             }
             _ => {}
         }
@@ -212,7 +230,7 @@ fn fingerprint(outcomes: &[Outcome]) -> u64 {
 }
 
 /// Every state after `op`; the `index`th state runs in the `index`th transaction.
-fn advance(states: &[Outcome], op: Opcode) -> Option<Vec<Outcome>> {
+fn advance(states: &[Outcome], token: &Token) -> Option<Vec<Outcome>> {
     states
         .iter()
         .enumerate()
@@ -221,7 +239,7 @@ fn advance(states: &[Outcome], op: Opcode) -> Option<Vec<Outcome>> {
                 return Some(None);
             };
             let mut stack = stack.clone();
-            match vm::step(op, &mut stack, vm::env(index)) {
+            match vm::step(token, &mut stack, vm::env(index)) {
                 Ok(()) => Some(Some(stack)),
                 Err(Halt::Fail) => Some(None),
                 Err(Halt::Deep) => None,
@@ -230,31 +248,32 @@ fn advance(states: &[Outcome], op: Opcode) -> Option<Vec<Outcome>> {
         .collect()
 }
 
-type Pruned = HashSet<Vec<Opcode>>;
+type Pruned = HashSet<Vec<Token>>;
 
-/// Calls `leaf` with every script that extends `script` by `remaining` opcodes, contains no
+/// Calls `leaf` with every script that extends `script` by `remaining` bytes, contains no
 /// pruned window, and stays within the known items.
 fn walk<F>(
-    alphabet: &[Opcode],
+    alphabet: &[Token],
     remaining: usize,
-    script: &mut Vec<Opcode>,
+    script: &mut Vec<Token>,
     states: &[Outcome],
     pruned: &mut Pruned,
     leaf: &mut F,
 ) -> ControlFlow<()>
 where
-    F: FnMut(&[Opcode], &[Outcome], &mut Pruned) -> ControlFlow<()>,
+    F: FnMut(&[Token], &[Outcome], &mut Pruned) -> ControlFlow<()>,
 {
     if remaining == 0 {
         return leaf(script, states, pruned);
     }
-    for &op in alphabet {
-        script.push(op);
-        // Windows that end earlier were checked when their last opcode was pushed.
+    for token in alphabet.iter().filter(|token| token.size() <= remaining) {
+        script.push(token.clone());
+        // Windows that end earlier were checked when their last token was pushed.
         let reducible = (0..script.len()).any(|start| pruned.contains(&script[start..]));
         if !reducible {
-            if let Some(next) = advance(states, op) {
-                walk(alphabet, remaining - 1, script, &next, pruned, leaf)?;
+            if let Some(next) = advance(states, token) {
+                let remaining = remaining - token.size();
+                walk(alphabet, remaining, script, &next, pruned, leaf)?;
             }
         }
         script.pop();
@@ -282,31 +301,23 @@ pub enum Verdict {
     Deep,
 }
 
-fn moves_only(script: &[Opcode]) -> bool {
+fn moves_only(script: &[Token]) -> bool {
     use Opcode::{
         Drop, Drop2, Dup, Dup2, Dup3, Nip, Over, Over2, Pick, Put, Roll, Rot, Rot2, Swap, Swap2,
         Tuck,
     };
-    let mut ops = script.iter();
-    while let Some(op) = ops.next() {
-        let moves = if SMALL_INTS.contains(op) {
-            matches!(ops.next(), Some(Pick | Roll | Put))
-        } else {
-            matches!(
-                op,
-                Drop | Drop2
-                    | Dup
-                    | Dup2
-                    | Dup3
-                    | Nip
-                    | Over
-                    | Over2
-                    | Rot
-                    | Rot2
-                    | Swap
-                    | Swap2
-                    | Tuck
-            )
+    let mut tokens = script.iter();
+    while let Some(token) = tokens.next() {
+        let moves = match token {
+            Token::Op(
+                Drop | Drop2 | Dup | Dup2 | Dup3 | Nip | Over | Over2 | Rot | Rot2 | Swap | Swap2
+                | Tuck,
+            ) => true,
+            // A pushed depth is not an item the script leaves.
+            _ if token.pushed().is_some() => {
+                matches!(tokens.next(), Some(Token::Op(Pick | Roll | Put)))
+            }
+            _ => false,
         };
         if !moves {
             return false;
@@ -319,13 +330,13 @@ fn top(stack: &[Item], depth: usize) -> &[Item] {
     &stack[stack.len() - depth..]
 }
 
-fn compare(lhs: &[Opcode], rhs: &[Opcode], checks: &[Vec<Item>]) -> Verdict {
+fn compare(lhs: &[Token], rhs: &[Token], checks: &[Vec<Item>]) -> Verdict {
     let run =
         |script, index: usize, depth| vm::run(script, top(&checks[index], depth), vm::env(index));
     let reads = |depth: usize| {
         (0..FINGERPRINTS.min(checks.len())).all(|index| run(lhs, index, depth).is_ok())
     };
-    let Some(depth) = (0..=DEPTH).find(|&depth| reads(depth)) else {
+    let Some(depth) = (0..=checks[0].len()).find(|&depth| reads(depth)) else {
         return Verdict::Deep;
     };
     let mut raise = 0;
@@ -345,7 +356,7 @@ fn compare(lhs: &[Opcode], rhs: &[Opcode], checks: &[Vec<Item>]) -> Verdict {
         }
         raise = raise.max(right_peak.saturating_sub(left_peak));
     }
-    let distinct = distinct();
+    let distinct = distinct(checks[0].len());
     let result =
         |script| vm::run(script, top(&distinct, depth), vm::env(0)).map(|(outcome, _)| outcome);
     let proven = moves_only(lhs) && moves_only(rhs) && result(lhs) == result(rhs);
@@ -357,15 +368,16 @@ fn compare(lhs: &[Opcode], rhs: &[Opcode], checks: &[Vec<Item>]) -> Verdict {
 }
 
 /// Whether `rhs` can replace `lhs` when the items `lhs` reads are in `domain`.
-pub fn check(lhs: &[Opcode], rhs: &[Opcode], domain: Domain) -> Verdict {
-    compare(lhs, rhs, &stacks(domain, CHECKS, true))
+pub fn check(lhs: &[Token], rhs: &[Token], domain: Domain) -> Verdict {
+    let depth = reach(lhs.iter().chain(rhs));
+    compare(lhs, rhs, &stacks(domain, CHECKS, true, depth))
 }
 
 #[derive(Debug)]
 pub struct Rule {
     pub domain: Domain,
-    pub lhs: Vec<Opcode>,
-    pub rhs: Vec<Opcode>,
+    pub lhs: Vec<Token>,
+    pub rhs: Vec<Token>,
     pub verdict: Verdict,
 }
 
@@ -373,25 +385,26 @@ pub struct Rule {
 pub struct Learned {
     pub rules: Vec<Rule>,
     /// Shortest scripts that fail on every stack of the domain.
-    pub dead: Vec<(Domain, Vec<Opcode>)>,
+    pub dead: Vec<(Domain, Vec<Token>)>,
     /// Candidates the fingerprint stacks matched and the larger set told apart.
-    pub refuted: Vec<(Domain, Vec<Opcode>, Vec<Opcode>)>,
+    pub refuted: Vec<(Domain, Vec<Token>, Vec<Token>)>,
 }
 
-/// Rewrites from scripts of at most `max_len` opcodes over `alphabet` to shorter ones. No rule's
+/// Rewrites from scripts of at most `max_len` bytes over `alphabet` to shorter ones. No rule's
 /// left side contains another's, and a rule is listed under the weakest domain it holds in.
-pub fn learn(alphabet: &[Opcode], max_len: usize) -> Learned {
+pub fn learn(alphabet: &[Token], max_len: usize) -> Learned {
     let mut learned = Learned::default();
     let mut pruned = Pruned::new();
     for domain in Domain::ALL {
-        let start: Vec<Outcome> = stacks(domain, FINGERPRINTS, false)
+        let depth = reach(alphabet);
+        let start: Vec<Outcome> = stacks(domain, FINGERPRINTS, false, depth)
             .into_iter()
             .map(Some)
             .collect();
-        let checks = stacks(domain, CHECKS, true);
-        let mut shortest: HashMap<u64, Vec<Opcode>> = HashMap::new();
+        let checks = stacks(domain, CHECKS, true, depth);
+        let mut shortest: HashMap<u64, Vec<Token>> = HashMap::new();
         for len in 0..=max_len {
-            let mut leaf = |script: &[Opcode], outcomes: &[Outcome], pruned: &mut Pruned| {
+            let mut leaf = |script: &[Token], outcomes: &[Outcome], pruned: &mut Pruned| {
                 let fails = |(index, stack): (usize, &Vec<Item>)| {
                     matches!(vm::run(script, stack, vm::env(index)), Ok((None, _)))
                 };
@@ -404,7 +417,7 @@ pub fn learn(alphabet: &[Opcode], max_len: usize) -> Learned {
                     Entry::Vacant(entry) => {
                         entry.insert(script.to_vec());
                     }
-                    Entry::Occupied(entry) if entry.get().len() < script.len() => {
+                    Entry::Occupied(entry) if vm::size(entry.get()) < vm::size(script) => {
                         let verdict = compare(script, entry.get(), &checks);
                         if matches!(verdict, Verdict::Equivalent { .. }) {
                             pruned.insert(script.to_vec());
@@ -437,24 +450,25 @@ pub fn learn(alphabet: &[Opcode], max_len: usize) -> Learned {
 }
 
 /// The shortest script over `alphabet` that can replace `script` in `domain` and is shorter
-/// than `below` opcodes. `Err` when `script` reaches below `DEPTH` items.
+/// than `below` bytes. `Err` when `script` reaches below the test stacks.
 pub fn optimize(
-    script: &[Opcode],
+    script: &[Token],
     domain: Domain,
-    alphabet: &[Opcode],
+    alphabet: &[Token],
     below: usize,
-) -> Result<Option<(Vec<Opcode>, Verdict)>, Halt> {
-    let fingerprints = stacks(domain, FINGERPRINTS, false);
+) -> Result<Option<(Vec<Token>, Verdict)>, Halt> {
+    let depth = reach(alphabet.iter().chain(script));
+    let fingerprints = stacks(domain, FINGERPRINTS, false, depth);
     let target = fingerprints
         .iter()
         .enumerate()
         .map(|(index, stack)| vm::run(script, stack, vm::env(index)).map(|(outcome, _)| outcome))
         .collect::<Result<Vec<Outcome>, Halt>>()?;
     let start: Vec<Outcome> = fingerprints.into_iter().map(Some).collect();
-    let checks = stacks(domain, CHECKS, true);
+    let checks = stacks(domain, CHECKS, true, depth);
     let mut found = None;
     for len in 0..below {
-        let mut leaf = |candidate: &[Opcode], outcomes: &[Outcome], _: &mut Pruned| {
+        let mut leaf = |candidate: &[Token], outcomes: &[Outcome], _: &mut Pruned| {
             if outcomes != target {
                 return ControlFlow::Continue(());
             }
@@ -474,14 +488,14 @@ pub fn optimize(
 }
 
 /// Every opcode alone and random scripts, each with stacks and the results `vm` computes.
-pub fn vectors(alphabet: &[Opcode], mut emit: impl FnMut(&[Opcode], &[Item], usize, &Outcome)) {
-    let checks = stacks(Domain::Bytes, CHECKS, true);
+pub fn vectors(alphabet: &[Token], mut emit: impl FnMut(&[Token], &[Item], usize, &Outcome)) {
+    let checks = stacks(Domain::Bytes, CHECKS, true, DEPTH);
     let mut rng = Rng(0x2545_f491_4f6c_dd1d);
-    let singles = alphabet.iter().map(|&op| (vec![op], 400));
+    let singles = alphabet.iter().map(|token| (vec![token.clone()], 400));
     let random: Vec<_> = (0..3000)
         .map(|_| {
             let len = 2 + rng.below(4);
-            let script = (0..len).map(|_| alphabet[rng.below(alphabet.len())]);
+            let script = (0..len).map(|_| alphabet[rng.below(alphabet.len())].clone());
             (script.collect::<Vec<_>>(), 4)
         })
         .collect();
@@ -503,18 +517,21 @@ pub fn vectors(alphabet: &[Opcode], mut emit: impl FnMut(&[Opcode], &[Item], usi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vm::script;
     use Opcode::*;
 
-    fn alphabet() -> Vec<Opcode> {
-        [Negate1, Int0, Int1, Int2]
-            .into_iter()
-            .chain(vm::opcodes())
-            .collect()
+    fn alphabet() -> Vec<Token> {
+        let ops = [Negate1, Int0, Int1, Int2].into_iter().chain(vm::opcodes());
+        ops.map(Token::from).collect()
     }
 
-    fn rule(learned: &Learned, lhs: &[Opcode]) -> Option<(Domain, Vec<Opcode>)> {
-        let rule = learned.rules.iter().find(|rule| rule.lhs == lhs)?;
+    fn rule(learned: &Learned, lhs: &[Opcode]) -> Option<(Domain, Vec<Token>)> {
+        let rule = learned.rules.iter().find(|rule| rule.lhs == script(lhs))?;
         Some((rule.domain, rule.rhs.clone()))
+    }
+
+    fn check(lhs: &[Opcode], rhs: &[Opcode], domain: Domain) -> Verdict {
+        super::check(&script(lhs), &script(rhs), domain)
     }
 
     #[test]
@@ -542,11 +559,12 @@ mod tests {
         ] {
             assert_eq!(
                 rule(&learned, lhs),
-                Some((Domain::Bytes, rhs.to_vec())),
+                Some((Domain::Bytes, script(rhs))),
                 "{lhs:?}"
             );
         }
-        assert!(learned.dead.contains(&(Domain::Bytes, vec![Int0, Verify])));
+        let dead = (Domain::Bytes, script(&[Int0, Verify]));
+        assert!(learned.dead.contains(&dead));
     }
 
     #[test]
@@ -557,6 +575,24 @@ mod tests {
         // At the largest number the increment fails.
         assert_eq!(rule(&learned, &[Add1, Sub1]), Some((Domain::Int, vec![])));
         assert_eq!(rule(&learned, &[NotEqual0]), Some((Domain::Bool, vec![])));
+    }
+
+    #[test]
+    fn a_rewrite_saves_bytes_not_tokens() {
+        let (seventeen, long) = (Token::push(&[17]), Token::push(&[1, 2]));
+        let alphabet = [seventeen.clone(), long.clone(), Drop.into(), Dup.into()];
+        let learned = learn(&alphabet, 6);
+        let rhs = |lhs: &[Token]| {
+            let rule = learned.rules.iter().find(|rule| rule.lhs == lhs);
+            rule.map(|rule| rule.rhs.clone())
+        };
+        assert_eq!(rhs(&[seventeen.clone(), Drop.into()]), Some(vec![]));
+        assert_eq!(
+            rhs(&[long.clone(), long.clone()]),
+            Some(vec![long, Dup.into()])
+        );
+        let copied = vec![seventeen.clone(), Dup.into()];
+        assert_eq!(rhs(&[seventeen.clone(), seventeen]), Some(copied));
     }
 
     #[test]
@@ -618,14 +654,34 @@ mod tests {
     }
 
     #[test]
+    fn test_stacks_are_as_deep_as_a_pushed_depth_reaches() {
+        let deep = |depth: u8, op: Opcode| vec![Token::push(&[depth]), op.into()];
+        let lhs = [deep(40, Pick), vec![Nip.into()]].concat();
+        let rhs = [vec![Drop.into()], deep(39, Pick)].concat();
+        let moved = Verdict::Equivalent {
+            depth: 41,
+            raise: 0,
+            proven: true,
+        };
+        assert_eq!(super::check(&lhs, &rhs, Domain::Bytes), moved);
+        let wrong = [vec![Drop.into()], deep(40, Pick)].concat();
+        let verdict = super::check(&lhs, &wrong, Domain::Bytes);
+        assert!(matches!(verdict, Verdict::Deep), "{verdict:?}");
+        assert_eq!(
+            super::check(&deep(65, Pick), &[], Domain::Bytes),
+            Verdict::Deep
+        );
+    }
+
+    #[test]
     fn optimize_finds_the_shortest_replacement() {
-        let script = [Int2, Pick, Int2, Pick];
+        let script = script(&[Int2, Pick, Int2, Pick]);
         let (found, _) = optimize(&script, Domain::Bytes, &alphabet(), script.len())
             .unwrap()
             .unwrap();
         assert_eq!(found.len(), 2);
         assert!(matches!(
-            check(&script, &found, Domain::Bytes),
+            super::check(&script, &found, Domain::Bytes),
             Verdict::Equivalent { proven: true, .. }
         ));
     }

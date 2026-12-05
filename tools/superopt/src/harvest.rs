@@ -2,21 +2,21 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use arkade_compiler::opcodes::Opcode;
+use crate::vm::Token;
 
-pub type Table = HashMap<Vec<Opcode>, Vec<Opcode>>;
+pub type Table = HashMap<Vec<Token>, Vec<Token>>;
 
-/// The maximal runs of at least two opcodes that `parse` recognises. Any other token, such as a
-/// push or `OP_IF`, ends a run: no rewrite may span it.
-pub fn runs(asm: &[String], parse: impl Fn(&str) -> Option<Opcode>) -> Vec<Vec<Opcode>> {
-    let ops: Vec<Option<Opcode>> = asm.iter().map(|token| parse(token)).collect();
+/// The maximal runs of at least two tokens that `parse` recognises. Any other token, such as a
+/// placeholder or `OP_IF`, ends a run: no rewrite may span it.
+pub fn runs(asm: &[String], parse: impl Fn(&str) -> Option<Token>) -> Vec<Vec<Token>> {
+    let ops: Vec<Option<Token>> = asm.iter().map(|token| parse(token)).collect();
     ops.split(Option::is_none)
         .filter(|run| run.len() >= 2)
-        .map(|run| run.iter().flatten().copied().collect())
+        .map(|run| run.iter().flatten().cloned().collect())
         .collect()
 }
 
-pub fn hits(run: &[Opcode], lhs: &[Opcode]) -> usize {
+pub fn hits(run: &[Token], lhs: &[Token]) -> usize {
     run.windows(lhs.len().max(1))
         .filter(|window| window == &lhs)
         .count()
@@ -24,20 +24,20 @@ pub fn hits(run: &[Opcode], lhs: &[Opcode]) -> usize {
 
 /// `run` with the rewrites applied until none matches. This terminates because every rewrite
 /// shortens the script.
-pub fn rewrite(run: &[Opcode], table: &Table) -> Vec<Opcode> {
+pub fn rewrite(run: &[Token], table: &Table) -> Vec<Token> {
     let longest = table.keys().map(Vec::len).max().unwrap_or(0);
-    let mut pending: VecDeque<Opcode> = run.iter().copied().collect();
-    let mut done: Vec<Opcode> = Vec::with_capacity(run.len());
-    while let Some(op) = pending.pop_front() {
-        done.push(op);
+    let mut pending: VecDeque<Token> = run.iter().cloned().collect();
+    let mut done: Vec<Token> = Vec::with_capacity(run.len());
+    while let Some(token) = pending.pop_front() {
+        done.push(token);
         let matched = (1..=longest.min(done.len()))
             .find_map(|len| table.get(&done[done.len() - len..]).map(|rhs| (len, rhs)));
         if let Some((len, rhs)) = matched {
             done.truncate(done.len() - len);
             // The replacement goes back through the loop: it can complete a window that
             // starts before it.
-            for &op in rhs.iter().rev() {
-                pending.push_front(op);
+            for token in rhs.iter().rev() {
+                pending.push_front(token.clone());
             }
         }
     }
@@ -47,7 +47,8 @@ pub fn rewrite(run: &[Opcode], table: &Table) -> Vec<Opcode> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use Opcode::*;
+    use crate::vm::script;
+    use arkade_compiler::opcodes::Opcode::*;
 
     #[test]
     fn unmodelled_tokens_end_a_run() {
@@ -56,22 +57,24 @@ mod tests {
         ];
         let asm: Vec<String> = asm.iter().map(ToString::to_string).collect();
         let parse = |token: &str| {
-            [Dup, Swap, Add, Int1]
-                .into_iter()
-                .find(|op| op.name() == token)
+            let op = [Dup, Swap, Add, Int1].into_iter();
+            op.map(Token::from).find(|op| op.to_string() == token)
         };
-        assert_eq!(runs(&asm, parse), [vec![Dup, Swap], vec![Int1, Add]]);
+        assert_eq!(
+            runs(&asm, parse),
+            [script(&[Dup, Swap]), script(&[Int1, Add])]
+        );
     }
 
     #[test]
     fn a_replacement_can_complete_an_earlier_window() {
         let table = Table::from([
-            (vec![Int1, Add], vec![Add1]),
-            (vec![Add1, Sub1], vec![]),
-            (vec![Swap, Swap], vec![]),
+            (script(&[Int1, Add]), script(&[Add1])),
+            (script(&[Add1, Sub1]), vec![]),
+            (script(&[Swap, Swap]), vec![]),
         ]);
-        let run = [Swap, Int1, Add, Sub1, Swap, Dup];
-        assert_eq!(rewrite(&run, &table), [Dup]);
-        assert_eq!(hits(&run, &[Int1, Add]), 1);
+        let run = script(&[Swap, Int1, Add, Sub1, Swap, Dup]);
+        assert_eq!(rewrite(&run, &table), script(&[Dup]));
+        assert_eq!(hits(&run, &script(&[Int1, Add])), 1);
     }
 }
