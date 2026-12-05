@@ -14,8 +14,26 @@ use num_bigint::BigInt;
 use crate::assets;
 use crate::vm::{self, Halt, Item, Token, MAX_ELEMENT_SIZE};
 
-/// Items of each test stack. A script that reaches deeper is out of scope.
+/// Items of each test stack, unless the scripts can push a deeper `OP_PICK`, `OP_ROLL` or
+/// `OP_PUT` depth. A script that reaches deeper is out of scope.
 pub const DEPTH: usize = 6;
+/// The deepest such depth a test stack is grown for.
+const DEEPEST: usize = 64;
+/// Items a script reaches besides the one at a pushed depth.
+const BESIDE: usize = 3;
+pub const MAX_DEPTH: usize = DEEPEST + BESIDE;
+
+/// The items a test stack needs for scripts that push `tokens`.
+fn reach<'a>(tokens: impl IntoIterator<Item = &'a Token>) -> usize {
+    let depth = |token: &Token| {
+        let pushed = vm::decode(&token.pushed()?).ok()?;
+        usize::try_from(pushed)
+            .ok()
+            .filter(|&depth| depth <= DEEPEST)
+    };
+    let deepest = tokens.into_iter().filter_map(depth).max();
+    deepest.map_or(DEPTH, |depth| DEPTH.max(depth + BESIDE))
+}
 const FINGERPRINTS: usize = 96;
 const CHECKS: usize = 2048;
 
@@ -114,9 +132,9 @@ fn pool(domain: Domain) -> Vec<Item> {
 
 /// Pairwise different items: scripts that only move items agree on every stack once they
 /// agree on this one.
-fn distinct() -> Vec<Item> {
+fn distinct(depth: usize) -> Vec<Item> {
     (1001..)
-        .take(DEPTH)
+        .take(depth)
         .map(|value: i32| number(value))
         .collect()
 }
@@ -153,7 +171,7 @@ fn belongs(item: &Item, domain: Domain, pool: &[Item]) -> bool {
     }
 }
 
-/// `count` stacks of `DEPTH` items from the domain, top last. `fresh` mixes in numbers that
+/// `count` stacks of `depth` items from the domain, top last. `fresh` mixes in numbers that
 /// are not in the pool.
 ///
 /// Chance rarely makes the two top items equal or the top three small enough to be the
@@ -161,18 +179,18 @@ fn belongs(item: &Item, domain: Domain, pool: &[Item]) -> bool {
 /// hash; each of those decides a comparison or a read. So a quarter of the stacks get equal
 /// tops, and an eighth each get an item of their transaction, an asset of it under the
 /// index that holds it, small tops, and in `bytes` a hash.
-fn stacks(domain: Domain, count: usize, fresh: bool) -> Vec<Vec<Item>> {
+fn stacks(domain: Domain, count: usize, fresh: bool, depth: usize) -> Vec<Vec<Item>> {
     let pool = pool(domain);
-    let (top, below) = (DEPTH - 1, DEPTH - 2);
+    let (top, below) = (depth - 1, depth - 2);
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let mut stacks = Vec::with_capacity(count);
     if domain == Domain::Bytes {
-        stacks.push(distinct());
+        stacks.push(distinct(depth));
     }
-    stacks.extend(pool.iter().map(|item| vec![Item::clone(item); DEPTH]));
+    stacks.extend(pool.iter().map(|item| vec![Item::clone(item); depth]));
     while stacks.len() < count {
         let fresh = fresh && domain != Domain::Bool;
-        let mut stack: Vec<Item> = (0..DEPTH).map(|_| any(&pool, fresh, &mut rng)).collect();
+        let mut stack: Vec<Item> = (0..depth).map(|_| any(&pool, fresh, &mut rng)).collect();
         match rng.below(8) {
             0 | 1 => stack[below] = Item::clone(&stack[top]),
             2 => {
@@ -186,7 +204,7 @@ fn stacks(domain: Domain, count: usize, fresh: bool) -> Vec<Vec<Item>> {
                 let mut held = assets::references(vm::env(stacks.len()));
                 held.retain(|items| items.iter().all(|item| belongs(item, domain, &pool)));
                 if !held.is_empty() {
-                    stack[DEPTH - 3..].clone_from_slice(&held[rng.below(held.len())]);
+                    stack[depth - 3..].clone_from_slice(&held[rng.below(held.len())]);
                 }
             }
             3 if domain == Domain::Bytes => {
@@ -196,7 +214,7 @@ fn stacks(domain: Domain, count: usize, fresh: bool) -> Vec<Vec<Item>> {
             }
             5 => {
                 let bound = if domain == Domain::Bool { 2 } else { 3 };
-                stack[DEPTH - 3..].fill_with(|| number(rng.below(bound)));
+                stack[depth - 3..].fill_with(|| number(rng.below(bound)));
             }
             _ => {}
         }
@@ -318,7 +336,7 @@ fn compare(lhs: &[Token], rhs: &[Token], checks: &[Vec<Item>]) -> Verdict {
     let reads = |depth: usize| {
         (0..FINGERPRINTS.min(checks.len())).all(|index| run(lhs, index, depth).is_ok())
     };
-    let Some(depth) = (0..=DEPTH).find(|&depth| reads(depth)) else {
+    let Some(depth) = (0..=checks[0].len()).find(|&depth| reads(depth)) else {
         return Verdict::Deep;
     };
     let mut raise = 0;
@@ -338,7 +356,7 @@ fn compare(lhs: &[Token], rhs: &[Token], checks: &[Vec<Item>]) -> Verdict {
         }
         raise = raise.max(right_peak.saturating_sub(left_peak));
     }
-    let distinct = distinct();
+    let distinct = distinct(checks[0].len());
     let result =
         |script| vm::run(script, top(&distinct, depth), vm::env(0)).map(|(outcome, _)| outcome);
     let proven = moves_only(lhs) && moves_only(rhs) && result(lhs) == result(rhs);
@@ -351,7 +369,8 @@ fn compare(lhs: &[Token], rhs: &[Token], checks: &[Vec<Item>]) -> Verdict {
 
 /// Whether `rhs` can replace `lhs` when the items `lhs` reads are in `domain`.
 pub fn check(lhs: &[Token], rhs: &[Token], domain: Domain) -> Verdict {
-    compare(lhs, rhs, &stacks(domain, CHECKS, true))
+    let depth = reach(lhs.iter().chain(rhs));
+    compare(lhs, rhs, &stacks(domain, CHECKS, true, depth))
 }
 
 #[derive(Debug)]
@@ -377,11 +396,12 @@ pub fn learn(alphabet: &[Token], max_len: usize) -> Learned {
     let mut learned = Learned::default();
     let mut pruned = Pruned::new();
     for domain in Domain::ALL {
-        let start: Vec<Outcome> = stacks(domain, FINGERPRINTS, false)
+        let depth = reach(alphabet);
+        let start: Vec<Outcome> = stacks(domain, FINGERPRINTS, false, depth)
             .into_iter()
             .map(Some)
             .collect();
-        let checks = stacks(domain, CHECKS, true);
+        let checks = stacks(domain, CHECKS, true, depth);
         let mut shortest: HashMap<u64, Vec<Token>> = HashMap::new();
         for len in 0..=max_len {
             let mut leaf = |script: &[Token], outcomes: &[Outcome], pruned: &mut Pruned| {
@@ -430,21 +450,22 @@ pub fn learn(alphabet: &[Token], max_len: usize) -> Learned {
 }
 
 /// The shortest script over `alphabet` that can replace `script` in `domain` and is shorter
-/// than `below` bytes. `Err` when `script` reaches below `DEPTH` items.
+/// than `below` bytes. `Err` when `script` reaches below the test stacks.
 pub fn optimize(
     script: &[Token],
     domain: Domain,
     alphabet: &[Token],
     below: usize,
 ) -> Result<Option<(Vec<Token>, Verdict)>, Halt> {
-    let fingerprints = stacks(domain, FINGERPRINTS, false);
+    let depth = reach(alphabet.iter().chain(script));
+    let fingerprints = stacks(domain, FINGERPRINTS, false, depth);
     let target = fingerprints
         .iter()
         .enumerate()
         .map(|(index, stack)| vm::run(script, stack, vm::env(index)).map(|(outcome, _)| outcome))
         .collect::<Result<Vec<Outcome>, Halt>>()?;
     let start: Vec<Outcome> = fingerprints.into_iter().map(Some).collect();
-    let checks = stacks(domain, CHECKS, true);
+    let checks = stacks(domain, CHECKS, true, depth);
     let mut found = None;
     for len in 0..below {
         let mut leaf = |candidate: &[Token], outcomes: &[Outcome], _: &mut Pruned| {
@@ -468,7 +489,7 @@ pub fn optimize(
 
 /// Every opcode alone and random scripts, each with stacks and the results `vm` computes.
 pub fn vectors(alphabet: &[Token], mut emit: impl FnMut(&[Token], &[Item], usize, &Outcome)) {
-    let checks = stacks(Domain::Bytes, CHECKS, true);
+    let checks = stacks(Domain::Bytes, CHECKS, true, DEPTH);
     let mut rng = Rng(0x2545_f491_4f6c_dd1d);
     let singles = alphabet.iter().map(|token| (vec![token.clone()], 400));
     let random: Vec<_> = (0..3000)
@@ -630,6 +651,26 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn test_stacks_are_as_deep_as_a_pushed_depth_reaches() {
+        let deep = |depth: u8, op: Opcode| vec![Token::push(&[depth]), op.into()];
+        let lhs = [deep(40, Pick), vec![Nip.into()]].concat();
+        let rhs = [vec![Drop.into()], deep(39, Pick)].concat();
+        let moved = Verdict::Equivalent {
+            depth: 41,
+            raise: 0,
+            proven: true,
+        };
+        assert_eq!(super::check(&lhs, &rhs, Domain::Bytes), moved);
+        let wrong = [vec![Drop.into()], deep(40, Pick)].concat();
+        let verdict = super::check(&lhs, &wrong, Domain::Bytes);
+        assert!(matches!(verdict, Verdict::Deep), "{verdict:?}");
+        assert_eq!(
+            super::check(&deep(65, Pick), &[], Domain::Bytes),
+            Verdict::Deep
+        );
     }
 
     #[test]

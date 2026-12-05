@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use arkade_compiler::opcodes::Opcode;
 use num_bigint::BigInt;
 
-use crate::search::{Domain, DEPTH};
+use crate::search::{Domain, MAX_DEPTH};
 use crate::smt::{self, Bool, Int, Item};
 use crate::vm::{self, Token, MAX_ELEMENT_SIZE, SMALL_INTS};
 
@@ -998,7 +998,7 @@ fn unmodelled(stop: Stop) -> String {
 
 /// The items `script` reads.
 fn depth(script: &[Token]) -> Result<usize, String> {
-    for depth in 0..=DEPTH {
+    for depth in 0..=MAX_DEPTH {
         let (mut facts, mut items) = (BTreeSet::new(), BTreeSet::new());
         match execute(script, &names(depth), false, &mut facts, &mut items) {
             Err(Stop::Deep) => {}
@@ -1006,7 +1006,7 @@ fn depth(script: &[Token]) -> Result<usize, String> {
             Ok(_) => return Ok(depth),
         }
     }
-    Err(format!("the left side reads more than {DEPTH} items"))
+    Err(format!("the left side reads more than {MAX_DEPTH} items"))
 }
 
 /// The query whose second `check-sat` is `unsat` exactly when the solver proves `rhs` can

@@ -37,7 +37,8 @@ Pushes, stack shuffles, BigNum arithmetic, comparisons, `OP_CAT`, `OP_SIZE`, ver
 inputs, outputs, extension packets and asset groups: the opcodes in `tools/superopt/src/vm.rs`
 and `tools/superopt/src/assets.rs`. It does not model `OP_IF`, the alt stack, signatures or
 `OP_DEPTH`, and it only considers scripts that read at most six stack items at depths that do not
-depend on the items.
+depend on the items. A script that pushes an `OP_PICK`, `OP_ROLL` or `OP_PUT` depth of up to 64
+gets test stacks deep enough for it, which slows the search down.
 
 Scripts run in sixteen transactions built from edge values. Most carry an extension output with
 asset groups and other packets, serialized as the operator parses them, and some of their inputs

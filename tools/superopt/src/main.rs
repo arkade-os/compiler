@@ -17,7 +17,7 @@ use clap::Parser;
 use num_bigint::BigInt;
 use serde_json::json;
 
-use search::{Domain, Outcome, Verdict, DEPTH};
+use search::{Domain, Outcome, Verdict, MAX_DEPTH};
 use vm::{Item, Token, SMALL_INTS};
 
 #[derive(Parser)]
@@ -222,7 +222,7 @@ fn optimize(script: &str) -> Result<(), String> {
     let mut below = size;
     for domain in Domain::ALL {
         let found = search::optimize(&script, domain, &alphabet, below)
-            .map_err(|_| format!("the script reads more than {DEPTH} items"))?;
+            .map_err(|_| format!("the script reads more than {MAX_DEPTH} items"))?;
         if let Some((shorter, verdict)) = found {
             let solver = || Some(prove::prove(&script, &shorter, domain));
             println!(
