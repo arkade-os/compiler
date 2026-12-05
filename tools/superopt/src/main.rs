@@ -3,6 +3,7 @@
 
 mod assets;
 mod harvest;
+mod jobs;
 mod prove;
 mod search;
 mod smt;
@@ -41,6 +42,9 @@ enum Command {
         /// Ask Z3 to prove each rewrite that moves alone do not prove.
         #[arg(long)]
         prove: bool,
+        /// Threads to search and prove on. The output does not depend on it.
+        #[arg(long, default_value_t = 1)]
+        jobs: usize,
     },
     /// Report the weakest domain in which RHS can replace LHS, with a stack for each
     /// domain where it cannot.
@@ -54,6 +58,9 @@ enum Command {
         contracts: Vec<PathBuf>,
         #[arg(long, default_value_t = 3)]
         max_len: usize,
+        /// Threads to search and prove on. The output does not depend on it.
+        #[arg(long, default_value_t = 1)]
+        jobs: usize,
     },
     /// Print scripts with their results as JSON lines, to compare against the VM.
     #[command(hide = true)]
@@ -78,15 +85,24 @@ fn supported() -> impl Iterator<Item = Token> {
     ops.chain(vm::opcodes()).map(Token::from)
 }
 
-/// An assembly token, where an opcode may leave out `OP_`.
-fn token(text: &str) -> Option<Token> {
+/// An assembly token, where an opcode may leave out `OP_`. A placeholder such as `<pk>`
+/// gets the number of its name in `names`.
+fn token(text: &str, names: &mut Vec<String>) -> Option<Token> {
+    if text.len() > 2 && text.starts_with('<') && text.ends_with('>') {
+        let known = names.iter().position(|name| name == text);
+        return Some(Token::Param(known.unwrap_or_else(|| {
+            names.push(text.to_string());
+            names.len() - 1
+        })));
+    }
     let named = |op: &Token| [text, &format!("OP_{text}")].contains(&op.to_string().as_str());
     supported().find(named).or_else(|| constant(text))
 }
 
-fn parse(asm: &str) -> Result<Vec<Token>, String> {
-    let known = |text| token(text).ok_or_else(|| format!("superopt does not model {text}"));
-    asm.split_whitespace().map(known).collect()
+fn parse(asm: &str, names: &mut Vec<String>) -> Result<Vec<Token>, String> {
+    let mut known =
+        |text| token(text, names).ok_or_else(|| format!("superopt does not model {text}"));
+    asm.split_whitespace().map(&mut known).collect()
 }
 
 fn asm(script: &[Token]) -> String {
@@ -154,19 +170,34 @@ fn describe(
     }
 }
 
-fn learn(max_len: usize, consts: &[String], rust: bool, prove: bool) -> Result<(), String> {
+fn learn(
+    max_len: usize,
+    consts: &[String],
+    rust: bool,
+    prove: bool,
+    jobs: usize,
+) -> Result<(), String> {
     let pushed = |text: &String| constant(text).ok_or_else(|| format!("{text} is no constant"));
     let mut alphabet = consts.iter().map(pushed).collect::<Result<Vec<_>, _>>()?;
     alphabet.extend(vm::opcodes().map(Token::from));
     let started = Instant::now();
-    let learned = search::learn(&alphabet, max_len);
+    let learned = search::learn(&alphabet, max_len, jobs);
+    let asked = |rule: &search::Rule| {
+        let by_moves = matches!(rule.verdict, Verdict::Equivalent { proven: true, .. });
+        (prove && !rust && !by_moves).then(|| prove::prove(&rule.lhs, &rule.rhs, rule.domain))
+    };
+    let mut proofs = jobs::each(jobs, &learned.rules, asked).into_iter();
     for domain in Domain::ALL {
         println!("// {}", domain.name());
-        for rule in learned.rules.iter().filter(|rule| rule.domain == domain) {
+        for rule in &learned.rules {
+            let proof = proofs.next().flatten();
+            if rule.domain != domain {
+                continue;
+            }
             if rust {
                 println!("(&{:?}, &{:?}),", rule.lhs, rule.rhs);
             } else {
-                let solver = || prove.then(|| prove::prove(&rule.lhs, &rule.rhs, domain));
+                let solver = || proof;
                 println!(
                     "{} => {}  // {}",
                     asm(&rule.lhs),
@@ -193,7 +224,8 @@ fn learn(max_len: usize, consts: &[String], rust: bool, prove: bool) -> Result<(
 }
 
 fn check(lhs: &str, rhs: &str) -> Result<(), String> {
-    let (lhs, rhs) = (parse(lhs)?, parse(rhs)?);
+    let mut names = Vec::new();
+    let (lhs, rhs) = (parse(lhs, &mut names)?, parse(rhs, &mut names)?);
     for domain in Domain::ALL {
         let verdict = search::check(&lhs, &rhs, domain);
         let solver = || Some(prove::prove(&lhs, &rhs, domain));
@@ -206,13 +238,18 @@ fn check(lhs: &str, rhs: &str) -> Result<(), String> {
 }
 
 fn optimize(script: &str) -> Result<(), String> {
-    let script = parse(script)?;
+    let mut names = Vec::new();
+    let script = parse(script, &mut names)?;
+    let named = |token: &Token| match token {
+        Token::Param(number) => names[*number].clone(),
+        other => other.to_string(),
+    };
     let mut alphabet: Vec<Token> = ["-1", "0", "1", "2", "3"]
         .iter()
         .filter_map(|text| constant(text))
         .collect();
-    let pushes = script.iter().filter(|token| token.pushed().is_some());
-    for push in pushes.cloned() {
+    let pushed = |token: &&Token| token.pushed().is_some() || matches!(token, Token::Param(_));
+    for push in script.iter().filter(pushed).cloned() {
         if !alphabet.contains(&push) {
             alphabet.push(push);
         }
@@ -225,10 +262,14 @@ fn optimize(script: &str) -> Result<(), String> {
             .map_err(|_| format!("the script reads more than {MAX_DEPTH} items"))?;
         if let Some((shorter, verdict)) = found {
             let solver = || Some(prove::prove(&script, &shorter, domain));
+            let spelled: Vec<String> = shorter.iter().map(named).collect();
+            let spelled = match spelled.is_empty() {
+                true => asm(&shorter),
+                false => spelled.join(" "),
+            };
             println!(
-                "{}: {}  // {}",
+                "{}: {spelled}  // {}",
                 domain.name(),
-                asm(&shorter),
                 describe(&verdict, solver)
             );
             below = vm::size(&shorter);
@@ -240,16 +281,19 @@ fn optimize(script: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn harvest(contracts: &[PathBuf], max_len: usize) -> Result<(), String> {
-    let parse =
-        |text: &str| token(text).filter(|_| text.starts_with("OP_") || constant(text).is_some());
+fn harvest(contracts: &[PathBuf], max_len: usize, jobs: usize) -> Result<(), String> {
+    let mut names = Vec::new();
+    let mut parse = |text: &str| {
+        let spelled = text.starts_with("OP_") || text.starts_with('<') || constant(text).is_some();
+        token(text, &mut names).filter(|_| spelled)
+    };
     let mut runs: Vec<(String, Vec<Token>)> = Vec::new();
     for path in contracts {
         if path.extension().is_some_and(|extension| extension == "asm") {
             let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
             let tokens: Vec<String> = text.split_whitespace().map(str::to_string).collect();
             let name = path.file_stem().unwrap_or_default().to_string_lossy();
-            let found = harvest::runs(&tokens, parse);
+            let found = harvest::runs(&tokens, &mut parse);
             runs.extend(found.into_iter().map(|run| (name.to_string(), run)));
             continue;
         }
@@ -265,7 +309,7 @@ fn harvest(contracts: &[PathBuf], max_len: usize) -> Result<(), String> {
                 continue;
             };
             let name = format!("{}.{}", contract.name, function.name);
-            let found = harvest::runs(&script.asm, parse);
+            let found = harvest::runs(&script.asm, &mut parse);
             runs.extend(found.into_iter().map(|run| (name.clone(), run)));
         }
     }
@@ -280,8 +324,11 @@ fn harvest(contracts: &[PathBuf], max_len: usize) -> Result<(), String> {
             alphabet.push(push.clone());
         }
     }
+    if !names.is_empty() {
+        alphabet.extend([Token::Param(0), Token::Param(1)]);
+    }
     alphabet.extend(vm::opcodes().map(Token::from));
-    let learned = search::learn(&alphabet, max_len);
+    let learned = search::learn(&alphabet, max_len, jobs);
 
     let before: usize = runs.iter().map(|(_, run)| vm::size(run)).sum();
     let (mut table, mut proven) = (harvest::Table::new(), harvest::Table::new());
@@ -301,9 +348,12 @@ fn harvest(contracts: &[PathBuf], max_len: usize) -> Result<(), String> {
         matched.sort_by_key(|&(total, rule, _)| {
             std::cmp::Reverse(total * (vm::size(&rule.lhs) - vm::size(&rule.rhs)))
         });
-        for (total, rule, first) in matched {
+        let asked = |&(_, rule, _): &(usize, &search::Rule, &str)| {
             let by_moves = matches!(rule.verdict, Verdict::Equivalent { proven: true, .. });
-            let proof = (!by_moves).then(|| prove::prove(&rule.lhs, &rule.rhs, domain));
+            (!by_moves).then(|| prove::prove(&rule.lhs, &rule.rhs, domain))
+        };
+        let proofs = jobs::each(jobs, &matched, asked);
+        for ((total, rule, first), proof) in matched.into_iter().zip(proofs) {
             if proof.as_ref().is_none_or(Result::is_ok) {
                 proven.insert(rule.lhs.clone(), rule.rhs.clone());
             }
@@ -378,6 +428,7 @@ fn vectors() {
     let spell = |token: &Token| match token {
         Token::Op(op) => op.name().to_string(),
         Token::Push(item) => format!("0x{}", hex(item)),
+        Token::Param(_) => unreachable!("the VM runs no placeholder"),
     };
     search::vectors(&alphabet, |script, stack, env, outcome| {
         let vector = json!({
@@ -397,9 +448,14 @@ fn main() -> ExitCode {
             consts,
             rust,
             prove,
-        } => learn(max_len, &consts, rust, prove),
+            jobs,
+        } => learn(max_len, &consts, rust, prove, jobs),
         Command::Check { lhs, rhs } => check(&lhs, &rhs),
-        Command::Harvest { contracts, max_len } => harvest(&contracts, max_len),
+        Command::Harvest {
+            contracts,
+            max_len,
+            jobs,
+        } => harvest(&contracts, max_len, jobs),
         Command::Optimize { script } => optimize(&script),
         Command::Vectors => {
             vectors();
@@ -421,12 +477,11 @@ mod tests {
 
     #[test]
     fn assembly_spells_pushes_as_numbers_or_hex() {
-        let script = parse("ADD OP_ADD 0 16 17 -2 0x00 0x81 0xdead00").unwrap();
-        assert_eq!(
-            asm(&script),
-            "OP_ADD OP_ADD OP_0 OP_16 17 -2 0x00 OP_1NEGATE 44510"
-        );
+        let parse = |asm: &str| parse(asm, &mut Vec::new());
+        let script = parse("ADD OP_ADD 0 16 17 -2 0x00 0x81 0xdead00 <b> <a> <b>").unwrap();
+        let spelled = "OP_ADD OP_ADD OP_0 OP_16 17 -2 0x00 OP_1NEGATE 44510 <0> <1> <0>";
+        assert_eq!(asm(&script), spelled);
         assert_eq!(parse(&asm(&script)), Ok(script));
-        assert!(parse("<pk>").is_err() && parse("0x0").is_err() && parse("OP_IF").is_err());
+        assert!(parse("<>").is_err() && parse("0x0").is_err() && parse("OP_IF").is_err());
     }
 }
