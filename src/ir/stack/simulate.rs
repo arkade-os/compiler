@@ -6,6 +6,7 @@ use std::result;
 
 use super::{Item, Push};
 use crate::arena::{Arena, Idx};
+use crate::compiler::BOOLEAN_RESULTS;
 use crate::ir::{Function, InstKind, Literal, RegionId, ValueId, COMMUTATIVE};
 use crate::opcodes::Opcode;
 
@@ -81,6 +82,46 @@ impl Terms {
         self.run(Opcode::Verify, vec![result], path, applied)
     }
 
+    /// `applied` with each check of a conjunction as a check of each operand, and without
+    /// conjunctions of 0-or-1 results, which cannot fail. Any other conjunction stays: it fails
+    /// unless both operands are numbers, and on numbers the two checks agree.
+    fn split(&mut self, applied: &[(Path, TermId)]) -> Vec<(Path, TermId)> {
+        let mut split = Vec::new();
+        let mut work: Vec<_> = applied.to_vec();
+        while let Some((path, term)) = work.pop() {
+            match self.terms[term].clone() {
+                Term::Apply(Opcode::BoolAnd, args) if self.booleans(&args) => {}
+                Term::Apply(Opcode::Verify, args) => match self.terms[args[0]].clone() {
+                    Term::Out(and, 0) => match self.terms[and].clone() {
+                        Term::Apply(Opcode::BoolAnd, operands) => {
+                            for operand in operands {
+                                work.push((
+                                    path.clone(),
+                                    self.apply(Opcode::Verify, vec![operand]),
+                                ));
+                            }
+                        }
+                        _ => split.push((path, term)),
+                    },
+                    _ => split.push((path, term)),
+                },
+                _ => split.push((path, term)),
+            }
+        }
+        split
+    }
+
+    /// Whether each term is a result that is always 0 or 1.
+    fn booleans(&self, terms: &[TermId]) -> bool {
+        terms.iter().all(|&term| match self.terms[term] {
+            Term::Out(applied, 0) => matches!(
+                self.terms[applied],
+                Term::Apply(opcode, _) if BOOLEAN_RESULTS.contains(&opcode)
+            ),
+            _ => false,
+        })
+    }
+
     fn phi(&mut self, condition: TermId, then: TermId, otherwise: TermId) -> TermId {
         if then == otherwise {
             return then;
@@ -114,7 +155,7 @@ pub(crate) fn validate(function: &Function, script: &[Item]) -> Result {
         let verify = terms.apply(Opcode::Verify, vec![result]);
         actual.applied.push((Vec::new(), verify));
     }
-    same_applications(&expected.applied, &actual.applied)
+    same_applications(&mut terms, &expected.applied, &actual.applied)
 }
 
 /// Checks that `after` yields what `before` yields and applies the same operations.
@@ -128,11 +169,16 @@ pub(crate) fn equivalent(before: &Function, after: &Function) -> Result {
             actual.stack, expected.stack
         ));
     }
-    same_applications(&expected.applied, &actual.applied)
+    same_applications(&mut terms, &expected.applied, &actual.applied)
 }
 
-fn same_applications(expected: &[(Path, TermId)], actual: &[(Path, TermId)]) -> Result {
-    let (expected, actual) = (dominating(expected), dominating(actual));
+fn same_applications(
+    terms: &mut Terms,
+    expected: &[(Path, TermId)],
+    actual: &[(Path, TermId)],
+) -> Result {
+    let expected = dominating(&terms.split(expected));
+    let actual = dominating(&terms.split(actual));
     if expected != actual {
         return Err(format!("applies {actual:?}, not {expected:?}"));
     }

@@ -212,7 +212,7 @@ fn lowered_examples_verify() {
             if let Ok(module) = lower::lower(program, file) {
                 let inlined = module.inline();
                 assert_eq!(inlined.verify(true), Ok(()), "{}", path.display());
-                let numbered = inlined.gvn();
+                let numbered = inlined.gvn().split_checks();
                 assert_eq!(numbered.verify(true), Ok(()), "{}", path.display());
                 let pairs = inlined.functions.iter().zip(numbered.functions.iter());
                 for ((_, before), (_, after)) in pairs {
@@ -519,4 +519,96 @@ fn functions_that_yield_different_values_are_not_equivalent() {
     let equivalent = stack::simulate::equivalent;
     assert_eq!(equivalent(&yielding("1"), &yielding("1")), Ok(()));
     assert!(equivalent(&yielding("1"), &yielding("2")).is_err());
+}
+
+#[test]
+fn checking_a_conjunction_of_comparisons_checks_each() {
+    let checks = |compare: bool, split: bool| {
+        let mut f = Function::new("f", &[Ty::Int, Ty::Int], Vec::new());
+        let (body, [a, b]) = (f.body, [f.params()[0], f.params()[1]]);
+        let mut parts = vec![a, b];
+        if compare {
+            let one = int(&mut f, body, "1");
+            parts = vec![
+                op(&mut f, body, Opcode::NumEqual, &[a, one]),
+                op(&mut f, body, Opcode::LessThan, &[b, one]),
+            ];
+        }
+        let checked = match split {
+            true => parts,
+            false => vec![op(&mut f, body, Opcode::BoolAnd, &parts)],
+        };
+        for value in checked {
+            f.push(body, InstKind::Op(Opcode::Verify), vec![value], &[]);
+        }
+        f
+    };
+    let equivalent = stack::simulate::equivalent;
+    assert_eq!(
+        equivalent(&checks(true, false), &checks(true, true)),
+        Ok(())
+    );
+    assert!(equivalent(&checks(false, false), &checks(false, true)).is_err());
+}
+
+#[test]
+fn a_check_of_an_equality_of_arrays_checks_each_element() {
+    let source = "contract C() { function spend(int[3] a, int[3] b, bool f) {
+        require(a == b);
+        bool same = a == b;
+        require(same);
+        require(same != f);
+        bool outer = a == b;
+        if (f) { require(outer); }
+    } }";
+    let before = parse(source).inline();
+    let after = before.split_checks();
+    assert_eq!(after.verify(true), Ok(()));
+    let (_, function) = after.functions.iter().next().expect("spend");
+    let (_, original) = before.functions.iter().next().expect("spend");
+    assert_eq!(stack::simulate::equivalent(original, function), Ok(()));
+    let expected =
+        "fn spend(v0: int, v1: int, v2: int, v3: int, v4: int, v5: int, v6: bool) -> () {
+  v7: bool = OP_0NOTEQUAL v6
+  OP_EQUALVERIFY v6, v7
+  v8: bool = OP_NUMEQUAL v0, v3
+  v9: bool = OP_NUMEQUAL v1, v4
+  v10: bool = OP_NUMEQUAL v2, v5
+  OP_VERIFY v8
+  OP_VERIFY v9
+  OP_VERIFY v10
+  v11: bool = OP_NUMEQUAL v0, v3
+  v12: bool = OP_NUMEQUAL v1, v4
+  v13: bool = OP_BOOLAND v11, v12
+  v14: bool = OP_NUMEQUAL v2, v5
+  v15: bool = OP_BOOLAND v13, v14
+  OP_VERIFY v15
+  v16: bool = OP_NUMNOTEQUAL v15, v6
+  OP_VERIFY v16
+  v17: bool = OP_NUMEQUAL v0, v3
+  v18: bool = OP_NUMEQUAL v1, v4
+  v19: bool = OP_BOOLAND v17, v18
+  v20: bool = OP_NUMEQUAL v2, v5
+  v21: bool = OP_BOOLAND v19, v20
+  if v6 {
+    OP_VERIFY v21
+    yield
+  } else {
+    yield
+  }
+  yield
+}
+";
+    assert_eq!(after.print(), expected);
+}
+
+#[test]
+fn a_conjunction_of_values_that_may_not_be_0_or_1_is_checked_whole() {
+    let mut f = Function::new("f", &[Ty::Int, Ty::Int], Vec::new());
+    let (body, params) = (f.body, f.params().to_vec());
+    let both = op(&mut f, body, Opcode::BoolAnd, &params);
+    f.push(body, InstKind::Op(Opcode::Verify), vec![both], &[]);
+    let mut module = Module::default();
+    module.functions.alloc(f);
+    assert!(module.split_checks().print().contains("OP_BOOLAND"));
 }

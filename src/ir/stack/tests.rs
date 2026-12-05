@@ -14,7 +14,11 @@ fn module(source: &str) -> Module {
         ast: parser::parse(source).expect("source parses"),
         imports: Vec::new(),
     });
-    lower::lower(&program, file).expect("lowers").inline().gvn()
+    lower::lower(&program, file)
+        .expect("lowers")
+        .inline()
+        .gvn()
+        .split_checks()
 }
 
 fn spend(module: &Module) -> &Function {
@@ -170,7 +174,11 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
             let Some((program, file)) = analysis.program() else {
                 continue;
             };
-            let module = lower::lower(program, file).expect("lowers").inline().gvn();
+            let module = lower::lower(program, file)
+                .expect("lowers")
+                .inline()
+                .gvn()
+                .split_checks();
             for (_, function) in module.functions.iter() {
                 let Ok(script) = super::schedule::schedule(function) else {
                     continue;
