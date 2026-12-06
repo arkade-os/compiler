@@ -71,7 +71,8 @@ impl Terms {
     }
 
     /// Records one application of `opcode` on `path`, a fused check as its comparison then
-    /// `OP_VERIFY`, and returns the application whose `Out`s are its results.
+    /// `OP_VERIFY` and `OP_0NOTEQUAL` as two `OP_NOT`s, and returns the application whose `Out`s
+    /// are its results.
     fn run(
         &mut self,
         opcode: Opcode,
@@ -79,6 +80,11 @@ impl Terms {
         path: &Path,
         applied: &mut Vec<(Path, TermId)>,
     ) -> TermId {
+        if opcode == Opcode::NotEqual0 {
+            let not = self.run(Opcode::Not, args, path, applied);
+            let not = self.out(not, 0);
+            return self.run(Opcode::Not, vec![not], path, applied);
+        }
         let Some(unfused) = opcode.unfused() else {
             let application = self.apply(opcode, args);
             if opcode != Opcode::Equal && !self.passes(application) {
@@ -112,10 +118,15 @@ impl Terms {
     }
 
     /// Result `index` of `application`, as a literal when its operands are literals, and a flag
-    /// compared with 1 as the flag.
+    /// compared with 1 or negated twice as the flag.
     fn out(&mut self, application: TermId, index: usize) -> TermId {
         if let (0, Some(literal)) = (index, self.evaluate(application)) {
             return self.intern(Term::Push(Push::Literal(literal)));
+        }
+        if let (0, Term::Apply(Opcode::Not, args)) = (index, &self.terms[application]) {
+            if let Some(flag) = self.negated(args[0]) {
+                return flag;
+            }
         }
         if let (0, Term::Apply(Opcode::Equal, args)) = (index, &self.terms[application]) {
             let one = |term| self.literal(term).and_then(|literal| truth(&literal)) == Some(true);
