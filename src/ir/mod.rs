@@ -8,6 +8,7 @@ mod gvn;
 mod inline;
 pub(crate) mod lower;
 mod print;
+mod rebuild;
 pub(crate) mod stack;
 #[cfg(test)]
 mod tests;
