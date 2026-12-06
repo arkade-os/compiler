@@ -526,3 +526,16 @@ fn a_check_that_folds_away_leaves_the_last_comparison_as_the_result() {
     let printed = print(&compile(spend(&module)).unwrap());
     assert_eq!(printed, "4 OP_GREATERTHANOREQUAL OP_NOT");
 }
+
+#[test]
+fn an_operand_computed_once_is_computed_where_its_user_takes_it() {
+    let source = "contract C() { function spend(int a, int b, int c) {
+        require(!((-9 - 2) == (c + b))); require(!(a >= 0));
+    } }";
+    let module = module(source);
+    let printed = print(&compile(spend(&module)).unwrap());
+    assert!(
+        printed.starts_with("-11 OP_2SWAP OP_ADD OP_NUMEQUAL"),
+        "{printed}"
+    );
+}
