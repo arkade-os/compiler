@@ -516,3 +516,13 @@ fn an_array_that_lies_in_order_is_read_where_it_lies() {
         OP_NIP OP_NIP OP_NIP OP_NIP";
     assert_eq!(print(&compile(spend(&module)).unwrap()), expected);
 }
+
+#[test]
+fn a_check_that_folds_away_leaves_the_last_comparison_as_the_result() {
+    let source = "contract C() { function spend(int n) {
+        require(!(n >= 4)); require(!(-5 >= 8388608));
+    } }";
+    let module = module(source);
+    let printed = print(&compile(spend(&module)).unwrap());
+    assert_eq!(printed, "4 OP_GREATERTHANOREQUAL OP_NOT");
+}
