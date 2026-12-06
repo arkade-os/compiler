@@ -53,6 +53,15 @@ impl Terms {
 
     /// One application of `opcode`, with commutative operands in one order.
     fn apply(&mut self, opcode: Opcode, mut args: Vec<TermId>) -> TermId {
+        let stepped = match opcode {
+            Opcode::Add1 => Some(Opcode::Add),
+            Opcode::Sub1 => Some(Opcode::Sub),
+            _ => None,
+        };
+        if let Some(stepped) = stepped {
+            let one = self.intern(Term::Push(Push::Literal(Literal::Int("1".into()))));
+            return self.apply(stepped, vec![args[0], one]);
+        }
         if COMMUTATIVE.contains(&opcode) {
             args.sort_by_key(|term| term.index());
         }
@@ -74,7 +83,7 @@ impl Terms {
             Opcode::CheckSigVerify => Opcode::CheckSig,
             opcode => {
                 let application = self.apply(opcode, args);
-                if !self.passes(application) {
+                if opcode != Opcode::Equal && !self.passes(application) {
                     applied.push((path.clone(), application));
                 }
                 return application;
@@ -102,10 +111,18 @@ impl Terms {
         }
     }
 
-    /// Result `index` of `application`, as a literal when its operands are literals.
+    /// Result `index` of `application`, as a literal when its operands are literals, and a flag
+    /// compared with 1 as the flag.
     fn out(&mut self, application: TermId, index: usize) -> TermId {
         if let (0, Some(literal)) = (index, self.evaluate(application)) {
             return self.intern(Term::Push(Push::Literal(literal)));
+        }
+        if let (0, Term::Apply(Opcode::Equal, args)) = (index, &self.terms[application]) {
+            let one = |term| self.literal(term).and_then(|literal| truth(&literal)) == Some(true);
+            match args[..] {
+                [flag, other] | [other, flag] if self.flag(flag) && one(other) => return flag,
+                _ => {}
+            }
         }
         self.intern(Term::Out(application, index))
     }
@@ -131,6 +148,7 @@ impl Terms {
             Term::Apply(Opcode::Verify, args) => {
                 self.literal(args[0]).and_then(|literal| truth(&literal)) == Some(true)
             }
+            Term::Apply(Opcode::Not, args) => self.boolean(args[0]),
             _ => self.evaluate(application).is_some(),
         }
     }
@@ -142,6 +160,9 @@ impl Terms {
         let mut split = Vec::new();
         let mut work: Vec<_> = applied.to_vec();
         while let Some((path, term)) = work.pop() {
+            let path: Path = (path.iter())
+                .map(|&(c, arm)| self.negated(c).map_or((c, arm), |c| (c, !arm)))
+                .collect();
             match self.terms[term].clone() {
                 Term::Apply(Opcode::BoolAnd, args) if self.booleans(&args) => {}
                 Term::Apply(Opcode::Verify, args) => match self.terms[args[0]].clone() {
@@ -165,19 +186,51 @@ impl Terms {
     }
 
     /// Whether each term is a result that is always 0 or 1.
+    /// Whether `term` is the 0-or-1 flag a packet read leaves on top.
+    fn flag(&self, term: TermId) -> bool {
+        let Term::Out(applied, 1) = self.terms[term] else {
+            return false;
+        };
+        matches!(
+            self.terms[applied],
+            Term::Apply(Opcode::InspectPacket | Opcode::InspectInputPacket, _)
+        )
+    }
+
     fn booleans(&self, terms: &[TermId]) -> bool {
-        terms.iter().all(|&term| match self.terms[term] {
+        terms.iter().all(|&term| self.boolean(term))
+    }
+
+    /// Whether `term` is certain to be a minimal 0 or 1.
+    fn boolean(&self, term: TermId) -> bool {
+        match self.terms[term] {
             Term::Out(applied, 0) => matches!(
                 self.terms[applied],
                 Term::Apply(opcode, _) if BOOLEAN_RESULTS.contains(&opcode)
             ),
-            _ => false,
-        })
+            Term::Push(Push::Literal(ref literal)) => truth(literal).is_some(),
+            Term::Phi(_, then, otherwise) => self.boolean(then) && self.boolean(otherwise),
+            _ => self.flag(term),
+        }
+    }
+
+    /// `c` for `OP_NOT(c)` of a 0 or 1, which takes the other arm of an `if`.
+    fn negated(&self, condition: TermId) -> Option<TermId> {
+        let Term::Out(applied, 0) = self.terms[condition] else {
+            return None;
+        };
+        match self.terms[applied] {
+            Term::Apply(Opcode::Not, ref args) if self.boolean(args[0]) => Some(args[0]),
+            _ => None,
+        }
     }
 
     fn phi(&mut self, condition: TermId, then: TermId, otherwise: TermId) -> TermId {
         if then == otherwise {
             return then;
+        }
+        if let Some(condition) = self.negated(condition) {
+            return self.phi(condition, otherwise, then);
         }
         self.intern(Term::Phi(condition, then, otherwise))
     }
@@ -234,11 +287,22 @@ fn same_applications(
     let (expected_set, actual_set) = (dominating(&expected), dominating(&actual));
     if expected_set != actual_set {
         let show = |events: &[(Path, TermId)], other: &BTreeSet<_>| {
+            let mut seen = BTreeSet::new();
             let only = events.iter().filter(|(path, term)| {
                 let path: Vec<_> = path.iter().map(|&(c, arm)| (c.index(), arm)).collect();
-                !other.contains(&(path, term.index()))
+                let key = (path, term.index());
+                !other.contains(&key) && seen.insert(key)
             });
-            let shown = only.map(|(path, term)| format!("{path:?} {}", terms.show(*term)));
+            let shown = only.map(|(path, term)| {
+                let path = path
+                    .iter()
+                    .map(|&(c, arm)| format!("{}{}", ["!", ""][usize::from(arm)], terms.show(c)));
+                format!(
+                    "[{}] {}",
+                    path.collect::<Vec<_>>().join(", "),
+                    terms.show(*term)
+                )
+            });
             shown.collect::<Vec<_>>().join("; ")
         };
         let extra = show(&actual, &expected_set);

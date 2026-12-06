@@ -183,6 +183,8 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
                     function.name,
                     print(&script)
                 );
+                let optimized = super::peephole::peephole(script.clone());
+                assert_eq!(validate(function, &optimized), Ok(()), "{}", function.name);
                 let cost = |script| bytes(&super::peephole::peephole(script));
                 let orders = [false, true].map(|dfs| schedule_in(function, dfs).map(cost));
                 let [Ok(source), Ok(dfs)] = orders else {
@@ -421,4 +423,39 @@ fn an_arm_writes_constants_into_the_variables_it_sets() {
     let expected = "OP_2OVER OP_SWAP OP_LESSTHAN OP_IF 9 7 1 OP_PUT 1 OP_PUT OP_ENDIF OP_SWAP \
         OP_GREATERTHAN OP_VERIFY OP_SWAP OP_GREATERTHAN";
     assert_eq!(print(&super::peephole::peephole(script)), expected);
+}
+
+fn negate_ifs(block: Block) -> Block {
+    let negate = |item| match item {
+        Item::If { then, otherwise } => {
+            let arms = Item::If {
+                then: negate_ifs(otherwise),
+                otherwise: negate_ifs(then),
+            };
+            vec![Item::Op(Not), arms]
+        }
+        item => vec![item],
+    };
+    block.into_iter().flat_map(negate).collect()
+}
+
+#[test]
+fn an_if_on_a_negated_flag_takes_the_other_arm() {
+    let source = "contract C() { function spend(int a, int b, int c) {
+        bool f = false; int r = c;
+        if (a < b) { f = true; r = a; }
+        if (f) { require(r > 1); }
+        require(r < 9);
+    } }";
+    let flagged = module(source);
+    let script = super::schedule::schedule(spend(&flagged)).unwrap();
+    assert_eq!(validate(spend(&flagged), &negate_ifs(script)), Ok(()));
+    let raw = "contract C() { function spend(int a, int b) { if (a + b) { require(a > 1); } } }";
+    let raw = module(raw);
+    let script = super::schedule::schedule(spend(&raw)).unwrap();
+    let error = validate(spend(&raw), &negate_ifs(script)).unwrap_err();
+    assert!(
+        error.contains("not apply [OP_ADD(in0, in1)] OP_VERIFY"),
+        "{error}"
+    );
 }
