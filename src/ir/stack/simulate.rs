@@ -23,6 +23,8 @@ pub(super) enum Term {
     Out(TermId, usize),
     /// The value of an `if` on the condition: the first arm's term, or the second's.
     Phi(TermId, TermId, TermId),
+    /// The choice at the index, which a check on the path keeps in range.
+    Select(TermId, Vec<TermId>),
 }
 
 /// Terms built once each, so equal terms have equal ids.
@@ -103,6 +105,9 @@ impl Terms {
                 self.show(*a),
                 self.show(*b)
             ),
+            Term::Select(index, choices) => {
+                format!("[{}][{}]", all(choices).join(", "), self.show(*index))
+            }
         }
     }
 
@@ -205,6 +210,7 @@ impl Terms {
             ),
             Term::Push(Push::Literal(ref literal)) => truth(literal).is_some(),
             Term::Phi(_, then, otherwise) => self.boolean(then) && self.boolean(otherwise),
+            Term::Select(_, ref choices) => self.booleans(choices),
             _ => self.flag(term),
         }
     }
@@ -218,6 +224,60 @@ impl Terms {
             Term::Apply(Opcode::Not, ref args) if self.boolean(args[0]) => Some(args[0]),
             _ => None,
         }
+    }
+
+    fn select(&mut self, index: TermId, choices: Vec<TermId>) -> TermId {
+        let at = self.literal(index).as_ref().and_then(whole);
+        if let Some(&choice) = at.and_then(|at| choices.get(at)) {
+            return choice;
+        }
+        if choices.iter().all(|&choice| choice == choices[0]) {
+            return choices[0];
+        }
+        self.intern(Term::Select(index, choices))
+    }
+
+    /// For each position, `choices` with `new` at it if `index` is there, else what it held.
+    fn insert(&mut self, index: TermId, new: TermId, choices: &[TermId]) -> Vec<TermId> {
+        let updated = |at: usize, old: TermId| {
+            let at_each = (0..choices.len()).map(|j| if j == at { new } else { old });
+            at_each.collect::<Vec<_>>()
+        };
+        let each = choices
+            .iter()
+            .enumerate()
+            .map(|(at, &old)| updated(at, old));
+        let each: Vec<_> = each.collect();
+        each.into_iter()
+            .map(|choices| self.select(index, choices))
+            .collect()
+    }
+
+    /// `term` as an index plus a constant: `OP_ADD(index, c)`, or itself plus 0.
+    fn offset(&self, term: TermId) -> (TermId, usize) {
+        if let Term::Out(applied, 0) = self.terms[term] {
+            if let Term::Apply(Opcode::Add, ref args) = self.terms[applied] {
+                let constant = |at: usize| self.literal(args[at]).as_ref().and_then(whole);
+                match (constant(0), constant(1)) {
+                    (None, Some(c)) => return (args[0], c),
+                    (Some(c), None) => return (args[1], c),
+                    _ => {}
+                }
+            }
+        }
+        (term, 0)
+    }
+
+    /// The index and length `term` checks for as `OP_WITHIN(index, 0, length)`.
+    fn within(&self, term: TermId) -> Option<(TermId, usize)> {
+        let Term::Out(applied, 0) = self.terms[term] else {
+            return None;
+        };
+        let Term::Apply(Opcode::Within, ref args) = self.terms[applied] else {
+            return None;
+        };
+        let bound = |term| self.literal(term).as_ref().and_then(whole);
+        (bound(args[1])? == 0).then_some((args[0], bound(args[2])?))
     }
 
     fn phi(&mut self, condition: TermId, then: TermId, otherwise: TermId) -> TermId {
@@ -344,6 +404,7 @@ pub(super) fn trace_script(script: &[Item], inputs: usize, terms: &mut Terms) ->
         alt: Vec::new(),
         path: Vec::new(),
         applied: Vec::new(),
+        bounded: HashMap::new(),
     };
     machine.block(script)?;
     Ok(Trace {
@@ -358,6 +419,19 @@ struct Machine<'a> {
     alt: Vec<TermId>,
     path: Path,
     applied: Vec<(Path, TermId)>,
+    /// Indexes the path has checked to be below a length.
+    bounded: HashMap<TermId, usize>,
+}
+
+/// Where a `PICK` or `PUT` reaches: a constant depth, or an index checked below a length,
+/// counted from a constant depth.
+enum Reach {
+    Depth(usize),
+    Index {
+        index: TermId,
+        length: usize,
+        from: usize,
+    },
 }
 
 impl Machine<'_> {
@@ -377,13 +451,16 @@ impl Machine<'_> {
                         continue;
                     }
                     let entry = (self.stack.clone(), self.alt.clone());
+                    let bounded = self.bounded.clone();
                     self.path.push((condition, true));
                     self.block(then)?;
                     let then_exit = (self.stack.clone(), self.alt.clone());
                     (self.stack, self.alt) = entry;
+                    self.bounded.clone_from(&bounded);
                     self.path.last_mut().expect("pushed above").1 = false;
                     self.block(otherwise)?;
                     self.path.pop();
+                    self.bounded = bounded;
                     self.stack = self.join(condition, &then_exit.0, &self.stack.clone())?;
                     self.alt = self.join(condition, &then_exit.1, &self.alt.clone())?;
                 }
@@ -426,15 +503,46 @@ impl Machine<'_> {
         }
     }
 
-    /// The constant depth a `PICK`, `ROLL` or `PUT` takes from the top.
+    /// The constant depth a `ROLL` takes from the top.
     fn depth(&mut self) -> Result<usize> {
-        let term = self.pop()?;
-        match &self.terms.terms[term] {
-            Term::Push(Push::Literal(Literal::Int(number))) => number
-                .parse()
-                .map_err(|_| format!("the depth {number} is not an index")),
-            other => Err(format!("a depth computed at run time: {other:?}")),
+        match self.reach()? {
+            Reach::Depth(depth) => Ok(depth),
+            Reach::Index { index, .. } => Err(format!(
+                "a depth computed at run time: {}",
+                self.terms.show(index)
+            )),
         }
+    }
+
+    /// Where the depth a `PICK` or `PUT` takes from the top reaches.
+    fn reach(&mut self) -> Result<Reach> {
+        let term = self.pop()?;
+        if let Some(literal) = self.terms.literal(term) {
+            let depth = whole(&literal).ok_or(format!("the depth {literal:?} is not an index"))?;
+            return Ok(Reach::Depth(depth));
+        }
+        let (index, from) = match self.bounded.contains_key(&term) {
+            true => (term, 0),
+            false => self.terms.offset(term),
+        };
+        match self.bounded.get(&index) {
+            Some(&length) => Ok(Reach::Index {
+                index,
+                length,
+                from,
+            }),
+            None => Err(format!(
+                "a depth computed at run time that no check bounds: {}",
+                self.terms.show(term)
+            )),
+        }
+    }
+
+    /// `length` items from depth `from` down.
+    fn items(&self, from: usize, length: usize) -> Result<Vec<TermId>> {
+        let slots = (from..from + length).map(|depth| self.slot(depth));
+        let slots = slots.collect::<Result<Vec<_>>>()?;
+        Ok(slots.into_iter().map(|slot| self.stack[slot]).collect())
     }
 
     fn op(&mut self, opcode: Opcode) -> Result {
@@ -480,20 +588,44 @@ impl Machine<'_> {
                 let top = self.stack[slot + 1];
                 self.stack.insert(slot, top);
             }
-            Pick => {
-                let depth = self.depth()?;
-                copy(self, &[depth])?;
-            }
+            Pick => match self.reach()? {
+                Reach::Depth(depth) => copy(self, &[depth])?,
+                Reach::Index {
+                    index,
+                    length,
+                    from,
+                } => {
+                    let choices = self.items(from, length)?;
+                    let picked = self.terms.select(index, choices);
+                    self.stack.push(picked);
+                }
+            },
             Roll => {
                 let depth = self.depth()?;
                 let item = self.stack.remove(self.slot(depth)?);
                 self.stack.push(item);
             }
             Put => {
-                let depth = self.depth()?;
+                let reach = self.reach()?;
                 let item = self.pop()?;
-                let slot = self.slot(depth)?;
-                self.stack[slot] = item;
+                match reach {
+                    Reach::Depth(depth) => {
+                        let slot = self.slot(depth)?;
+                        self.stack[slot] = item;
+                    }
+                    Reach::Index {
+                        index,
+                        length,
+                        from,
+                    } => {
+                        let choices = self.items(from, length)?;
+                        let updated = self.terms.insert(index, item, &choices);
+                        for (depth, term) in (from..).zip(updated) {
+                            let slot = self.slot(depth)?;
+                            self.stack[slot] = term;
+                        }
+                    }
+                }
             }
             ToAltStack => {
                 let item = self.pop()?;
@@ -523,7 +655,16 @@ impl Machine<'_> {
                     ));
                 };
                 let args = self.stack.split_off(start);
-                let applied = self.applied(opcode, args);
+                let checked = (opcode == Opcode::Verify)
+                    .then(|| self.terms.within(args[0]))
+                    .flatten();
+                let applied = match self.depth_sum(opcode, &args) {
+                    true => self.terms.apply(opcode, args),
+                    false => self.applied(opcode, args),
+                };
+                if let Some((index, length)) = checked {
+                    self.bounded.insert(index, length);
+                }
                 for index in 0..pushes {
                     let out = self.terms.out(applied, index);
                     self.stack.push(out);
@@ -531,6 +672,22 @@ impl Machine<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether `opcode` adds a constant to a bounded index, which cannot overflow.
+    fn depth_sum(&mut self, opcode: Opcode, args: &[TermId]) -> bool {
+        if opcode != Opcode::Add {
+            return false;
+        }
+        let sum = self.terms.apply(opcode, args.to_vec());
+        let sum = self.terms.out(sum, 0);
+        let (index, from) = self.terms.offset(sum);
+        let length = match self.bounded.contains_key(&sum) {
+            true => None,
+            false => self.bounded.get(&index).copied(),
+        };
+        let end = length.and_then(|length| from.checked_add(length));
+        end.is_some_and(|end| end <= 1 << 31) && index != sum
     }
 
     fn applied(&mut self, opcode: Opcode, args: Vec<TermId>) -> TermId {
@@ -550,13 +707,13 @@ impl Machine<'_> {
             .checked_sub(depth + 1)
             .map(|at| self.stack[at]);
         let count = count.and_then(|term| self.terms.literal(term));
-        let count = count.and_then(|literal| repeats(&literal));
+        let count = count.and_then(|literal| whole(&literal));
         let count = count.ok_or_else(|| format!("{opcode} without a literal count"))?;
         Ok(Some((each * count + fixed, 1)))
     }
 }
 
-fn repeats(literal: &Literal) -> Option<usize> {
+fn whole(literal: &Literal) -> Option<usize> {
     match literal {
         Literal::Int(number) => number.parse().ok(),
         Literal::Bytes(_) => None,
@@ -632,6 +789,8 @@ impl IrTracer<'_> {
                             .collect()
                     }
                 }
+                InstKind::Select => vec![self.terms.select(args[0], args[1..].to_vec())],
+                InstKind::Insert => self.terms.insert(args[0], args[1], &args[2..]),
                 kind => return Err(format!("tracing {kind:?} is not supported yet")),
             };
             for (&value, term) in inst.results.iter().zip(results) {

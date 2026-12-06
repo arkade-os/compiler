@@ -25,6 +25,9 @@ impl Rewrite for Folder {
     fn inst(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId) -> Vec<ValueId> {
         let inst = &ir.from.insts[id];
         let args = ir.args(id);
+        if let Some(element) = self.indexed(&inst.kind, &args) {
+            return element;
+        }
         let known: Option<Vec<Literal>> = args
             .iter()
             .map(|arg| self.constants.get(arg).cloned())
@@ -58,6 +61,27 @@ impl Rewrite for Folder {
                 results
             }
             _ => ir.keep(self, id, into),
+        }
+    }
+}
+
+impl Folder {
+    /// What a select or insert at a constant index gives.
+    fn indexed(&self, kind: &InstKind, args: &[ValueId]) -> Option<Vec<ValueId>> {
+        if !matches!(kind, InstKind::Select | InstKind::Insert) {
+            return None;
+        }
+        let at = match self.constants.get(&args[0])? {
+            Literal::Int(number) => number.parse::<usize>().ok()?,
+            Literal::Bytes(_) => return None,
+        };
+        match kind {
+            InstKind::Select => Some(vec![*args.get(1 + at)?]),
+            _ => {
+                let mut elements = args[2..].to_vec();
+                *elements.get_mut(at)? = args[1];
+                Some(elements)
+            }
         }
     }
 }

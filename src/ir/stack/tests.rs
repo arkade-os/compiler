@@ -499,4 +499,11 @@ fn an_array_read_and_written_at_a_runtime_index_validates() {
         "{printed}"
     );
     assert_eq!(printed.matches("OP_WITHIN").count(), 1, "{printed}");
+    assert!(!printed.contains("OP_NUMEQUAL OP_"), "{printed}");
+    assert!(printed.contains("OP_PUT"), "{printed}");
+    let mut unchecked = super::schedule::schedule(spend(&module)).unwrap();
+    let within = unchecked.iter().position(|item| *item == Item::Op(Within));
+    unchecked[within.unwrap() + 1] = Item::Op(Drop);
+    let error = validate(spend(&module), &unchecked).unwrap_err();
+    assert!(error.contains("that no check bounds"), "{error}");
 }

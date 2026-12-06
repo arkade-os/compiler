@@ -273,6 +273,38 @@ impl Scheduler<'_> {
                 Ok(())
             }
             InstKind::If { then, otherwise } => self.branch(id, *then, *otherwise, out),
+            // The elements lie with the first nearest the top and the index on top, so the
+            // index is the depth.
+            InstKind::Select => {
+                let (&index, elements) = inst.args.split_first().ok_or("a select of nothing")?;
+                let mut args: Vec<ValueId> = elements.iter().rev().copied().collect();
+                args.push(index);
+                self.operands(&args, out)?;
+                out.push(Item::Op(Opcode::Pick));
+                self.stack.pop();
+                for depth in 0..elements.len() {
+                    let slot = self.stack.len() - 1 - depth;
+                    self.stack[slot] = self.alive(self.stack[slot]);
+                }
+                self.define(&inst.results, out);
+                while self.stack.len() >= 2 && self.stack[self.stack.len() - 2] == Slot::Junk {
+                    self.remove(1, out);
+                }
+                Ok(())
+            }
+            InstKind::Insert => {
+                let [index, new, ref elements @ ..] = inst.args[..] else {
+                    return Err("an insert without an index and element".to_string());
+                };
+                let mut args: Vec<ValueId> = elements.iter().rev().copied().collect();
+                args.extend([new, index]);
+                self.operands(&args, out)?;
+                out.push(Item::Op(Opcode::Put));
+                self.stack.truncate(self.stack.len() - args.len());
+                let results: Vec<ValueId> = inst.results.iter().rev().copied().collect();
+                self.define(&results, out);
+                Ok(())
+            }
             kind => Err(format!("scheduling {kind:?} is not supported yet")),
         }
     }
