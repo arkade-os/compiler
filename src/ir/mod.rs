@@ -122,7 +122,7 @@ pub(crate) enum Literal {
 impl Module {
     /// The entry functions, each with every call inlined and the IR passes applied in order.
     pub(crate) fn optimized(&self) -> Module {
-        self.inline().dce().fold().gvn().split_checks()
+        self.inline().fold().dce().gvn().split_checks()
     }
 }
 
