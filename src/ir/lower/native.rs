@@ -183,10 +183,8 @@ impl Lowerer<'_, '_> {
                     Res::Def(def) => self.program.defs[*def].name.clone(),
                     _ => name.clone(),
                 };
-                let args = args
-                    .iter()
-                    .map(|&arg| self.deployed(arg))
-                    .collect::<Result<_>>()?;
+                let args = args.iter().map(|&arg| self.deployed(arg));
+                let args = args.collect::<Result<Vec<_>>>()?.concat();
                 let kind = InstKind::Contract { name, args };
                 let program = self.push_value(region, kind, Vec::new(), Ty::Bytes32);
                 let version = self.int(region, 1);
@@ -196,18 +194,22 @@ impl Lowerer<'_, '_> {
         })
     }
 
-    /// A child contract's argument as its placeholder spells it.
-    fn deployed(&self, arg: ExprId) -> Result<String> {
+    /// A child contract's argument as its placeholder spells it, a struct as its leaves.
+    fn deployed(&self, arg: ExprId) -> Result<Vec<String>> {
         match &self.body.exprs[arg] {
-            Expr::Literal(text) => Ok(text.clone()),
+            Expr::Literal(text) => Ok(vec![text.clone()]),
             Expr::Path(place) => match place.res {
                 Res::Def(def) if self.program.defs[def].kind == DefKind::Constant => {
                     match self.program.constants.get(&def) {
-                        Some(Ok(value)) => Ok(value.clone()),
+                        Some(Ok(value)) => Ok(vec![value.clone()]),
                         _ => unsupported("a constant without a value"),
                     }
                 }
-                Res::Def(_) => Ok(format!("<{}>", place.written.key())),
+                Res::Def(_) => {
+                    let layout = layout(self.program, &self.types.exprs[&arg])?;
+                    let names = super::names(&place.written.key(), &layout);
+                    Ok(names.iter().map(|name| format!("<{name}>")).collect())
+                }
                 _ => unsupported("a child contract argument known only when spending"),
             },
             _ => unsupported("a computed child contract argument"),
