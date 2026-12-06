@@ -4,11 +4,17 @@
 tool in `tools/superopt`: the compiler never runs it, and a rewrite it finds reaches the
 compiler only when someone adds it to the rewrite table in `src/compiler/optimization.rs`.
 
+It is a Cargo workspace of its own, so the compiler's builds, tests and CI leave it out.
+`tools/superopt/check.sh` says whether it still agrees with the compiler and the VM: it runs
+the tool's tests, which prove every entry of the compiler's rewrite table, and replays the
+interpreter's results on the Arkade VM. Run it after changing the rewrite table or an opcode
+the tool models. It needs Z3 and Go.
+
 ```bash
-cargo run --release -p arkade-superopt -- learn --max-len 3
-cargo run --release -p arkade-superopt -- check "OP_0 OP_ADD" ""
-cargo run --release -p arkade-superopt -- optimize "OP_2 OP_PICK OP_2 OP_PICK"
-cargo run --release -p arkade-superopt -- harvest examples/*/*.ark tests/e2e/contracts/*.ark
+cargo run --release --manifest-path tools/superopt/Cargo.toml -- learn --max-len 3
+cargo run --release --manifest-path tools/superopt/Cargo.toml -- check "OP_0 OP_ADD" ""
+cargo run --release --manifest-path tools/superopt/Cargo.toml -- optimize "OP_2 OP_PICK OP_2 OP_PICK"
+cargo run --release --manifest-path tools/superopt/Cargo.toml -- harvest examples/*/*.ark tests/e2e/contracts/*.ark
 ```
 
 - `learn` lists every rewrite from a script of at most `--max-len` bytes to a shorter one, and
@@ -64,7 +70,7 @@ come from an Arkade transaction with packets of its own. Test stacks also hold i
 transaction, the assets it moves under the indexes that hold them, small indexes and hashes of
 their own items, since chance rarely or never produces any of these.
 
-The interpreter is checked against the Arkade VM: `scripts/e2e.sh` replays every modelled
+The interpreter is checked against the Arkade VM: `tools/superopt/check.sh` replays every modelled
 opcode and random scripts on boundary stacks and requires the same result.
 
 ## When two scripts are equivalent
@@ -136,7 +142,7 @@ computed `OP_PICK`, `OP_ROLL` or `OP_PUT` depth, and it may give up on products 
 two unknowns.
 
 Two tests keep the model honest. No candidate that the test stacks refute may be proven. And
-the facts must admit what the VM does: for the vectors that `scripts/e2e.sh` replays on the VM,
+the facts must admit what the VM does: for the vectors that `tools/superopt/check.sh` replays on the VM,
 with every item pinned to its real value, the solver must find the VM's result possible.
 `SUPEROPT_AUDIT_EVERY=1` checks every vector instead of one in a hundred, and
 `SUPEROPT_AUDIT_LEN=3` refutes candidates up to three bytes.

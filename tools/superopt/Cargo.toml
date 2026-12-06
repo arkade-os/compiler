@@ -1,12 +1,14 @@
 [package]
 name = "arkade-superopt"
-version.workspace = true
-edition.workspace = true
+version = "0.2.0"
+edition = "2021"
 description = "Learns peephole rewrites for Arkade Script by exhaustive search"
-authors.workspace = true
-license.workspace = true
-repository.workspace = true
+license = "MIT"
+repository = "https://github.com/arkade-os/compiler"
 publish = false
+
+# A workspace of its own: the compiler's builds, tests and CI leave this tool out.
+[workspace]
 
 [dependencies]
 arkade-compiler = { path = "../.." }

@@ -1529,7 +1529,7 @@ mod tests {
         }
     }
 
-    /// `scripts/e2e.sh` checks the same vectors against the VM, so a vector the facts rule
+    /// `tools/superopt/check.sh` checks the same vectors against the VM, so a vector the facts rule
     /// out is a fact that does not hold in the VM.
     #[test]
     fn the_model_admits_what_the_vm_does() {
