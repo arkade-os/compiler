@@ -7,6 +7,7 @@ use super::error::CompileErrorKind;
 use super::Spanned;
 use crate::builtins::Lowering;
 use crate::models::{self, AssignmentTarget, ExprKind, Expression, Statement};
+use crate::opcodes::rewrites::simplify_end;
 use crate::opcodes::Opcode;
 use crate::operators::{BinaryOperator, UnaryOperator};
 use crate::types::{ArkType, Scope};
@@ -220,71 +221,6 @@ fn fixed_bytes(value: i128, width: usize) -> Option<String> {
     ))
 }
 
-/// Opcodes that leave a minimal 0 or 1, which `NotEqual0` returns unchanged.
-pub(crate) const BOOLEAN_RESULTS: [Opcode; 13] = [
-    Opcode::Equal,
-    Opcode::NumEqual,
-    Opcode::NumNotEqual,
-    Opcode::LessThan,
-    Opcode::LessThanOrEqual,
-    Opcode::GreaterThan,
-    Opcode::GreaterThanOrEqual,
-    Opcode::Not,
-    Opcode::NotEqual0,
-    Opcode::BoolAnd,
-    Opcode::BoolOr,
-    Opcode::CheckSig,
-    Opcode::CheckSigFromStack,
-];
-
-/// Rewrites of the output's last tokens, tried in order. A leading token that only guards a
-/// rewrite reappears in its replacement.
-pub(crate) const REWRITES: &[(&[Opcode], &[Opcode])] = {
-    use Opcode::{
-        Add, Add1, CheckSig, CheckSigVerify, Drop, Drop2, Dup, Dup2, Dup3, Equal, EqualVerify,
-        InspectInputPacket, InspectPacket, Int0, Int1, Int2, Int3, Int4, Int5, Nip, Not, NotEqual0,
-        NumEqual, NumEqualVerify, Over, Over2, Pick, Put, Roll, Rot, Rot2, Swap, Swap2, Verify,
-    };
-    &[
-        (&[Int0, Pick], &[Dup]),
-        (&[Dup, Swap], &[Dup]),
-        (&[Int0, Put], &[Nip]),
-        (&[Int1, Pick], &[Over]),
-        (&[Int0, Roll], &[]),
-        (&[Swap, Swap], &[]),
-        (&[Int1, Roll], &[Swap]),
-        (&[Int2, Roll], &[Rot]),
-        (&[Swap, Drop], &[Nip]),
-        (&[Drop, Drop], &[Drop2]),
-        (&[Over, Over], &[Dup2]),
-        (&[Dup, Int2, Pick], &[Dup2, Swap]),
-        (&[Int2, Pick, Over], &[Dup3, Nip]),
-        (&[Int2, Pick, Int4, Pick], &[Over2, Swap]),
-        (&[Rot, Swap, Rot], &[Swap]),
-        (&[Rot, Int3, Roll], &[Swap2, Swap]),
-        (&[Int3, Roll, Int3, Roll], &[Swap2]),
-        (&[Int4, Roll, Int5, Roll], &[Rot2, Swap]),
-        (&[Int1, Add], &[Add1]),
-        (&[Int1, Add1], &[Int2]),
-        (&[Int1, Verify], &[]),
-        (&[Equal, Verify], &[EqualVerify]),
-        (&[NumEqual, Verify], &[NumEqualVerify]),
-        (&[Dup, EqualVerify], &[Drop]),
-        // Packet lookups push a 0 or 1 presence flag.
-        (
-            &[InspectPacket, Int1, EqualVerify],
-            &[InspectPacket, Verify],
-        ),
-        (
-            &[InspectInputPacket, Int1, EqualVerify],
-            &[InspectInputPacket, Verify],
-        ),
-        (&[CheckSig, Verify], &[CheckSigVerify]),
-        (&[Not, Not], &[NotEqual0]),
-        (&[NotEqual0, Not], &[Not]),
-    ]
-};
-
 /// The optimized instructions, and how many items the rewrites can add to the unoptimized
 /// stack peak.
 pub(super) fn optimize(mut asm: Vec<Spanned>) -> (Vec<Spanned>, usize) {
@@ -323,32 +259,15 @@ fn rewrite(asm: Vec<Spanned>) -> (Vec<Spanned>, usize) {
     let mut raise = 0;
     for op in asm {
         optimized.push(op);
-        // Every rewrite shortens the window, so this terminates.
-        loop {
-            let len = optimized.len();
-            if len >= 2
-                && optimized[len - 1].0.is(Opcode::NotEqual0)
-                && BOOLEAN_RESULTS
-                    .iter()
-                    .any(|&opcode| optimized[len - 2].0.is(opcode))
-            {
-                optimized.pop();
-                continue;
-            }
-            let Some((from, to)) = REWRITES.iter().find(|(from, _)| {
-                len >= from.len()
-                    && optimized[len - from.len()..]
-                        .iter()
-                        .zip(*from)
-                        .all(|((op, _), &opcode)| op.is(opcode))
-            }) else {
-                break;
-            };
-            let span = optimized[len - from.len()].1;
-            optimized.truncate(len - from.len());
-            optimized.extend(to.iter().map(|&opcode| (opcode.into(), span)));
-            raise = raise.max(peak(to).saturating_sub(peak(from)));
-        }
+        simplify_end(
+            &mut optimized,
+            |(op, _): &Spanned, opcode| op.is(opcode),
+            |window, from, to| {
+                raise = raise.max(peak(to).saturating_sub(peak(from)));
+                let span = window[0].1;
+                to.iter().map(|&opcode| (opcode.into(), span)).collect()
+            },
+        );
     }
     (optimized, raise)
 }
@@ -385,6 +304,7 @@ mod tests {
     use super::*;
     use crate::compiler::Op;
     use crate::models::Path;
+    use crate::opcodes::rewrites::REWRITES;
     use crate::opcodes::{
         OP_0, OP_0NOTEQUAL, OP_1, OP_1ADD, OP_2, OP_2DROP, OP_2DUP, OP_2OVER, OP_2ROT, OP_2SWAP,
         OP_3, OP_3DUP, OP_4, OP_5, OP_ADD, OP_CHECKSIG, OP_CHECKSIGFROMSTACK, OP_CHECKSIGVERIFY,
@@ -441,31 +361,6 @@ mod tests {
         );
         let asm = ["<a>", "<b>", "<c>", OP_2, OP_PICK, OP_OVER].map(String::from);
         assert_eq!(super::rewrite(ops(asm.to_vec())).1, 1);
-    }
-
-    #[test]
-    fn rewrites_shorten_and_keep_the_stack_height() {
-        let height = |ops: &[Opcode]| -> isize {
-            ops.iter()
-                .map(|op| {
-                    let (pops, pushes) = op
-                        .stack_effect()
-                        .unwrap_or_else(|| panic!("{op} has no effect"));
-                    isize::try_from(pushes).unwrap() - isize::try_from(pops).unwrap()
-                })
-                .sum()
-        };
-        for &(from, to) in REWRITES {
-            assert!(to.len() < from.len(), "{from:?}");
-            // These take their depth from an operand; the shuffle test covers them.
-            if from
-                .iter()
-                .any(|op| [Opcode::Pick, Opcode::Roll, Opcode::Put].contains(op))
-            {
-                continue;
-            }
-            assert_eq!(height(from), height(to), "{from:?}");
-        }
     }
 
     #[test]

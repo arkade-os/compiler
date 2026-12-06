@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 use std::slice;
 
+use super::asm::Op;
 use super::error::InternalError;
-use super::ir::Op;
 use super::lowering::{self, Lowered};
 use super::{BindingKind, Generator, Replacement, Result, StackItem};
 use crate::builtins::Builtin;

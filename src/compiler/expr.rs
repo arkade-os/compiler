@@ -1,7 +1,7 @@
 //! Lowers a typed expression into `Op`s that read bindings by path; stack positions are resolved
 //! later, when the generator replays them.
 
-use super::ir::Op;
+use super::asm::Op;
 use super::{asset, introspection};
 use crate::builtins::Lowering;
 use crate::models::{self, ExprKind, Expression, GroupIOSource};

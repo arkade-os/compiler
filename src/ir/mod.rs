@@ -118,24 +118,6 @@ pub(crate) enum Literal {
     Bytes(Vec<u8>),
 }
 
-/// Opcodes whose result does not depend on the order of their operands.
-pub(crate) const COMMUTATIVE: [Opcode; 14] = [
-    Opcode::Add,
-    Opcode::Mul,
-    Opcode::BoolAnd,
-    Opcode::BoolOr,
-    Opcode::Equal,
-    Opcode::EqualVerify,
-    Opcode::NumEqual,
-    Opcode::NumEqualVerify,
-    Opcode::NumNotEqual,
-    Opcode::Min,
-    Opcode::Max,
-    Opcode::And,
-    Opcode::Or,
-    Opcode::Xor,
-];
-
 impl Module {
     /// The entry functions, each with every call inlined and the IR passes applied in order.
     pub(crate) fn optimized(&self) -> Module {

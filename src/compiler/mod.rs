@@ -30,12 +30,11 @@ mod comparison;
 pub(crate) mod constants;
 pub(crate) mod error;
 pub(crate) use constants::{fold as fold_constants, resolve as resolve_constants};
+mod asm;
 mod expr;
 mod functions;
-mod ir;
 mod references;
-pub(crate) use ir::{Op, Spanned};
-pub(crate) use optimization::{BOOLEAN_RESULTS, REWRITES};
+pub(crate) use asm::{Op, Spanned};
 mod introspection;
 pub(crate) mod leaf;
 mod loops;
@@ -81,7 +80,7 @@ struct Replacement {
 
 struct Generator {
     optimize: bool,
-    asm: ir::Assembly,
+    asm: asm::Assembly,
     stack: Vec<StackItem>,
     /// The most items the stacks hold at once, data and alt together.
     max_depth: usize,
@@ -147,7 +146,7 @@ impl Generator {
                 constructor_expansions.push((parameter.name.clone(), placeholders));
             }
         }
-        let mut asm = ir::Assembly::default();
+        let mut asm = asm::Assembly::default();
         let mut inlined = HashMap::new();
         for (placeholder, binding_name) in constructor_bindings.into_iter().rev() {
             if inlined_bindings.contains(&binding_name) {

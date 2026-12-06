@@ -3,8 +3,8 @@
 
 use std::mem;
 
+use super::asm::Op;
 use super::error::{CompileErrorKind, InternalError};
-use super::ir::Op;
 use super::{BindingKind, Generator, Result, StackItem};
 use crate::models::{self, ExprKind, Expression, Path, TypeName};
 use crate::opcodes::Opcode;

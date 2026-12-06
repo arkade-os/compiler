@@ -6,7 +6,8 @@ use std::{mem, result};
 
 use super::peephole::peephole;
 use super::{Block, Item, Push};
-use crate::ir::{Def, Function, InstId, InstKind, Literal, RegionId, ValueId, COMMUTATIVE};
+use crate::ir::{Def, Function, InstId, InstKind, Literal, RegionId, ValueId};
+use crate::opcodes::rewrites::COMMUTATIVE;
 use crate::opcodes::Opcode;
 
 type Result<T = ()> = result::Result<T, String>;

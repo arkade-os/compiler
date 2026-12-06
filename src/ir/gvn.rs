@@ -6,7 +6,8 @@
 use std::collections::HashMap;
 
 use super::rebuild::{Rebuild, Rewrite};
-use super::{InstId, InstKind, Module, RegionId, Ty, ValueId, COMMUTATIVE};
+use super::{InstId, InstKind, Module, RegionId, Ty, ValueId};
+use crate::opcodes::rewrites::COMMUTATIVE;
 
 type Key = (InstKind, Vec<ValueId>, Vec<Ty>);
 

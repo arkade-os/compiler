@@ -207,53 +207,35 @@ fn signature(opcode: Opcode) -> Option<(usize, usize)> {
 /// Opcodes that only move, copy, push or branch, which the stack scheduler emits.
 fn moves_data(opcode: Opcode) -> bool {
     use Opcode::{
-        Depth, Drop, Drop2, Dup, Dup2, Dup3, Else, EndIf, False, FromAltStack, If, IfDup, Int0,
-        Int1, Int10, Int11, Int12, Int13, Int14, Int15, Int16, Int2, Int3, Int4, Int5, Int6, Int7,
-        Int8, Int9, Negate1, Nip, Over, Over2, Pick, Put, Roll, Rot, Rot2, Swap, Swap2, ToAltStack,
-        Tuck,
+        Depth, Drop, Drop2, Dup, Dup2, Dup3, Else, EndIf, False, FromAltStack, If, IfDup, Nip,
+        Over, Over2, Pick, Put, Roll, Rot, Rot2, Swap, Swap2, ToAltStack, Tuck,
     };
-    matches!(
-        opcode,
-        Int0 | Int1
-            | Int2
-            | Int3
-            | Int4
-            | Int5
-            | Int6
-            | Int7
-            | Int8
-            | Int9
-            | Int10
-            | Int11
-            | Int12
-            | Int13
-            | Int14
-            | Int15
-            | Int16
-            | Negate1
-            | False
-            | Drop
-            | Nip
-            | Swap
-            | ToAltStack
-            | FromAltStack
-            | Dup
-            | Rot
-            | Over
-            | Pick
-            | Put
-            | Roll
-            | Tuck
-            | IfDup
-            | Depth
-            | Drop2
-            | Dup2
-            | Dup3
-            | Over2
-            | Rot2
-            | Swap2
-            | If
-            | Else
-            | EndIf
-    )
+    opcode.pushed().is_some()
+        || matches!(
+            opcode,
+            False
+                | Drop
+                | Nip
+                | Swap
+                | ToAltStack
+                | FromAltStack
+                | Dup
+                | Rot
+                | Over
+                | Pick
+                | Put
+                | Roll
+                | Tuck
+                | IfDup
+                | Depth
+                | Drop2
+                | Dup2
+                | Dup3
+                | Over2
+                | Rot2
+                | Swap2
+                | If
+                | Else
+                | EndIf
+        )
 }

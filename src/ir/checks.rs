@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::rebuild::{Rebuild, Rewrite};
 use super::{Def, Function, InstId, InstKind, Module, RegionId, ValueId};
-use crate::compiler::BOOLEAN_RESULTS;
+use crate::opcodes::rewrites::BOOLEAN_RESULTS;
 use crate::opcodes::Opcode;
 
 impl Module {

@@ -3,8 +3,8 @@
 
 use std::iter;
 
+use super::asm::Op;
 use super::error::{CompileErrorKind, InternalError};
-use super::ir::Op;
 use super::{BindingKind, Generator, Replacement, Result, StackItem};
 use crate::models::{AssignmentTarget, Expression, Path, Segment};
 use crate::opcodes::Opcode;

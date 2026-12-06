@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 use std::{iter, slice};
 
+use super::asm::Op;
 use super::error::CompileErrorKind;
-use super::ir::Op;
 use super::{loops, optimization, Result};
 use crate::diagnostics::{CompileError, Span};
 use crate::models::{

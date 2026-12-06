@@ -1,7 +1,7 @@
 //! Emits asset introspection: per-input/output asset lookups and asset group properties.
 
+use super::asm::Op;
 use super::expr;
-use super::ir::Op;
 use crate::models::{AssetLookupSource, Expression};
 use crate::opcodes::Opcode;
 use crate::properties::{AssetProperty, GroupProperty};

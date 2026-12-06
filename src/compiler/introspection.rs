@@ -1,7 +1,7 @@
 //! Emits transaction, input and output introspection opcodes.
 
+use super::asm::Op;
 use super::expr;
-use super::ir::Op;
 use crate::models::Expression;
 use crate::opcodes::Opcode;
 use crate::properties::{InputProperty, OutputProperty, TxProperty};

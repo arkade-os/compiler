@@ -6,9 +6,9 @@ use std::result;
 
 use super::{Item, Push};
 use crate::arena::{Arena, Idx};
-use crate::compiler::BOOLEAN_RESULTS;
 use crate::ir::eval::{eval, truth};
-use crate::ir::{Function, InstKind, Literal, RegionId, ValueId, COMMUTATIVE};
+use crate::ir::{Function, InstKind, Literal, RegionId, ValueId};
+use crate::opcodes::rewrites::{BOOLEAN_RESULTS, COMMUTATIVE};
 use crate::opcodes::Opcode;
 
 pub(crate) type TermId = Idx<Term>;
@@ -77,17 +77,12 @@ impl Terms {
         path: &Path,
         applied: &mut Vec<(Path, TermId)>,
     ) -> TermId {
-        let unfused = match opcode {
-            Opcode::EqualVerify => Opcode::Equal,
-            Opcode::NumEqualVerify => Opcode::NumEqual,
-            Opcode::CheckSigVerify => Opcode::CheckSig,
-            opcode => {
-                let application = self.apply(opcode, args);
-                if opcode != Opcode::Equal && !self.passes(application) {
-                    applied.push((path.clone(), application));
-                }
-                return application;
+        let Some(unfused) = opcode.unfused() else {
+            let application = self.apply(opcode, args);
+            if opcode != Opcode::Equal && !self.passes(application) {
+                applied.push((path.clone(), application));
             }
+            return application;
         };
         let compared = self.run(unfused, args, path, applied);
         let result = self.out(compared, 0);
@@ -446,7 +441,7 @@ impl Machine<'_> {
             Depth, Drop, Drop2, Dup, Dup2, Dup3, Else, EndIf, False, FromAltStack, If, IfDup, Nip,
             Over, Over2, Pick, Put, Roll, Rot, Rot2, Size, Swap, Swap2, ToAltStack, Tuck,
         };
-        if let Some(number) = small_int(opcode) {
+        if let Some(number) = opcode.pushed() {
             let literal = Push::Literal(Literal::Int(number.to_string()));
             let term = self.terms.intern(Term::Push(literal));
             self.stack.push(term);
@@ -564,25 +559,6 @@ fn repeats(literal: &Literal) -> Option<usize> {
     match literal {
         Literal::Int(number) => number.parse().ok(),
         Literal::Bytes(_) => None,
-    }
-}
-
-/// The number `OP_1NEGATE`, `OP_0` … `OP_16` push.
-pub(super) fn small_int(opcode: Opcode) -> Option<i64> {
-    use Opcode::{
-        Int0, Int1, Int10, Int11, Int12, Int13, Int14, Int15, Int16, Int2, Int3, Int4, Int5, Int6,
-        Int7, Int8, Int9, Negate1,
-    };
-    const SMALL: [Opcode; 17] = [
-        Int0, Int1, Int2, Int3, Int4, Int5, Int6, Int7, Int8, Int9, Int10, Int11, Int12, Int13,
-        Int14, Int15, Int16,
-    ];
-    match opcode {
-        Negate1 => Some(-1),
-        opcode => SMALL
-            .iter()
-            .position(|&small| small == opcode)
-            .and_then(|n| i64::try_from(n).ok()),
     }
 }
 

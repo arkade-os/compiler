@@ -109,18 +109,8 @@ impl From<Opcode> for Op {
 impl Op {
     /// The instruction that pushes `value`: `OP_0` to `OP_16`, else a number push.
     pub(crate) fn push_int(value: usize) -> Op {
-        use Opcode::{
-            Int0, Int1, Int10, Int11, Int12, Int13, Int14, Int15, Int16, Int2, Int3, Int4, Int5,
-            Int6, Int7, Int8, Int9,
-        };
-        const SMALL: [Opcode; 17] = [
-            Int0, Int1, Int2, Int3, Int4, Int5, Int6, Int7, Int8, Int9, Int10, Int11, Int12, Int13,
-            Int14, Int15, Int16,
-        ];
-        match SMALL.get(value) {
-            Some(&opcode) => opcode.into(),
-            None => Op::Push(value.to_string()),
-        }
+        let small = i64::try_from(value).ok().and_then(Opcode::small_int);
+        small.map_or_else(|| Op::Push(value.to_string()), Op::Opcode)
     }
 
     /// Whether this is `opcode`; a literal `1` assembles to `OP_1`, so it counts as one.

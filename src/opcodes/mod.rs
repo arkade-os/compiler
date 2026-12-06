@@ -1,6 +1,8 @@
 //! Script opcodes. Each one is listed once, with the items it pops and pushes; the
 //! Arkade Script generator models the stack from these.
 
+pub(crate) mod rewrites;
+
 macro_rules! opcodes {
     ($($variant:ident = $name:ident $(=> ($pops:literal, $pushes:literal))?),* $(,)?) => {
         $(pub const $name: &str = stringify!($name);)*
@@ -241,6 +243,49 @@ opcodes! {
     InspectOutAssetCount = OP_INSPECTOUTASSETCOUNT => (1, 1),
     InspectInAssetAt = OP_INSPECTINASSETAT => (2, 3),
     InspectOutAssetAt = OP_INSPECTOUTASSETAT => (2, 3),
+}
+
+/// `OP_0` … `OP_16`, each at the index of the number it pushes.
+const SMALL_INTS: [Opcode; 17] = {
+    use Opcode::{
+        Int0, Int1, Int10, Int11, Int12, Int13, Int14, Int15, Int16, Int2, Int3, Int4, Int5, Int6,
+        Int7, Int8, Int9,
+    };
+    [
+        Int0, Int1, Int2, Int3, Int4, Int5, Int6, Int7, Int8, Int9, Int10, Int11, Int12, Int13,
+        Int14, Int15, Int16,
+    ]
+};
+
+impl Opcode {
+    /// The opcode that pushes `number`, if one does.
+    pub(crate) fn small_int(number: i64) -> Option<Opcode> {
+        match number {
+            -1 => Some(Opcode::Negate1),
+            number => SMALL_INTS.get(usize::try_from(number).ok()?).copied(),
+        }
+    }
+
+    /// The number this opcode pushes, if it is `OP_1NEGATE` or `OP_0` … `OP_16`.
+    pub(crate) fn pushed(self) -> Option<i64> {
+        match self {
+            Opcode::Negate1 => Some(-1),
+            opcode => {
+                let index = SMALL_INTS.iter().position(|&small| small == opcode)?;
+                i64::try_from(index).ok()
+            }
+        }
+    }
+
+    /// The comparison a fused check verifies, such as `OP_EQUAL` for `OP_EQUALVERIFY`.
+    pub(crate) fn unfused(self) -> Option<Opcode> {
+        match self {
+            Opcode::EqualVerify => Some(Opcode::Equal),
+            Opcode::NumEqualVerify => Some(Opcode::NumEqual),
+            Opcode::CheckSigVerify => Some(Opcode::CheckSig),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
