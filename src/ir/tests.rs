@@ -758,3 +758,15 @@ fn constants_fold_and_a_branch_on_a_constant_keeps_its_arm() {
 ";
     assert_eq!(after.print(), expected);
 }
+
+#[test]
+fn a_struct_argument_of_a_child_contract_is_spelled_as_its_leaves() {
+    let source = "contract C(AssetId id, int n) { function spend(ScriptPubKey script) {
+        require(script == new Child(id, n));
+    } }";
+    let printed = parse(source).print();
+    assert!(
+        printed.contains("contract Child(<id.txid>, <id.gidx>, <n>)"),
+        "{printed}"
+    );
+}
