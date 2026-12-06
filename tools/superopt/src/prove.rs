@@ -1529,8 +1529,8 @@ mod tests {
         }
     }
 
-    /// `tools/superopt/check.sh` checks the same vectors against the VM, so a vector the facts rule
-    /// out is a fact that does not hold in the VM.
+    /// `tools/superopt/check.sh` checks vectors made the same way against the VM, so a vector
+    /// the facts rule out is a fact that does not hold in the VM.
     #[test]
     fn the_model_admits_what_the_vm_does() {
         if !solver() {
