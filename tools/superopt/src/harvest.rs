@@ -33,39 +33,26 @@ pub fn schematic(window: &[Token]) -> (Vec<Token>, Vec<usize>) {
     (window.iter().map(rename).collect(), numbers)
 }
 
-/// The different windows of `size` bytes in `runs`, with their placeholders numbered as a
-/// learned rewrite numbers them.
-pub fn windows<'a>(runs: impl IntoIterator<Item = &'a Vec<Token>>, size: usize) -> Vec<Vec<Token>> {
-    let mut seen = std::collections::HashSet::new();
-    let mut found = Vec::new();
-    for run in runs {
-        for start in 0..run.len() {
-            let fits = |end: &usize| crate::vm::size(&run[start..*end]) == size;
-            if let Some(end) = (start + 1..=run.len()).find(fits) {
-                let (window, _) = schematic(&run[start..end]);
-                if seen.insert(window.clone()) {
-                    found.push(window);
-                }
-            }
-        }
-    }
-    found
+/// The windows of at most `longest` tokens that end `script`, numbered as a learned rewrite
+/// numbers them.
+pub fn ends(script: &[Token], longest: usize) -> impl Iterator<Item = Vec<Token>> + '_ {
+    (1..=longest.min(script.len())).map(|len| schematic(&script[script.len() - len..]).0)
 }
 
-pub fn hits(run: &[Token], lhs: &[Token]) -> usize {
-    run.windows(lhs.len().max(1))
-        .filter(|window| schematic(window).0 == lhs)
-        .count()
-}
-
-/// `run` with the rewrites applied until none matches. This terminates because every rewrite
-/// shortens the script.
-pub fn rewrite(run: &[Token], table: &Table) -> Vec<Token> {
-    let longest = table.keys().map(Vec::len).max().unwrap_or(0);
+/// `run` with the rewrites of at most `longest` tokens applied until none matches, which
+/// shows `met` the script so far each time a token joins it. This terminates because every
+/// rewrite shortens the script.
+pub fn rewrite(
+    run: &[Token],
+    table: &Table,
+    longest: usize,
+    mut met: impl FnMut(&[Token]),
+) -> Vec<Token> {
     let mut pending: VecDeque<Token> = run.iter().cloned().collect();
     let mut done: Vec<Token> = Vec::with_capacity(run.len());
     while let Some(token) = pending.pop_front() {
         done.push(token);
+        met(&done);
         let matched = (1..=longest.min(done.len())).find_map(|len| {
             let (window, numbers) = schematic(&done[done.len() - len..]);
             table.get(&window).map(|rhs| (len, rhs, numbers))
@@ -113,30 +100,13 @@ mod tests {
         let swapped = vec![param(0), param(1), Swap.into()];
         let table = Table::from([(swapped.clone(), vec![param(1), param(0)])]);
         let run = vec![param(4), param(2), Swap.into(), Dup.into()];
-        assert_eq!(hits(&run, &swapped), 1);
-        assert_eq!(rewrite(&run, &table), [param(2), param(4), Dup.into()]);
-        assert_eq!(hits(&[param(3), param(3), Swap.into()], &swapped), 0);
-    }
-
-    #[test]
-    fn windows_are_counted_in_bytes_and_listed_once() {
-        let wide = Token::push(&[17]);
-        let run = vec![
-            Dup.into(),
-            wide.clone(),
-            Token::Param(5),
-            Dup.into(),
-            wide.clone(),
-            Token::Param(7),
-        ];
-        let found = windows([&run], 4);
-        let (dup, param) = (Token::from(Dup), Token::Param(0));
-        let expected = [
-            vec![dup.clone(), wide.clone(), param.clone()],
-            vec![wide.clone(), param.clone(), dup.clone()],
-            vec![param, dup, wide],
-        ];
-        assert_eq!(found, expected);
+        assert!(ends(&run[..3], 3).any(|window| window == swapped));
+        assert_eq!(
+            rewrite(&run, &table, 3, |_| ()),
+            [param(2), param(4), Dup.into()]
+        );
+        let same = [param(3), param(3), Swap.into()];
+        assert!(ends(&same, 3).all(|window| window != swapped));
     }
 
     #[test]
@@ -147,7 +117,17 @@ mod tests {
             (script(&[Swap, Swap]), vec![]),
         ]);
         let run = script(&[Swap, Int1, Add, Sub1, Swap, Dup]);
-        assert_eq!(rewrite(&run, &table), script(&[Dup]));
-        assert_eq!(hits(&run, &script(&[Int1, Add])), 1);
+        assert_eq!(rewrite(&run, &table, 3, |_| ()), script(&[Dup]));
+    }
+
+    #[test]
+    fn rewriting_shows_the_windows_it_passes_through() {
+        let table = Table::from([(script(&[Int1, Add]), script(&[Add1]))]);
+        let mut met = Vec::new();
+        rewrite(&script(&[Dup, Int1, Add, Sub1]), &table, 2, |done| {
+            met.extend(ends(done, 2).filter(|window| window.len() == 2));
+        });
+        let expected = [[Dup, Int1], [Int1, Add], [Dup, Add1], [Add1, Sub1]];
+        assert_eq!(met, expected.map(|window| script(&window)));
     }
 }

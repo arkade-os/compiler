@@ -9,7 +9,7 @@ mod search;
 mod smt;
 mod vm;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -22,6 +22,8 @@ use serde_json::json;
 
 use search::{Domain, Outcome, Verdict, MAX_DEPTH};
 use vm::{Item, Token, SMALL_INTS};
+
+type Proof = Option<Result<prove::Assumption, String>>;
 
 #[derive(Parser)]
 #[command(name = "superopt", about = "Learn peephole rewrites for Arkade Script")]
@@ -386,15 +388,75 @@ fn harvest(contracts: &[PathBuf], max_len: usize, Run { jobs, record }: Run) -> 
         alphabet.extend([Token::Param(0), Token::Param(1)]);
     }
     alphabet.extend(vm::opcodes().map(Token::from));
-    // Only the windows the scripts hold can match, so the longest ones are judged alone. A
-    // window of that length that only appears once another rewrite is applied is missed,
-    // which the totals show; judging windows as `harvest::rewrite` meets them would find it.
     let mut learned = search::learn(&alphabet, max_len.saturating_sub(1), jobs);
-    let longest = harvest::windows(runs.iter().map(|(_, run)| run), max_len);
-    search::widen(&mut learned, &alphabet, &longest, jobs);
-
     let before: usize = runs.iter().map(|(_, run)| vm::size(run)).sum();
-    let (mut table, mut proven) = (harvest::Table::new(), harvest::Table::new());
+    let mut seen: HashMap<Vec<Token>, (usize, &str)> = HashMap::new();
+    let mut added: Vec<Vec<Token>> = Vec::new();
+    for (name, run) in &runs {
+        for window in (1..=run.len()).flat_map(|end| harvest::ends(&run[..end], max_len)) {
+            let unseen = || {
+                added.push(window.clone());
+                (0, name.as_str())
+            };
+            seen.entry(window.clone()).or_insert_with(unseen).0 += 1;
+        }
+    }
+    let mut proofs: HashMap<(Domain, Vec<Token>), Proof> = HashMap::new();
+    let grow = |tables: &mut [harvest::Table; 2],
+                rules: &[search::Rule],
+                proofs: &HashMap<_, Proof>,
+                domain| {
+        for rule in rules.iter().filter(|rule| rule.domain == domain) {
+            let proof = proofs.get(&(domain, rule.lhs.clone()));
+            if proof.is_some_and(|proof| proof.as_ref().is_none_or(Result::is_ok)) {
+                tables[1].insert(rule.lhs.clone(), rule.rhs.clone());
+            }
+            tables[0].insert(rule.lhs.clone(), rule.rhs.clone());
+        }
+    };
+    // Only a window that rewriting meets can match, so the longest ones are judged alone:
+    // those of the scripts, then those each round of rewriting meets for the first time.
+    // A round that meets none has taken every step the rewrites of all scripts would.
+    while !added.is_empty() {
+        let fresh: Vec<Vec<Token>> = added
+            .iter()
+            .filter(|window| vm::size(window) == max_len)
+            .cloned()
+            .collect();
+        search::widen(&mut learned, &alphabet, &fresh, jobs);
+        let met: HashSet<Vec<Token>> = added.drain(..).collect();
+        let unasked: Vec<&search::Rule> = learned
+            .rules
+            .iter()
+            .filter(|rule| met.contains(&rule.lhs))
+            .collect();
+        let ask = |rule: &&search::Rule| {
+            let by_moves = matches!(rule.verdict, Verdict::Equivalent { proven: true, .. });
+            (!by_moves).then(|| prove::prove(&rule.lhs, &rule.rhs, rule.domain))
+        };
+        let answers = jobs::each(jobs, &unasked, ask);
+        let keys = unasked.iter().map(|rule| (rule.domain, rule.lhs.clone()));
+        proofs.extend(keys.zip(answers));
+        let mut tables = [harvest::Table::new(), harvest::Table::new()];
+        for domain in Domain::ALL {
+            grow(&mut tables, &learned.rules, &proofs, domain);
+            for (table, (name, run)) in tables
+                .iter()
+                .flat_map(|table| runs.iter().map(move |run| (table, run)))
+            {
+                harvest::rewrite(run, table, max_len, |done| {
+                    for window in harvest::ends(done, max_len) {
+                        if !seen.contains_key(&window) {
+                            seen.insert(window.clone(), (0, name.as_str()));
+                            added.push(window);
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    let mut tables = [harvest::Table::new(), harvest::Table::new()];
     for domain in Domain::ALL {
         println!("// {}", domain.name());
         let mut matched: Vec<(usize, &search::Rule, &str)> = learned
@@ -402,28 +464,19 @@ fn harvest(contracts: &[PathBuf], max_len: usize, Run { jobs, record }: Run) -> 
             .iter()
             .filter(|rule| rule.domain == domain)
             .filter_map(|rule| {
-                let count = |run: &Vec<Token>| harvest::hits(run, &rule.lhs);
-                let total: usize = runs.iter().map(|(_, run)| count(run)).sum();
-                let (first, _) = runs.iter().find(|(_, run)| count(run) > 0)?;
-                Some((total, rule, first.as_str()))
+                seen.get(&rule.lhs)
+                    .map(|&(total, first)| (total, rule, first))
             })
             .collect();
         matched.sort_by_key(|&(total, rule, _)| {
             std::cmp::Reverse(total * (vm::size(&rule.lhs) - vm::size(&rule.rhs)))
         });
-        let asked = |&(_, rule, _): &(usize, &search::Rule, &str)| {
-            let by_moves = matches!(rule.verdict, Verdict::Equivalent { proven: true, .. });
-            (!by_moves).then(|| prove::prove(&rule.lhs, &rule.rhs, domain))
-        };
-        let proofs = jobs::each(jobs, &matched, asked);
-        for ((total, rule, first), proof) in matched.into_iter().zip(proofs) {
+        for (total, rule, first) in matched {
+            let proof = proofs.get(&(domain, rule.lhs.clone())).cloned().flatten();
             let holds = proof.as_ref().is_none_or(Result::is_ok);
             let notes = describe(&rule.verdict, || proof);
-            if holds {
-                proven.insert(rule.lhs.clone(), rule.rhs.clone());
-                if let Some(record) = &mut record {
-                    record.add(rule, &notes);
-                }
+            if let Some(record) = record.as_mut().filter(|_| holds) {
+                record.add(rule, &notes);
             }
             println!(
                 "{total:4}x  {} => {}  // {notes}, first in {first}",
@@ -431,18 +484,18 @@ fn harvest(contracts: &[PathBuf], max_len: usize, Run { jobs, record }: Run) -> 
                 asm(&rule.rhs)
             );
         }
-        let rules = learned.rules.iter().filter(|rule| rule.domain == domain);
-        table.extend(rules.map(|rule| (rule.lhs.clone(), rule.rhs.clone())));
+        grow(&mut tables, &learned.rules, &proofs, domain);
         let after = |table: &harvest::Table| -> usize {
-            let rewritten = |(_, run): &(String, Vec<Token>)| harvest::rewrite(run, table);
-            runs.iter().map(|run| vm::size(&rewritten(run))).sum()
+            let left =
+                |(_, run): &(String, Vec<Token>)| harvest::rewrite(run, table, max_len, |_| ());
+            runs.iter().map(|run| vm::size(&left(run))).sum()
         };
         println!(
             "// {before} modelled bytes become {} with the rewrites down to {}, {} with the \
              proven ones listed",
-            after(&table),
+            after(&tables[0]),
             domain.name(),
-            after(&proven)
+            after(&tables[1])
         );
     }
     record.map_or(Ok(()), Record::save)

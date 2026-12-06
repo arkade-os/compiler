@@ -23,9 +23,9 @@ cargo run --release -p arkade-superopt -- harvest examples/*/*.ark tests/e2e/con
   build. A rewrite never spans a token `superopt` does not model, such as `OP_IF`. Each
   domain ends with the bytes its rewrites leave, and the bytes the proven ones among the listed
   rewrites leave. It learns scripts one byte shorter than `--max-len` and judges only the
-  windows of `--max-len` bytes that the scripts hold, so it reaches a byte further than `learn`
-  in the same time; it misses a window of that length that only appears once another rewrite
-  is applied.
+  windows of `--max-len` bytes that the scripts hold or that rewriting them passes through, so
+  it reaches a byte further than `learn` in the same time and rewrites the scripts as the full
+  table would. A rewrite listed `0x` matches only once another has been applied.
 
 `learn` and `harvest` take `--jobs` for the number of threads to search and prove on. The
 output is the same for any number.

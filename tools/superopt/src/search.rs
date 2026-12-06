@@ -39,7 +39,7 @@ const CHECKS: usize = 2048;
 
 /// What a rewrite assumes about the items its left side reads, weakest first; each domain
 /// contains the next.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ValueEnum)]
 pub enum Domain {
     /// Any items, including ones no numeric opcode accepts.
     Bytes,
