@@ -21,6 +21,9 @@ mod validator;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 
+/// The optimizer's peephole rewrites, exposed so that `tools/superopt` can prove them.
+#[doc(hidden)]
+pub use compiler::{BOOLEAN_RESULTS, REWRITES};
 pub use diagnostics::{Diagnostic, Severity, Span};
 pub use imports::Analysis;
 pub use models::{
