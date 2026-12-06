@@ -186,11 +186,10 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
                 let optimized = super::peephole::peephole(script.clone());
                 assert_eq!(validate(function, &optimized), Ok(()), "{}", function.name);
                 let cost = |script| bytes(&super::peephole::peephole(script));
-                let orders = [false, true].map(|dfs| schedule_in(function, dfs).map(cost));
-                let [Ok(source), Ok(dfs)] = orders else {
-                    panic!("an order fails");
-                };
-                assert_eq!(cost(script), source.min(dfs));
+                let orders = [(false, false), (true, false), (false, true), (true, true)];
+                let costs = orders.map(|(dfs, nested)| schedule_in(function, dfs, nested));
+                let costs = costs.map(|block| block.map(cost).expect("an order fails"));
+                assert_eq!(cost(script), costs.into_iter().min().unwrap());
                 scheduled += 1;
             }
         }
@@ -206,7 +205,7 @@ fn source_order_wins_where_dfs_moves_a_read_before_another() {
     let module = module(source);
     let cost = |dfs| {
         bytes(&super::peephole::peephole(
-            schedule_in(spend(&module), dfs).unwrap(),
+            schedule_in(spend(&module), dfs, false).unwrap(),
         ))
     };
     assert!(cost(false) < cost(true), "{} {}", cost(false), cost(true));

@@ -1,7 +1,7 @@
 //! Turns an inlined IR function into Arkade Script: each instruction's operands are copied or
 //! moved to the top of the stack, and the arms of each `if` meet on one layout.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::{mem, result};
 
 use super::peephole::peephole;
@@ -31,19 +31,26 @@ enum Joined {
 /// The shorter, after peephole, of the schedules in source order and in DFS postorder; neither
 /// order is shorter on every function.
 pub(super) fn schedule(function: &Function) -> Result<Block> {
-    let source = schedule_in(function, false)?;
-    let dfs = schedule_in(function, true)?;
+    let mut best = schedule_in(function, false, false)?;
     let cost = |block: &Block| bytes(&peephole(block.clone()));
-    Ok(if cost(&dfs) < cost(&source) {
-        dfs
-    } else {
-        source
-    })
+    for (dfs, nested) in [(true, false), (false, true), (true, true)] {
+        let block = schedule_in(function, dfs, nested)?;
+        if cost(&block) < cost(&best) {
+            best = block;
+        }
+    }
+    Ok(best)
 }
 
-pub(super) fn schedule_in(function: &Function, dfs: bool) -> Result<Block> {
+/// The script in source or DFS order; `nested` computes a value used once by the next instruction
+/// that uses it, when that instruction takes its operands, as an expression tree is evaluated.
+pub(super) fn schedule_in(function: &Function, dfs: bool, nested: bool) -> Result<Block> {
     let mut uses = HashMap::new();
     count_uses(function, function.body, &mut uses);
+    let nested = match nested {
+        true => used_once(function, &uses),
+        false => HashSet::new(),
+    };
     let params = function
         .params()
         .iter()
@@ -55,6 +62,8 @@ pub(super) fn schedule_in(function: &Function, dfs: bool) -> Result<Block> {
         remaining: uses,
         stack: params,
         dfs,
+        nested,
+        protected: 0,
     };
     let mut out = Block::new();
     let insts = order(function, function.body, dfs);
@@ -63,7 +72,9 @@ pub(super) fn schedule_in(function: &Function, dfs: bool) -> Result<Block> {
         None => (None, &insts[..]),
     };
     for &inst in body {
-        scheduler.inst(inst, &mut out)?;
+        if !scheduler.nested.contains(&inst) {
+            scheduler.inst(inst, &mut out)?;
+        }
     }
     let mut endings = Vec::new();
     for keep_result in [true, false] {
@@ -78,6 +89,28 @@ pub(super) fn schedule_in(function: &Function, dfs: bool) -> Result<Block> {
         .min_by_key(|block| bytes(&peephole(block.clone())));
     out.extend(ending.expect("the ending that verifies always applies"));
     Ok(out)
+}
+
+/// Single-result opcodes whose result one opcode in the same region uses once.
+fn used_once(function: &Function, uses: &HashMap<ValueId, usize>) -> HashSet<InstId> {
+    let mut nested = HashSet::new();
+    for (_, user) in function.insts.iter() {
+        if !matches!(user.kind, InstKind::Op(_)) {
+            continue;
+        }
+        for &arg in &user.args {
+            let Def::Result(def, 0) = function.values[arg].def else {
+                continue;
+            };
+            let inst = &function.insts[def];
+            let single = inst.results.len() == 1 && uses.get(&arg) == Some(&1);
+            let leaves_none = matches!(inst.kind, InstKind::Op(op) if op != Opcode::Size);
+            if single && leaves_none && inst.region == user.region {
+                nested.insert(def);
+            }
+        }
+    }
+    nested
 }
 
 /// Counts each value's uses in `region`, its arms and its yields.
@@ -189,6 +222,10 @@ struct Scheduler<'a> {
     remaining: HashMap<ValueId, usize>,
     stack: Vec<Slot>,
     dfs: bool,
+    /// Instructions computed when their user takes its operands.
+    nested: HashSet<InstId>,
+    /// Operands on top that an instruction computed for them must not move.
+    protected: usize,
 }
 
 impl Scheduler<'_> {
@@ -236,7 +273,9 @@ impl Scheduler<'_> {
 
     fn region(&mut self, region: RegionId, out: &mut Block) -> Result {
         for inst in order(self.function, region, self.dfs) {
-            self.inst(inst, out)?;
+            if !self.nested.contains(&inst) {
+                self.inst(inst, out)?;
+            }
         }
         Ok(())
     }
@@ -422,7 +461,8 @@ impl Scheduler<'_> {
             let uses = args[index..].iter().filter(|&&a| a == arg).count();
             let first = args[..index].contains(&arg);
             let kept = self.remaining.get(&arg).copied().unwrap_or(0) > uses;
-            if !first && kept && self.depth(arg, self.stack.len()).is_none() {
+            let free = self.protected == 0;
+            if free && !first && kept && self.depth(arg, self.stack.len()).is_none() {
                 if let Some(push) = self.push_of(arg).filter(|push| push_bytes(push) > 2) {
                     out.push(Item::Push(push));
                     self.stack.push(Slot::Value(arg));
@@ -430,7 +470,18 @@ impl Scheduler<'_> {
             }
         }
         for (taken, &arg) in args.iter().enumerate() {
-            self.bring(arg, taken, out)?;
+            match self.function.values[arg].def {
+                Def::Result(def, _) if self.nested.contains(&def) => {
+                    self.protected += taken;
+                    self.inst(def, out)?;
+                    self.protected -= taken;
+                    *self
+                        .remaining
+                        .get_mut(&arg)
+                        .ok_or("a use was not counted")? -= 1;
+                }
+                _ => self.bring(arg, taken, out)?,
+            }
         }
         let top = self.stack[self.stack.len() - args.len()..].iter().copied();
         if !top.eq(args.iter().map(|&arg| Slot::Value(arg))) {
@@ -462,8 +513,14 @@ impl Scheduler<'_> {
             .remaining
             .get_mut(&value)
             .ok_or("a use was not counted")? -= 1;
-        match self.depth(value, self.stack.len()) {
+        let mut below = self.stack.iter().rev().skip(self.protected);
+        let below = below.position(|&slot| slot == Slot::Value(value));
+        match below.map(|depth| depth + self.protected) {
             Some(depth) => self.reach(depth, false, out),
+            None if self.depth(value, self.protected).is_some() => {
+                let depth = self.depth(value, self.protected).expect("found above");
+                self.reach(depth, true, out);
+            }
             None => {
                 let push = self.push_of(value);
                 out.push(Item::Push(
@@ -490,14 +547,19 @@ impl Scheduler<'_> {
             self.stack.push(Slot::Value(value));
             return Ok(());
         }
-        let mut below = self.stack.iter().rev().skip(taken);
+        let skipped = taken + self.protected;
+        let mut below = self.stack.iter().rev().skip(skipped);
         match below.position(|&slot| slot == Slot::Value(value)) {
-            Some(depth) => self.reach(depth + taken, !last, out),
+            Some(depth) => self.reach(depth + skipped, !last, out),
+            None if self.depth(value, skipped).is_some() => {
+                let depth = self.depth(value, skipped).expect("found above");
+                self.reach(depth, true, out);
+            }
             None => {
                 let push = push.ok_or_else(|| format!("v{} is not on the stack", value.index()))?;
                 out.push(Item::Push(push));
                 self.stack.push(Slot::Value(value));
-                if !last {
+                if !last && self.protected == 0 {
                     self.reach(0, true, out);
                 }
             }
@@ -678,6 +740,8 @@ impl Scheduler<'_> {
             remaining: HashMap::new(),
             stack: stack.to_vec(),
             dfs: self.dfs,
+            nested: HashSet::new(),
+            protected: 0,
         };
         let mut out = Block::new();
         let rest = &wanted[prefix..];
