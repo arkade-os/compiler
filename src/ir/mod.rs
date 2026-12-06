@@ -2,6 +2,7 @@
 //! that owns a region per arm and whose results are what the arms yield, so it is one `OP_IF`.
 
 mod checks;
+mod dce;
 pub(crate) mod eval;
 mod fold;
 mod gvn;
@@ -122,7 +123,12 @@ pub(crate) enum Literal {
 impl Module {
     /// The entry functions, each with every call inlined and the IR passes applied in order.
     pub(crate) fn optimized(&self) -> Module {
-        self.inline().expand_indexing().fold().gvn().split_checks()
+        self.inline()
+            .dce()
+            .expand_indexing()
+            .fold()
+            .gvn()
+            .split_checks()
     }
 }
 

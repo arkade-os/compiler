@@ -862,3 +862,19 @@ fn a_struct_argument_of_a_child_contract_is_spelled_as_its_leaves() {
         "{printed}"
     );
 }
+
+#[test]
+fn unused_values_go_unless_computing_them_may_fail() {
+    let source = "struct P { int a; int b; int c; }
+        contract C() { function spend(P[3] ps, int i, int x) {
+            int unused = x + 1;
+            require(ps[i].a > 1);
+        } }";
+    let module = parse(source).inline();
+    assert_eq!(module.print().matches("select").count(), 3);
+    let live = module.dce();
+    assert_eq!(live.verify(true), Ok(()));
+    let printed = live.print();
+    assert_eq!(printed.matches("select").count(), 1, "{printed}");
+    assert!(printed.contains("OP_ADD v10, "), "{printed}");
+}
