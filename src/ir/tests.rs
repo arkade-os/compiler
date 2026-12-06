@@ -829,3 +829,17 @@ fn unused_values_go_unless_computing_them_may_fail() {
     assert_eq!(printed.matches("select").count(), 1, "{printed}");
     assert!(printed.contains("OP_ADD v10, "), "{printed}");
 }
+
+#[test]
+fn an_if_whose_arms_yield_one_constant_is_that_constant() {
+    let source = "contract C() { function spend(int a, int b) {
+        int x = 0;
+        if (a > b) { x = 0; }
+        if (x != 0) { require(a > 5); }
+        require(b > 1);
+    } }";
+    let folded = parse(source).inline().fold().dce();
+    assert_eq!(folded.verify(true), Ok(()));
+    let printed = folded.print();
+    assert!(!printed.contains("const 5"), "{printed}");
+}
