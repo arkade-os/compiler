@@ -608,7 +608,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("superopt-record-{}", std::process::id()));
         std::fs::write(
             &path,
-            "bytes: OP_SWAP OP_SWAP => (nothing)  // proven by moves\n",
+            "bytes: OP_SWAP OP_SWAP => (nothing)  // proven by moves",
         )
         .unwrap();
         let rule = |lhs: &str, rhs: &str| search::Rule {
@@ -629,6 +629,20 @@ mod tests {
             "num: OP_0 OP_ADD => (nothing)  // proven by z3",
         ];
         assert_eq!(text.lines().collect::<Vec<_>>(), lines);
+    }
+
+    #[test]
+    fn learning_records_the_proofs_of_every_domain() {
+        if std::process::Command::new("z3").output().is_err() {
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("superopt-learn-{}", std::process::id()));
+        let record = Some(path.as_path());
+        learn(1, &[], false, true, Run { jobs: 1, record }).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let proven = "bool: OP_0NOTEQUAL => (nothing)";
+        assert!(text.lines().any(|line| line.starts_with(proven)), "{text}");
     }
 
     #[test]
