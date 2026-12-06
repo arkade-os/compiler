@@ -63,8 +63,6 @@ impl Printer<'_> {
                 }
                 InstKind::Op(opcode) => write!(self.out, "{opcode} {args}")?,
                 InstKind::Cast => write!(self.out, "cast {args}")?,
-                InstKind::Pairing => write!(self.out, "pairing {args}")?,
-                InstKind::Tunnel => write!(self.out, "tunnel {args}")?,
                 InstKind::GroupInput { txid: false } => write!(self.out, "group_input {args}")?,
                 InstKind::GroupInput { txid: true } => write!(self.out, "group_input_txid {args}")?,
                 InstKind::Select => {

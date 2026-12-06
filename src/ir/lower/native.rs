@@ -168,8 +168,10 @@ impl Lowerer<'_, '_> {
                 for &exception in exceptions {
                     args.extend(self.pair(region, exception)?);
                 }
+                args.push(self.int(region, exceptions.len()));
                 let ty = layout(self.program, &self.types.exprs[&expr])?.leaves()[0];
-                Tree::Leaf(self.push_value(region, InstKind::Tunnel, args, ty))
+                let tunnel = InstKind::Op(Opcode::Tunnel);
+                Tree::Leaf(self.push_value(region, tunnel, args, ty))
             }
             Expr::Cast { target, data } => Tree::Leaf(self.cast(region, target, *data)?),
             Expr::Builtin { builtin, args } => self.builtin(region, expr, builtin, args)?,
@@ -547,7 +549,7 @@ impl Lowerer<'_, '_> {
         )))
     }
 
-    /// Each (G1, G2) pair's coordinates, then the curve.
+    /// Each (G1, G2) pair's coordinates, the number of pairs, then the curve.
     fn pairing(&mut self, region: RegionId, args: &[ExprId]) -> Result<Tree<ValueId>> {
         let (Tree::Elements(g1), Tree::Elements(g2)) =
             (self.expr(region, args[0])?, self.expr(region, args[1])?)
@@ -559,10 +561,12 @@ impl Lowerer<'_, '_> {
             operands.extend(g1.leaves());
             operands.extend(g2.leaves());
         }
+        operands.push(self.int(region, g1.len()));
         operands.push(self.scalar(region, args[2])?);
+        let pairing = InstKind::Op(Opcode::EcPairing);
         Ok(Tree::Leaf(self.push_value(
             region,
-            InstKind::Pairing,
+            pairing,
             operands,
             Ty::Bool,
         )))

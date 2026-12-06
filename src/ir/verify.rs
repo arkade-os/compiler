@@ -102,12 +102,17 @@ impl Verifier<'_> {
             InstKind::Constructor(_) | InstKind::Contract { .. } => {
                 args.is_empty() && results.len() == 1
             }
+            // Each takes a count of its repeated operands, as the VM reads it.
+            InstKind::Op(Opcode::EcPairing) => {
+                args.len() >= 8 && (args.len() - 2) % 6 == 0 && results.len() == 1
+            }
+            InstKind::Op(Opcode::Tunnel) => {
+                args.len() >= 3 && (args.len() - 3) % 2 == 0 && results.len() == 1
+            }
             InstKind::Op(opcode) => {
                 !moves_data(*opcode) && signature(*opcode) == Some((args.len(), results.len()))
             }
             InstKind::Cast => args.len() == 1 && results.len() == 1,
-            InstKind::Pairing => args.len() % 6 == 1 && results.len() == 1,
-            InstKind::Tunnel => args.len() >= 2 && args.len() % 2 == 0 && results.len() == 1,
             InstKind::GroupInput { txid } => {
                 args.len() == 2 && results.len() == if *txid { 1 } else { 3 }
             }

@@ -517,7 +517,7 @@ impl Machine<'_> {
                 self.stack.push(size);
             }
             opcode => {
-                let Some((pops, pushes)) = opcode.stack_effect() else {
+                let Some((pops, pushes)) = self.effect(opcode)? else {
                     return Err(format!("{opcode} has no known stack effect"));
                 };
                 let Some(start) = self.stack.len().checked_sub(pops) else {
@@ -539,6 +539,31 @@ impl Machine<'_> {
 
     fn applied(&mut self, opcode: Opcode, args: Vec<TermId>) -> TermId {
         self.terms.run(opcode, args, &self.path, &mut self.applied)
+    }
+
+    /// The items `opcode` takes and gives; a counted opcode reads its count as the VM does.
+    fn effect(&self, opcode: Opcode) -> Result<Option<(usize, usize)>> {
+        let (depth, each, fixed) = match opcode {
+            Opcode::EcPairing => (1, 6, 2),
+            Opcode::Tunnel => (0, 2, 3),
+            opcode => return Ok(opcode.stack_effect()),
+        };
+        let count = self
+            .stack
+            .len()
+            .checked_sub(depth + 1)
+            .map(|at| self.stack[at]);
+        let count = count.and_then(|term| self.terms.literal(term));
+        let count = count.and_then(|literal| repeats(&literal));
+        let count = count.ok_or_else(|| format!("{opcode} without a literal count"))?;
+        Ok(Some((each * count + fixed, 1)))
+    }
+}
+
+fn repeats(literal: &Literal) -> Option<usize> {
+    match literal {
+        Literal::Int(number) => number.parse().ok(),
+        Literal::Bytes(_) => None,
     }
 }
 

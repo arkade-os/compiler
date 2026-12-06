@@ -117,6 +117,17 @@ fn the_verifier_rejects_each_broken_invariant() {
     });
     assert!(unbalanced.contains("takes"), "{unbalanced}");
 
+    let uncounted = problem(&|f, _, arm| {
+        let first = f.regions[arm].insts[1];
+        f.insts[first].kind = InstKind::Op(Opcode::Tunnel);
+    });
+    assert!(uncounted.contains("takes"), "{uncounted}");
+    let unpaired = problem(&|f, _, arm| {
+        let first = f.regions[arm].insts[1];
+        f.insts[first].kind = InstKind::Op(Opcode::EcPairing);
+    });
+    assert!(unpaired.contains("takes"), "{unpaired}");
+
     let numeric = problem(&|f, branch, _| {
         let amount = f.params()[0];
         f.insts[branch].args[0] = amount;

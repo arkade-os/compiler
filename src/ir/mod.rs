@@ -94,10 +94,6 @@ pub(crate) enum InstKind {
     Op(Opcode),
     /// The operand as another type, which emits nothing.
     Cast,
-    /// `OP_ECPAIRING` over each pair's six coordinates, then the curve.
-    Pairing,
-    /// `OP_TUNNEL` over the output index, the policy flags, then each exception's two fields.
-    Tunnel,
     /// The record of input `args[1]` of group `args[0]`: its type, index and amount, or with
     /// `txid` its txid, which only a proof input has.
     GroupInput {

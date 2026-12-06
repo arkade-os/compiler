@@ -459,3 +459,35 @@ fn an_if_on_a_negated_flag_takes_the_other_arm() {
         "{error}"
     );
 }
+
+#[test]
+fn counted_opcodes_take_their_count_as_an_operand() {
+    let source = "contract C() {
+        function except(int i, AssetId a) {
+            require(this.tunnel(i, { script: true, value: false, assets: true }, [a]));
+        }
+        function pairing(ECPoint[1] g1, G2Point[1] g2) { require(ecPairing(g1, g2, 2)); }
+    }";
+    let module = module(source);
+    for (_, function) in module.functions.iter() {
+        let script = super::schedule::schedule(function).unwrap();
+        assert_eq!(validate(function, &script), Ok(()), "{}", function.name);
+        let mut miscounted = script.clone();
+        let counted = |item: &Item| matches!(item, Item::Op(Tunnel | EcPairing));
+        let at = miscounted.iter().position(counted).unwrap();
+        let count = (0..at).rev().find(|&i| miscounted[i] == int("1")).unwrap();
+        miscounted[count] = int("2");
+        assert!(
+            validate(function, &miscounted).is_err(),
+            "{}",
+            function.name
+        );
+    }
+    let printed = module.print();
+    assert!(
+        printed.contains("v7: bool = OP_TUNNEL v0, v5, v1, v2, v6"),
+        "{printed}"
+    );
+    let pairing = "v8: bool = OP_ECPAIRING v0, v1, v2, v3, v4, v5, v6, v7";
+    assert!(printed.contains(pairing), "{printed}");
+}
