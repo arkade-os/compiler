@@ -206,6 +206,87 @@ fn select_and_insert_keep_one_element_type() {
     assert!(mixed.contains("Select"), "{mixed}");
 }
 
+/// `select` and `insert` at `index` over parameters 1 to 3, with parameter 4 written.
+fn indexing(index: impl FnOnce(&mut Function, RegionId) -> ValueId) -> Module {
+    let mut f = Function::new("spend", &[Ty::Int; 5], vec![Ty::Int; 4]);
+    let (body, p) = (f.body, f.params().to_vec());
+    let index = index(&mut f, body);
+    let read = f.push_value(
+        body,
+        InstKind::Select,
+        vec![index, p[1], p[2], p[3]],
+        Ty::Int,
+    );
+    let args = vec![index, p[4], p[1], p[2], p[3]];
+    let write = f.push(body, InstKind::Insert, args, &[Ty::Int; 3]);
+    let mut yields = vec![read];
+    yields.extend(f.insts[write].results.clone());
+    f.regions[body].yields = yields;
+    module(vec![f])
+}
+
+#[test]
+fn indexing_at_each_constant_position_folds_to_that_element() {
+    for at in 0..3 {
+        let folded = indexing(|f, body| int(f, body, &at.to_string()))
+            .expand_indexing()
+            .fold();
+        assert_eq!(folded.verify(true), Ok(()));
+        let (_, function) = folded.functions.iter().next().expect("spend");
+        let p = function.params();
+        let mut expected = vec![p[at + 1], p[1], p[2], p[3]];
+        expected[at + 1] = p[4];
+        assert_eq!(function.regions[function.body].yields, expected, "{at}");
+    }
+}
+
+#[test]
+fn a_runtime_index_branches_on_each_position() {
+    let expanded = indexing(|f, _| f.params()[0]).expand_indexing();
+    assert_eq!(expanded.verify(true), Ok(()));
+    let expected = "\
+fn spend(v0: int, v1: int, v2: int, v3: int, v4: int) -> (int, int, int, int) {
+  v5: int = const 0
+  v6: bool = OP_NUMEQUAL v0, v5
+  v7: int = if v6 {
+    yield v1
+  } else {
+    v8: int = const 1
+    v9: bool = OP_NUMEQUAL v0, v8
+    v10: int = if v9 {
+      yield v2
+    } else {
+      yield v3
+    }
+    yield v10
+  }
+  v11: int = const 0
+  v12: bool = OP_NUMEQUAL v0, v11
+  v13: int = if v12 {
+    yield v4
+  } else {
+    yield v1
+  }
+  v14: int = const 1
+  v15: bool = OP_NUMEQUAL v0, v14
+  v16: int = if v15 {
+    yield v4
+  } else {
+    yield v2
+  }
+  v17: int = const 2
+  v18: bool = OP_NUMEQUAL v0, v17
+  v19: int = if v18 {
+    yield v4
+  } else {
+    yield v3
+  }
+  yield v7, v13, v16, v19
+}
+";
+    assert_eq!(expanded.print(), expected);
+}
+
 /// Every example's entry file that lowers verifies.
 #[test]
 fn lowered_examples_verify() {

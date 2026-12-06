@@ -483,3 +483,20 @@ fn counted_opcodes_take_their_count_as_an_operand() {
     let pairing = "v8: bool = OP_ECPAIRING v0, v1, v2, v3, v4, v5, v6, v7";
     assert!(printed.contains(pairing), "{printed}");
 }
+
+#[test]
+fn an_array_read_and_written_at_a_runtime_index_validates() {
+    let source = "contract C() { function spend(int i, int v) {
+        int[3] xs = [1, 2, 3];
+        xs[i] = v;
+        require(xs[i] == v);
+        require(xs[0] + xs[2] > 1);
+    } }";
+    let module = module(source);
+    let printed = print(&compile(spend(&module)).unwrap());
+    assert!(
+        printed.starts_with("OP_DUP 0 3 OP_WITHIN OP_VERIFY"),
+        "{printed}"
+    );
+    assert_eq!(printed.matches("OP_WITHIN").count(), 1, "{printed}");
+}
