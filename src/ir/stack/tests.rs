@@ -538,3 +538,13 @@ fn an_operand_computed_once_is_computed_where_its_user_takes_it() {
         "{printed}"
     );
 }
+
+#[test]
+fn a_script_is_validated_after_its_opcodes_are_rewritten() {
+    let source = "contract C() { function spend(bool b, int n) {
+        require(!(!(b))); require(!(n < -4));
+    } }";
+    let module = module(source);
+    let printed = print(&compile(spend(&module)).unwrap());
+    assert!(printed.contains("OP_0NOTEQUAL OP_VERIFY"), "{printed}");
+}

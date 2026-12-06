@@ -16,9 +16,9 @@ pub(crate) use simulate::equivalent;
 /// The Arkade Script for `function`, checked against it before the peephole rewrites, whose rules
 /// `tools/superopt` proves.
 pub(crate) fn compile(function: &Function) -> Result<Block, String> {
-    let script = schedule::schedule(function)?;
+    let script = peephole::peephole(schedule::schedule(function)?);
     simulate::validate(function, &script)?;
-    Ok(peephole::peephole(script))
+    Ok(script)
 }
 
 pub(crate) type Block = Vec<Item>;
