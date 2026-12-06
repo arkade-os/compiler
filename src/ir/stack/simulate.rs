@@ -11,10 +11,10 @@ use crate::ir::{Function, InstKind, Literal, RegionId, ValueId};
 use crate::opcodes::rewrites::{BOOLEAN_RESULTS, COMMUTATIVE};
 use crate::opcodes::Opcode;
 
-pub(crate) type TermId = Idx<Term>;
+pub(super) type TermId = Idx<Term>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum Term {
+pub(super) enum Term {
     /// The function's parameter at this index.
     Input(usize),
     Push(Push),
@@ -27,7 +27,7 @@ pub(crate) enum Term {
 
 /// Terms built once each, so equal terms have equal ids.
 #[derive(Default)]
-pub(crate) struct Terms {
+pub(super) struct Terms {
     terms: Arena<Term>,
     ids: HashMap<Term, TermId>,
 }
@@ -43,7 +43,7 @@ impl Terms {
     }
 
     #[cfg(test)]
-    pub(crate) fn term(&self, id: TermId) -> &Term {
+    pub(super) fn term(&self, id: TermId) -> &Term {
         &self.terms[id]
     }
 
@@ -130,7 +130,7 @@ impl Terms {
         eval(*opcode, &literals.collect::<Option<Vec<_>>>()?)
     }
 
-    pub(crate) fn literal(&self, term: TermId) -> Option<Literal> {
+    pub(super) fn literal(&self, term: TermId) -> Option<Literal> {
         match &self.terms[term] {
             Term::Push(Push::Literal(literal)) => Some(literal.clone()),
             _ => None,
@@ -236,16 +236,16 @@ type Path = Vec<(TermId, bool)>;
 
 /// Every application each path runs, and what is left on the stack.
 #[derive(Debug, PartialEq)]
-pub(crate) struct Trace {
-    pub(crate) applied: Vec<(Path, TermId)>,
-    pub(crate) stack: Vec<TermId>,
+pub(super) struct Trace {
+    pub(super) applied: Vec<(Path, TermId)>,
+    pub(super) stack: Vec<TermId>,
 }
 
 type Result<T = ()> = result::Result<T, String>;
 
 /// Checks that `script`, run on `function`'s witness, does what the function does: the same
 /// applications on each path, in any order, and only a true result left.
-pub(crate) fn validate(function: &Function, script: &[Item]) -> Result {
+pub(super) fn validate(function: &Function, script: &[Item]) -> Result {
     let mut terms = Terms::default();
     let expected = trace_ir(function, &mut terms)?;
     let mut actual = trace_script(script, function.params().len(), &mut terms)?;
@@ -260,6 +260,7 @@ pub(crate) fn validate(function: &Function, script: &[Item]) -> Result {
 }
 
 /// Checks that `after` yields what `before` yields and applies the same operations.
+#[cfg(test)]
 pub(crate) fn equivalent(before: &Function, after: &Function) -> Result {
     let mut terms = Terms::default();
     let expected = trace_ir(before, &mut terms)?;
@@ -331,7 +332,7 @@ fn dominating(applied: &[(Path, TermId)]) -> BTreeSet<(Vec<(usize, bool)>, usize
 }
 
 /// Runs `script` from a stack holding `inputs` parameters.
-pub(crate) fn trace_script(script: &[Item], inputs: usize, terms: &mut Terms) -> Result<Trace> {
+pub(super) fn trace_script(script: &[Item], inputs: usize, terms: &mut Terms) -> Result<Trace> {
     // The first parameter is on top: the witness lists parameters from the top down.
     let stack = (0..inputs)
         .rev()
@@ -563,7 +564,7 @@ fn repeats(literal: &Literal) -> Option<usize> {
 }
 
 /// Runs `function` over terms, its `if` results becoming `Phi`s.
-pub(crate) fn trace_ir(function: &Function, terms: &mut Terms) -> Result<Trace> {
+pub(super) fn trace_ir(function: &Function, terms: &mut Terms) -> Result<Trace> {
     let mut tracer = IrTracer {
         function,
         terms,

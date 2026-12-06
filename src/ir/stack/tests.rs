@@ -1,6 +1,6 @@
 use super::schedule::{bytes, schedule_in};
 use super::simulate::{trace_script, validate, Term, Terms};
-use super::{print, Block, Item, Push};
+use super::{compile, print, Block, Item, Push};
 use crate::hir::{Program, SourceFile};
 use crate::ir::{lower, Function, InstKind, Literal, Module};
 use crate::opcodes::Opcode::{self, *};
@@ -339,21 +339,16 @@ fn dfs_order_computes_each_value_just_before_its_first_use() {
 fn commutative_operands_are_taken_in_the_order_they_lie() {
     let source = "contract C() { function spend(int a, int b) { require(a + b > 1); } }";
     let module = module(source);
-    let script = super::schedule::schedule(spend(&module)).expect("schedules");
-    assert_eq!(validate(spend(&module), &script), Ok(()));
-    assert_eq!(
-        print(&super::peephole::peephole(script)),
-        "OP_ADD 1 OP_GREATERTHAN"
-    );
+    let script = compile(spend(&module)).unwrap();
+    assert_eq!(print(&script), "OP_ADD 1 OP_GREATERTHAN");
 }
 
 #[test]
 fn the_operand_of_op_size_is_moved_not_copied() {
     let source = "contract C() { function spend(bytes32 h, int a) { require(sha256(h) == h); } }";
     let module = module(source);
-    let script = super::schedule::schedule(spend(&module)).expect("schedules");
-    assert_eq!(validate(spend(&module), &script), Ok(()));
-    let printed = print(&super::peephole::peephole(script));
+    let script = compile(spend(&module)).unwrap();
+    let printed = print(&script);
     assert!(
         printed.starts_with("OP_SIZE 32 OP_EQUALVERIFY"),
         "{printed}"
@@ -364,9 +359,8 @@ fn the_operand_of_op_size_is_moved_not_copied() {
 fn a_fused_equality_takes_its_operands_in_either_order() {
     let source = "contract C() { function spend(int a, bool f) { require(f); require(a > 1); } }";
     let module = module(source);
-    let script = super::schedule::schedule(spend(&module)).expect("schedules");
-    assert_eq!(validate(spend(&module), &script), Ok(()));
-    let printed = print(&super::peephole::peephole(script));
+    let script = compile(spend(&module)).unwrap();
+    let printed = print(&script);
     assert!(
         printed.starts_with("OP_OVER OP_0NOTEQUAL 2 OP_PICK OP_EQUALVERIFY"),
         "{printed}"
@@ -402,12 +396,11 @@ fn an_arm_writes_variables_updated_in_it_in_place() {
         require(r > s); require(c > 0);
     } }";
     let module = module(source);
-    let script = super::schedule::schedule(spend(&module)).unwrap();
-    assert_eq!(validate(spend(&module), &script), Ok(()));
+    let script = compile(spend(&module)).unwrap();
     let expected = "OP_2OVER OP_SWAP OP_LESSTHAN OP_IF OP_DUP 3 OP_MUL 2 OP_PICK 5 OP_ROLL OP_ADD \
         2 OP_PUT OP_NIP OP_ELSE 3 OP_ROLL OP_DROP OP_ENDIF OP_SWAP OP_GREATERTHAN OP_VERIFY 0 \
         OP_GREATERTHAN";
-    assert_eq!(print(&super::peephole::peephole(script)), expected);
+    assert_eq!(print(&script), expected);
 }
 
 #[test]
@@ -418,11 +411,10 @@ fn an_arm_writes_constants_into_the_variables_it_sets() {
         require(r > s); require(c > d);
     } }";
     let module = module(source);
-    let script = super::schedule::schedule(spend(&module)).unwrap();
-    assert_eq!(validate(spend(&module), &script), Ok(()));
+    let script = compile(spend(&module)).unwrap();
     let expected = "OP_2OVER OP_SWAP OP_LESSTHAN OP_IF 9 7 1 OP_PUT 1 OP_PUT OP_ENDIF OP_SWAP \
         OP_GREATERTHAN OP_VERIFY OP_SWAP OP_GREATERTHAN";
-    assert_eq!(print(&super::peephole::peephole(script)), expected);
+    assert_eq!(print(&script), expected);
 }
 
 fn negate_ifs(block: Block) -> Block {

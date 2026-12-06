@@ -3,12 +3,23 @@
 
 mod peephole;
 mod schedule;
-pub(crate) mod simulate;
+mod simulate;
 #[cfg(test)]
 mod tests;
 
-use super::Literal;
+use super::{Function, Literal};
 use crate::opcodes::Opcode;
+
+#[cfg(test)]
+pub(crate) use simulate::equivalent;
+
+/// The Arkade Script for `function`, checked against it before the peephole rewrites, whose rules
+/// `tools/superopt` proves.
+pub(crate) fn compile(function: &Function) -> Result<Block, String> {
+    let script = schedule::schedule(function)?;
+    simulate::validate(function, &script)?;
+    Ok(peephole::peephole(script))
+}
 
 pub(crate) type Block = Vec<Item>;
 

@@ -6,7 +6,7 @@ use crate::ir::Literal;
 use crate::opcodes::rewrites::simplify_end;
 use crate::opcodes::Opcode;
 
-pub(crate) fn peephole(block: Block) -> Block {
+pub(super) fn peephole(block: Block) -> Block {
     let mut optimized: Block = Vec::with_capacity(block.len());
     for item in block {
         let item = match item {

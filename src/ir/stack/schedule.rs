@@ -30,7 +30,7 @@ enum Joined {
 
 /// The shorter, after peephole, of the schedules in source order and in DFS postorder; neither
 /// order is shorter on every function.
-pub(crate) fn schedule(function: &Function) -> Result<Block> {
+pub(super) fn schedule(function: &Function) -> Result<Block> {
     let source = schedule_in(function, false)?;
     let dfs = schedule_in(function, true)?;
     let cost = |block: &Block| bytes(&peephole(block.clone()));
@@ -759,7 +759,7 @@ fn push_bytes(push: &Push) -> usize {
 }
 
 /// The bytes `block` takes in the script.
-pub(crate) fn bytes(block: &[Item]) -> usize {
+pub(super) fn bytes(block: &[Item]) -> usize {
     block
         .iter()
         .map(|item| match item {
