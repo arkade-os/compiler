@@ -507,3 +507,12 @@ fn an_array_read_and_written_at_a_runtime_index_validates() {
     let error = validate(spend(&module), &unchecked).unwrap_err();
     assert!(error.contains("that no check bounds"), "{error}");
 }
+
+#[test]
+fn an_array_that_lies_in_order_is_read_where_it_lies() {
+    let source = "contract C() { function spend(int[4] xs, int i) { require(xs[i] > 1); } }";
+    let module = module(source);
+    let expected = "4 OP_PICK 0 4 OP_WITHIN OP_VERIFY 4 OP_ROLL OP_PICK 1 OP_GREATERTHAN \
+        OP_NIP OP_NIP OP_NIP OP_NIP";
+    assert_eq!(print(&compile(spend(&module)).unwrap()), expected);
+}

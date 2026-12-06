@@ -273,40 +273,100 @@ impl Scheduler<'_> {
                 Ok(())
             }
             InstKind::If { then, otherwise } => self.branch(id, *then, *otherwise, out),
-            // The elements lie with the first nearest the top and the index on top, so the
-            // index is the depth.
-            InstKind::Select => {
-                let (&index, elements) = inst.args.split_first().ok_or("a select of nothing")?;
-                let mut args: Vec<ValueId> = elements.iter().rev().copied().collect();
-                args.push(index);
-                self.operands(&args, out)?;
-                out.push(Item::Op(Opcode::Pick));
-                self.stack.pop();
-                for depth in 0..elements.len() {
-                    let slot = self.stack.len() - 1 - depth;
-                    self.stack[slot] = self.alive(self.stack[slot]);
-                }
-                self.define(&inst.results, out);
-                while self.stack.len() >= 2 && self.stack[self.stack.len() - 2] == Slot::Junk {
-                    self.remove(1, out);
-                }
-                Ok(())
-            }
-            InstKind::Insert => {
-                let [index, new, ref elements @ ..] = inst.args[..] else {
-                    return Err("an insert without an index and element".to_string());
-                };
-                let mut args: Vec<ValueId> = elements.iter().rev().copied().collect();
-                args.extend([new, index]);
-                self.operands(&args, out)?;
-                out.push(Item::Op(Opcode::Put));
-                self.stack.truncate(self.stack.len() - args.len());
-                let results: Vec<ValueId> = inst.results.iter().rev().copied().collect();
-                self.define(&results, out);
-                Ok(())
-            }
+            InstKind::Select | InstKind::Insert => self.indexed(id, out),
             kind => Err(format!("scheduling {kind:?} is not supported yet")),
         }
+    }
+
+    /// A select or insert where its elements lie, if they lie in order, or on copies gathered on
+    /// top, whichever is shorter.
+    fn indexed(&mut self, id: InstId, out: &mut Block) -> Result {
+        let mut gathered = (self.clone(), Block::new());
+        gathered.0.gathered(id, &mut gathered.1)?;
+        let mut placed = (self.clone(), Block::new());
+        let cost = |block: &Block| bytes(&peephole(block.clone()));
+        if placed.0.in_place(id, &mut placed.1).is_ok() && cost(&placed.1) <= cost(&gathered.1) {
+            gathered = placed;
+        }
+        *self = gathered.0;
+        out.extend(gathered.1);
+        Ok(())
+    }
+
+    /// Gathers the elements with the first nearest the top under the index, which is then the
+    /// depth.
+    fn gathered(&mut self, id: InstId, out: &mut Block) -> Result {
+        let function = self.function;
+        let inst = &function.insts[id];
+        let select = inst.kind == InstKind::Select;
+        let (taken, elements) = inst.args.split_at(if select { 1 } else { 2 });
+        let mut args: Vec<ValueId> = elements.iter().rev().copied().collect();
+        args.extend(taken.iter().rev());
+        self.operands(&args, out)?;
+        if !select {
+            out.push(Item::Op(Opcode::Put));
+            self.stack.truncate(self.stack.len() - args.len());
+            let results: Vec<ValueId> = inst.results.iter().rev().copied().collect();
+            self.define(&results, out);
+            return Ok(());
+        }
+        out.push(Item::Op(Opcode::Pick));
+        self.stack.pop();
+        for depth in 0..elements.len() {
+            let slot = self.stack.len() - 1 - depth;
+            self.stack[slot] = self.alive(self.stack[slot]);
+        }
+        self.define(&inst.results, out);
+        while self.stack.len() >= 2 && self.stack[self.stack.len() - 2] == Slot::Junk {
+            self.remove(1, out);
+        }
+        Ok(())
+    }
+
+    /// Reads or writes the elements where they lie, at the index plus the first one's depth. An
+    /// insert overwrites them, so only elements nothing uses later.
+    fn in_place(&mut self, id: InstId, out: &mut Block) -> Result {
+        let function = self.function;
+        let inst = &function.insts[id];
+        let select = inst.kind == InstKind::Select;
+        let (taken, elements) = inst.args.split_at(if select { 1 } else { 2 });
+        for element in elements {
+            *self
+                .remaining
+                .get_mut(element)
+                .ok_or("a use was not counted")? -= 1;
+        }
+        if !select && elements.iter().any(|element| self.remaining[element] > 0) {
+            return Err("an element written in place is used later".to_string());
+        }
+        for (brought, &arg) in taken.iter().rev().enumerate() {
+            self.bring(arg, brought, out)?;
+        }
+        let above = taken.len();
+        let lies = |from: usize| {
+            elements.iter().enumerate().all(|(k, &element)| {
+                let slot = self.stack.len().checked_sub(above + from + k + 1);
+                slot.is_some_and(|slot| self.stack[slot] == Slot::Value(element))
+            })
+        };
+        let from = (0..self.stack.len()).find(|&from| lies(from));
+        let from = from.ok_or("the elements do not lie in order")?;
+        if from > 0 {
+            out.extend([int(from), Item::Op(Opcode::Add)]);
+        }
+        out.push(Item::Op(if select { Opcode::Pick } else { Opcode::Put }));
+        self.stack.truncate(self.stack.len() - above);
+        for k in 0..elements.len() {
+            let slot = self.stack.len() - 1 - from - k;
+            self.stack[slot] = match select {
+                true => self.alive(self.stack[slot]),
+                false => Slot::Value(inst.results[k]),
+            };
+        }
+        if select {
+            self.define(&inst.results, out);
+        }
+        Ok(())
     }
 
     /// Pushes `results`, all at once as an opcode does, then drops any unused one on top.

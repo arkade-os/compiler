@@ -676,7 +676,7 @@ impl Machine<'_> {
 
     /// Whether `opcode` adds a constant to a bounded index, which cannot overflow.
     fn depth_sum(&mut self, opcode: Opcode, args: &[TermId]) -> bool {
-        if opcode != Opcode::Add {
+        if !matches!(opcode, Opcode::Add | Opcode::Add1) {
             return false;
         }
         let sum = self.terms.apply(opcode, args.to_vec());
