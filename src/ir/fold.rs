@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use super::eval::{eval, truth};
 use super::rebuild::{Rebuild, Rewrite};
-use super::{InstId, InstKind, Literal, Module, RegionId, ValueId};
+use super::{Def, InstId, InstKind, Literal, Module, RegionId, ValueId};
 use crate::opcodes::Opcode;
 
 impl Module {
@@ -35,8 +35,9 @@ impl Rewrite for Folder {
         match (&inst.kind, known) {
             (InstKind::If { then, otherwise }, Some(condition)) => match truth(&condition[0]) {
                 Some(taken) => ir.region(self, if taken { *then } else { *otherwise }, into),
-                None => ir.keep(self, id, into),
+                None => self.branch(ir, id, into),
             },
+            (InstKind::If { .. }, None) => self.branch(ir, id, into),
             (InstKind::Op(opcode), Some(literals)) if holds(*opcode, &literals) => Vec::new(),
             (InstKind::Op(opcode), Some(literals)) if inst.results.len() == 1 => {
                 match eval(*opcode, &literals) {
@@ -66,6 +67,31 @@ impl Rewrite for Folder {
 }
 
 impl Folder {
+    /// An `if` copied with its arms, a result both arms yield as one constant being that constant.
+    fn branch(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId) -> Vec<ValueId> {
+        let mut results = ir.keep(self, id, into);
+        let Some(Def::Result(copy, _)) = results.first().map(|&v| ir.to.values[v].def) else {
+            return results;
+        };
+        let InstKind::If { then, otherwise } = ir.to.insts[copy].kind else {
+            unreachable!("an if copies as an if");
+        };
+        for (at, result) in results.iter_mut().enumerate() {
+            let arms = [then, otherwise].map(|arm| ir.to.regions[arm].yields[at]);
+            let [Some(a), Some(b)] = arms.map(|value| self.constants.get(&value)) else {
+                continue;
+            };
+            if a == b {
+                let literal = a.clone();
+                let ty = ir.to.values[*result].ty;
+                let constant = InstKind::Const(literal.clone());
+                *result = ir.emit(id, constant, Vec::new(), &[ty], into)[0];
+                self.constants.insert(*result, literal);
+            }
+        }
+        results
+    }
+
     /// What a select or insert at a constant index gives.
     fn indexed(&self, kind: &InstKind, args: &[ValueId]) -> Option<Vec<ValueId>> {
         if !matches!(kind, InstKind::Select | InstKind::Insert) {
