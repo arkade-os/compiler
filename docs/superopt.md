@@ -19,7 +19,7 @@ cargo run --release --manifest-path tools/superopt/Cargo.toml -- harvest example
 
 - `learn` lists every rewrite from a script of at most `--max-len` bytes to a shorter one, and
   the shortest scripts that always fail. `--consts` names the constants the scripts may push.
-  `--rust` prints the rewrites as rewrite table entries.
+  `--rust` prints the rewrites made of opcodes alone as rewrite table entries.
 - `check` reports the weakest domain in which the second script can replace the first, and a
   stack that tells them apart in each domain where it cannot.
 - `optimize` searches for the shortest replacement of one script in each domain.
@@ -62,7 +62,8 @@ inputs, outputs, extension packets and asset groups: the opcodes in `tools/super
 and `tools/superopt/src/assets.rs`. It does not model `OP_IF`, the alt stack, signatures or
 `OP_DEPTH`, and it only considers scripts that read at most six stack items at depths that do not
 depend on the items. A script that pushes an `OP_PICK`, `OP_ROLL` or `OP_PUT` depth of up to 64
-gets test stacks deep enough for it, which slows the search down.
+gets test stacks deep enough for it, which slows the search down; the stacks leave room for
+three more items, so a script that drops more before such a read is reported as too deep.
 
 Scripts run in sixteen transactions built from edge values. Most carry an extension output with
 asset groups and other packets, serialized as the operator parses them, and some of their inputs

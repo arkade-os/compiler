@@ -482,9 +482,10 @@ pub fn learn(alphabet: &[Token], max_len: usize, jobs: usize) -> Learned {
     learned
 }
 
-/// Adds the rewrites of `windows`, scripts over `alphabet` that are longer than the ones
+/// Adds the rewrites of `windows`, scripts over `alphabet` one byte longer than the ones
 /// `learned` covers, to shorter scripts. It finds what `learn` would for those scripts,
-/// without judging every other script of their length.
+/// without judging every other script of their length. A longer window would miss the
+/// replacements that `learned` does not hold.
 pub fn widen(learned: &mut Learned, alphabet: &[Token], windows: &[Vec<Token>], jobs: usize) {
     let depth = reach(alphabet);
     for (index, domain) in Domain::ALL.into_iter().enumerate() {

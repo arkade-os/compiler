@@ -185,6 +185,8 @@ struct Record {
     path: PathBuf,
     known: HashSet<String>,
     added: Vec<String>,
+    /// The file ends in the middle of a line.
+    ragged: bool,
 }
 
 impl Record {
@@ -197,6 +199,7 @@ impl Record {
         Ok(Record {
             path: path.to_path_buf(),
             known: text.lines().filter_map(lhs).collect(),
+            ragged: !text.is_empty() && !text.ends_with('\n'),
             added: Vec::new(),
         })
     }
@@ -215,7 +218,13 @@ impl Record {
             .create(true)
             .append(true)
             .open(&self.path);
-        let written = file.and_then(|mut file| file.write_all(self.added.concat().as_bytes()));
+        let lead = if self.ragged && !self.added.is_empty() {
+            "\n"
+        } else {
+            ""
+        };
+        let text = format!("{lead}{}", self.added.concat());
+        let written = file.and_then(|mut file| file.write_all(text.as_bytes()));
         written.map_err(|error| format!("{}: {error}", self.path.display()))?;
         let (added, path) = (self.added.len(), self.path.display());
         eprintln!("{added} new proven rewrites recorded in {path}");
@@ -245,17 +254,16 @@ fn learn(
         let by_moves = matches!(rule.verdict, Verdict::Equivalent { proven: true, .. });
         (prove && !rust && !by_moves).then(|| prove::prove(&rule.lhs, &rule.rhs, rule.domain))
     };
-    let mut proofs = jobs::each(jobs, &learned.rules, asked).into_iter();
+    let proofs = jobs::each(jobs, &learned.rules, asked);
     for domain in Domain::ALL {
         println!("// {}", domain.name());
-        for rule in &learned.rules {
-            let proof = proofs.next().flatten();
-            if rule.domain != domain {
-                continue;
-            }
-            if rust {
+        let rules = learned.rules.iter().zip(&proofs);
+        for (rule, proof) in rules.filter(|(rule, _)| rule.domain == domain) {
+            let proof = proof.clone();
+            let mut tokens = rule.lhs.iter().chain(&rule.rhs);
+            if rust && tokens.all(|token| matches!(token, Token::Op(_))) {
                 println!("(&{:?}, &{:?}),", rule.lhs, rule.rhs);
-            } else {
+            } else if !rust {
                 let holds = matches!(rule.verdict, Verdict::Equivalent { proven: true, .. })
                     || matches!(proof, Some(Ok(_)));
                 let notes = describe(&rule.verdict, || proof);
