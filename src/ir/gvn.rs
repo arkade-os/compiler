@@ -64,11 +64,11 @@ impl Rewrite for Numbering {
         results
     }
 
-    fn enter(&mut self, _ir: &Rebuild, _region: RegionId) {
+    fn enter(&mut self, _region: RegionId) {
         self.scopes.push(Vec::new());
     }
 
-    fn leave(&mut self, _ir: &Rebuild, _region: RegionId) {
+    fn leave(&mut self, _region: RegionId) {
         for key in self.scopes.pop().expect("in a region") {
             self.known.remove(&key);
         }

@@ -77,19 +77,13 @@ fn test(
     then: ValueId,
     into: RegionId,
 ) -> (InstId, RegionId) {
-    let origin = ir.from.insts[id].origin;
     let position = InstKind::Const(Literal::Int(at.to_string()));
-    let position = ir.to.push_value(into, position, Vec::new(), Ty::Int);
+    let position = ir.emit(id, position, Vec::new(), &[Ty::Int], into)[0];
     let equal = InstKind::Op(Opcode::NumEqual);
-    let equal = ir
-        .to
-        .push_value(into, equal, vec![index, position], Ty::Bool);
+    let equal = ir.emit(id, equal, vec![index, position], &[Ty::Bool], into)[0];
     let ty = ir.to.values[then].ty;
     let (inst, arm, otherwise) = ir.to.push_if(into, equal, &[ty]);
+    ir.to.insts[inst].origin = ir.from.insts[id].origin;
     ir.to.regions[arm].yields = vec![then];
-    let added = ir.to.regions[into].insts.iter().rev().take(3);
-    for &added in added.collect::<Vec<_>>() {
-        ir.to.insts[added].origin = origin;
-    }
     (inst, otherwise)
 }

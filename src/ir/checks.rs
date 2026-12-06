@@ -53,7 +53,7 @@ impl Rewrite for Splitter<'_> {
         Vec::new()
     }
 
-    fn enter(&mut self, _ir: &Rebuild, region: RegionId) {
+    fn enter(&mut self, region: RegionId) {
         for &id in &self.from.regions[region].insts {
             if self.from.insts[id].kind == InstKind::Op(Opcode::Verify) {
                 self.mark(self.from.insts[id].args[0], region);

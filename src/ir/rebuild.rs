@@ -11,9 +11,9 @@ pub(super) trait Rewrite {
         ir.keep(self, id, into)
     }
 
-    fn enter(&mut self, _ir: &Rebuild, _region: RegionId) {}
+    fn enter(&mut self, _region: RegionId) {}
 
-    fn leave(&mut self, _ir: &Rebuild, _region: RegionId) {}
+    fn leave(&mut self, _region: RegionId) {}
 }
 
 pub(super) struct Rebuild<'a> {
@@ -61,13 +61,13 @@ impl Rebuild<'_> {
         region: RegionId,
         into: RegionId,
     ) -> Vec<ValueId> {
-        pass.enter(self, region);
+        pass.enter(region);
         for &id in &self.from.regions[region].insts {
             let results = pass.inst(self, id, into);
             let original = self.from.insts[id].results.iter().copied();
             self.values.extend(original.zip(results));
         }
-        pass.leave(self, region);
+        pass.leave(region);
         let yields = &self.from.regions[region].yields;
         yields.iter().map(|value| self.values[value]).collect()
     }
@@ -108,11 +108,21 @@ impl Rebuild<'_> {
         args: Vec<ValueId>,
         into: RegionId,
     ) -> Vec<ValueId> {
-        let inst = &self.from.insts[id];
-        let copy = self
-            .to
-            .push(into, kind, args, &self.from.types(&inst.results));
-        self.to.insts[copy].origin = inst.origin;
+        let types = self.from.types(&self.from.insts[id].results);
+        self.emit(id, kind, args, &types, into)
+    }
+
+    /// `kind` on `args` with results of `types` appended to `into`, with `id`'s origin.
+    pub(super) fn emit(
+        &mut self,
+        id: InstId,
+        kind: InstKind,
+        args: Vec<ValueId>,
+        types: &[Ty],
+        into: RegionId,
+    ) -> Vec<ValueId> {
+        let copy = self.to.push(into, kind, args, types);
+        self.to.insts[copy].origin = self.from.insts[id].origin;
         self.to.insts[copy].results.clone()
     }
 }
