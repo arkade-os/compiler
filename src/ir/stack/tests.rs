@@ -53,7 +53,7 @@ fn a_script_that_computes_the_function_validates() {
 fn a_rejection_prints_shared_terms_in_bounded_space() {
     let module = module(SUM);
     let mut doubled = Block::new();
-    for _ in 0..20 {
+    for _ in 0..200 {
         doubled.extend(ops(&[Dup, Add]));
     }
     doubled.extend(ops(&[NumEqual, Nip]));
