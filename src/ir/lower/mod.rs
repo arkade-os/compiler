@@ -745,7 +745,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         let root = match place.res {
             Res::Local(local) => match &self.vars[&Var::Local(local)] {
                 Some(value) => value.clone(),
-                None => return unsupported("reading an unassigned local"),
+                None => return self.declared_length(region, place),
             },
             Res::Def(def) => match self.program.defs[def].kind {
                 DefKind::Parameter => self.constructor(region, def)?,
@@ -793,6 +793,28 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             };
         }
         Ok(value)
+    }
+
+    /// The length of an array in an unassigned local, which its type gives.
+    fn declared_length(&mut self, region: RegionId, place: &Place) -> Result<Tree<ValueId>> {
+        let bare = Place {
+            segments: Vec::new(),
+            ..place.clone()
+        };
+        let mut ty = self.program.place_ty(&self.types.locals, &bare);
+        let Some((Segment::Field(last), path)) = place.segments.split_last() else {
+            return unsupported("reading an unassigned local");
+        };
+        for segment in path {
+            ty = match segment {
+                Segment::Index(_) => ty.element(),
+                Segment::Field(field) => self.program.member_ty(&ty, field),
+            };
+        }
+        match ty {
+            HirTy::Array(_, length) if last == "length" => Ok(Tree::Leaf(self.int(region, length))),
+            _ => unsupported("reading an unassigned local"),
+        }
     }
 
     /// Member `field` of `value`, of type `ty`, with its type.
