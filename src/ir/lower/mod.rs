@@ -421,9 +421,23 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             after_then.remove(&Var::Returned);
             after_else.remove(&Var::Returned);
         }
-        for var in [Var::Returned, Var::Result] {
-            self.fill(var, then_region, &mut after_then, &after_else);
-            self.fill(var, else_region, &mut after_else, &after_then);
+        let (then_returned, else_returned) =
+            (self.returned(&after_then), self.returned(&after_else));
+        let mut filled: Vec<Var> = after_then
+            .keys()
+            .chain(after_else.keys())
+            .copied()
+            .collect();
+        filled.sort_by_key(|var| var.order());
+        filled.dedup();
+        for var in filled {
+            let local = matches!(var, Var::Local(_));
+            if !local || then_returned {
+                self.fill(var, then_region, &mut after_then, &after_else);
+            }
+            if !local || else_returned {
+                self.fill(var, else_region, &mut after_else, &after_then);
+            }
         }
 
         let mut joined: Vec<Var> = after_then.keys().copied().collect();
@@ -474,7 +488,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     }
 
     /// Gives `arm` a value of `var` when only the other arm assigned it: not returned, or a
-    /// placeholder result no path that returns reads.
+    /// placeholder no path that returns reads.
     fn fill(
         &mut self,
         var: Var,
