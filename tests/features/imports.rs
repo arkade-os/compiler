@@ -1879,3 +1879,19 @@ fn a_nested_literal_is_checked_against_the_struct_its_declaring_file_names() {
         project("main.ark", &files).unwrap();
     }
 }
+
+#[test]
+fn a_struct_only_file_reports_an_unknown_field_type_where_it_is_written() {
+    let types = "struct Bad { Missing value; }";
+    let main = "import \"./types.ark\"; contract C(Bad b, pubkey owner) { function spend(signature s) { require(checkSig(s, owner)); } }";
+    let files = [("main.ark", main), ("types.ark", types)];
+    for entry in ["main.ark", "types.ark"] {
+        let error = project(entry, &files).unwrap_err().to_string();
+        let expected = "line 1, column 22: unknown type 'Missing'; import its defining file";
+        assert!(error.contains(expected), "{entry}: {error}");
+        assert!(
+            !error.contains("contract name must not be empty"),
+            "{entry}: {error}"
+        );
+    }
+}
