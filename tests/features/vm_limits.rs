@@ -441,3 +441,13 @@ fn a_witness_past_the_vm_stack_limit_does_not_compile() {
         assert!(error.contains(&expected), "{error}");
     }
 }
+
+#[test]
+fn an_array_indexed_past_the_vm_stack_limit_fails_before_scheduling() {
+    let source =
+        "contract C(int[20000] ks) { function spend(int a, int i) { require(ks[i] == a); } }";
+    let started = std::time::Instant::now();
+    let error = compile_error(source);
+    assert!(error.contains("can hold 20001 stack items"), "{error}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
