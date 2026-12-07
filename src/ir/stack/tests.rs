@@ -809,3 +809,24 @@ fn a_transaction_read_of_one_byte_is_read_again_at_each_use() {
         "{printed}"
     );
 }
+
+#[test]
+fn one_field_of_a_group_input_record_is_read_without_the_rest() {
+    let fields = [
+        ("amount", "OP_TOALTSTACK OP_DROP OP_SIZE 32 OP_EQUAL OP_IF OP_DROP OP_ENDIF OP_DROP OP_FROMALTSTACK"),
+        ("index", "OP_DROP OP_TOALTSTACK OP_SIZE 32 OP_EQUAL OP_IF OP_DROP OP_ENDIF OP_DROP OP_FROMALTSTACK"),
+        ("type", "OP_2DROP OP_SIZE 32 OP_EQUAL OP_IF OP_DROP OP_ENDIF"),
+    ];
+    for (field, normalize) in fields {
+        let source = format!(
+            "contract C() {{ function spend(int g, int i, int n) {{
+                require(tx.assetGroups[g].inputs[i].{field} == n);
+            }} }}"
+        );
+        let printed = print(&compile(spend(&module(&source)), CompileOptions::default()).unwrap());
+        assert!(
+            printed.contains(&format!("OP_0 OP_INSPECTASSETGROUP {normalize}")),
+            "{printed}"
+        );
+    }
+}
