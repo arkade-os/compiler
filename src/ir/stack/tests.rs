@@ -657,3 +657,32 @@ fn each_statement_maps_its_run_of_tokens_and_the_cleanup_none() {
     };
     assert!(a[1] <= b[0] && b[1] <= tokens.len(), "{tokens:?} {runs:?}");
 }
+
+#[test]
+fn the_size_of_a_value_computed_once_schedules_in_every_order() {
+    let module = module(
+        "contract C() { function spend(bytes d, int n) {
+            require(size(digest(d, n)) > 0);
+            require(size(d) + n > 0);
+        } }",
+    );
+    for order in orders() {
+        let script = schedule_in(spend(&module), order).expect("schedules");
+        assert_eq!(validate(spend(&module), &script), Ok(()));
+    }
+}
+
+#[test]
+fn a_value_compared_with_itself_validates_once_the_comparison_is_rewritten_away() {
+    let source = "contract C(pubkey owner) { function spend(signature s, bytes32 t) {
+        require(checkSig(s, owner));
+        require(t == t);
+        require(tx.input.current.value >= 0);
+    } }";
+    let script = compile(spend(&module(source)), CompileOptions::default()).unwrap();
+    assert!(
+        !print(&script).contains("OP_DUP OP_EQUAL"),
+        "{}",
+        print(&script)
+    );
+}
