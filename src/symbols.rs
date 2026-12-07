@@ -349,9 +349,13 @@ impl Collector<'_> {
         self.symbols.definitions.len() - 1
     }
 
-    /// Define a file-level declaration, with its type as written.
+    /// Define a file-level declaration, with its type as written and its array sizes folded.
     fn def(&mut self, def: hir::DefId, kind: SymbolKind) -> usize {
-        let ty = self.program.written.get(&def).cloned();
+        let written = self.program.written.get(&def);
+        let ty = written.map(|ty| {
+            self.program
+                .spelled(self.file, ty, &self.program.def_ty(def))
+        });
         let def = &self.program.defs[def];
         self.define(&def.name, kind, ty, def.span, None)
     }
@@ -359,11 +363,25 @@ impl Collector<'_> {
     /// Define the parameters or inputs `locals` declares, visible across their declaration.
     fn inputs(&mut self, locals: &Arena<Local>, inputs: &[LocalId], map: &BodySourceMap) {
         for &input in inputs {
-            let ty = map.types.get(&input).cloned();
+            let ty = self.declared(locals, map, input);
             let visible = Some(map.declaration);
             let name = &locals[input].name;
             self.define(name, SymbolKind::Parameter, ty, map.locals[&input], visible);
         }
+    }
+
+    /// The type `local` declares, as written with its array sizes folded.
+    fn declared(
+        &self,
+        locals: &Arena<Local>,
+        map: &BodySourceMap,
+        local: LocalId,
+    ) -> Option<TypeName> {
+        let written = map.types.get(&local)?;
+        Some(match &locals[local].ty {
+            Some(ty) => (self.program).spelled(self.file, written, &self.program.ty(ty)),
+            None => written.clone(),
+        })
     }
 
     fn local(&mut self, at: At, local: LocalId, ty: Option<TypeName>, start: usize, end: usize) {
@@ -394,12 +412,13 @@ impl Collector<'_> {
             let after = map.stmts[&statement].end;
             match &body.stmts[statement] {
                 Stmt::Declare { local, .. } => {
-                    let ty = map.types.get(local).cloned();
+                    let ty = self.declared(&body.locals, map, *local);
                     self.local(at, *local, ty, after, end)
                 }
                 Stmt::Let { local, value, .. } => {
                     let inferred = || known(&self.type_of(at, *value)?);
-                    let ty = map.types.get(local).cloned().or_else(inferred);
+                    let declared = self.declared(&body.locals, map, *local);
+                    let ty = declared.or_else(inferred);
                     self.local(at, *local, ty, after, end);
                 }
                 Stmt::If {
