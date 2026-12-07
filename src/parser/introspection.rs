@@ -27,6 +27,9 @@ type Member<'s, 'a> = (ExprKind, usize, &'s [Suffix<'a>]);
 /// Resolve the member chain of `this`: `this.tunnel(...)`, `this.activeInputIndex` or
 /// `this.expiry`, then the suffixes after it. A chain that spells no member reads as the path
 /// it spells, which validation reports.
+// Out of line, as is `parse_tx_chain`: inlined, their locals join `parse_chain`'s frame, which
+// every nested operand stacks.
+#[inline(never)]
 pub(crate) fn parse_this_chain(
     this: Expression,
     suffixes: &[Suffix],
@@ -50,6 +53,7 @@ pub(crate) fn parse_this_chain(
 
 /// Resolve the member chain of `tx` left to right, then the suffixes after the member. A chain
 /// that spells no member reads as the path it spells, which validation reports.
+#[inline(never)]
 pub(crate) fn parse_tx_chain(
     tx: Expression,
     suffixes: &[Suffix],

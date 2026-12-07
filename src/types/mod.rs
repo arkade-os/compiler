@@ -408,7 +408,7 @@ impl Typing<'_> {
             } = &mut expression.kind
             {
                 let (parameters, result) = signatures.get(name).cloned().unzip();
-                *return_type = result.flatten();
+                *return_type = result.flatten().map(Box::new);
                 for (arg, parameter) in args.iter_mut().zip(parameters.unwrap_or_default()) {
                     self.expect(arg, &parameter.ark_type());
                 }
@@ -677,7 +677,7 @@ pub(crate) fn digest_accepts(hash_fn: &HashFn, t: &ArkType) -> bool {
 fn infer_type(expr: &Expression, scope: &Scope) -> ArkType {
     match &expr.kind {
         ExprKind::Call { return_type, .. } => return_type
-            .as_ref()
+            .as_deref()
             .map_or(ArkType::Void, TypeName::ark_type),
         ExprKind::Literal(value) if matches!(value.as_str(), "true" | "false") => ArkType::Bool,
         ExprKind::Literal(value) if value.starts_with("0x") => {

@@ -1375,8 +1375,8 @@ fn load(
                         return Ok(());
                     }
                     if group == &contract.name || visible_contracts.contains(group) {
-                        expression.names =
-                            [library.names.clone(), mem::take(&mut expression.names)].concat();
+                        let names = mem::take(&mut expression.names);
+                        expression.names = library.names.iter().copied().chain(names).collect();
                         expression.kind = ExprKind::Call {
                             name: format!("{group}.controlIs"),
                             args: vec![*asset_id.clone()],

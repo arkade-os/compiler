@@ -918,12 +918,15 @@ fn parse_assignment_target(pair: Pair<Rule>) -> Result<(AssignmentTarget, Vec<Sp
             kind: ExprKind::Name(path),
             names,
             ..
-        } => (AssignmentTarget::Binding(path), names),
+        } => (AssignmentTarget::Binding(path), names.to_vec()),
         Expression {
             kind: ExprKind::ArrayIndex { array, index },
             names,
             ..
-        } => (AssignmentTarget::ArrayIndex { array, index }, names),
+        } => (
+            AssignmentTarget::ArrayIndex { array, index },
+            names.to_vec(),
+        ),
         value => (AssignmentTarget::Access(Box::new(value)), Vec::new()),
     })
 }
