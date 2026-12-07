@@ -120,7 +120,7 @@ impl Evaluator<'_> {
             }
             Res::Def(def) => self.program.defs[def].name.clone(),
             Res::Local(local) => body.locals[local].name.clone(),
-            Res::Operator(_) | Res::Err => String::new(),
+            Res::Operator(_) | Res::Err => place.written.key(),
         };
         Err(ConstantError::UnknownConstant { name })
     }
