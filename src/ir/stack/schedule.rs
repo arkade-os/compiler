@@ -278,10 +278,12 @@ impl Scheduler<'_> {
                 unreachable!("matched above");
             };
             let args = self.cheaper_order(fused, &inst.args)?;
+            out.push(Item::Loc(inst.origin));
             self.operands(&args, out)?;
             if let Some(opcode) = unverified {
                 out.push(Item::Op(opcode));
             }
+            out.push(Item::Loc(None));
             for _ in inst.args.len()..self.stack.len() {
                 out.push(Item::Op(Opcode::Nip));
             }
@@ -290,6 +292,7 @@ impl Scheduler<'_> {
         if let Some(last) = last {
             self.inst(last, out)?;
         }
+        out.push(Item::Loc(None));
         let mut left = self.stack.len();
         while left >= 2 {
             out.push(Item::Op(Opcode::Drop2));
@@ -313,6 +316,7 @@ impl Scheduler<'_> {
 
     fn inst(&mut self, id: InstId, out: &mut Block) -> Result {
         let inst = &self.function.insts[id];
+        out.push(Item::Loc(inst.origin));
         match &inst.kind {
             InstKind::Const(_) | InstKind::Constructor(_) | InstKind::Contract { .. } => Ok(()),
             InstKind::Cast => {
@@ -722,6 +726,7 @@ impl Scheduler<'_> {
         }
         let (_, target, fits) = best.expect("two candidates");
         let mut blocks = arms.into_iter().zip(fits).map(|((mut block, ..), fit)| {
+            block.push(Item::Loc(None));
             block.extend(fit);
             block
         });
@@ -965,6 +970,7 @@ pub(super) fn bytes(block: &[Item]) -> usize {
         .map(|item| match item {
             Item::Push(push) => push_bytes(push),
             Item::Op(_) => 1,
+            Item::Loc(_) => 0,
             Item::If { then, otherwise } => {
                 let otherwise = match otherwise.is_empty() {
                     true => 0,

@@ -1,6 +1,6 @@
 use super::schedule::{bytes, orders, schedule_in, Order};
 use super::simulate::{trace_script, validate, Term, Terms};
-use super::{compile, print, Block, Item, Push};
+use super::{asm, compile, print, Block, Item, Push};
 use crate::hir::{Program, SourceFile};
 use crate::ir::{lower, Function, InstKind, Literal, Module};
 use crate::opcodes::Opcode::{self, *};
@@ -190,6 +190,8 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
                 );
                 let optimized = super::peephole::peephole(script.clone());
                 assert_eq!(validate(function, &optimized), Ok(()), "{}", function.name);
+                let without = super::peephole::peephole(unmarked(&script));
+                assert_eq!(unmarked(&optimized), without, "{}", function.name);
                 let cost = |script| bytes(&super::peephole::peephole(script));
                 let costs = orders().map(|order| schedule_in(function, order));
                 let costs = costs.map(|block| block.map(cost).expect("an order fails"));
@@ -516,7 +518,11 @@ fn an_array_read_and_written_at_a_runtime_index_validates() {
     assert!(printed.contains("OP_PUT"), "{printed}");
     let mut unchecked = super::schedule::schedule(spend(&module)).unwrap();
     let within = unchecked.iter().position(|item| *item == Item::Op(Within));
-    unchecked[within.unwrap() + 1] = Item::Op(Drop);
+    let verify = unchecked
+        .iter()
+        .skip(within.unwrap())
+        .position(|item| *item == Item::Op(Verify));
+    unchecked[within.unwrap() + verify.unwrap()] = Item::Op(Drop);
     let error = validate(spend(&module), &unchecked).unwrap_err();
     assert!(error.contains("that no check bounds"), "{error}");
 }
@@ -619,4 +625,35 @@ fn without_optimize_the_script_follows_the_source_and_still_validates() {
     assert!(printed.contains("OP_2 OP_3 OP_ADD"), "{printed}");
     let optimized = print(&compile(spend(&module(source)), CompileOptions::default()).unwrap());
     assert!(!optimized.contains("OP_2 OP_3"), "{optimized}");
+}
+
+/// `block` without its `Loc` markers.
+fn unmarked(block: &[Item]) -> Block {
+    let items = block.iter().filter(|item| !matches!(item, Item::Loc(_)));
+    let items = items.map(|item| match item {
+        Item::If { then, otherwise } => Item::If {
+            then: unmarked(then),
+            otherwise: unmarked(otherwise),
+        },
+        item => item.clone(),
+    });
+    items.collect()
+}
+
+#[test]
+fn each_statement_maps_its_run_of_tokens_and_the_cleanup_none() {
+    let source = "contract C() { function spend(int a, int b) {
+        require(a > 1, \"small a\");
+        require(b > 2);
+    } }";
+    let module = module(source);
+    let (tokens, runs) = asm(&compile(spend(&module), CompileOptions::default()).unwrap());
+    let lines: Vec<usize> = runs.iter().map(|(_, (_, span))| span.start).collect();
+    let first = source.find("require(a").unwrap();
+    let second = source.find("require(b").unwrap();
+    assert_eq!(lines, [first, second], "{tokens:?} {runs:?}");
+    let [(a, _), (b, _)] = runs[..] else {
+        unreachable!()
+    };
+    assert!(a[1] <= b[0] && b[1] <= tokens.len(), "{tokens:?} {runs:?}");
 }

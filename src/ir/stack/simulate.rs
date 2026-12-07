@@ -454,6 +454,7 @@ impl Machine<'_> {
                     self.stack.push(term);
                 }
                 Item::Op(opcode) => self.op(*opcode)?,
+                Item::Loc(_) => {}
                 Item::If { then, otherwise } => {
                     let condition = self.pop()?;
                     let known = self.terms.literal(condition).and_then(|c| truth(&c));

@@ -6,22 +6,38 @@ use crate::ir::Literal;
 use crate::opcodes::rewrites::simplify_end;
 use crate::opcodes::Opcode;
 
+/// Rewrites look through `Loc` markers, so the source map never changes the code; an opcode a
+/// rule merges keeps the statement of the window's first.
 pub(super) fn peephole(block: Block) -> Block {
     let mut optimized: Block = Vec::with_capacity(block.len());
+    let mut marks: Vec<(usize, Item)> = Vec::new();
     for item in block {
         let item = match item {
             Item::If { then, otherwise } => Item::If {
                 then: peephole(then),
                 otherwise: peephole(otherwise),
             },
+            Item::Loc(_) => {
+                marks.push((optimized.len(), item));
+                continue;
+            }
             item => item,
         };
         optimized.push(item);
         simplify_end(&mut optimized, is, |_, _, to| {
             to.iter().map(|&opcode| emit(opcode)).collect()
         });
+        marks.retain(|&(at, _)| at < optimized.len());
     }
-    optimized
+    let mut marked = Vec::with_capacity(optimized.len() + marks.len());
+    let mut marks = marks.into_iter().peekable();
+    for (at, item) in optimized.into_iter().enumerate() {
+        while let Some((_, mark)) = marks.next_if(|&(mark, _)| mark == at) {
+            marked.push(mark);
+        }
+        marked.push(item);
+    }
+    marked
 }
 
 /// Whether `item` is `opcode`, a small number's push being its opcode.
