@@ -128,7 +128,9 @@ emits, so a rewrite that needs one item to be a number can be applied where that
 The solver sees items as opaque values with a numeric reading, a size and a truth value, and
 only the facts about them that `prove.rs` asserts. Every such fact must hold in the VM. Hashes
 and reads of the transaction, its packets and its assets are unknown functions with known sizes
-and ranges. The tests also prove every entry of the compiler's own rewrite table.
+and ranges. The tests also prove every entry of the compiler's own rewrite table, and the laws
+the IR translation validator in `src/ir/stack/simulate.rs` normalizes terms by, each with a
+side condition shown necessary by a stack the interpreter tells apart.
 
 `OP_CHECKSIG`, `OP_CHECKSIGVERIFY` and `OP_CHECKSIGFROMSTACK` exist only in the solver's model,
 as unknown functions of the items they pop and of the transaction. The interpreter does not run
@@ -147,3 +149,7 @@ the facts must admit what the VM does: for the vectors that `tools/superopt/chec
 with every item pinned to its real value, the solver must find the VM's result possible.
 `SUPEROPT_AUDIT_EVERY=1` checks every vector instead of one in a hundred, and
 `SUPEROPT_AUDIT_LEN=3` refutes candidates up to three bytes.
+
+A third test drops and negates each fact in turn and requires some other test to fail. The
+mutants no test catches are listed in `UNDETECTED` in `tools/superopt/src/prove.rs`: a fact
+there is unused or untested.
