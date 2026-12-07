@@ -102,22 +102,59 @@ impl Terms {
         self.run(Opcode::Verify, vec![result], path, applied)
     }
 
+    /// Shared subterms print once per use, so a term prints in space exponential in its size;
+    /// the print stops at a fixed length instead.
     fn show(&self, term: TermId) -> String {
-        let all = |terms: &[TermId]| terms.iter().map(|&t| self.show(t)).collect::<Vec<_>>();
+        let mut out = String::new();
+        self.write(term, &mut out, 300);
+        out
+    }
+
+    fn write(&self, term: TermId, out: &mut String, end: usize) {
+        if out.len() >= end {
+            out.push('…');
+            return;
+        }
+        let list = |terms: &[TermId], out: &mut String| {
+            for (i, &t) in terms.iter().enumerate() {
+                if out.len() >= end {
+                    out.push('…');
+                    break;
+                }
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                self.write(t, out, end);
+            }
+        };
         match &self.terms[term] {
-            Term::Input(index) => format!("in{index}"),
-            Term::Push(push) => super::print(&[super::Item::Push(push.clone())]),
-            Term::Apply(opcode, args) => format!("{}({})", opcode.name(), all(args).join(", ")),
-            Term::Out(applied, 0) => self.show(*applied),
-            Term::Out(applied, index) => format!("{}.{index}", self.show(*applied)),
-            Term::Phi(c, a, b) => format!(
-                "({} ? {} : {})",
-                self.show(*c),
-                self.show(*a),
-                self.show(*b)
-            ),
+            Term::Input(index) => out.push_str(&format!("in{index}")),
+            Term::Push(push) => out.push_str(&super::print(&[super::Item::Push(push.clone())])),
+            Term::Apply(opcode, args) => {
+                out.push_str(&format!("{}(", opcode.name()));
+                list(args, out);
+                out.push(')');
+            }
+            Term::Out(applied, 0) => self.write(*applied, out, end),
+            Term::Out(applied, index) => {
+                self.write(*applied, out, end);
+                out.push_str(&format!(".{index}"));
+            }
+            Term::Phi(c, a, b) => {
+                out.push('(');
+                self.write(*c, out, end);
+                out.push_str(" ? ");
+                self.write(*a, out, end);
+                out.push_str(" : ");
+                self.write(*b, out, end);
+                out.push(')');
+            }
             Term::Select(index, choices) => {
-                format!("[{}][{}]", all(choices).join(", "), self.show(*index))
+                out.push('[');
+                list(choices, out);
+                out.push_str("][");
+                self.write(*index, out, end);
+                out.push(']');
             }
         }
     }
