@@ -6,6 +6,7 @@ use crate::ir::{lower, Function, InstKind, Literal, Module};
 use crate::opcodes::Opcode::{self, *};
 use crate::{imports, parser};
 use std::fs;
+use std::time::{Duration, Instant};
 
 fn module(source: &str) -> Module {
     let mut program = Program::default();
@@ -547,4 +548,17 @@ fn a_script_is_validated_after_its_opcodes_are_rewritten() {
     let module = module(source);
     let printed = print(&compile(spend(&module)).unwrap());
     assert!(printed.contains("OP_0NOTEQUAL OP_VERIFY"), "{printed}");
+}
+
+#[test]
+fn a_deep_expression_schedules_in_time_linear_in_its_depth() {
+    let sum = (0..10).fold("a".to_string(), |sum, i| {
+        format!("(b + ({sum} * {}))", i + 2)
+    });
+    let source =
+        format!("contract C() {{ function spend(int a, int b) {{ require({sum} > 0); }} }}");
+    let module = module(&source);
+    let started = Instant::now();
+    compile(spend(&module)).unwrap();
+    assert!(started.elapsed() < Duration::from_secs(1));
 }
