@@ -861,3 +861,22 @@ fn code_after_an_arm_that_returns_lowers_into_the_other_arm() {
     });
     assert!(results.into_iter().all(|n| n <= 1), "{}", module.print());
 }
+
+#[test]
+fn a_local_declared_in_an_arm_does_not_join_after_an_arm_that_returned() {
+    let printed = lowered(
+        "contract C(int[3] xs) {
+            private function f(int t, bool b) int {
+                for (i, z) in [1, 2] {
+                    if (b) { return t; }
+                    int[3] copy = xs;
+                    t = t + copy[0];
+                }
+                return t;
+            }
+            function spend(int v, bool b) { require(f(v, b) >= 0); }
+        }",
+    );
+    let first_if = printed.lines().find(|line| line.contains("= if")).unwrap();
+    assert!(first_if.matches(": int").count() <= 2, "{printed}");
+}
