@@ -846,3 +846,20 @@ contract Loops() {
         assert!(error.contains(expected), "{iterable}: {error}");
     }
 }
+
+#[test]
+fn a_loop_reads_each_element_after_the_writes_before_it() {
+    let source = "struct S { int[2] vals; } contract C() { function spend(int expected) {
+        S[2] local = [{ vals: [1, 2] }, { vals: [3, 4] }];
+        int k = 0;
+        int total = 0;
+        for (j, y) in local[k].vals { total = total + y; k = k + 1; }
+        for (j, y) in local[0].vals { local[0].vals[1] = 100; total = total * 10 + y; }
+        require(total == expected);
+    } }";
+    let output = arkade_compiler::compile(source).unwrap();
+    assert_eq!(
+        common::arkade_asm_tokens(&output, "spend"),
+        ["610", "OP_NUMEQUAL"]
+    );
+}
