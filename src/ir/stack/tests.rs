@@ -686,3 +686,15 @@ fn a_value_compared_with_itself_validates_once_the_comparison_is_rewritten_away(
         print(&script)
     );
 }
+
+#[test]
+fn a_source_sum_on_a_checked_index_validates() {
+    let module = module(
+        "struct Row { int[2] vals; int[498] padding; }
+        contract C(Row[2] rows) { function spend(int k, int n) {
+            for (j, y) in rows[k].vals { k = k + 1; }
+            require(k == n + rows[k - 2].vals.length);
+        } }",
+    );
+    assert!(compile(spend(&module), CompileOptions::default()).is_ok());
+}
