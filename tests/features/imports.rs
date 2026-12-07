@@ -1845,3 +1845,53 @@ fn package_imports_select_and_alias_names_from_the_root_and_include_paths() {
         assert!(checked.ends_with(&format!(": {message}\n")), "{checked}");
     }
 }
+
+#[test]
+fn a_literal_of_a_struct_an_import_does_not_list_is_checked() {
+    let library = "struct Pair { int a; int b; } library L { function sum(Pair p) int { return p.a + p.b; } }";
+    for (literal, expected) in [
+        ("{a: 1, b: 2, bogus: 3}", "unknown field 'bogus'"),
+        ("{a: 1, b: true}", "expected 'int', got 'bool'"),
+        ("{a: 1, b: 2, a: 5}", "duplicate field 'a'"),
+    ] {
+        let main = format!(
+            "import {{ L }} from \"lib.ark\"; contract C() {{ function f(int x) {{ require(L.sum({literal}) == x); }} }}"
+        );
+        let error = project("main.ark", &[("main.ark", &main), ("lib.ark", library)]).unwrap_err();
+        assert!(error.to_string().contains(expected), "{literal}: {error}");
+    }
+}
+
+#[test]
+fn a_nested_literal_is_checked_against_the_struct_its_declaring_file_names() {
+    let inner = "struct Inner { int n; }";
+    let aliased = "import { Inner as Q } from \"inner.ark\"; struct Pair { Q item; } library L { function value(Pair p) int { return p.item.n; } }";
+    let shadowed = "struct Inner { int n; } struct Pair { Inner item; } library L { function value(Pair p) int { return p.item.n; } }";
+    for (library, local) in [(aliased, "Q"), (shadowed, "Inner")] {
+        let main = format!(
+            "import {{ L }} from \"lib.ark\"; struct {local} {{ bool other; }} contract C() {{ function f(int x, {local} q) {{ require(q.other); require(L.value({{item: {{n: 1}}}}) == x); }} }}"
+        );
+        let files = [
+            ("main.ark", main.as_str()),
+            ("lib.ark", library),
+            ("inner.ark", inner),
+        ];
+        project("main.ark", &files).unwrap();
+    }
+}
+
+#[test]
+fn a_struct_only_file_reports_an_unknown_field_type_where_it_is_written() {
+    let types = "struct Bad { Missing value; }";
+    let main = "import \"./types.ark\"; contract C(Bad b, pubkey owner) { function spend(signature s) { require(checkSig(s, owner)); } }";
+    let files = [("main.ark", main), ("types.ark", types)];
+    for entry in ["main.ark", "types.ark"] {
+        let error = project(entry, &files).unwrap_err().to_string();
+        let expected = "line 1, column 22: unknown type 'Missing'; import its defining file";
+        assert!(error.contains(expected), "{entry}: {error}");
+        assert!(
+            !error.contains("contract name must not be empty"),
+            "{entry}: {error}"
+        );
+    }
+}

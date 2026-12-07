@@ -4,7 +4,7 @@
 
 use crate::builtins;
 use crate::compiler::constants::{self, ConstantError};
-use crate::models::{ExprKind, Expression, OperandDomainError, Path};
+use crate::models::{Expression, OperandDomainError, Path};
 
 pub(crate) const BUILTIN_SIGNATURES: &[(&str, &[&str])] = &[
     ("tx.packet", &["int"]),
@@ -50,10 +50,20 @@ pub(crate) fn constant_domain_error(
     operand: &Expression,
     constant: &mut impl FnMut(&Path) -> Result<String, ConstantError>,
 ) -> Option<OperandDomainError> {
+    if !CONSTANT_DOMAINS
+        .iter()
+        .any(|(builtin, at, ..)| *builtin == name && *at == index)
+    {
+        return None;
+    }
+    domain_error(name, index, constants::evaluate(operand, constant).ok()?)
+}
+
+/// The error of the constant `value` as operand `index` of `name`, if outside its domain.
+pub(crate) fn domain_error(name: &str, index: usize, value: String) -> Option<OperandDomainError> {
     let &(builtin, _, operand_name, ranges) = CONSTANT_DOMAINS
         .iter()
         .find(|(builtin, at, ..)| *builtin == name && *at == index)?;
-    let value = constants::evaluate(operand, constant).ok()?;
     let accepted = value.parse::<i128>().map_or_else(
         |_| {
             // An i128::MAX upper bound denotes an unbounded domain.
@@ -81,36 +91,6 @@ pub(crate) fn find(name: &str) -> Option<Vec<&'static str>> {
         .iter()
         .find(|(builtin, _)| *builtin == name)
         .map(|(_, params)| params.to_vec())
-}
-
-/// `expr`'s builtin name and argument expressions, in the order of [`find`]'s signature.
-pub(crate) fn operands(expr: &Expression) -> Option<(&'static str, Vec<&Expression>)> {
-    Some(match &expr.kind {
-        ExprKind::Builtin { builtin, args } => (builtin.name, args.iter().collect()),
-        ExprKind::PacketInspect { packet_type, .. } => ("tx.packet", vec![packet_type]),
-        ExprKind::IntentInspect { path, .. } => ("tx.proof", vec![path]),
-        ExprKind::InputPacketInspect {
-            index, packet_type, ..
-        } => ("tx.inputs[].packet", vec![index, packet_type]),
-        ExprKind::InputIntrospection { index, .. } => ("tx.inputs[]", vec![index]),
-        ExprKind::OutputIntrospection { index, .. } => ("tx.outputs[]", vec![index]),
-        ExprKind::AssetGroupAt { index } => ("tx.assetGroups[]", vec![index]),
-        ExprKind::GroupProperty { group, .. } => ("asset group property", vec![group]),
-        ExprKind::GroupControlIs { group, .. } => ("controlIs", vec![group]),
-        ExprKind::GroupIOAccess {
-            group, io_index, ..
-        } => ("asset group inputs/outputs", vec![group, io_index]),
-        ExprKind::AssetCount { index, .. } => ("tx.inputs[].assets", vec![index]),
-        ExprKind::AssetAt {
-            io_index,
-            asset_index,
-            ..
-        } => ("tx.inputs[].assets[]", vec![io_index, asset_index]),
-        ExprKind::AssetLookup { index, .. } => ("tx.inputs[].assets.lookup", vec![index]),
-        ExprKind::AssetHas { index, .. } => ("tx.inputs[].assets.has", vec![index]),
-        ExprKind::AssetTryLookup { index, .. } => ("tx.inputs[].assets.tryLookup", vec![index]),
-        _ => return None,
-    })
 }
 
 #[cfg(test)]

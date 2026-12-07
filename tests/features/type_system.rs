@@ -770,3 +770,26 @@ fn parse_errors_name_tokens_not_grammar_rules() {
         "{error}"
     );
 }
+
+#[test]
+fn a_folded_expression_checks_its_logical_operands() {
+    let spend = |body: &str| {
+        compile(&format!(
+            "contract C(pubkey owner) {{ function spend(signature s, int n) {{ {body} require(checkSig(s, owner)); }} }}"
+        ))
+    };
+    let tunnel = |script: &str| {
+        format!("require(this.tunnel(0, {{ script: {script}, value: true, assets: true }})); require(n > 0);")
+    };
+    for body in [
+        "for (1 || 3) { require(n > 0); }".to_string(),
+        "for (i) in (0 && 1)..(7 || 2) { require(n > i); }".to_string(),
+        tunnel("true || 1"),
+        tunnel("1 || true"),
+    ] {
+        assert!(spend(&body).is_err(), "{body}");
+    }
+    spend("for (1 + 2) { require(n > 0); }").unwrap();
+    spend(&tunnel("true || false")).unwrap();
+    spend(&tunnel("true || (1 / 0 == 0)")).unwrap();
+}

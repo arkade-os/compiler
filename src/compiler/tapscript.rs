@@ -606,17 +606,21 @@ pub(crate) fn shared_tweak_func(
     Ok(target)
 }
 
-/// Whether `function` keeps its synthesized default leaf: it is not private, and no author-written
+/// Whether `func` keeps its synthesized default leaf: it is not private, and no author-written
 /// non-CSV leaf joins its spend group. An offchain spend sets nSequence final, so a CSV leaf is
 /// never an offchain path; the default stays beside it and keeps the Arkade Script reachable
 /// offchain.
-pub(crate) fn keeps_default_leaf(contract: &Contract, function: &Function) -> bool {
-    !function.is_private
+pub(crate) fn keeps_default_leaf(contract: &Contract, func: &str) -> bool {
+    let private = |f: &Function| f.is_private && f.name == func;
+    !contract.functions.iter().any(private)
         && !contract.tapscripts.iter().any(|ts| {
             assemble_closure(ts).is_ok_and(|c| {
                 c.class.is_forfeit()
-                    && shared_tweak_func(&ts.name, &c.keys).ok().flatten().as_ref()
-                        == Some(&function.name)
+                    && shared_tweak_func(&ts.name, &c.keys)
+                        .ok()
+                        .flatten()
+                        .as_deref()
+                        == Some(func)
             })
         })
 }
@@ -1041,7 +1045,7 @@ pub(crate) fn build_function_groups(
     {
         let arkade = scripts.remove(&f.name);
         let mut leaves = grouped.remove(&f.name).unwrap_or_default();
-        if keeps_default_leaf(contract, f) {
+        if keeps_default_leaf(contract, &f.name) {
             leaves.insert(0, synthesize_default_leaf(&f.name));
         }
         groups.push(AbiFunctionGroup {
@@ -1131,6 +1135,7 @@ mod tests {
             attributes: vec![],
             name: "t".into(),
             inputs: vec![],
+            requires: vec![],
             items,
         }
     }
@@ -1333,6 +1338,7 @@ mod tests {
             attributes: vec![],
             name: name.into(),
             inputs: sig_params(keys.len()),
+            requires: vec![],
             items: vec![sig(keys)],
         }
     }
@@ -1449,6 +1455,7 @@ mod tests {
             attributes: vec![],
             name: "unilateral".into(),
             inputs: vec![],
+            requires: vec![],
             items: vec![sig(vec![ident("owner")])],
         };
         let c = contract_with(&["claim"], vec![leaf.clone()]);
@@ -1481,6 +1488,7 @@ mod tests {
             attributes: vec![],
             name: "liquidate".into(),
             inputs: sig_params(2),
+            requires: vec![],
             items: vec![sig(vec![ident("owner"), ident("backup")])],
         };
         let c = contract_with(&[], vec![leaf.clone()]);
@@ -1511,6 +1519,7 @@ mod tests {
             attributes: vec![],
             name: "unilateral".into(),
             inputs: sig_params(1),
+            requires: vec![],
             items: vec![
                 TapItem::Older {
                     value: TapOperand::Literal("512".into()),
@@ -1533,6 +1542,7 @@ mod tests {
             attributes: vec![],
             name: "x".into(),
             inputs: vec![],
+            requires: vec![],
             items: vec![sig(vec![ident("operator"), ident("ghost")])],
         };
         let c = contract_with(&[], vec![leaf.clone()]);
@@ -1652,6 +1662,7 @@ mod tests {
                 attributes: vec![],
                 name: "exit".into(),
                 inputs: sig_params(2),
+                requires: vec![],
                 items: vec![timelock, sig(vec![ident("operator"), ident("owner")])],
             };
             let c = contract_with(&[], vec![leaf.clone()]);
@@ -1696,6 +1707,7 @@ mod tests {
                 name: "operatorSig".into(),
                 param_type: "signature".into(),
             }],
+            requires: vec![],
             items: vec![TapItem::Sig {
                 keys: vec![ident("operator"), tweak("operator", "x")],
                 sigs: vec!["operatorSig".into()],
@@ -1719,6 +1731,7 @@ mod tests {
             attributes: vec![],
             name: "x".into(),
             inputs: vec![],
+            requires: vec![],
             items: vec![TapItem::Sig {
                 keys: vec![ident("operator")],
                 sigs: vec!["ghostSig".into()],
@@ -1742,6 +1755,7 @@ mod tests {
             attributes: vec![],
             name: "exit".into(),
             inputs: sig_params(1),
+            requires: vec![],
             items: vec![
                 TapItem::After {
                     value: TapOperand::Name("typoDelay".into()),
@@ -1779,6 +1793,7 @@ mod tests {
                     param_type: "signature".into(),
                 },
             ],
+            requires: vec![],
             items: vec![
                 TapItem::Hash {
                     hash_fn: HashFn::Hash160,
@@ -1826,6 +1841,7 @@ mod tests {
                     param_type: "signature".into(),
                 },
             ],
+            requires: vec![],
             items: vec![
                 TapItem::Hash {
                     hash_fn: HashFn::Hash160,
@@ -1868,6 +1884,7 @@ mod tests {
             attributes: vec![],
             name: "refund".into(),
             inputs: sig_params(1),
+            requires: vec![],
             items: vec![
                 TapItem::After {
                     value: TapOperand::Name("refundTime".into()),
@@ -1901,6 +1918,7 @@ mod tests {
                 name: "senderSig".into(),
                 param_type: "signature".into(),
             }],
+            requires: vec![],
             items: vec![
                 TapItem::Older {
                     value: TapOperand::Literal("512".into()),
