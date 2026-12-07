@@ -782,3 +782,14 @@ fn the_record_count_of_a_group_read_from_the_transaction_lowers() {
         "{printed}"
     );
 }
+
+#[test]
+fn a_constant_number_converted_to_bytes_folds_to_its_bytes() {
+    let module = module(
+        "contract C() { function spend(bytes data) {
+            require(int2bytes(127, 1) + int2bytes(-128, 2) + int2bytes(0, 0) == data);
+        } }",
+    );
+    let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
+    assert!(printed.starts_with("0x7f8080 OP_EQUAL"), "{printed}");
+}
