@@ -713,3 +713,17 @@ fn a_local_assigned_only_where_no_arm_returned_lowers() {
     );
     assert!(compile(spend(&module), CompileOptions::default()).is_ok());
 }
+
+#[test]
+fn the_length_of_an_unassigned_array_is_its_declared_length() {
+    let module = module(
+        "struct Pair { int a; int[2] b; }
+        contract C() { function spend(int input) {
+            Pair x;
+            require(x.b.length == 2);
+            x = { a: input, b: [7, 9] };
+            require(x.a == input);
+        } }",
+    );
+    assert!(compile(spend(&module), CompileOptions::default()).is_ok());
+}
