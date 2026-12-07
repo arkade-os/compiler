@@ -281,6 +281,27 @@ impl Terms {
         (term, 0)
     }
 
+    /// Whether `opcode` adds a constant to a bounded index, which cannot overflow.
+    fn bounded_sum(
+        &mut self,
+        opcode: Opcode,
+        args: &[TermId],
+        bounded: &HashMap<TermId, usize>,
+    ) -> bool {
+        if !matches!(opcode, Opcode::Add | Opcode::Add1) {
+            return false;
+        }
+        let sum = self.apply(opcode, args.to_vec());
+        let sum = self.out(sum, 0);
+        let (index, from) = self.offset(sum);
+        let length = match bounded.contains_key(&sum) {
+            true => None,
+            false => bounded.get(&index).copied(),
+        };
+        let end = length.and_then(|length| from.checked_add(length));
+        end.is_some_and(|end| end <= 1 << 31) && index != sum
+    }
+
     /// The index and length `term` checks for as `OP_WITHIN(index, 0, length)`.
     fn within(&self, term: TermId) -> Option<(TermId, usize)> {
         let Term::Out(applied, 0) = self.terms[term] else {
@@ -672,7 +693,7 @@ impl Machine<'_> {
                 let checked = (opcode == Opcode::Verify)
                     .then(|| self.terms.within(args[0]))
                     .flatten();
-                let applied = match self.depth_sum(opcode, &args) {
+                let applied = match self.terms.bounded_sum(opcode, &args, &self.bounded) {
                     true => self.terms.apply(opcode, args),
                     false => self.applied(opcode, args),
                 };
@@ -686,22 +707,6 @@ impl Machine<'_> {
             }
         }
         Ok(())
-    }
-
-    /// Whether `opcode` adds a constant to a bounded index, which cannot overflow.
-    fn depth_sum(&mut self, opcode: Opcode, args: &[TermId]) -> bool {
-        if !matches!(opcode, Opcode::Add | Opcode::Add1) {
-            return false;
-        }
-        let sum = self.terms.apply(opcode, args.to_vec());
-        let sum = self.terms.out(sum, 0);
-        let (index, from) = self.terms.offset(sum);
-        let length = match self.bounded.contains_key(&sum) {
-            true => None,
-            false => self.bounded.get(&index).copied(),
-        };
-        let end = length.and_then(|length| from.checked_add(length));
-        end.is_some_and(|end| end <= 1 << 31) && index != sum
     }
 
     fn applied(&mut self, opcode: Opcode, args: Vec<TermId>) -> TermId {
@@ -742,6 +747,7 @@ pub(super) fn trace_ir(function: &Function, terms: &mut Terms) -> Result<Trace> 
         values: HashMap::new(),
         path: Vec::new(),
         applied: Vec::new(),
+        bounded: HashMap::new(),
     };
     for (index, &param) in function.params().iter().enumerate() {
         let input = tracer.terms.intern(Term::Input(index));
@@ -760,6 +766,8 @@ struct IrTracer<'a> {
     values: HashMap<ValueId, TermId>,
     path: Path,
     applied: Vec<(Path, TermId)>,
+    /// As the script tracer keeps them, so a sum both sides know cannot overflow is no event.
+    bounded: HashMap<TermId, usize>,
 }
 
 impl IrTracer<'_> {
@@ -781,7 +789,16 @@ impl IrTracer<'_> {
                 }
                 InstKind::Cast => args,
                 InstKind::Op(opcode) => {
-                    let applied = self.terms.run(*opcode, args, &self.path, &mut self.applied);
+                    let checked = (*opcode == Opcode::Verify)
+                        .then(|| self.terms.within(args[0]))
+                        .flatten();
+                    let applied = match self.terms.bounded_sum(*opcode, &args, &self.bounded) {
+                        true => self.terms.apply(*opcode, args),
+                        false => self.terms.run(*opcode, args, &self.path, &mut self.applied),
+                    };
+                    if let Some((index, length)) = checked {
+                        self.bounded.insert(index, length);
+                    }
                     (0..inst.results.len())
                         .map(|index| self.terms.out(applied, index))
                         .collect()
@@ -792,11 +809,14 @@ impl IrTracer<'_> {
                     if let Some(taken) = known {
                         self.region(if taken { *then } else { *otherwise })?
                     } else {
+                        let bounded = self.bounded.clone();
                         self.path.push((condition, true));
                         let then = self.region(*then)?;
+                        self.bounded.clone_from(&bounded);
                         self.path.last_mut().expect("pushed above").1 = false;
                         let otherwise = self.region(*otherwise)?;
                         self.path.pop();
+                        self.bounded = bounded;
                         let joined = then.into_iter().zip(otherwise);
                         joined
                             .map(|(a, b)| self.terms.phi(condition, a, b))
