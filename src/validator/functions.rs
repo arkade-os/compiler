@@ -9,13 +9,13 @@ use super::declarations::Declarations;
 use super::error::{Declared, ValueContext};
 use super::{locate, ValidationError, ValidationIssue};
 use crate::builtins::BUILTINS;
-use crate::compiler::{MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS};
+use crate::compiler::{MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS, MAX_STACK_ITEMS};
 use crate::diagnostics::Span;
 use crate::errors;
 use crate::hir::body::{access_root, Body, Expr, ExprId, LocalId, Res, Stmt, StmtId};
 use crate::hir::ty::Ty;
 use crate::hir::{consts, DefId, DefKind, FileId, Program};
-use crate::models::TypeName;
+use crate::models::{builtin_struct_fields, TypeName};
 use crate::operators::OperatorClass;
 use crate::types::{self, ArkType};
 
@@ -72,9 +72,22 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
     for &function in &functions {
         flows.unrolled_function(function, issues);
         let total = flows.expanded_function(function);
+        let span = program.defs[function].span;
         if total > MAX_EXPANDED_EXPRESSIONS {
-            let span = program.defs[function].span;
             issues.push(ValidationError::ExpansionLimit { total }.at(span));
+        }
+        let Some((body, _)) = program.bodies.get(&function) else {
+            continue;
+        };
+        let params = body
+            .params
+            .iter()
+            .filter_map(|&p| body.locals[p].ty.as_ref());
+        let items = params.fold(0, |all: usize, ty| {
+            all.saturating_add(witness_items(program, &program.ty(ty), 0))
+        });
+        if program.has_own_script(function) && items > MAX_STACK_ITEMS {
+            issues.push(ValidationError::WitnessLimit { items }.at(span));
         }
     }
     for &function in &functions {
@@ -93,6 +106,30 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
             let function = name.clone();
             issues.push(ValidationError::UnenforcedPath { function }.at(span));
         }
+    }
+}
+
+/// The stack items a witness value of type `ty` takes, counted without listing them so that
+/// a type no witness could hold is still measured at once.
+fn witness_items(program: &Program, ty: &Ty, depth: usize) -> usize {
+    // A struct that contains itself is reported elsewhere; this only has to end.
+    if depth > 64 {
+        return 1;
+    }
+    match ty {
+        Ty::Array(element, len) => len.saturating_mul(witness_items(program, element, depth + 1)),
+        Ty::Struct(def) => program
+            .children(*def, DefKind::Field)
+            .fold(0, |all: usize, field| {
+                all.saturating_add(witness_items(program, &program.def_ty(field), depth + 1))
+            }),
+        Ty::Builtin(name) => match builtin_struct_fields(name) {
+            Some(fields) => fields.iter().fold(0, |all: usize, (_, field)| {
+                all.saturating_add(witness_items(program, &Ty::parse(field), depth + 1))
+            }),
+            None => 1,
+        },
+        _ => 1,
     }
 }
 

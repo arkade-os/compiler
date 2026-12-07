@@ -3,7 +3,7 @@
 use std::{error, fmt};
 
 use crate::compiler::constants::ConstantError;
-use crate::compiler::{MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS};
+use crate::compiler::{MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS, MAX_STACK_ITEMS};
 use crate::diagnostics::{CompileError, Span};
 use crate::errors::ErrorCode;
 use crate::models::{LoopRangeError, OperandDomainError, Path, TypeName};
@@ -172,6 +172,9 @@ pub(crate) enum ValidationError {
     },
     ExpansionLimit {
         total: usize,
+    },
+    WitnessLimit {
+        items: usize,
     },
     RequireConditionNotBool {
         actual: TypeName,
@@ -685,6 +688,10 @@ impl fmt::Display for ValidationError {
             ValidationError::LoopRunsZeroTimes => f.write_str(
                 "loop runs zero times, so its body never executes; remove the loop or make it \
                  run at least once",
+            ),
+            ValidationError::WitnessLimit { items } => write!(
+                f,
+                "function takes a witness of {items} items, above the VM limit of {MAX_STACK_ITEMS}"
             ),
             ValidationError::ExpansionLimit { total } => write!(
                 f,

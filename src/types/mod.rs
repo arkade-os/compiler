@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use crate::builtins;
+use crate::compiler::MAX_STACK_ITEMS;
 use crate::models::{
     self, AssignmentTarget, Contract, ExprKind, Expression, GroupIOSource, HashFn,
     LocatedStatement, Parameter, Path, Statement, StructDefinition, TypeName,
@@ -150,6 +151,16 @@ fn insert_type_bindings(
             name.to_string(),
             ArkType::Array(Box::new(base.ark_type()), length),
         );
+        // No value with more elements fits the VM stack, and validation rejects it; binding
+        // each would take memory exponential in the type's dimensions.
+        let mut elements = length;
+        let mut inner = base;
+        while let Some((element, length)) = inner.array_parts() {
+            (elements, inner) = (elements.saturating_mul(length), element);
+        }
+        if elements > MAX_STACK_ITEMS {
+            return;
+        }
         for index in 0..length {
             insert_type_bindings(scope, &format!("{name}[{index}]"), base, structs, stack);
         }
