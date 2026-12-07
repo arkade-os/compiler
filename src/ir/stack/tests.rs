@@ -793,3 +793,19 @@ fn a_constant_number_converted_to_bytes_folds_to_its_bytes() {
     let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
     assert!(printed.starts_with("0x7f8080 OP_EQUAL"), "{printed}");
 }
+
+#[test]
+fn a_transaction_read_of_one_byte_is_read_again_at_each_use() {
+    let module = module(
+        "contract C() { function spend(int fee) {
+            require(tx.outputs[this.activeInputIndex - 1].value + fee
+                >= tx.inputs[this.activeInputIndex].value);
+        } }",
+    );
+    let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
+    assert_eq!(
+        printed.matches("OP_PUSHCURRENTINPUTINDEX").count(),
+        2,
+        "{printed}"
+    );
+}
