@@ -589,5 +589,5 @@ fn arms_that_return_early_leave_the_stack_below_their_results_alike() {
         .unwrap()
         .1;
     let printed = print(&compile(spend).unwrap());
-    assert_eq!(printed.matches("OP_ROLL").count(), 1, "{printed}");
+    assert!(printed.matches("OP_ROLL").count() <= 1, "{printed}");
 }

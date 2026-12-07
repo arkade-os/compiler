@@ -372,7 +372,7 @@ fn builtins_and_introspection_take_operands_in_their_opcodes_order() {
 }
 
 #[test]
-fn a_helper_is_a_function_whose_early_return_guards_what_follows() {
+fn a_helper_is_a_function_whose_code_after_an_early_return_is_the_other_arm() {
     let source = "contract C() {
         private function f(int x) int {
             if (x > 1) { return 7; }
@@ -386,25 +386,19 @@ fn a_helper_is_a_function_whose_early_return_guards_what_follows() {
     let expected = "fn f(v0: int) -> (int) {
   v1: int = const 1
   v2: bool = OP_GREATERTHAN v0, v1
-  v7: bool, v8: int = if v2 {
+  v8: int = if v2 {
     v3: int = const 7
     v4: bool = const 1
-    yield v4, v3
+    yield v3
   } else {
-    v5: bool = const 0
-    v6: int = const 0
-    yield v5, v6
+    v5: int = const 0
+    v6: bool = OP_NUMEQUAL v0, v5
+    OP_VERIFY v6
+    v7: bool = const 1
+    yield v0
   }
-  v12: bool, v13: int = if v7 {
-    yield v7, v8
-  } else {
-    v9: int = const 0
-    v10: bool = OP_NUMEQUAL v0, v9
-    OP_VERIFY v10
-    v11: bool = const 1
-    yield v11, v0
-  }
-  yield v13
+  v9: bool = const 1
+  yield v8
 }
 ";
     assert!(lowered.starts_with(expected), "{lowered}");

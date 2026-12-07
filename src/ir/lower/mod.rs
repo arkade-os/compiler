@@ -221,13 +221,41 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         }
     }
 
-    /// Lowers `statements` up to a `return`; once a path may have returned, the rest runs under
-    /// an `if` on none having.
+    /// Lowers `statements` up to a `return`. After an `if` with an arm that always returns, the
+    /// rest lowers into the other arm; once a path may have returned, under an `if` on none having.
     fn block(&mut self, region: RegionId, statements: &[StmtId]) -> Result<()> {
         for (position, &statement) in statements.iter().enumerate() {
             if self.vars.contains_key(&Var::Returned) {
                 let rest = &statements[position..];
                 return self.unless_returned(region, |this, arm| this.block(arm, rest));
+            }
+            let rest = &statements[position + 1..];
+            if let Stmt::If {
+                condition,
+                then,
+                otherwise,
+            } = &self.body.stmts[statement]
+            {
+                let otherwise = otherwise.as_deref().unwrap_or_default();
+                if !rest.is_empty() && (self.returns(then) || self.returns(otherwise)) {
+                    let (after_then, after_else) = match self.returns(then) {
+                        true => (&[][..], rest),
+                        false => (rest, &[][..]),
+                    };
+                    let condition = self.scalar(region, *condition)?;
+                    return self.branch(
+                        region,
+                        condition,
+                        |this, arm| {
+                            this.scoped(arm, then)?;
+                            this.block(arm, after_then)
+                        },
+                        |this, arm| {
+                            this.scoped(arm, otherwise)?;
+                            this.block(arm, after_else)
+                        },
+                    );
+                }
             }
             self.statement(region, statement)?;
             if matches!(self.body.stmts[statement], Stmt::Return(_)) {
@@ -235,6 +263,21 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             }
         }
         Ok(())
+    }
+
+    /// Whether every path through `statements` returns.
+    fn returns(&self, statements: &[StmtId]) -> bool {
+        statements
+            .iter()
+            .any(|&statement| match &self.body.stmts[statement] {
+                Stmt::Return(_) => true,
+                Stmt::If {
+                    then,
+                    otherwise: Some(otherwise),
+                    ..
+                } => self.returns(then) && self.returns(otherwise),
+                _ => false,
+            })
     }
 
     /// Runs `lower` in `region`, or under an `if` on no path having returned when one may have.
@@ -361,6 +404,11 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         let mut after_then = mem::replace(&mut self.vars, before.clone());
         otherwise(self, else_region)?;
         let mut after_else = mem::replace(&mut self.vars, before.clone());
+        let both_returned = self.returned(&after_then) && self.returned(&after_else);
+        if both_returned {
+            after_then.remove(&Var::Returned);
+            after_else.remove(&Var::Returned);
+        }
         for var in [Var::Returned, Var::Result] {
             self.fill(var, then_region, &mut after_then, &after_else);
             self.fill(var, else_region, &mut after_else, &after_then);
@@ -395,7 +443,22 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             let shape = after_then[&var].as_ref().expect("assigned");
             self.vars.insert(var, Some(shape.refill(&mut outputs)));
         }
+        if both_returned {
+            let returned = self.boolean(region, true);
+            self.vars.insert(Var::Returned, Some(Tree::Leaf(returned)));
+        }
         Ok(())
+    }
+
+    /// Whether `vars` hold that every path has returned, which no `if` then needs to carry.
+    fn returned(&self, vars: &HashMap<Var, Option<Tree<ValueId>>>) -> bool {
+        let Some(Some(Tree::Leaf(value))) = vars.get(&Var::Returned) else {
+            return false;
+        };
+        let super::Def::Result(inst, _) = self.function.values[*value].def else {
+            return false;
+        };
+        self.function.insts[inst].kind == InstKind::Const(Literal::Int("1".to_string()))
     }
 
     /// Gives `arm` a value of `var` when only the other arm assigned it: not returned, or a
