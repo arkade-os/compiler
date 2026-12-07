@@ -545,3 +545,16 @@ fn a_type_sized_by_a_constant_is_shown_with_its_size() {
         assert_eq!(definition.ty.as_ref().unwrap().to_string(), ty, "{name}");
     }
 }
+
+#[test]
+fn a_duplicated_helper_completes_as_its_first_declaration() {
+    let source = "contract C(pubkey owner) { private function helper(int a) int { return a; } private function helper(int a) bool { return a > 0; } function spend(signature s, int n) { require(helper(n) > 0); require(checkSig(s, owner)); } }";
+    let files = BTreeMap::from([("main.ark".to_string(), source.to_string())]);
+    let analysis = analyze("main.ark", &files);
+    let symbols = analysis.symbols();
+    let call = source.find("helper(n)").unwrap();
+    let visible = symbols.visible_at("main.ark", call);
+    let (_, completed) = visible.iter().find(|(name, _)| *name == "helper").unwrap();
+    assert_eq!(*completed, symbols.definition_at("main.ark", call).unwrap());
+    assert_eq!(completed.ty.as_ref().unwrap().to_string(), "int");
+}

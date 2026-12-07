@@ -222,3 +222,15 @@ contract Admin(pubkey adminSig) {
         ]
     );
 }
+
+#[test]
+fn a_timelock_checks_its_logical_operands() {
+    let exit = |delay: &str| {
+        compile(&format!(
+            "contract Demo(pubkey owner) {{ function claim(signature s) {{ require(checkSig(s, owner)); }} function claimExit(signature ownerSig) tapscript {{ require(older({delay})); require(checkSig(ownerSig, tweak(owner, claim))); }} }}"
+        ))
+    };
+    let error = exit("true && 144").unwrap_err().to_string();
+    assert!(error.contains("'&&'"), "{error}");
+    exit("144").unwrap();
+}
