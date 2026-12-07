@@ -482,6 +482,9 @@ pub(super) struct Trace {
 
 type Result<T = ()> = result::Result<T, String>;
 
+/// The most differences, and conditions of each, that a rejection lists.
+const SHOWN: usize = 8;
+
 /// Checks that `script`, run on `function`'s witness, does what the function does: the same
 /// applications on each path, in any order, and only a true result left.
 pub(super) fn validate(function: &Function, script: &[Item]) -> Result {
@@ -535,17 +538,30 @@ fn same_applications(
                 let key = (path, term.index());
                 !other.contains(&key) && seen.insert(key)
             });
-            let shown = only.map(|(path, term)| {
-                let path = path
-                    .iter()
-                    .map(|&(c, arm)| format!("{}{}", ["!", ""][usize::from(arm)], terms.show(c)));
-                format!(
-                    "[{}] {}",
-                    path.collect::<Vec<_>>().join(", "),
-                    terms.show(*term)
-                )
-            });
-            shown.collect::<Vec<_>>().join("; ")
+            let only: Vec<_> = only.collect();
+            let mut shown: Vec<_> = only
+                .iter()
+                .take(SHOWN)
+                .map(|(path, term)| {
+                    let mut conditions: Vec<_> = path
+                        .iter()
+                        .rev()
+                        .take(SHOWN)
+                        .map(|&(c, arm)| {
+                            format!("{}{}", ["!", ""][usize::from(arm)], terms.show(c))
+                        })
+                        .collect();
+                    if path.len() > SHOWN {
+                        conditions.push("…".to_string());
+                    }
+                    conditions.reverse();
+                    format!("[{}] {}", conditions.join(", "), terms.show(*term))
+                })
+                .collect();
+            if only.len() > SHOWN {
+                shown.push(format!("{} more", only.len() - SHOWN));
+            }
+            shown.join("; ")
         };
         let extra = show(&actual, &expected_set);
         let missing = show(&expected, &actual_set);
