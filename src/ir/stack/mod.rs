@@ -37,6 +37,11 @@ pub(crate) enum Item {
         then: Block,
         otherwise: Block,
     },
+    /// Group `[group, index]`'s input record, `[type, index, amount]`, or with `txid` the txid
+    /// only a proof input has, spelled as `group_input` spells it.
+    GroupInput {
+        txid: bool,
+    },
     /// The statement the items after it come from, or none for those the compiler adds, as an
     /// assembler's `.loc`; it emits no bytes.
     Loc(Origin),
@@ -54,6 +59,29 @@ pub(crate) enum Push {
     Literal(Literal),
     Constructor(String),
     Contract { name: String, args: Vec<String> },
+}
+
+/// A proof input's record is `[type, txid, index, amount]` and a local one's `[type, index,
+/// amount]`: the txid is told apart by its size, 32, as the type is 1 or 2.
+pub(super) fn group_input(txid: bool) -> Block {
+    use Opcode::{
+        Drop, EndIf, Equal, EqualVerify, FromAltStack, If, InspectAssetGroup, Int0, Nip, Size,
+        ToAltStack,
+    };
+    let lead = [Int0, InspectAssetGroup];
+    let ops: &[Opcode] = match txid {
+        false => &[ToAltStack, ToAltStack, Size],
+        true => &[Drop, Drop, Size],
+    };
+    let tail: &[Opcode] = match txid {
+        false => &[Equal, If, Drop, EndIf, FromAltStack, FromAltStack],
+        true => &[EqualVerify, Nip],
+    };
+    let ops = lead.iter().chain(ops).map(|&op| Item::Op(op));
+    let size = Item::Push(Push::Literal(Literal::Int("32".to_string())));
+    ops.chain([size])
+        .chain(tail.iter().map(|&op| Item::Op(op)))
+        .collect()
 }
 
 /// `block` as assembly tokens, spelled as the artifact holds them.
@@ -105,6 +133,7 @@ impl Asm {
                 }
                 Item::Op(opcode) => self.token(opcode.name().to_string()),
                 Item::Loc(origin) => self.at = *origin,
+                Item::GroupInput { txid } => self.block(&group_input(*txid)),
                 Item::If { then, otherwise } => {
                     let at = self.at;
                     self.token(Opcode::If.name().to_string());

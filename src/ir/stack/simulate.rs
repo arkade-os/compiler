@@ -302,6 +302,31 @@ impl Terms {
         end.is_some_and(|end| end <= 1 << 31) && index != sum
     }
 
+    /// A group input record, as `OP_INSPECTASSETGROUP` on source 0, or its txid as the same
+    /// inspection with a fourth operand, 32, for the size check that fails on a local input.
+    fn group_input(
+        &mut self,
+        group: TermId,
+        index: TermId,
+        txid: bool,
+        path: &Path,
+        applied: &mut Vec<(Path, TermId)>,
+    ) -> Vec<TermId> {
+        let literal = |terms: &mut Self, n: &str| {
+            terms.intern(Term::Push(Push::Literal(Literal::Int(n.to_string()))))
+        };
+        let mut args = vec![group, index, literal(self, "0")];
+        if txid {
+            args.push(literal(self, "32"));
+        }
+        let application = self.apply(Opcode::InspectAssetGroup, args);
+        applied.push((path.clone(), application));
+        let results = if txid { 1 } else { 3 };
+        (0..results)
+            .map(|i| self.intern(Term::Out(application, i)))
+            .collect()
+    }
+
     /// The index and length `term` checks for as `OP_WITHIN(index, 0, length)`.
     fn within(&self, term: TermId) -> Option<(TermId, usize)> {
         let Term::Out(applied, 0) = self.terms[term] else {
@@ -478,6 +503,14 @@ impl Machine<'_> {
                 }
                 Item::Op(opcode) => self.op(*opcode)?,
                 Item::Loc(_) => {}
+                Item::GroupInput { txid } => {
+                    let index = self.pop()?;
+                    let group = self.pop()?;
+                    let record =
+                        self.terms
+                            .group_input(group, index, *txid, &self.path, &mut self.applied);
+                    self.stack.extend(record);
+                }
                 Item::If { then, otherwise } => {
                     let condition = self.pop()?;
                     let known = self.terms.literal(condition).and_then(|c| truth(&c));
@@ -824,6 +857,11 @@ impl IrTracer<'_> {
                     }
                 }
                 InstKind::Select => vec![self.terms.select(args[0], args[1..].to_vec())],
+                InstKind::GroupInput { txid } => {
+                    let (path, applied) = (&self.path, &mut self.applied);
+                    self.terms
+                        .group_input(args[0], args[1], *txid, path, applied)
+                }
                 InstKind::Insert => self.terms.insert(args[0], args[1], &args[2..]),
                 kind => return Err(format!("tracing {kind:?} is not supported yet")),
             };

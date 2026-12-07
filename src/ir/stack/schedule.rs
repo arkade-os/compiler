@@ -349,6 +349,13 @@ impl Scheduler<'_> {
             }
             InstKind::If { then, otherwise } => self.branch(id, *then, *otherwise, out),
             InstKind::Select | InstKind::Insert => self.indexed(id, out),
+            InstKind::GroupInput { txid } => {
+                self.operands(&inst.args, out)?;
+                out.push(Item::GroupInput { txid: *txid });
+                self.stack.truncate(self.stack.len() - inst.args.len());
+                self.define(&inst.results, out);
+                Ok(())
+            }
             kind => Err(format!("scheduling {kind:?} is not supported yet")),
         }
     }
@@ -972,6 +979,7 @@ pub(super) fn bytes(block: &[Item]) -> usize {
             Item::Push(push) => push_bytes(push),
             Item::Op(_) => 1,
             Item::Loc(_) => 0,
+            Item::GroupInput { txid } => bytes(&super::group_input(*txid)),
             Item::If { then, otherwise } => {
                 let otherwise = match otherwise.is_empty() {
                     true => 0,
