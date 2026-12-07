@@ -425,3 +425,19 @@ fn source_nested_past_the_limit_is_rejected_before_its_ast_is_built() {
         compile_error(&source(body));
     }
 }
+
+#[test]
+fn a_witness_past_the_vm_stack_limit_does_not_compile() {
+    let source = |ty: &str| {
+        format!(
+            "struct P {{ int a; bytes b; }}
+            contract C(int k) {{ function spend({ty} xs, int i) {{ require(xs[i] != xs[0]); }} }}"
+        )
+    };
+    compile(&source("int[990]")).expect("990 items and the index fit");
+    for (ty, items) in [("int[1000]", 1001), ("P[600]", 1201)] {
+        let error = compile_error(&source(ty));
+        let expected = format!("witness of {items} items, above the VM limit of 1000");
+        assert!(error.contains(&expected), "{error}");
+    }
+}
