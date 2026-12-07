@@ -1050,3 +1050,14 @@ impl Expression {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Expression;
+
+    #[test]
+    fn an_expression_stays_small() {
+        // The parser recurses on it and emission clones it, so growth costs stack and time.
+        assert!(size_of::<Expression>() <= 120);
+    }
+}
