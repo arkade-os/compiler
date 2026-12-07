@@ -12,7 +12,6 @@ use pest::Parser;
 use pest_derive::Parser;
 
 use crate::builtins;
-#[cfg(test)]
 use crate::compiler;
 use crate::diagnostics::{CompileError, Diagnostic, Span};
 use crate::models::{
@@ -568,6 +567,9 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
         })
         .collect::<Result<Vec<_>, _>>()?;
     contract.constants.extend(constants);
+    // An invalid constant is reported before the bodies that read it; the HIR takes the
+    // constants unfolded, so only a copy is resolved here.
+    compiler::resolve_constants(&mut contract.clone())?;
     let mut parsing_constants = contract.constants.clone();
     parsing_constants.extend(
         contract
