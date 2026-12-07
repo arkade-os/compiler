@@ -1078,3 +1078,16 @@ fn the_peak_counts_both_stacks_and_a_group_records_size_check() {
     } }";
     assert_eq!(peak(record), 5);
 }
+
+#[test]
+fn a_long_chain_of_single_uses_schedules_in_bounded_stack_and_time() {
+    let source = "contract C(int k) { function spend(int a) {
+        int s = 0;
+        for (i) in 0..1500 { s = s + a * i; }
+        require(s == k);
+    } }";
+    let module = module(source);
+    let started = Instant::now();
+    compile(spend(&module), CompileOptions::default()).unwrap();
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
