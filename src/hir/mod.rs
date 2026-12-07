@@ -4,6 +4,8 @@
 #[expect(dead_code, reason = "passes read bodies as they move onto the HIR")]
 pub(crate) mod body;
 pub(crate) mod consts;
+#[cfg(test)]
+mod interpret;
 mod lower;
 #[cfg(test)]
 mod tests;
