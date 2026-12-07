@@ -3,7 +3,7 @@
 use std::{error, fmt};
 
 use crate::compiler::constants::ConstantError;
-use crate::compiler::MAX_LOOP_ITERATIONS;
+use crate::compiler::{MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS};
 use crate::diagnostics::{CompileError, Span};
 use crate::errors::ErrorCode;
 use crate::models::{LoopRangeError, OperandDomainError, Path, TypeName};
@@ -168,6 +168,9 @@ pub(crate) enum ValidationError {
     },
     LoopRunsZeroTimes,
     LoopUnrollLimit {
+        total: usize,
+    },
+    ExpansionLimit {
         total: usize,
     },
     RequireConditionNotBool {
@@ -682,6 +685,11 @@ impl fmt::Display for ValidationError {
             ValidationError::LoopRunsZeroTimes => f.write_str(
                 "loop runs zero times, so its body never executes; remove the loop or make it \
                  run at least once",
+            ),
+            ValidationError::ExpansionLimit { total } => write!(
+                f,
+                "function has {total} expressions once inlined and unrolled, \
+                 above the limit of {MAX_EXPANDED_EXPRESSIONS}"
             ),
             ValidationError::LoopUnrollLimit { total } => write!(
                 f,

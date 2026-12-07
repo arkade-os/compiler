@@ -9,7 +9,7 @@ use super::declarations::Declarations;
 use super::error::{Declared, ValueContext};
 use super::{locate, ValidationError, ValidationIssue};
 use crate::builtins::BUILTINS;
-use crate::compiler::MAX_LOOP_ITERATIONS;
+use crate::compiler::{MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS};
 use crate::diagnostics::Span;
 use crate::errors;
 use crate::hir::body::{access_root, Body, Expr, ExprId, LocalId, Res, Stmt, StmtId};
@@ -60,6 +60,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
         file,
         guarantees: HashMap::new(),
         unrolled: HashMap::new(),
+        expanded: HashMap::new(),
     };
     for &function in &functions {
         if let Err(cycle) = flows.analyze(function, &mut Vec::new()) {
@@ -70,6 +71,11 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
     }
     for &function in &functions {
         flows.unrolled_function(function, issues);
+        let total = flows.expanded_function(function);
+        if total > MAX_EXPANDED_EXPRESSIONS {
+            let span = program.defs[function].span;
+            issues.push(ValidationError::ExpansionLimit { total }.at(span));
+        }
     }
     for &function in &functions {
         let Some((body, _, statements)) = program.function_body(function) else {
@@ -334,6 +340,8 @@ struct Flows<'a> {
     guarantees: HashMap<DefId, bool>,
     /// The iterations each function unrolls along its deepest nest of loops.
     unrolled: HashMap<DefId, usize>,
+    /// The expressions each function has once its loops unroll and its helpers inline.
+    expanded: HashMap<DefId, usize>,
 }
 
 impl<'a> Flows<'a> {
@@ -535,6 +543,64 @@ impl<'a> Flows<'a> {
             }
             _ => None,
         }
+    }
+
+    /// The expressions `function` has once its loops unroll and its helpers inline. Recursion
+    /// is rejected first, so the walk ends.
+    fn expanded_function(&mut self, function: DefId) -> usize {
+        if let Some(&total) = self.expanded.get(&function) {
+            return total;
+        }
+        let total = match Checker::of(self.program, function) {
+            Some((at, statements)) => self.expanded_body(&at, statements),
+            None => 1,
+        };
+        self.expanded.insert(function, total);
+        total
+    }
+
+    fn expanded_body(&mut self, at: &Checker, statements: &[StmtId]) -> usize {
+        let mut total: usize = 0;
+        for &statement in statements {
+            let mut size: usize = 1;
+            for expr in at.body.statement_exprs(statement) {
+                size = size.saturating_add(self.expanded_expr(at, expr));
+            }
+            size = size.saturating_add(match &at.body.stmts[statement] {
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    let otherwise = otherwise.as_deref().unwrap_or_default();
+                    let then = self.expanded_body(at, then);
+                    then.saturating_add(self.expanded_body(at, otherwise))
+                }
+                Stmt::ForIn { body, .. }
+                | Stmt::ForCount { body, .. }
+                | Stmt::ForRange { body, .. } => {
+                    let count = self.loop_count(at, statement).unwrap_or(1);
+                    count.saturating_mul(self.expanded_body(at, body))
+                }
+                _ => 0,
+            });
+            total = total.saturating_add(size);
+        }
+        total
+    }
+
+    fn expanded_expr(&mut self, at: &Checker, expr: ExprId) -> usize {
+        let mut total: usize = match &at.body.exprs[expr] {
+            Expr::Call {
+                function: Res::Def(function),
+                ..
+            } if self.program.defs[*function].kind == DefKind::Function => {
+                1 + self.expanded_function(*function)
+            }
+            _ => 1,
+        };
+        for child in at.body.exprs[expr].children() {
+            total = total.saturating_add(self.expanded_expr(at, child));
+        }
+        total
     }
 
     fn unrolled_calls(

@@ -379,9 +379,12 @@ fn helpers_that_inline_to_more_than_the_expansion_limit_do_not_compile() {
         format!("contract C(int k) {{ {source} function spend(int a) {{ require(h{depth}(a) == k); }} }}")
     };
     compile(&helpers(8)).expect("8 levels");
-    let error = compile_error(&helpers(14));
-    assert!(
-        error.contains("expressions once inlined and unrolled, above the limit of 100000"),
-        "{error}"
-    );
+    // Rejected before inlining, which would not finish.
+    for depth in [14, 60] {
+        let error = compile_error(&helpers(depth));
+        assert!(
+            error.contains("expressions once inlined and unrolled, above the limit of 100000"),
+            "{error}"
+        );
+    }
 }
