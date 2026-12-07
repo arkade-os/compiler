@@ -354,11 +354,14 @@ impl Terms {
                     _ => return (term, 0, 1),
                 };
                 let (index, from, stride) = self.offset(rest, bounded);
-                return match opcode {
-                    Opcode::Add => (index, from + c, stride),
-                    _ if from == 0 && c > 0 => (index, 0, stride * c),
-                    _ => (term, 0, 1),
+                let folded = match opcode {
+                    Opcode::Add => from.checked_add(c).map(|from| (index, from, stride)),
+                    _ if from == 0 && c > 0 => {
+                        stride.checked_mul(c).map(|stride| (index, 0, stride))
+                    }
+                    _ => None,
                 };
+                return folded.unwrap_or((term, 0, 1));
             }
         }
         (term, 0, 1)
@@ -766,7 +769,12 @@ impl Machine<'_> {
 
     /// `length` items from depth `from` down, `stride` apart.
     fn items(&self, from: usize, length: usize, stride: usize) -> Result<Vec<TermId>> {
-        let slots = (0..length).map(|at| self.slot(from + at * stride));
+        let slots = (0..length).map(|at| {
+            let depth = at
+                .checked_mul(stride)
+                .and_then(|step| from.checked_add(step));
+            self.slot(depth.ok_or("a depth past the stack")?)
+        });
         let slots = slots.collect::<Result<Vec<_>>>()?;
         Ok(slots.into_iter().map(|slot| self.stack[slot]).collect())
     }
