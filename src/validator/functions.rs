@@ -12,7 +12,7 @@ use crate::builtins::BUILTINS;
 use crate::compiler::MAX_LOOP_ITERATIONS;
 use crate::diagnostics::Span;
 use crate::errors;
-use crate::hir::body::{access_root, Body, Expr, ExprId, LocalId, Res, Root, Stmt, StmtId};
+use crate::hir::body::{access_root, Body, Expr, ExprId, LocalId, Res, Stmt, StmtId};
 use crate::hir::ty::Ty;
 use crate::hir::{consts, DefId, DefKind, FileId, Program};
 use crate::models::TypeName;
@@ -72,10 +72,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
         flows.unrolled_function(function, issues);
     }
     for &function in &functions {
-        let Some((body, _)) = program.bodies.get(&function) else {
-            continue;
-        };
-        let Root::Statements(statements) = &body.root else {
+        let Some((body, _, statements)) = program.function_body(function) else {
             continue;
         };
         let flow = flows.block(body, statements, Paths::UNENFORCED);
@@ -354,12 +351,8 @@ impl<'a> Flows<'a> {
     }
 
     fn body(&self, function: DefId) -> Option<(&'a Body, &'a [StmtId])> {
-        let program = self.program;
-        let (body, _) = program.bodies.get(&function)?;
-        match &body.root {
-            Root::Statements(statements) => Some((body, statements)),
-            Root::Value(_) => None,
-        }
+        let (body, _, statements) = self.program.function_body(function)?;
+        Some((body, statements))
     }
 
     fn analyze(&mut self, function: DefId, visiting: &mut Vec<DefId>) -> Result<(), Vec<String>> {

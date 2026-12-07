@@ -18,9 +18,9 @@ use std::ops::{Index, IndexMut};
 
 use crate::compiler::constants::ConstantError;
 use crate::diagnostics::Span;
-use crate::models::{Attribute, Contract, TypeName};
+use crate::models::{Attribute, Contract, Function, TypeName};
 use crate::parser::Selection;
-use body::{Body, BodySourceMap, Res, TapBody, Type};
+use body::{Body, BodySourceMap, Res, Root, StmtId, TapBody, Type};
 
 /// An index into an [`Arena`] of `T`.
 pub(crate) struct Idx<T> {
@@ -243,11 +243,32 @@ impl Program {
         let own = contract.constants.iter().filter(|c| !c.name.contains('.'));
         let constants = self.children(owner, DefKind::Constant).zip(own);
         types.extend(constants.map(|(def, c)| ty(def, &c.const_type)));
-        let own = contract.functions.iter().filter(|f| !f.is_imported());
-        let functions = self.children(owner, DefKind::Function).zip(own);
+        let functions = self.functions(owner, contract);
         let results = functions.filter_map(|(def, f)| Some(ty(def, f.return_type.as_ref()?)));
         types.extend(results);
         types
+    }
+
+    /// `function`'s body, its spans and its statements.
+    pub(crate) fn function_body(
+        &self,
+        function: DefId,
+    ) -> Option<(&Body, &BodySourceMap, &[StmtId])> {
+        let (body, map) = self.bodies.get(&function)?;
+        match &body.root {
+            Root::Statements(statements) => Some((body, map, statements)),
+            Root::Value(_) => None,
+        }
+    }
+
+    /// Each function `owner` declares, with its syntax in `ast`.
+    fn functions<'a>(
+        &'a self,
+        owner: DefId,
+        ast: &'a Contract,
+    ) -> impl Iterator<Item = (DefId, &'a Function)> {
+        let own = ast.functions.iter().filter(|f| !f.is_imported());
+        self.children(owner, DefKind::Function).zip(own)
     }
 
     /// The bodies of `module`'s functions and constants, which `file` declares.
@@ -256,7 +277,7 @@ impl Program {
             return Vec::new();
         };
         let ast = &module.ast;
-        let functions = self.children(owner, DefKind::Function).zip(&ast.functions);
+        let functions = self.functions(owner, ast);
         let functions = functions.map(|(def, f)| (def, lower::function(self, file, owner, f)));
         let own = ast.constants.iter().filter(|c| !c.name.contains('.'));
         let constants = self.children(owner, DefKind::Constant).zip(own);
@@ -274,9 +295,10 @@ impl Program {
                 dependencies.push(imported);
             }
         }
+        let mut named: HashSet<DefId> = names.values().copied().collect();
         for dependency in dependencies {
             for &def in self.files[dependency].names.values() {
-                if names.values().any(|&named| named == def) {
+                if !named.insert(def) {
                     continue;
                 }
                 let declared = &self.defs[def].name;

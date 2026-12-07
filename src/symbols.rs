@@ -205,8 +205,11 @@ impl Symbols {
         let functions: Vec<_> = children(hir::DefKind::Function).collect();
         for &function in &functions {
             let id = collector.def(function, SymbolKind::Function);
-            // An entrypoint cannot be called, so only a helper is a name in scope.
-            if program.private.contains(&function) {
+            // An entrypoint cannot be called, so only a helper is a name in scope: the first
+            // declaration of its name, which is the one a call resolves to.
+            let name = &program.defs[function].name;
+            let first = functions.iter().find(|&&f| &program.defs[f].name == name);
+            if program.private.contains(&function) && first == Some(&function) {
                 let exported = program.exported.contains(&function);
                 names.member(owner, &program.defs[function].name, id, exported);
             }
@@ -254,14 +257,12 @@ impl Symbols {
             }
         }
         for function in functions {
-            let Some((body, map)) = program.bodies.get(&function) else {
+            let Some((body, map, statements)) = program.function_body(function) else {
                 continue;
             };
             collector.inputs(&body.locals, &body.params, map);
-            if let hir::body::Root::Statements(statements) = &body.root {
-                let types = program.typeck.get(&function);
-                collector.statements((body, map, types), statements, map.declaration.end);
-            }
+            let types = program.typeck.get(&function);
+            collector.statements((body, map, types), statements, map.declaration.end);
         }
         self.exports.insert(path.to_string(), names.exports);
     }
@@ -463,25 +464,4 @@ impl Collector<'_> {
 
 fn known(ty: &ArkType) -> Option<TypeName> {
     (*ty != ArkType::Unknown).then(|| TypeName::from(ty))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::SymbolKind::*;
-
-    #[test]
-    fn kind_names_are_the_npm_symbol_kinds() {
-        let npm = include_str!("../npm/src/index.ts");
-        let union = (npm.lines())
-            .find_map(|line| line.strip_prefix("export type SymbolKind = "))
-            .expect("npm declares SymbolKind");
-        let kinds = [
-            Contract, Library, Struct, Constant, Function, Tapscript, Parameter, Variable, Field,
-        ];
-        let names: Vec<_> = kinds
-            .iter()
-            .map(|kind| format!("\"{}\"", kind.name()))
-            .collect();
-        assert_eq!(names.join(" | ") + ";", union);
-    }
 }

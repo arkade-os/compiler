@@ -558,3 +558,20 @@ fn a_duplicated_helper_completes_as_its_first_declaration() {
     assert_eq!(*completed, symbols.definition_at("main.ark", call).unwrap());
     assert_eq!(completed.ty.as_ref().unwrap().to_string(), "int");
 }
+
+#[test]
+fn kind_names_are_the_npm_symbol_kinds() {
+    use SymbolKind::*;
+    let npm = include_str!("../../npm/src/index.ts");
+    let union = (npm.lines())
+        .find_map(|line| line.strip_prefix("export type SymbolKind = "))
+        .expect("npm declares SymbolKind");
+    let kinds = [
+        Contract, Library, Struct, Constant, Function, Tapscript, Parameter, Variable, Field,
+    ];
+    let names: Vec<_> = kinds
+        .iter()
+        .map(|kind| format!("\"{}\"", kind.name()))
+        .collect();
+    assert_eq!(names.join(" | ") + ";", union);
+}

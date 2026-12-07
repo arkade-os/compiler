@@ -6,7 +6,7 @@ use std::result;
 
 use super::{LoadError, Unlisted};
 use crate::diagnostics::{CompileError, Span};
-use crate::hir::body::{Body, BodySourceMap, Expr, ExprId, Res, Root, Stmt, StmtId};
+use crate::hir::body::{Body, BodySourceMap, Expr, ExprId, Res, Stmt, StmtId};
 use crate::hir::typeck::Types;
 use crate::hir::{DefId, DefKind, FileId, Program};
 use crate::models::{self, TypeName};
@@ -83,10 +83,7 @@ pub(super) fn check(
         if let Some(written) = program.written.get(&function) {
             scope.ty(written, program.defs[function].span)?;
         }
-        let Some((body, map)) = program.bodies.get(&function) else {
-            continue;
-        };
-        let Root::Statements(statements) = &body.root else {
+        let Some((body, map, statements)) = program.function_body(function) else {
             continue;
         };
         scope.locals(body, map, statements)?;

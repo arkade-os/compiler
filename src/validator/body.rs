@@ -16,7 +16,7 @@ use crate::compiler::Op;
 use crate::diagnostics::Span;
 use crate::errors;
 use crate::hir::body::{
-    access_root, Body, BodySourceMap, Expr, ExprId, LocalId, Place, Res, Root, Stmt, StmtId, Target,
+    access_root, Body, BodySourceMap, Expr, ExprId, LocalId, Place, Res, Stmt, StmtId, Target,
 };
 use crate::hir::consts;
 use crate::hir::ty::Ty;
@@ -105,11 +105,8 @@ impl<'a> Checker<'a> {
     pub(crate) fn of(program: &'a Program, function: DefId) -> Option<(Self, &'a [StmtId])> {
         let file = program.defs[function].file;
         let owner = program.files[file].contract?;
-        let (body, map) = program.bodies.get(&function)?;
+        let (body, map, statements) = program.function_body(function)?;
         let types = program.typeck.get(&function)?;
-        let Root::Statements(statements) = &body.root else {
-            return None;
-        };
         let checker = Checker::new(program, file, owner, function, (body, map), types);
         Some((checker, statements))
     }
