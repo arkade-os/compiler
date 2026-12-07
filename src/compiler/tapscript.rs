@@ -607,22 +607,26 @@ pub(crate) fn shared_tweak_func(
 }
 
 /// Whether `func` keeps its synthesized default leaf: it is not private, and no author-written
-/// non-CSV leaf joins its spend group. An offchain spend sets nSequence final, so a CSV leaf is
-/// never an offchain path; the default stays beside it and keeps the Arkade Script reachable
-/// offchain.
+/// non-CSV leaf joins its spend group. The default stays beside a CSV leaf and keeps the Arkade
+/// Script reachable offchain.
 pub(crate) fn keeps_default_leaf(contract: &Contract, func: &str) -> bool {
     let private = |f: &Function| f.is_private && f.name == func;
-    !contract.functions.iter().any(private)
-        && !contract.tapscripts.iter().any(|ts| {
-            assemble_closure(ts).is_ok_and(|c| {
-                c.class.is_forfeit()
-                    && shared_tweak_func(&ts.name, &c.keys)
-                        .ok()
-                        .flatten()
-                        .as_deref()
-                        == Some(func)
-            })
+    !contract.functions.iter().any(private) && !has_offchain_leaf(contract, func)
+}
+
+/// Whether an author-written non-CSV leaf joins `func`'s spend group. An offchain spend sets
+/// nSequence final, so a CSV leaf is never an offchain path.
+pub(crate) fn has_offchain_leaf(contract: &Contract, func: &str) -> bool {
+    contract.tapscripts.iter().any(|ts| {
+        assemble_closure(ts).is_ok_and(|c| {
+            c.class.is_forfeit()
+                && shared_tweak_func(&ts.name, &c.keys)
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    == Some(func)
         })
+    })
 }
 
 /// The operator's structural rules, and resolution of every operand the leaf script pushes.

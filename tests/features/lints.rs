@@ -255,6 +255,22 @@ fn security_lints_report_unauthorized_and_half_constrained_spends() {
             &[],
         ),
         (
+            "private function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operator, w))); }",
+            &[],
+        ),
+        (
+            "private function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operator, w))); } function now(signature a) tapscript { require(checkSig(a, tweak(operator, w))); }",
+            &["offchain-locktime"],
+        ),
+        (
+            "function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operator, w))); }",
+            &["offchain-locktime"],
+        ),
+        (
+            "private function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function f(signature s) { w(s); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operator, w))); }",
+            &["offchain-locktime"],
+        ),
+        (
             "private function w(signature s, pubkey k) { require(checkSig(s, k)); } function leaf(signature a) tapscript { require(checkSig(a, tweak(operator, w))); }",
             &["signer-from-witness"],
         ),

@@ -6,7 +6,7 @@ use std::{fmt, mem};
 
 use super::walk::{Visitor, Walk};
 use super::{Finding, FindingKind};
-use crate::compiler::tapscript::{keeps_default_leaf, shared_tweak_func};
+use crate::compiler::tapscript::{has_offchain_leaf, keeps_default_leaf, shared_tweak_func};
 use crate::diagnostics::Span;
 use crate::hir::body::{Expr, ExprId, Stmt, StmtId};
 use crate::hir::{consts, FileId, Program};
@@ -140,6 +140,10 @@ pub(super) fn check(
         find_witness_choices(&at, statements, &witness, &mut facts);
         Walk::into_helpers().statements(&at, statements, &mut facts);
         let (name, span) = (at.function_name(), program.defs[at.function].span);
+        // A private function has no default leaf, so with only CSV leaves it has no offchain path.
+        if program.private.contains(&at.function) && !has_offchain_leaf(contract, &name) {
+            facts.locktime.clear();
+        }
         report(&name, span, &facts, findings);
         functions.push((name, span, facts.path));
     }
