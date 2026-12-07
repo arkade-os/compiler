@@ -165,7 +165,7 @@ impl<'a> Checker<'a> {
             Expr::Unary {
                 op: UnaryOperator::Neg,
                 value,
-            } => matches!(self.node(*value), Expr::Literal(_)),
+            } => self.is_literal(*value),
             Expr::Path(place) => self.is_constant(place) && place.segments.is_empty(),
             _ => false,
         }
@@ -1690,7 +1690,9 @@ impl<'a> Checker<'a> {
                     let written = |field: DefId| self.program.written.get(&field).cloned();
                     fields
                         .filter_map(|field| {
-                            Some((self.program.defs[field].name.clone(), written(field)?))
+                            let ty = self.program.def_ty(field);
+                            let spelled = self.program.spelled(self.file, &written(field)?, &ty);
+                            Some((self.program.defs[field].name.clone(), spelled))
                         })
                         .collect()
                 }),
