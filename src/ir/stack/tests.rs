@@ -562,3 +562,27 @@ fn a_deep_expression_schedules_in_time_linear_in_its_depth() {
     compile(spend(&module)).unwrap();
     assert!(started.elapsed() < Duration::from_secs(1));
 }
+
+#[test]
+fn arms_that_return_early_leave_the_stack_below_their_results_alike() {
+    let source = "contract M() {
+        private function median3(int a, int b, int c) int {
+            if (a <= b && b <= c) { return b; }
+            if (a <= c && c <= b) { return c; }
+            if (b <= a && a <= c) { return a; }
+            if (b <= c && c <= a) { return c; }
+            if (c <= a && a <= b) { return a; }
+            return b;
+        }
+        function spend(int x, int y, int z, int w) { require(median3(x, y, z) > w); }
+    }";
+    let module = module(source);
+    let spend = module
+        .functions
+        .iter()
+        .find(|(_, f)| f.name == "spend")
+        .unwrap()
+        .1;
+    let printed = print(&compile(spend).unwrap());
+    assert_eq!(printed.matches("OP_ROLL").count(), 1, "{printed}");
+}
