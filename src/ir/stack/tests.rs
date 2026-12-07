@@ -698,3 +698,18 @@ fn a_source_sum_on_a_checked_index_validates() {
     );
     assert!(compile(spend(&module), CompileOptions::default()).is_ok());
 }
+
+#[test]
+fn a_local_assigned_only_where_no_arm_returned_lowers() {
+    let module = module(
+        "contract C() {
+            private function helper(int input, bool choose) int {
+                int n;
+                if (choose) { if (true) { return input; } else { n = 9; } } else { n = input; }
+                return n;
+            }
+            function spend(int input, bool choose) { require(helper(input, choose) == input); }
+        }",
+    );
+    assert!(compile(spend(&module), CompileOptions::default()).is_ok());
+}
