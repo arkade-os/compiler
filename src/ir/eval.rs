@@ -8,8 +8,8 @@ use crate::opcodes::Opcode;
 
 pub(crate) fn eval(opcode: Opcode, args: &[Literal]) -> Option<Literal> {
     use Opcode::{
-        Abs, Add, Add1, BoolAnd, BoolOr, Div, Equal, GreaterThan, GreaterThanOrEqual, LShift,
-        LessThan, LessThanOrEqual, Max, Min, Mod, Mul, Negate, Not, NotEqual0, NumEqual,
+        Abs, Add, Add1, BoolAnd, BoolOr, Cat, Div, Equal, GreaterThan, GreaterThanOrEqual, LShift,
+        LessThan, LessThanOrEqual, Max, Min, Mod, Mul, Negate, Not, NotEqual0, Num2Bin, NumEqual,
         NumNotEqual, RShift, Size, Sub, Sub1, Within,
     };
     if let ([left, right], Equal) = (args, opcode) {
@@ -17,6 +17,13 @@ pub(crate) fn eval(opcode: Opcode, args: &[Literal]) -> Option<Literal> {
     }
     if let ([item], Size) = (args, opcode) {
         return Some(Literal::Int(bytes(item)?.len().to_string()));
+    }
+    if let ([left, right], Cat) = (args, opcode) {
+        let joined = [bytes(left)?, bytes(right)?].concat();
+        return (joined.len() <= MAX_ELEMENT).then_some(Literal::Bytes(joined));
+    }
+    if let ([value, size], Num2Bin) = (args, opcode) {
+        return num2bin(number(value)?, usize::try_from(number(size)?).ok()?);
     }
     let numbers = args.iter().map(number).collect::<Option<Vec<i128>>>()?;
     let result = match (opcode, &numbers[..]) {
@@ -56,6 +63,29 @@ pub(crate) fn eval(opcode: Opcode, args: &[Literal]) -> Option<Literal> {
         _ => return None,
     };
     Some(Literal::Int(result.to_string()))
+}
+
+const MAX_ELEMENT: usize = 520;
+
+/// `n` padded to `size` bytes with its sign moved to the last; only 4-byte operands, which every
+/// VM the compiler targets reads.
+fn num2bin(n: i128, size: usize) -> Option<Literal> {
+    if i32::try_from(n).is_err() || size > MAX_ELEMENT {
+        return None;
+    }
+    let mut padded = bytes(&Literal::Int(n.to_string()))?;
+    if padded.len() > size {
+        return None;
+    }
+    let negative = padded.last().is_some_and(|last| last & 0x80 != 0);
+    if let Some(last) = padded.last_mut() {
+        *last &= 0x7f;
+    }
+    padded.resize(size, 0);
+    if let (true, Some(last)) = (negative, padded.last_mut()) {
+        *last |= 0x80;
+    }
+    Some(Literal::Bytes(padded))
 }
 
 /// Whether `literal` is the 0 or 1 an `OP_IF` or `OP_VERIFY` takes without question.
