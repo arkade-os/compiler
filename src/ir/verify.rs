@@ -113,8 +113,8 @@ impl Verifier<'_> {
                 !moves_data(*opcode) && signature(*opcode) == Some((args.len(), results.len()))
             }
             InstKind::Cast => args.len() == 1 && results.len() == 1,
-            InstKind::GroupInput { txid } => {
-                args.len() == 2 && results.len() == if *txid { 1 } else { 3 }
+            InstKind::GroupInput { field } => {
+                args.len() == 2 && results.len() == if field.is_some() { 1 } else { 3 }
             }
             InstKind::Select => match args.split_first() {
                 Some((Ty::Int, elements)) => {

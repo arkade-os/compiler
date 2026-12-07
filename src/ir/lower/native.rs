@@ -356,11 +356,13 @@ impl Lowerer<'_, '_> {
     ) -> Result<Tree<ValueId>> {
         let record = match (source, property) {
             (GroupIOSource::Inputs, Some(GroupIoProperty::Txid)) => {
-                let kind = InstKind::GroupInput { txid: true };
+                let kind = InstKind::GroupInput {
+                    field: Some(GroupIoProperty::Txid),
+                };
                 return Ok(Tree::Leaf(self.push_value(region, kind, args, Ty::Bytes32)));
             }
             (GroupIOSource::Inputs, _) => {
-                let kind = InstKind::GroupInput { txid: false };
+                let kind = InstKind::GroupInput { field: None };
                 let inst = self.push(region, kind, args, &[Ty::Int; 3]);
                 self.function.insts[inst].results.clone()
             }

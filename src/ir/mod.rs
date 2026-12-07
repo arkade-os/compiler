@@ -19,6 +19,7 @@ use crate::arena::{Arena, Idx};
 use crate::diagnostics::Span;
 use crate::hir::FileId;
 use crate::opcodes::Opcode;
+use crate::properties::GroupIoProperty;
 use crate::CompileOptions;
 
 pub(crate) type FuncId = Idx<Function>;
@@ -97,10 +98,10 @@ pub(crate) enum InstKind {
     Op(Opcode),
     /// The operand as another type, which emits nothing.
     Cast,
-    /// The record of input `args[1]` of group `args[0]`: its type, index and amount, or with
-    /// `txid` its txid, which only a proof input has.
+    /// The record of input `args[1]` of group `args[0]`: its type, index and amount, or only
+    /// `field`, a txid being what only a proof input has.
     GroupInput {
-        txid: bool,
+        field: Option<GroupIoProperty>,
     },
     /// Element `args[0]` of `args[1..]`.
     Select,

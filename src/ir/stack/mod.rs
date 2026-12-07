@@ -11,6 +11,7 @@ use super::{Function, Literal};
 use crate::diagnostics::Span;
 use crate::hir::FileId;
 use crate::opcodes::Opcode;
+use crate::properties::GroupIoProperty;
 use crate::CompileOptions;
 
 #[cfg(test)]
@@ -37,10 +38,10 @@ pub(crate) enum Item {
         then: Block,
         otherwise: Block,
     },
-    /// Group `[group, index]`'s input record, `[type, index, amount]`, or with `txid` the txid
-    /// only a proof input has, spelled as `group_input` spells it.
+    /// Group `[group, index]`'s input record, `[type, index, amount]`, or only `field`, spelled
+    /// as `group_input` spells it.
     GroupInput {
-        txid: bool,
+        field: Option<GroupIoProperty>,
     },
     /// The statement the items after it come from, or none for those the compiler adds, as an
     /// assembler's `.loc`; it emits no bytes.
@@ -63,19 +64,24 @@ pub(crate) enum Push {
 
 /// A proof input's record is `[type, txid, index, amount]` and a local one's `[type, index,
 /// amount]`: the txid is told apart by its size, 32, as the type is 1 or 2.
-pub(super) fn group_input(txid: bool) -> Block {
+pub(super) fn group_input(field: Option<GroupIoProperty>) -> Block {
+    use GroupIoProperty::{Amount, Index, Txid, Type};
     use Opcode::{
-        Drop, EndIf, Equal, EqualVerify, FromAltStack, If, InspectAssetGroup, Int0, Nip, Size,
-        ToAltStack,
+        Drop, Drop2, EndIf, Equal, EqualVerify, FromAltStack, If, InspectAssetGroup, Int0, Nip,
+        Size, ToAltStack,
     };
     let lead = [Int0, InspectAssetGroup];
-    let ops: &[Opcode] = match txid {
-        false => &[ToAltStack, ToAltStack, Size],
-        true => &[Drop, Drop, Size],
+    let ops: &[Opcode] = match field {
+        None => &[ToAltStack, ToAltStack, Size],
+        Some(Amount) => &[ToAltStack, Drop, Size],
+        Some(Index) => &[Drop, ToAltStack, Size],
+        Some(Type | Txid) => &[Drop2, Size],
     };
-    let tail: &[Opcode] = match txid {
-        false => &[Equal, If, Drop, EndIf, FromAltStack, FromAltStack],
-        true => &[EqualVerify, Nip],
+    let tail: &[Opcode] = match field {
+        None => &[Equal, If, Drop, EndIf, FromAltStack, FromAltStack],
+        Some(Amount | Index) => &[Equal, If, Drop, EndIf, Drop, FromAltStack],
+        Some(Type) => &[Equal, If, Drop, EndIf],
+        Some(Txid) => &[EqualVerify, Nip],
     };
     let ops = lead.iter().chain(ops).map(|&op| Item::Op(op));
     let size = Item::Push(Push::Literal(Literal::Int("32".to_string())));
@@ -133,7 +139,7 @@ impl Asm {
                 }
                 Item::Op(opcode) => self.token(opcode.name().to_string()),
                 Item::Loc(origin) => self.at = *origin,
-                Item::GroupInput { txid } => self.block(&group_input(*txid)),
+                Item::GroupInput { field } => self.block(&group_input(*field)),
                 Item::If { then, otherwise } => {
                     let at = self.at;
                     self.token(Opcode::If.name().to_string());

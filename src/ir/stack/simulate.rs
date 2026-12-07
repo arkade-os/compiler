@@ -10,6 +10,7 @@ use crate::ir::eval::{eval, truth};
 use crate::ir::{Function, InstKind, Literal, RegionId, ValueId};
 use crate::opcodes::rewrites::{BOOLEAN_RESULTS, COMMUTATIVE};
 use crate::opcodes::Opcode;
+use crate::properties::GroupIoProperty;
 
 pub(super) type TermId = Idx<Term>;
 
@@ -302,13 +303,14 @@ impl Terms {
         end.is_some_and(|end| end <= 1 << 31) && index != sum
     }
 
-    /// A group input record, as `OP_INSPECTASSETGROUP` on source 0, or its txid as the same
-    /// inspection with a fourth operand, 32, for the size check that fails on a local input.
+    /// A group input record, as `OP_INSPECTASSETGROUP` on source 0, or one field of it; the txid
+    /// is the same inspection with a fourth operand, 32, for the size check that fails on a
+    /// local input.
     fn group_input(
         &mut self,
         group: TermId,
         index: TermId,
-        txid: bool,
+        field: Option<GroupIoProperty>,
         path: &Path,
         applied: &mut Vec<(Path, TermId)>,
     ) -> Vec<TermId> {
@@ -316,15 +318,19 @@ impl Terms {
             terms.intern(Term::Push(Push::Literal(Literal::Int(n.to_string()))))
         };
         let mut args = vec![group, index, literal(self, "0")];
-        if txid {
+        if field == Some(GroupIoProperty::Txid) {
             args.push(literal(self, "32"));
         }
         let application = self.apply(Opcode::InspectAssetGroup, args);
         applied.push((path.clone(), application));
-        let results = if txid { 1 } else { 3 };
-        (0..results)
-            .map(|i| self.intern(Term::Out(application, i)))
-            .collect()
+        let outs = match field {
+            None => vec![0, 1, 2],
+            Some(GroupIoProperty::Type | GroupIoProperty::Txid) => vec![0],
+            Some(GroupIoProperty::Index) => vec![1],
+            Some(GroupIoProperty::Amount) => vec![2],
+        };
+        let out = |i| self.intern(Term::Out(application, i));
+        outs.into_iter().map(out).collect()
     }
 
     /// The index and length `term` checks for as `OP_WITHIN(index, 0, length)`.
@@ -503,12 +509,12 @@ impl Machine<'_> {
                 }
                 Item::Op(opcode) => self.op(*opcode)?,
                 Item::Loc(_) => {}
-                Item::GroupInput { txid } => {
+                Item::GroupInput { field } => {
                     let index = self.pop()?;
                     let group = self.pop()?;
                     let record =
                         self.terms
-                            .group_input(group, index, *txid, &self.path, &mut self.applied);
+                            .group_input(group, index, *field, &self.path, &mut self.applied);
                     self.stack.extend(record);
                 }
                 Item::If { then, otherwise } => {
@@ -857,10 +863,10 @@ impl IrTracer<'_> {
                     }
                 }
                 InstKind::Select => vec![self.terms.select(args[0], args[1..].to_vec())],
-                InstKind::GroupInput { txid } => {
+                InstKind::GroupInput { field } => {
                     let (path, applied) = (&self.path, &mut self.applied);
                     self.terms
-                        .group_input(args[0], args[1], *txid, path, applied)
+                        .group_input(args[0], args[1], *field, path, applied)
                 }
                 InstKind::Insert => self.terms.insert(args[0], args[1], &args[2..]),
                 kind => return Err(format!("tracing {kind:?} is not supported yet")),

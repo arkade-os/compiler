@@ -4,7 +4,7 @@
 macro_rules! properties {
     ($(#[$meta:meta])* $name:ident { $($variant:ident => ($text:literal, $ty:literal, $doc:literal)),* $(,)? }) => {
         $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum $name {
             $($variant),*
         }

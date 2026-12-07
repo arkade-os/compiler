@@ -63,8 +63,10 @@ impl Printer<'_> {
                 }
                 InstKind::Op(opcode) => write!(self.out, "{opcode} {args}")?,
                 InstKind::Cast => write!(self.out, "cast {args}")?,
-                InstKind::GroupInput { txid: false } => write!(self.out, "group_input {args}")?,
-                InstKind::GroupInput { txid: true } => write!(self.out, "group_input_txid {args}")?,
+                InstKind::GroupInput { field: None } => write!(self.out, "group_input {args}")?,
+                InstKind::GroupInput { field: Some(field) } => {
+                    write!(self.out, "group_input.{} {args}", field.name())?
+                }
                 InstKind::Select => {
                     let (index, array) = inst.args.split_first().expect("an index");
                     write!(
