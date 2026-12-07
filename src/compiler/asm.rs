@@ -1,8 +1,6 @@
-//! Expression instructions: what an expression pushes, before the generator
-//! places it on its stack model and spells it as assembly.
+//! Assembly instructions, as the stack backend spells an Arkade Script.
 
 use crate::diagnostics::Span;
-use crate::models::Path;
 use crate::opcodes::Opcode;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -11,12 +9,6 @@ pub(crate) enum Op {
     Opcode(Opcode),
     /// A constant: a number or `0x` bytes.
     Push(String),
-    /// A binding's stack slot.
-    Read(Path),
-    /// The value extracted at this index, which the generator emits itself.
-    Value(usize),
-    /// The element of `array` at the index on top of the stack.
-    ArrayElement(Path),
     /// A constructor argument's placeholder, filled in when the contract is instantiated.
     Param(String),
     /// A child contract's witness program, resolved when it is instantiated; each
@@ -27,79 +19,6 @@ pub(crate) enum Op {
 /// An instruction and the span of the statement it was emitted for.
 pub(crate) type Spanned = (Op, Option<Span>);
 
-#[derive(Debug, Default)]
-pub(crate) struct Assembly {
-    ops: Vec<Spanned>,
-    /// The span of instructions pushed from now on.
-    span: Option<Span>,
-    /// While positive, `set_span` keeps the current span, as for an imported helper's body,
-    /// whose spans index another file.
-    pinned: usize,
-}
-
-impl Assembly {
-    pub(crate) fn push(&mut self, op: Op) {
-        self.ops.push((op, self.span));
-    }
-
-    pub(crate) fn extend(&mut self, ops: impl IntoIterator<Item = Op>) {
-        for op in ops {
-            self.push(op);
-        }
-    }
-
-    /// Append instructions split off earlier, keeping their spans.
-    pub(crate) fn append(&mut self, mut other: Assembly) {
-        self.ops.append(&mut other.ops);
-    }
-
-    pub(crate) fn split_off(&mut self, at: usize) -> Assembly {
-        Assembly {
-            ops: self.ops.split_off(at),
-            ..Default::default()
-        }
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.ops.len()
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.ops.is_empty()
-    }
-
-    pub(crate) fn last(&self) -> Option<&Op> {
-        self.ops.last().map(|(op, _)| op)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &Op> {
-        self.ops.iter().map(|(op, _)| op)
-    }
-
-    pub(crate) fn span(&self) -> Option<Span> {
-        self.span
-    }
-
-    pub(crate) fn set_span(&mut self, span: Option<Span>) {
-        if self.pinned == 0 {
-            self.span = span;
-        }
-    }
-
-    pub(crate) fn pin(&mut self) {
-        self.pinned += 1;
-    }
-
-    pub(crate) fn unpin(&mut self) {
-        self.pinned = self.pinned.checked_sub(1).expect("unpin follows a pin");
-    }
-
-    pub(crate) fn into_spanned(self) -> Vec<Spanned> {
-        self.ops
-    }
-}
-
 impl From<Opcode> for Op {
     fn from(opcode: Opcode) -> Self {
         Op::Opcode(opcode)
@@ -107,21 +26,6 @@ impl From<Opcode> for Op {
 }
 
 impl Op {
-    /// The instruction that pushes `value`: `OP_0` to `OP_16`, else a number push.
-    pub(crate) fn push_int(value: usize) -> Op {
-        let small = i64::try_from(value).ok().and_then(Opcode::small_int);
-        small.map_or_else(|| Op::Push(value.to_string()), Op::Opcode)
-    }
-
-    /// Whether this is `opcode`; a literal `1` assembles to `OP_1`, so it counts as one.
-    pub(crate) fn is(&self, opcode: Opcode) -> bool {
-        match self {
-            Op::Opcode(op) => *op == opcode,
-            Op::Push(value) => value == "1" && opcode == Opcode::Int1,
-            _ => false,
-        }
-    }
-
     /// The assembly token, as an artifact placeholder spells nested arguments.
     pub(crate) fn spell(&self) -> String {
         match self {
@@ -135,10 +39,7 @@ impl Op {
                     .join(",");
                 format!("<CONTRACT:{name}({args})>")
             }
-            Op::Read(path) => format!("<{path}>"),
             Op::Param(name) => format!("<{name}>"),
-            Op::Value(index) => format!("<$call:{index}>"),
-            Op::ArrayElement(array) => format!("$array-index:{array}"),
         }
     }
 
@@ -176,8 +77,6 @@ impl Op {
             },
             Op::Param(name) => push_size(param_width(name)),
             Op::Contract { .. } => push_size(32),
-            // The generator replaces these before an Arkade Script is assembled.
-            Op::Read(_) | Op::Value(_) | Op::ArrayElement(_) => 0,
         }
     }
 }

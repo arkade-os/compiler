@@ -2,7 +2,7 @@
 
 `superopt` learns peephole rewrites for Arkade Script by exhaustive search. It is an offline
 tool in `tools/superopt`: the compiler never runs it, and a rewrite it finds reaches the
-compiler only when someone adds it to the rewrite table in `src/compiler/optimization.rs`.
+compiler only when someone adds it to the rewrite table in `src/opcodes/rewrites.rs`.
 
 It is a Cargo workspace of its own, so the compiler's builds, tests and CI leave it out.
 `tools/superopt/check.sh` says whether it still agrees with the compiler and the VM: it runs

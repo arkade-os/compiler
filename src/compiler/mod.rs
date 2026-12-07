@@ -1,19 +1,18 @@
 //! Code generation: turns a validated, typed contract into one Arkade Script per public function
 //! and the artifact JSON. Each script ends with a single true item on its stack.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::result;
 
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 
-use crate::builtins::Lowering;
 use crate::diagnostics::{self, CompileError, Diagnostic, Span, Suggestion};
 use crate::lint::{self, Lints};
 use crate::models::{
-    self, ArkadeScript, CompilerInfo, Contract, ContractJson, Cost, ExprKind, Expression, Function,
-    FunctionInput, GroupIOSource, LocatedStatement, Parameter, Path, SourceBundle, SourceRange,
-    Statement, StructDefinition, TypeName, ARTIFACT_FORMAT_VERSION, RESERVED_PLACEHOLDERS,
+    self, ArkadeScript, CompilerInfo, Contract, ContractJson, Cost, Function, FunctionInput,
+    LocatedStatement, Parameter, Path, SourceBundle, SourceRange, Statement, StructDefinition,
+    TypeName, ARTIFACT_FORMAT_VERSION, RESERVED_PLACEHOLDERS,
 };
 use crate::opcodes::Opcode;
 use crate::validator;
@@ -24,41 +23,12 @@ pub mod tapscript;
 
 type Result<T, E = CompileError> = result::Result<T, E>;
 
-mod access;
-mod asset;
-mod comparison;
 pub(crate) mod constants;
 pub(crate) mod error;
 pub(crate) use constants::{fold as fold_constants, resolve as resolve_constants};
 mod asm;
-mod expr;
-mod functions;
-mod references;
 pub(crate) use asm::{Op, Spanned};
-mod introspection;
 pub(crate) mod leaf;
-mod loops;
-mod lowering;
-mod optimization;
-mod stack;
-mod statements;
-use statements::{emit_body, emit_function};
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum BindingKind {
-    Constructor,
-    FunctionInput,
-    Local,
-    /// A wide literal bound once and read wherever the function would push it, static helpers
-    /// included. It is bound under the literal's own text, which no source name can collide with.
-    Constant,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum StackItem {
-    Binding { name: Path, kind: BindingKind },
-    Temporary,
-}
 
 /// Data and alt stack items the VM allows at once (`txscript.MaxStackSize`).
 pub(crate) const MAX_STACK_ITEMS: usize = 1000;
@@ -69,361 +39,6 @@ const MAX_SCRIPT_SIZE: usize = 10_000;
 pub(crate) const MAX_LOOP_ITERATIONS: usize = 10_000;
 /// Bytes the VM allows in one stack element (`txscript.MaxScriptElementSize`).
 const MAX_ELEMENT_SIZE: usize = 520;
-
-/// A binding on the top slot that the assignment being emitted rebinds in place.
-#[derive(Clone)]
-struct Replacement {
-    target: Path,
-    kind: BindingKind,
-    start: usize,
-}
-
-struct Generator {
-    optimize: bool,
-    asm: asm::Assembly,
-    stack: Vec<StackItem>,
-    /// The most items the stacks hold at once, data and alt together.
-    max_depth: usize,
-    scopes: Vec<(usize, types::Scope)>,
-    deferred: HashSet<String>,
-    /// Composite constructor parameters and their leaf placeholders, so `new` can pass one whole.
-    constructor_expansions: Vec<(String, Vec<String>)>,
-    structs: Vec<StructDefinition>,
-    scope: types::Scope,
-    constructor_scope: types::Scope,
-    functions: Vec<Function>,
-    // Constructor leaves pushed at their single read instead of in the prologue.
-    inlined: HashMap<Path, String>,
-    // Emitted reads per constructor slot; runtime-indexed slots count as two.
-    constructor_reads: HashMap<Path, usize>,
-    // Read-only scalar parameters can name slots in the pinned caller frame.
-    aliases: HashMap<Path, usize>,
-    // None outside a helper; Some(None) inside a void helper.
-    return_type: Option<Option<TypeName>>,
-    direct_return: bool,
-    // Record reads once, then replay final uses at their new stack depths.
-    final_reads: Vec<bool>,
-    last_reads: HashMap<(Path, usize), usize>,
-    read_cursor: Option<usize>,
-    preserve_bindings: bool,
-    pinned_stack_len: usize,
-    replacement: Option<Replacement>,
-    /// How often each literal that takes 4 or more bytes is pushed.
-    wide_pushes: BTreeMap<String, usize>,
-}
-
-impl Generator {
-    fn new(
-        function_parameters: &[Parameter],
-        constructor_parameters: &[Parameter],
-        structs: &[StructDefinition],
-        inlined_bindings: &HashSet<Path>,
-    ) -> Result<Self> {
-        let mut function_bindings = Vec::new();
-        for parameter in function_parameters {
-            for_each_expanded_param(parameter, structs, |_, binding_name, leaf_type| {
-                function_bindings.push((binding_name, leaf_type));
-            })?;
-        }
-        let mut stack = function_bindings
-            .iter()
-            .rev()
-            .map(|(name, _)| StackItem::Binding {
-                name: name.clone(),
-                kind: BindingKind::FunctionInput,
-            })
-            .collect::<Vec<_>>();
-
-        let mut constructor_bindings = Vec::new();
-        let mut constructor_expansions = Vec::new();
-        for parameter in constructor_parameters {
-            let mut placeholders = Vec::new();
-            for_each_expanded_param(parameter, structs, |placeholder, binding_name, _| {
-                placeholders.push(placeholder.clone());
-                constructor_bindings.push((placeholder, binding_name));
-            })?;
-            if placeholders != [parameter.name.as_str()] {
-                constructor_expansions.push((parameter.name.clone(), placeholders));
-            }
-        }
-        let mut asm = asm::Assembly::default();
-        let mut inlined = HashMap::new();
-        for (placeholder, binding_name) in constructor_bindings.into_iter().rev() {
-            if inlined_bindings.contains(&binding_name) {
-                inlined.insert(binding_name, placeholder);
-                continue;
-            }
-            asm.push(Op::Param(placeholder));
-            stack.push(StackItem::Binding {
-                name: binding_name,
-                kind: BindingKind::Constructor,
-            });
-        }
-        // Witness inputs carry any bytes; pin fixed-width and bool ones before the body reads them.
-        let prologue = asm.len();
-        let mut prologue_peak = 0;
-        for (index, (_, leaf_type)) in function_bindings.iter().enumerate() {
-            let depth = prologue + index;
-            let width = match leaf_type.ark_type() {
-                types::ArkType::Bytes20 => "20",
-                types::ArkType::Bytes32 => "32",
-                types::ArkType::Bool => {
-                    // Only empty and 0x01 equal their own 0NOTEQUAL, so `require`, `if` and `==` agree.
-                    prologue_peak = prologue_peak.max(2);
-                    asm.extend(match depth {
-                        0 => vec![Opcode::Dup.into()],
-                        _ => vec![Op::push_int(depth), Opcode::Pick.into()],
-                    });
-                    asm.extend([
-                        Opcode::Dup.into(),
-                        Opcode::NotEqual0.into(),
-                        Opcode::EqualVerify.into(),
-                    ]);
-                    continue;
-                }
-                _ => continue,
-            };
-            // Extra items at the peak: the picked copy (only when depth > 0), its size and the
-            // expected width.
-            prologue_peak = prologue_peak.max(2 + usize::from(depth > 0));
-            if depth > 0 {
-                asm.extend([Op::push_int(depth), Opcode::Pick.into()]);
-            }
-            asm.extend([
-                Opcode::Size.into(),
-                Op::Push(width.into()),
-                Opcode::EqualVerify.into(),
-            ]);
-            if depth > 0 {
-                asm.push(Opcode::Drop.into());
-            }
-        }
-        let constructor_scope = types::build_scope_with_structs(constructor_parameters, structs);
-        let mut scope = constructor_scope.clone();
-        scope.extend(types::build_scope_with_structs(
-            function_parameters,
-            structs,
-        ));
-        Ok(Self {
-            optimize: false,
-            asm,
-            max_depth: stack.len() + prologue_peak,
-            stack,
-            scopes: Vec::new(),
-            deferred: HashSet::new(),
-            constructor_expansions,
-            structs: structs.to_vec(),
-            scope,
-            constructor_scope,
-            functions: Vec::new(),
-            inlined,
-            constructor_reads: HashMap::new(),
-            aliases: HashMap::new(),
-            return_type: None,
-            direct_return: false,
-            final_reads: Vec::new(),
-            last_reads: HashMap::new(),
-            read_cursor: None,
-            preserve_bindings: false,
-            pinned_stack_len: 0,
-            replacement: None,
-            wide_pushes: Default::default(),
-        })
-    }
-
-    fn lower_raw_opcode(&mut self, opcode: Opcode) -> Result<()> {
-        match opcode {
-            // NIP and SWAP can move bindings, not only temporaries, so they keep their own stack
-            // bookkeeping.
-            Opcode::Nip => self.nip(),
-            Opcode::Swap => self.swap(),
-            Opcode::Tunnel => {
-                // Fixed exception counts are emitted immediately before the opcode.
-                let inputs = self
-                    .asm
-                    .last()
-                    .and_then(|count| match count {
-                        Op::Push(count) => count.parse::<usize>().ok(),
-                        _ => None,
-                    })
-                    .and_then(|count| count.checked_mul(2)?.checked_add(3))
-                    .ok_or(CompileErrorKind::InvalidTunnelExceptionCount)?;
-                self.apply(opcode, inputs, 1)
-            }
-            _ => {
-                let (inputs, outputs) = opcode
-                    .stack_effect()
-                    .ok_or(InternalError::UnknownExpressionOpcode { opcode })?;
-                self.apply(opcode, inputs, outputs)
-            }
-        }
-    }
-
-    fn lower_op(&mut self, op: Op) -> Result<()> {
-        match op {
-            Op::Opcode(opcode) => self.lower_raw_opcode(opcode),
-            Op::Push(value) => {
-                let op = Op::Push(value.clone());
-                if op.pushes_more_than(3) {
-                    let hoisted = Path::new(value.as_str());
-                    if self.binding_index(&hoisted).is_some() {
-                        return self.read_static_binding(&hoisted, false);
-                    }
-                    *self.wide_pushes.entry(value).or_default() += 1;
-                }
-                self.push_temporary(op);
-                Ok(())
-            }
-            Op::Read(path) => self.read_binding(&path),
-            Op::ArrayElement(array) => self.select_indexed_value(&array),
-            Op::Contract { name, args } => {
-                let args = args
-                    .into_iter()
-                    .flat_map(|arg| {
-                        let expansion = match arg.as_slice() {
-                            [Op::Param(param)] => self
-                                .constructor_expansions
-                                .iter()
-                                .find(|(name, _)| name == param),
-                            _ => None,
-                        };
-                        match expansion {
-                            Some((_, placeholders)) => placeholders
-                                .iter()
-                                .map(|placeholder| vec![Op::Param(placeholder.clone())])
-                                .collect(),
-                            None => vec![arg],
-                        }
-                    })
-                    .collect();
-                self.push_temporary(Op::Contract { name, args });
-                Ok(())
-            }
-            Op::Value(_) => Err(InternalError::ValueOutsideExpression.into()),
-            Op::Param(_) => Err(InternalError::ParameterInsideExpression.into()),
-        }
-    }
-
-    fn emit_expression(&mut self, expression: &Expression) -> Result<()> {
-        if matches!(&expression.kind, ExprKind::ArrayLiteral(_)) {
-            return Err(CompileErrorKind::CompositeArrayLiteral.into());
-        }
-        if matches!(&expression.kind, ExprKind::StructLiteral { .. }) {
-            return Err(CompileErrorKind::CompositeStructLiteral.into());
-        }
-        self.emit_expression_items(expression, 1)
-    }
-
-    fn emit_expression_items(&mut self, expression: &Expression, expected: usize) -> Result<()> {
-        // Counts temporaries instead of a stack watermark: a consuming read can remove a
-        // binding below the watermark.
-        let before = self
-            .stack
-            .iter()
-            .filter(|item| matches!(item, StackItem::Temporary))
-            .count();
-        let mut raw = Vec::new();
-        let mut expression = expression.clone();
-        let mut values = Vec::new();
-        functions::extract_values(&mut expression, &mut values);
-        expr::emit_expression_asm(&expression, &mut raw);
-        // LIMITATION: short-circuit joins need identical layouts, so reads inside an open branch stay
-        // copies and leave their slots to the final cleanup; moving them needs path-sensitive liveness.
-        let preserved = self.preserve_bindings;
-        let mut branches = Vec::new();
-        for op in raw {
-            self.preserve_bindings = preserved || !branches.is_empty();
-            match op {
-                Op::Opcode(Opcode::If) => {
-                    self.apply(Opcode::If, 1, 0)?;
-                    branches.push(self.stack.clone());
-                }
-                Op::Opcode(token @ (Opcode::Else | Opcode::EndIf)) => {
-                    self.pop_temporaries(1, token)?;
-                    if branches.last() != Some(&self.stack) {
-                        return Err(CompileErrorKind::LogicalBranchItems.into());
-                    }
-                    if token == Opcode::EndIf {
-                        branches.pop();
-                        self.stack.push(StackItem::Temporary);
-                    }
-                    self.asm.push(token.into());
-                }
-                Op::Value(index) => {
-                    let value = values
-                        .get(index)
-                        .ok_or(CompileErrorKind::InvalidCallMarker)?;
-                    if let ExprKind::BinaryOp { left, op, right } = &value.kind {
-                        let ty = self
-                            .composite_type(left)
-                            .or_else(|| self.composite_type(right))
-                            .ok_or(CompileErrorKind::InvalidComparisonMarker)?;
-                        self.emit_composite_comparison(left, *op, right, &ty, false)?;
-                    } else if matches!(&value.kind, ExprKind::Call { .. }) {
-                        self.emit_call(value)?;
-                    } else if matches!(&value.kind, ExprKind::Builtin { builtin, .. } if matches!(builtin.lowering, Lowering::Pairing))
-                    {
-                        self.emit_pairing(value)?;
-                    } else if matches!(&value.kind, ExprKind::Builtin { builtin, .. } if matches!(builtin.lowering, Lowering::Multisig))
-                    {
-                        self.emit_multisig(value)?;
-                    } else if matches!(
-                        &value.kind,
-                        ExprKind::GroupIOAccess {
-                            source: GroupIOSource::Inputs,
-                            ..
-                        }
-                    ) {
-                        self.emit_group_input(value)?;
-                    } else {
-                        self.emit_access_value(value, &TypeName::from(&value.ty))?;
-                    }
-                }
-                op => self.lower_op(op)?,
-            }
-        }
-        self.preserve_bindings = preserved;
-        if !branches.is_empty() {
-            return Err(CompileErrorKind::UnclosedLogicalBranch.into());
-        }
-        let after = self
-            .stack
-            .iter()
-            .filter(|item| matches!(item, StackItem::Temporary))
-            .count();
-        if after != before + expected
-            || self
-                .stack
-                .iter()
-                .rev()
-                .take(expected)
-                .any(|item| !matches!(item, StackItem::Temporary))
-        {
-            return Err(CompileErrorKind::ExpressionItems {
-                produced: after.saturating_sub(before),
-                expected,
-            }
-            .into());
-        }
-        Ok(())
-    }
-
-    /// The Arkade Script's instructions, each with its statement's span, and its stack peak.
-    fn finish(mut self) -> Result<(Vec<Spanned>, usize)> {
-        if !self.scopes.is_empty() {
-            return Err(InternalError::UnbalancedScope.into());
-        }
-        self.asm.set_span(None);
-        self.push_temporary(Opcode::Int1);
-        while self.stack.len() > 1 {
-            self.nip()?;
-        }
-        if self.stack != vec![StackItem::Temporary] {
-            return Err(InternalError::UnfinishedScript.into());
-        }
-        Ok((self.asm.into_spanned(), self.max_depth))
-    }
-}
 
 pub fn compile(source_code: &str) -> Result<ContractJson, String> {
     imports::compile_sources(
@@ -488,6 +103,10 @@ pub(crate) fn prepare(
     })
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the HIR comes in beside the AST until tapscript leaves are built from it too"
+)]
 pub(crate) fn emit(
     program: &hir::Program,
     entry: hir::FileId,

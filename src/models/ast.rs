@@ -1,7 +1,7 @@
 //! The abstract syntax tree of an Arkade Language contract, as the parser builds it.
 //! Constant folding and `types::annotate` rewrite it in place before compilation.
 use std::fmt;
-use std::ops::{Deref, Range};
+use std::ops::Deref;
 use std::vec;
 
 use super::{Parameter, StructDefinition, TypeName};
@@ -390,25 +390,6 @@ impl fmt::Display for LoopRangeError {
             }
         }
     }
-}
-
-/// The indexes `for (i) in start..end` visits; both bounds must be non-negative integer
-/// literals with `start <= end`.
-pub(crate) fn loop_range(
-    start: &Expression,
-    end: &Expression,
-) -> Result<Range<usize>, LoopRangeError> {
-    let bound = |bound: &Expression| match &bound.kind {
-        ExprKind::Literal(value) => value.parse::<usize>().ok(),
-        _ => None,
-    };
-    let (Some(start), Some(end)) = (bound(start), bound(end)) else {
-        return Err(LoopRangeError::NotConstant);
-    };
-    if start > end {
-        return Err(LoopRangeError::Reversed { start, end });
-    }
-    Ok(start..end)
 }
 
 /// Hash function used in a tapscript condition prefix (`hashFn(x) == h`).
@@ -1027,12 +1008,6 @@ impl Expression {
     /// Resolve the layout path, using element zero for runtime indexes.
     pub(crate) fn binding_path(&self) -> Option<Path> {
         self.layout_path(&|index| Some(index.literal_index().unwrap_or(0)))
-    }
-
-    /// Resolve the layout path of an access whose indexes are all literals, so repeated reads
-    /// evaluate nothing; `None` for a computed value or a runtime index.
-    pub(crate) fn static_path(&self) -> Option<Path> {
-        self.layout_path(&Self::literal_index)
     }
 
     fn layout_path(&self, layout_index: &dyn Fn(&Self) -> Option<usize>) -> Option<Path> {

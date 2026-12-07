@@ -309,7 +309,7 @@ mod tests {
     #[test]
     fn compile_errors_keep_the_narrowest_span_and_mark_internal_ones() {
         let narrow = Span { start: 4, end: 9 };
-        let error = CompileError::from(CompileErrorKind::InvalidCallMarker)
+        let error = CompileError::from(CompileErrorKind::MultisigThresholdRange)
             .at(narrow)
             .at(Span { start: 0, end: 20 });
         assert_eq!(error.span, Some(narrow));
@@ -317,11 +317,10 @@ mod tests {
             error.diagnostic("main.ark").code.as_deref(),
             Some("emission")
         );
-        let internal = CompileError::from(InternalError::UnbalancedScope);
-        assert_eq!(
-            internal.to_string(),
-            "internal compiler error: unbalanced generator scope"
-        );
+        let internal = CompileError::from(InternalError::LeavesMismatch);
+        assert!(internal
+            .to_string()
+            .starts_with("internal compiler error: "));
         assert_eq!(
             internal.diagnostic("main.ark").code.as_deref(),
             Some("internal")

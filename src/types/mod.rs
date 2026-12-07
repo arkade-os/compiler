@@ -244,34 +244,6 @@ pub(crate) fn annotate(contract: &mut Contract) {
     }
 }
 
-/// Type `statements`, binding their locals into `scope`. For code built from
-/// already annotated code, such as an unrolled loop body.
-pub(crate) fn annotate_statements(
-    statements: &mut [LocatedStatement],
-    scope: &mut Scope,
-    structs: &[StructDefinition],
-) {
-    Typing {
-        structs,
-        signatures: None,
-        result: None,
-    }
-    .statements(statements, scope);
-}
-
-pub(crate) fn annotate_expression(
-    expression: &mut Expression,
-    scope: &Scope,
-    structs: &[StructDefinition],
-) {
-    Typing {
-        structs,
-        signatures: None,
-        result: None,
-    }
-    .expression(expression, scope);
-}
-
 /// Each function's parameter and result types, by name.
 type Signatures = HashMap<String, (Vec<TypeName>, Option<TypeName>)>;
 
@@ -825,10 +797,6 @@ pub(crate) fn resolved(ty: &ArkType) -> bool {
         ArkType::Array(element, _) => resolved(element),
         ty => *ty != ArkType::Unknown,
     }
-}
-
-pub(crate) fn is_numeric(t: &ArkType) -> bool {
-    t.encoding() == "scriptnum"
 }
 
 #[cfg(test)]

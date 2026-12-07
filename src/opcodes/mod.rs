@@ -14,9 +14,6 @@ macro_rules! opcodes {
         }
 
         impl Opcode {
-            #[cfg(test)]
-            pub(crate) const ALL: &'static [Self] = &[$(Self::$variant),*];
-
             /// The assembly spelling, such as `OP_EQUAL`.
             pub const fn name(self) -> &'static str {
                 match self {
