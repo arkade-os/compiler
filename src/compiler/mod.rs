@@ -7,7 +7,8 @@ use std::result;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 
-use crate::diagnostics::{self, CompileError, Diagnostic, Span, Suggestion};
+use crate::compiler::error::CompileError;
+use crate::diagnostics::{self, Diagnostic, Span, Suggestion};
 use crate::lint::{self, Lints};
 use crate::models::{
     self, ArkadeScript, CompilerInfo, Contract, ContractJson, Cost, Function, FunctionInput,

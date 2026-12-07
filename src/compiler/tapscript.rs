@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::{error, fmt};
 
 use super::error::{CompileErrorKind, InternalError};
-use crate::diagnostics::CompileError;
+use crate::compiler::error::CompileError;
 use crate::models::{
     self, AbiFunctionGroup, AbiLeaf, ArkadeScript, Contract, Function, HashFn, KeyExpr,
     NamedTapscript, Parameter, Path, TapItem, TapOperand, TimeUnit, WitnessElement, OPERATOR,

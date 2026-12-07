@@ -8,8 +8,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{self, Component, Path, PathBuf};
 use std::{error, fmt, fs, mem};
 
+use crate::compiler::error::CompileError;
 use crate::compiler::error::InternalError;
-use crate::diagnostics::{self, CompileError, Diagnostic, Severity, Span};
+use crate::diagnostics::{self, Diagnostic, Severity, Span};
 use crate::lint::{Levels, Lints};
 use crate::models::{
     self, Contract, ContractJson, ExprKind, Expression, LocatedStatement, SourceBundle, Statement,

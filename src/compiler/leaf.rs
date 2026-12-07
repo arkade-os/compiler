@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::result;
 
 use super::constants::{self, constant_value, ConstantError};
-use crate::diagnostics::CompileError;
+use crate::compiler::error::CompileError;
 use crate::models::{
     Constant, Contract, ExprKind, Expression, KeyExpr, Parameter, Path, TapCheck, TapItem, TapKey,
     TapOperand, TapRequire,

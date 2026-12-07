@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 use std::{error, fmt, result};
 
-use crate::diagnostics::{CompileError, Span};
+use crate::compiler::error::CompileError;
+use crate::diagnostics::Span;
 use crate::models::{
     self, ArraySize, AssignmentTarget, Constant, Contract, ExprKind, Expression, LocatedStatement,
     Path, Statement, TypeName, RESERVED_NAMES, RESERVED_PLACEHOLDERS,

@@ -4,6 +4,7 @@ use std::{error, fmt};
 
 use super::constants::ConstantError;
 use super::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
+use crate::diagnostics::{Diagnostic, Span};
 use crate::imports::LoadError;
 use crate::models::{LoopRangeError, TypeName};
 use crate::parser::ParseError;
@@ -108,3 +109,101 @@ impl fmt::Display for InternalError {
 impl error::Error for CompileErrorKind {}
 
 impl error::Error for InternalError {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CompileError {
+    pub kind: CompileErrorKind,
+    pub span: Option<Span>,
+}
+
+impl CompileError {
+    /// Locates the error at `span` unless a narrower span already does.
+    pub(crate) fn at(mut self, span: Span) -> Self {
+        self.span.get_or_insert(span);
+        self
+    }
+
+    pub(crate) fn is_internal(&self) -> bool {
+        matches!(self.kind, CompileErrorKind::Internal(_))
+    }
+
+    pub(crate) fn diagnostic(&self, file: &str) -> Diagnostic {
+        Diagnostic::error(file, self.to_string())
+            .with_code(if self.is_internal() {
+                "internal"
+            } else {
+                "emission"
+            })
+            .with_span(self.span)
+    }
+}
+
+impl fmt::Display for CompileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.kind.fmt(f)
+    }
+}
+
+impl error::Error for CompileError {}
+
+impl From<CompileErrorKind> for CompileError {
+    fn from(kind: CompileErrorKind) -> Self {
+        Self { kind, span: None }
+    }
+}
+
+impl From<InternalError> for CompileError {
+    fn from(error: InternalError) -> Self {
+        CompileErrorKind::Internal(error).into()
+    }
+}
+
+impl From<ParseError> for CompileError {
+    fn from(error: ParseError) -> Self {
+        CompileErrorKind::Parse(error).into()
+    }
+}
+
+impl From<LoadError> for CompileError {
+    fn from(error: LoadError) -> Self {
+        CompileErrorKind::Load(Box::new(error)).into()
+    }
+}
+
+impl From<ConstantError> for CompileError {
+    fn from(error: ConstantError) -> Self {
+        CompileErrorKind::Constant(error).into()
+    }
+}
+
+impl From<LoopRangeError> for CompileError {
+    fn from(error: LoopRangeError) -> Self {
+        CompileErrorKind::LoopRange(error).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compile_errors_keep_the_narrowest_span_and_mark_internal_ones() {
+        let narrow = Span { start: 4, end: 9 };
+        let error = CompileError::from(CompileErrorKind::MultisigThresholdRange)
+            .at(narrow)
+            .at(Span { start: 0, end: 20 });
+        assert_eq!(error.span, Some(narrow));
+        assert_eq!(
+            error.diagnostic("main.ark").code.as_deref(),
+            Some("emission")
+        );
+        let internal = CompileError::from(InternalError::LeavesMismatch);
+        assert!(internal
+            .to_string()
+            .starts_with("internal compiler error: "));
+        assert_eq!(
+            internal.diagnostic("main.ark").code.as_deref(),
+            Some("internal")
+        );
+    }
+}

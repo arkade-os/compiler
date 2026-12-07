@@ -8,7 +8,8 @@ use pest::iterators::Pair;
 use super::error::{ParseError, Result};
 use super::{expr, Rule};
 use crate::builtins;
-use crate::diagnostics::{CompileError, Span};
+use crate::compiler::error::CompileError;
+use crate::diagnostics::Span;
 use crate::models::{
     ExprKind, Expression, HashFn, NamedTapscript, TapCheck, TapKey, TapRequire, TimeUnit,
 };
