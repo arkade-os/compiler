@@ -526,3 +526,22 @@ fn members_spaced_around_the_dot_resolve_to_their_definitions() {
         assert_eq!(definition.map(|d| d.name.as_str()), Some(name), "{spelled}");
     }
 }
+
+#[test]
+fn a_type_sized_by_a_constant_is_shown_with_its_size() {
+    let source = "struct Pair { int[N] both; } contract C(pubkey[N] keys) { const int N = 2; function spend(int[N] xs, signature s) { int[N] ys = xs; require(ys[0] > 0); require(checkSig(s, keys[0])); } }";
+    let files = BTreeMap::from([("main.ark".to_string(), source.to_string())]);
+    let analysis = analyze("main.ark", &files);
+    for (name, ty) in [
+        ("both;", "int[2]"),
+        ("keys)", "pubkey[2]"),
+        ("xs,", "int[2]"),
+        ("ys =", "int[2]"),
+    ] {
+        let definition = analysis
+            .symbols()
+            .definition_at("main.ark", source.find(name).unwrap())
+            .unwrap();
+        assert_eq!(definition.ty.as_ref().unwrap().to_string(), ty, "{name}");
+    }
+}
