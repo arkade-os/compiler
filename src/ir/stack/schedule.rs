@@ -39,6 +39,15 @@ pub(super) struct Order {
     pub(super) keep: bool,
 }
 
+impl Order {
+    /// Source order, keeping what dies in an `if` until the join, as the old emitter did.
+    pub(super) const SOURCE: Order = Order {
+        dfs: false,
+        nested: false,
+        keep: true,
+    };
+}
+
 pub(super) fn orders() -> impl Iterator<Item = Order> {
     (0..8).map(|bits| Order {
         dfs: bits & 1 != 0,

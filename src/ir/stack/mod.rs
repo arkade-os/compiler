@@ -9,14 +9,18 @@ mod tests;
 
 use super::{Function, Literal};
 use crate::opcodes::Opcode;
+use crate::CompileOptions;
 
 #[cfg(test)]
 pub(crate) use simulate::equivalent;
 
-/// The Arkade Script for `function`, checked against it before the peephole rewrites, whose rules
-/// `tools/superopt` proves.
-pub(crate) fn compile(function: &Function) -> Result<Block, String> {
-    let script = peephole::peephole(schedule::schedule(function)?);
+/// The Arkade Script for `function`, checked against it: the shortest order after peephole, or
+/// without `optimize` the one order that follows the source.
+pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Block, String> {
+    let script = match options.optimize {
+        true => peephole::peephole(schedule::schedule(function)?),
+        false => schedule::schedule_in(function, schedule::Order::SOURCE)?,
+    };
     simulate::validate(function, &script)?;
     Ok(script)
 }

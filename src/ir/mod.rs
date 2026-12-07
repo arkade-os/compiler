@@ -19,6 +19,7 @@ use crate::arena::{Arena, Idx};
 use crate::diagnostics::Span;
 use crate::hir::FileId;
 use crate::opcodes::Opcode;
+use crate::CompileOptions;
 
 pub(crate) type FuncId = Idx<Function>;
 pub(crate) type ValueId = Idx<Value>;
@@ -120,9 +121,13 @@ pub(crate) enum Literal {
 }
 
 impl Module {
-    /// The entry functions, each with every call inlined and the IR passes applied in order.
-    pub(crate) fn optimized(&self) -> Module {
-        self.inline().fold().dce().gvn().split_checks()
+    /// The entry functions, each with every call inlined and the passes `options` asks for.
+    pub(crate) fn passes(&self, options: CompileOptions) -> Module {
+        let inlined = self.inline();
+        match options.optimize {
+            true => inlined.fold().dce().gvn().split_checks(),
+            false => inlined.split_checks(),
+        }
     }
 }
 

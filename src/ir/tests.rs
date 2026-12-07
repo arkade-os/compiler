@@ -255,7 +255,7 @@ fn lowered_examples_verify() {
             if let Ok(module) = lower::lower(program, file) {
                 let inlined = module.inline();
                 assert_eq!(inlined.verify(true), Ok(()), "{}", path.display());
-                let numbered = module.optimized();
+                let numbered = module.passes(CompileOptions::default());
                 assert_eq!(numbered.verify(true), Ok(()), "{}", path.display());
                 let pairs = inlined.functions.iter().zip(numbered.functions.iter());
                 for ((_, before), (_, after)) in pairs {

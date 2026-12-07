@@ -4,7 +4,7 @@ use super::{compile, print, Block, Item, Push};
 use crate::hir::{Program, SourceFile};
 use crate::ir::{lower, Function, InstKind, Literal, Module};
 use crate::opcodes::Opcode::{self, *};
-use crate::{imports, parser};
+use crate::{imports, parser, CompileOptions};
 use std::fs;
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,9 @@ fn module(source: &str) -> Module {
         ast: parser::parse(source).expect("source parses"),
         imports: Vec::new(),
     });
-    lower::lower(&program, file).expect("lowers").optimized()
+    lower::lower(&program, file)
+        .expect("lowers")
+        .passes(CompileOptions::default())
 }
 
 fn spend(module: &Module) -> &Function {
@@ -170,7 +172,9 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
             let Some((program, file)) = analysis.program() else {
                 continue;
             };
-            let module = lower::lower(program, file).expect("lowers").optimized();
+            let module = lower::lower(program, file)
+                .expect("lowers")
+                .passes(CompileOptions::default());
             for (_, function) in module.functions.iter() {
                 let Ok(script) = super::schedule::schedule(function) else {
                     continue;
@@ -347,7 +351,7 @@ fn dfs_order_computes_each_value_just_before_its_first_use() {
 fn commutative_operands_are_taken_in_the_order_they_lie() {
     let source = "contract C() { function spend(int a, int b) { require(a + b > 1); } }";
     let module = module(source);
-    let script = compile(spend(&module)).unwrap();
+    let script = compile(spend(&module), CompileOptions::default()).unwrap();
     assert_eq!(print(&script), "OP_ADD OP_1 OP_GREATERTHAN");
 }
 
@@ -355,7 +359,7 @@ fn commutative_operands_are_taken_in_the_order_they_lie() {
 fn the_operand_of_op_size_is_moved_not_copied() {
     let source = "contract C() { function spend(bytes32 h, int a) { require(sha256(h) == h); } }";
     let module = module(source);
-    let script = compile(spend(&module)).unwrap();
+    let script = compile(spend(&module), CompileOptions::default()).unwrap();
     let printed = print(&script);
     assert!(
         printed.starts_with("OP_SIZE 32 OP_EQUALVERIFY"),
@@ -367,7 +371,7 @@ fn the_operand_of_op_size_is_moved_not_copied() {
 fn a_fused_equality_takes_its_operands_in_either_order() {
     let source = "contract C() { function spend(int a, bool f) { require(f); require(a > 1); } }";
     let module = module(source);
-    let script = compile(spend(&module)).unwrap();
+    let script = compile(spend(&module), CompileOptions::default()).unwrap();
     let printed = print(&script);
     assert!(
         printed.starts_with("OP_OVER OP_0NOTEQUAL OP_2 OP_PICK OP_EQUALVERIFY"),
@@ -404,7 +408,7 @@ fn an_arm_writes_variables_updated_in_it_in_place() {
         require(r > s); require(c > 0);
     } }";
     let module = module(source);
-    let script = compile(spend(&module)).unwrap();
+    let script = compile(spend(&module), CompileOptions::default()).unwrap();
     let expected =
         "OP_2OVER OP_SWAP OP_LESSTHAN OP_IF OP_DUP OP_3 OP_MUL OP_2 OP_PICK OP_5 OP_PICK OP_ADD \
         OP_2 OP_PUT OP_NIP OP_ENDIF OP_SWAP OP_GREATERTHAN OP_VERIFY OP_0 OP_GREATERTHAN OP_NIP";
@@ -419,7 +423,7 @@ fn an_arm_writes_constants_into_the_variables_it_sets() {
         require(r > s); require(c > d);
     } }";
     let module = module(source);
-    let script = compile(spend(&module)).unwrap();
+    let script = compile(spend(&module), CompileOptions::default()).unwrap();
     let expected =
         "OP_2OVER OP_SWAP OP_LESSTHAN OP_IF OP_9 OP_7 OP_1 OP_PUT OP_1 OP_PUT OP_ENDIF OP_SWAP \
         OP_GREATERTHAN OP_VERIFY OP_SWAP OP_GREATERTHAN";
@@ -502,7 +506,7 @@ fn an_array_read_and_written_at_a_runtime_index_validates() {
         require(xs[0] + xs[2] > 1);
     } }";
     let module = module(source);
-    let printed = print(&compile(spend(&module)).unwrap());
+    let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
     assert!(
         printed.starts_with("OP_DUP OP_0 OP_3 OP_WITHIN OP_VERIFY"),
         "{printed}"
@@ -524,7 +528,10 @@ fn an_array_that_lies_in_order_is_read_where_it_lies() {
     let expected =
         "OP_4 OP_PICK OP_0 OP_4 OP_WITHIN OP_VERIFY OP_4 OP_ROLL OP_PICK OP_1 OP_GREATERTHAN \
         OP_NIP OP_NIP OP_NIP OP_NIP";
-    assert_eq!(print(&compile(spend(&module)).unwrap()), expected);
+    assert_eq!(
+        print(&compile(spend(&module), CompileOptions::default()).unwrap()),
+        expected
+    );
 }
 
 #[test]
@@ -533,7 +540,7 @@ fn a_check_that_folds_away_leaves_the_last_comparison_as_the_result() {
         require(!(n >= 4)); require(!(-5 >= 8388608));
     } }";
     let module = module(source);
-    let printed = print(&compile(spend(&module)).unwrap());
+    let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
     assert_eq!(printed, "OP_4 OP_GREATERTHANOREQUAL OP_NOT");
 }
 
@@ -543,7 +550,7 @@ fn an_operand_computed_once_is_computed_where_its_user_takes_it() {
         require(!((-9 - 2) == (c + b))); require(!(a >= 0));
     } }";
     let module = module(source);
-    let printed = print(&compile(spend(&module)).unwrap());
+    let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
     assert!(
         printed.starts_with("-11 OP_2SWAP OP_ADD OP_NUMEQUAL"),
         "{printed}"
@@ -556,7 +563,7 @@ fn a_script_is_validated_after_its_opcodes_are_rewritten() {
         require(!(!(b))); require(!(n < -4));
     } }";
     let module = module(source);
-    let printed = print(&compile(spend(&module)).unwrap());
+    let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
     assert!(printed.contains("OP_0NOTEQUAL OP_VERIFY"), "{printed}");
 }
 
@@ -569,7 +576,7 @@ fn a_deep_expression_schedules_in_time_linear_in_its_depth() {
         format!("contract C() {{ function spend(int a, int b) {{ require({sum} > 0); }} }}");
     let module = module(&source);
     let started = Instant::now();
-    compile(spend(&module)).unwrap();
+    compile(spend(&module), CompileOptions::default()).unwrap();
     assert!(started.elapsed() < Duration::from_secs(1));
 }
 
@@ -593,6 +600,23 @@ fn arms_that_return_early_leave_the_stack_below_their_results_alike() {
         .find(|(_, f)| f.name == "spend")
         .unwrap()
         .1;
-    let printed = print(&compile(spend).unwrap());
+    let printed = print(&compile(spend, CompileOptions::default()).unwrap());
     assert!(printed.matches("OP_ROLL").count() <= 1, "{printed}");
+}
+
+#[test]
+fn without_optimize_the_script_follows_the_source_and_still_validates() {
+    let source = "contract C() { function spend(int a) { require(a + (2 + 3) > 5); } }";
+    let mut program = Program::default();
+    let file = program.add(&SourceFile {
+        path: "main.ark".to_string(),
+        ast: parser::parse(source).expect("source parses"),
+        imports: Vec::new(),
+    });
+    let plain = CompileOptions { optimize: false };
+    let lowered = lower::lower(&program, file).expect("lowers").passes(plain);
+    let printed = print(&compile(spend(&lowered), plain).unwrap());
+    assert!(printed.contains("OP_2 OP_3 OP_ADD"), "{printed}");
+    let optimized = print(&compile(spend(&module(source)), CompileOptions::default()).unwrap());
+    assert!(!optimized.contains("OP_2 OP_3"), "{optimized}");
 }
