@@ -6,7 +6,7 @@ use std::result;
 
 use super::{Item, Push};
 use crate::arena::{Arena, Idx};
-use crate::ir::eval::{eval, truth};
+use crate::ir::eval::{canonical, eval, truth};
 use crate::ir::{Function, InstKind, Literal, RegionId, ValueId};
 use crate::opcodes::rewrites::{BOOLEAN_RESULTS, COMMUTATIVE};
 use crate::opcodes::Opcode;
@@ -37,6 +37,10 @@ pub(super) struct Terms {
 
 impl Terms {
     fn intern(&mut self, term: Term) -> TermId {
+        let term = match term {
+            Term::Push(Push::Literal(literal)) => Term::Push(Push::Literal(canonical(&literal))),
+            term => term,
+        };
         if let Some(&id) = self.ids.get(&term) {
             return id;
         }
@@ -199,6 +203,31 @@ impl Terms {
         split
     }
 
+    /// `applied` without sums on an index that a check on their path bounds, before or after
+    /// them: once the check passes they cannot fail, and when it fails the spend does anyway.
+    fn unfailing(&mut self, applied: &[(Path, TermId)]) -> Vec<(Path, TermId)> {
+        let mut checks = Vec::new();
+        for (path, term) in applied {
+            if let Term::Apply(Opcode::Verify, args) = &self.terms[*term] {
+                if let Some((index, length)) = self.within(args[0]) {
+                    checks.push((path.clone(), index, length));
+                }
+            }
+        }
+        let mut kept = Vec::new();
+        for (path, term) in applied {
+            if let Term::Apply(opcode, args) = self.terms[*term].clone() {
+                let on_path = checks.iter().filter(|(check, ..)| path.starts_with(check));
+                let bounded = on_path.map(|&(_, index, length)| (index, length)).collect();
+                if self.bounded_sum(opcode, &args, &bounded) {
+                    continue;
+                }
+            }
+            kept.push((path.clone(), *term));
+        }
+        kept
+    }
+
     /// Whether each term is a result that is always 0 or 1.
     /// Whether `term` is the 0-or-1 flag a packet read leaves on top.
     fn flag(&self, term: TermId) -> bool {
@@ -240,11 +269,16 @@ impl Terms {
         }
     }
 
-    fn select(&mut self, index: TermId, choices: Vec<TermId>) -> TermId {
+    pub(super) fn select(&mut self, index: TermId, choices: Vec<TermId>) -> TermId {
         let at = self.literal(index).as_ref().and_then(whole);
         if let Some(&choice) = at.and_then(|at| choices.get(at)) {
             return choice;
         }
+        let own = |(at, &choice): (usize, &TermId)| match &self.terms[choice] {
+            Term::Select(inner, nested) if *inner == index && at < nested.len() => nested[at],
+            _ => choice,
+        };
+        let choices: Vec<TermId> = choices.iter().enumerate().map(own).collect();
         if choices.iter().all(|&choice| choice == choices[0]) {
             return choices[0];
         }
@@ -267,39 +301,50 @@ impl Terms {
             .collect()
     }
 
-    /// `term` as an index plus a constant: `OP_ADD(index, c)`, or itself plus 0.
-    fn offset(&self, term: TermId) -> (TermId, usize) {
+    /// `term` as `index * stride + from`, with constant `stride` and `from`, stopping at the
+    /// first index `bounded` holds.
+    fn offset(&self, term: TermId, bounded: &HashMap<TermId, usize>) -> (TermId, usize, usize) {
+        if bounded.contains_key(&term) {
+            return (term, 0, 1);
+        }
         if let Term::Out(applied, 0) = self.terms[term] {
-            if let Term::Apply(Opcode::Add, ref args) = self.terms[applied] {
+            if let Term::Apply(opcode @ (Opcode::Add | Opcode::Mul), ref args) = self.terms[applied]
+            {
                 let constant = |at: usize| self.literal(args[at]).as_ref().and_then(whole);
-                match (constant(0), constant(1)) {
-                    (None, Some(c)) => return (args[0], c),
-                    (Some(c), None) => return (args[1], c),
-                    _ => {}
-                }
+                let (rest, c) = match (constant(0), constant(1)) {
+                    (None, Some(c)) => (args[0], c),
+                    (Some(c), None) => (args[1], c),
+                    _ => return (term, 0, 1),
+                };
+                let (index, from, stride) = self.offset(rest, bounded);
+                return match opcode {
+                    Opcode::Add => (index, from + c, stride),
+                    _ if from == 0 && c > 0 => (index, 0, stride * c),
+                    _ => (term, 0, 1),
+                };
             }
         }
-        (term, 0)
+        (term, 0, 1)
     }
 
-    /// Whether `opcode` adds a constant to a bounded index, which cannot overflow.
+    /// Whether `opcode` scales or offsets a bounded index by constants, which cannot overflow.
     fn bounded_sum(
         &mut self,
         opcode: Opcode,
         args: &[TermId],
         bounded: &HashMap<TermId, usize>,
     ) -> bool {
-        if !matches!(opcode, Opcode::Add | Opcode::Add1) {
+        if !matches!(opcode, Opcode::Add | Opcode::Add1 | Opcode::Mul) {
             return false;
         }
         let sum = self.apply(opcode, args.to_vec());
         let sum = self.out(sum, 0);
-        let (index, from) = self.offset(sum);
+        let (index, from, stride) = self.offset(sum, bounded);
         let length = match bounded.contains_key(&sum) {
             true => None,
             false => bounded.get(&index).copied(),
         };
-        let end = length.and_then(|length| from.checked_add(length));
+        let end = length.and_then(|length| from.checked_add(length.checked_mul(stride)?));
         end.is_some_and(|end| end <= 1 << 31) && index != sum
     }
 
@@ -345,9 +390,40 @@ impl Terms {
         (bound(args[1])? == 0).then_some((args[0], bound(args[2])?))
     }
 
-    fn phi(&mut self, condition: TermId, then: TermId, otherwise: TermId) -> TermId {
+    /// `c` for an `if` on `c ? 1 : 0`, whose truth is that of `c`.
+    fn test(&self, condition: TermId) -> TermId {
+        let truths = |then, otherwise| {
+            let truth = |term| self.literal(term).as_ref().and_then(truth);
+            (truth(then), truth(otherwise)) == (Some(true), Some(false))
+        };
+        match self.terms[condition] {
+            Term::Phi(inner, then, otherwise) if truths(then, otherwise) => self.test(inner),
+            _ => condition,
+        }
+    }
+
+    pub(super) fn phi(&mut self, condition: TermId, then: TermId, otherwise: TermId) -> TermId {
+        let condition = self.test(condition);
+        let arm = |term: TermId, taken: bool| match self.terms[term] {
+            Term::Phi(inner, then, otherwise) if inner == condition => {
+                [otherwise, then][usize::from(taken)]
+            }
+            _ => term,
+        };
+        let (then, otherwise) = (arm(then, true), arm(otherwise, false));
+        let zero = self.intern(Term::Push(Push::Literal(Literal::Int("0".into()))));
+        let known = |term: TermId, value: TermId| if term == condition { value } else { term };
+        let (then, otherwise) = match self.boolean(condition) {
+            true => (known(then, self.one()), known(otherwise, zero)),
+            false => (then, otherwise),
+        };
         if then == otherwise {
             return then;
+        }
+        let one = self.one();
+        let zero = self.intern(Term::Push(Push::Literal(Literal::Int("0".into()))));
+        if (then, otherwise) == (one, zero) && self.boolean(condition) {
+            return condition;
         }
         if let Some(condition) = self.negated(condition) {
             return self.phi(condition, otherwise, then);
@@ -412,6 +488,7 @@ fn same_applications(
     actual: &[(Path, TermId)],
 ) -> Result {
     let (expected, actual) = (terms.split(expected), terms.split(actual));
+    let (expected, actual) = (terms.unfailing(&expected), terms.unfailing(&actual));
     let (expected_set, actual_set) = (dominating(&expected), dominating(&actual));
     if expected_set != actual_set {
         let show = |events: &[(Path, TermId)], other: &BTreeSet<_>| {
@@ -506,6 +583,7 @@ enum Reach {
         index: TermId,
         length: usize,
         from: usize,
+        stride: usize,
     },
 }
 
@@ -542,6 +620,7 @@ impl Machine<'_> {
                 }
                 Item::If { then, otherwise } => {
                     let condition = self.pop()?;
+                    let condition = self.terms.test(condition);
                     let known = self.terms.literal(condition).and_then(|c| truth(&c));
                     if let Some(taken) = known {
                         return self.block(if taken { then } else { otherwise });
@@ -617,15 +696,13 @@ impl Machine<'_> {
             let depth = whole(&literal).ok_or(format!("the depth {literal:?} is not an index"))?;
             return Ok(Reach::Depth(depth));
         }
-        let (index, from) = match self.bounded.contains_key(&term) {
-            true => (term, 0),
-            false => self.terms.offset(term),
-        };
+        let (index, from, stride) = self.terms.offset(term, &self.bounded);
         match self.bounded.get(&index) {
             Some(&length) => Ok(Reach::Index {
                 index,
                 length,
                 from,
+                stride,
             }),
             None => Err(format!(
                 "a depth computed at run time that no check bounds: {}",
@@ -634,9 +711,9 @@ impl Machine<'_> {
         }
     }
 
-    /// `length` items from depth `from` down.
-    fn items(&self, from: usize, length: usize) -> Result<Vec<TermId>> {
-        let slots = (from..from + length).map(|depth| self.slot(depth));
+    /// `length` items from depth `from` down, `stride` apart.
+    fn items(&self, from: usize, length: usize, stride: usize) -> Result<Vec<TermId>> {
+        let slots = (0..length).map(|at| self.slot(from + at * stride));
         let slots = slots.collect::<Result<Vec<_>>>()?;
         Ok(slots.into_iter().map(|slot| self.stack[slot]).collect())
     }
@@ -690,8 +767,9 @@ impl Machine<'_> {
                     index,
                     length,
                     from,
+                    stride,
                 } => {
-                    let choices = self.items(from, length)?;
+                    let choices = self.items(from, length, stride)?;
                     let picked = self.terms.select(index, choices);
                     self.stack.push(picked);
                 }
@@ -713,10 +791,11 @@ impl Machine<'_> {
                         index,
                         length,
                         from,
+                        stride,
                     } => {
-                        let choices = self.items(from, length)?;
+                        let choices = self.items(from, length, stride)?;
                         let updated = self.terms.insert(index, item, &choices);
-                        for (depth, term) in (from..).zip(updated) {
+                        for (depth, term) in (from..).step_by(stride).zip(updated) {
                             let slot = self.slot(depth)?;
                             self.stack[slot] = term;
                         }
@@ -759,7 +838,11 @@ impl Machine<'_> {
                     false => self.applied(opcode, args),
                 };
                 if let Some((index, length)) = checked {
-                    self.bounded.insert(index, length);
+                    let tightest = self
+                        .bounded
+                        .get(&index)
+                        .map_or(length, |&old| old.min(length));
+                    self.bounded.insert(index, tightest);
                 }
                 for index in 0..pushes {
                     let out = self.terms.out(applied, index);
@@ -859,14 +942,18 @@ impl IrTracer<'_> {
                         false => self.terms.run(*opcode, args, &self.path, &mut self.applied),
                     };
                     if let Some((index, length)) = checked {
-                        self.bounded.insert(index, length);
+                        let tightest = self
+                            .bounded
+                            .get(&index)
+                            .map_or(length, |&old| old.min(length));
+                        self.bounded.insert(index, tightest);
                     }
                     (0..inst.results.len())
                         .map(|index| self.terms.out(applied, index))
                         .collect()
                 }
                 InstKind::If { then, otherwise } => {
-                    let condition = args[0];
+                    let condition = self.terms.test(args[0]);
                     let known = self.terms.literal(condition).and_then(|c| truth(&c));
                     if let Some(taken) = known {
                         self.region(if taken { *then } else { *otherwise })?
@@ -885,13 +972,21 @@ impl IrTracer<'_> {
                             .collect()
                     }
                 }
-                InstKind::Select => vec![self.terms.select(args[0], args[1..].to_vec())],
+                InstKind::Select => {
+                    let reached = self.reached(args[0], args.len() - 1);
+                    vec![self.terms.select(args[0], args[1..=reached].to_vec())]
+                }
                 InstKind::GroupInput { field } => {
                     let (path, applied) = (&self.path, &mut self.applied);
                     self.terms
                         .group_input(args[0], args[1], *field, path, applied)
                 }
-                InstKind::Insert => self.terms.insert(args[0], args[1], &args[2..]),
+                InstKind::Insert => {
+                    let reached = self.reached(args[0], args.len() - 2);
+                    let mut updated = self.terms.insert(args[0], args[1], &args[2..2 + reached]);
+                    updated.extend_from_slice(&args[2 + reached..]);
+                    updated
+                }
                 kind => return Err(format!("tracing {kind:?} is not supported yet")),
             };
             for (&value, term) in inst.results.iter().zip(results) {
@@ -900,5 +995,12 @@ impl IrTracer<'_> {
         }
         let yields = &self.function.regions[region].yields;
         Ok(yields.iter().map(|value| self.values[value]).collect())
+    }
+
+    /// The choices of `length` an index can reach, which a tighter check on it narrows.
+    fn reached(&self, index: TermId, length: usize) -> usize {
+        self.bounded
+            .get(&index)
+            .map_or(length, |&bound| bound.min(length))
     }
 }

@@ -107,6 +107,17 @@ fn number(literal: &Literal) -> Option<i128> {
     }
 }
 
+/// The literal spelling of the item a push of `literal` leaves: a number where the item is one.
+pub(crate) fn canonical(literal: &Literal) -> Literal {
+    match bytes(literal) {
+        Some(item) => match decode(&item) {
+            Some(n) => Literal::Int(n.to_string()),
+            None => Literal::Bytes(item),
+        },
+        None => literal.clone(),
+    }
+}
+
 /// The item a push of `literal` leaves: a number in minimal sign-magnitude form.
 fn bytes(literal: &Literal) -> Option<Vec<u8>> {
     let n = match literal {
