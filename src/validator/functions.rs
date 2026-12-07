@@ -83,7 +83,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
             let function = name.clone();
             issues.push(ValidationError::MissingReturnPath { function }.at(span));
         }
-        if !private && flow.has_unenforced() {
+        if program.has_own_script(function) && flow.has_unenforced() {
             let function = name.clone();
             issues.push(ValidationError::UnenforcedPath { function }.at(span));
         }
@@ -112,7 +112,7 @@ impl Checker<'_> {
             let function = self.function_name();
             match &self.body.stmts[statement] {
                 Stmt::Return(value) => {
-                    if !self.program.private.contains(&self.function) {
+                    if self.program.has_own_script(self.function) {
                         let function = function.clone();
                         issues.push(ValidationError::ReturnInEntrypoint { function }.into());
                     }

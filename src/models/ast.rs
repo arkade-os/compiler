@@ -137,6 +137,19 @@ pub struct Contract {
 }
 
 impl Contract {
+    /// Whether `function` compiles to an Arkade Script of its own: always without a modifier, and
+    /// as a private function that returns no value once a tapscript tweaks a key to it.
+    pub(crate) fn has_own_script(&self, function: &Function) -> bool {
+        let tweaks =
+            |key: &KeyExpr| matches!(key, KeyExpr::Tweak { func, .. } if *func == function.name);
+        !function.is_private
+            || !function.is_static
+                && function.return_type.is_none()
+                && self.tapscripts.iter().flat_map(|ts| &ts.items).any(
+                    |item| matches!(item, TapItem::Sig { keys, .. } if keys.iter().any(tweaks)),
+                )
+    }
+
     /// Each node of this file that has attributes, with the node's declaration span: the
     /// contract, its functions and tapscripts, and their statements.
     pub(crate) fn attributed(&self) -> Vec<(Span, &[Attribute])> {
@@ -215,7 +228,8 @@ pub struct Function {
     pub declaration: Span,
     /// Function body statements.
     pub statements: Vec<LocatedStatement>,
-    /// Whether this is a callable helper rather than a transaction entrypoint.
+    /// Whether this is a callable helper, which is spent only through tapscripts that tweak a key
+    /// to it.
     pub is_private: bool,
     /// Whether this helper cannot see constructor state.
     pub is_static: bool,

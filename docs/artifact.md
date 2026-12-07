@@ -109,10 +109,10 @@ What changes the `codeHash`:
 
 Clients use this order to build the Taproot tree:
 
-1. Arkade Script function groups, in function declaration order.
+1. Groups of Arkade Script functions and of private functions that a tapscript tweaks a key to, in function declaration order.
 2. Standalone tapscript groups, in tapscript declaration order.
 
-This holds regardless of how the declarations are interleaved. Within an Arkade Script function's group, author-written leaves keep their declaration order, and a synthesized default leaf, when kept, comes first.
+This holds regardless of how the declarations are interleaved. Within a function's group, author-written leaves keep their declaration order, and a synthesized default leaf, when kept, comes first.
 
 Reordering leaves can change the output key and address. Retain the original artifact to spend existing outputs.
 

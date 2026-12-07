@@ -216,9 +216,9 @@ impl Symbols {
         }
         for tapscript in children(hir::DefKind::Tapscript) {
             let id = collector.def(tapscript, SymbolKind::Tapscript);
-            names
-                .globals
-                .insert(program.defs[tapscript].name.clone(), id);
+            // A helper with the same name is what a call means.
+            let name = program.defs[tapscript].name.clone();
+            names.globals.entry(name).or_insert(id);
             if let Some((body, map)) = program.tapscripts.get(&tapscript) {
                 collector.inputs(&body.locals, &body.inputs, map);
             }

@@ -20,7 +20,7 @@ use crate::compiler::constants::ConstantError;
 use crate::diagnostics::Span;
 use crate::models::{Attribute, Contract, Function, TypeName};
 use crate::parser::Selection;
-use body::{Body, BodySourceMap, Res, Root, StmtId, TapBody, Type};
+use body::{Body, BodySourceMap, Key, Res, Root, StmtId, TapBody, TapCheck, Type};
 
 /// An index into an [`Arena`] of `T`.
 pub(crate) struct Idx<T> {
@@ -171,7 +171,7 @@ pub(crate) struct Program {
     pub(crate) written: HashMap<DefId, TypeName>,
     /// The members of each contract and library, and the fields of each struct.
     children: HashMap<DefId, Vec<DefId>>,
-    /// The private functions, which a transaction cannot call.
+    /// The private functions, which are spent only through leaves that tweak a key to them.
     pub(crate) private: HashSet<DefId>,
     /// The static helpers, which cannot read the constructor.
     pub(crate) statics: HashSet<DefId>,
@@ -187,6 +187,19 @@ pub(crate) struct Program {
 }
 
 impl Program {
+    /// [`Contract::has_own_script`] for `function`.
+    pub(crate) fn has_own_script(&self, function: DefId) -> bool {
+        let tweaks =
+            |key: &Key| matches!(key, Key::Tweak { function: Res::Def(f), .. } if *f == function);
+        let leaves = self.tapscripts.values();
+        !self.private.contains(&function)
+            || !self.statics.contains(&function)
+                && !self.types.contains_key(&function)
+                && leaves.flat_map(|(body, _)| &body.requires).any(
+                    |r| matches!(&r.check, TapCheck::Sig { keys, .. } if keys.iter().any(tweaks)),
+                )
+    }
+
     /// Add `module`, a file that parsed, whether or not it checks; the files it imports were
     /// added before it.
     pub(crate) fn add(&mut self, module: &SourceFile) -> FileId {

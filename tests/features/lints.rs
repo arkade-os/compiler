@@ -243,6 +243,38 @@ fn security_lints_report_unauthorized_and_half_constrained_spends() {
             &[],
         ),
         (
+            "private function w(int x) { require(x > 0); } function leaf(signature a) tapscript { require(checkSig(a, tweak(operator, w))); }",
+            &["unsigned-spend-path"],
+        ),
+        (
+            "@allow(unsigned-spend-path, \"test\") private function w(int x) { require(x > 0); } function leaf(signature a) tapscript { require(checkSig(a, tweak(operator, w))); }",
+            &[],
+        ),
+        (
+            "private function w(int x) { require(x > 0); } function leaf(signature a, signature b) tapscript { require(older(blocks(144))); require(checkMultisig([owner, tweak(oracle, w)], [a, b])); }",
+            &[],
+        ),
+        (
+            "private function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operator, w))); }",
+            &[],
+        ),
+        (
+            "private function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operator, w))); } function now(signature a) tapscript { require(checkSig(a, tweak(operator, w))); }",
+            &["offchain-locktime"],
+        ),
+        (
+            "function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operator, w))); }",
+            &["offchain-locktime"],
+        ),
+        (
+            "private function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function f(signature s) { w(s); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operator, w))); }",
+            &["offchain-locktime"],
+        ),
+        (
+            "private function w(signature s, pubkey k) { require(checkSig(s, k)); } function leaf(signature a) tapscript { require(checkSig(a, tweak(operator, w))); }",
+            &["signer-from-witness"],
+        ),
+        (
             "const pubkey KEY = 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798; function w(int x) { require(x > 0); } function w(signature a, signature b, signature c) tapscript { require(checkMultisig([KEY, operator, tweak(operator, w)], [a, b, c], 3)); }",
             &[],
         ),

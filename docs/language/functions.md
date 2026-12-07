@@ -15,7 +15,7 @@ Public functions define entrypoints:
 - **Arkade Script functions** have no modifier and define transaction entrypoints.
 - **Tapscript functions** define L1 leaves; see [Tapscript functions](tapscript.md).
 
-Private and static functions are [helpers](#helpers). Functions can be declared in any order; call graphs must be acyclic.
+Private and static functions are [helpers](#helpers); a private function is also spent through any [tapscript that tweaks a key to it](#private-functions-with-a-spend-group). Functions can be declared in any order; call graphs must be acyclic.
 
 - An Arkade Script function cannot declare a return type or be called.
 - Every parameter of an Arkade Script function or helper, and every tapscript input, must be read; an unread one is an error (see the `unused-variable` [lint](../lints.md)).
@@ -31,9 +31,26 @@ The group keeps a synthesized `checkSig(operatorSig, tweak(operator, name))` lea
 
 A tapscript that tweaks nothing is a standalone leaf, which is how unilateral exits are written.
 
+### Private functions with a spend group
+
+A `private function` that a tapscript tweaks a key to gets a spend group too, with its own Arkade Script and its parameters as witness inputs. It never gets a synthesized leaf, so only the tapscripts that tweak to it spend it. Use one for an Arkade Script that is safe only behind its leaf's hashlock, timelock or signatures:
+
+```solidity
+private function payReceiver() { ... }
+
+function claim(bytes32 preimage, signature operatorSig) tapscript {
+    require(sha256(preimage) == hash);
+    require(checkSig(operatorSig, tweak(operator, payReceiver)));
+}
+```
+
+- It cannot declare a return type or use `return`.
+- It can still be called, and the calls inline as usual.
+- Static functions cannot be tweaked to.
+
 ## Every path must `require`
 
-Every spend path must contain at least one `require`, directly or through a helper that enforces a requirement on every path. A path through an `if` without `else`, or through an `else` with no `require`, is rejected as a bare path unless a `require` before or after the `if` covers it.
+Every spend path, including those of a private function with a spend group, must contain at least one `require`, directly or through a helper that enforces a requirement on every path. A path through an `if` without `else`, or through an `else` with no `require`, is rejected as a bare path unless a `require` before or after the `if` covers it.
 
 ## Helpers
 
@@ -52,7 +69,7 @@ Private functions are helpers called from Arkade Script functions and other priv
 
 - A helper's return type follows its parameter list and can be a scalar, fixed-size array, or struct.
 - Every path through a value-returning helper must return a compatible value, and each call's result must be used.
-- Void helpers use `return;` or fall through. `return` is allowed only in helpers.
+- Void helpers use `return;` or fall through. `return` is allowed only in helpers without a spend group.
 - Early returns exit the helper and resume the caller.
 - To enforce a boolean result, use `require(predicate(...));`.
 
