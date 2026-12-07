@@ -300,7 +300,7 @@ pub(crate) enum ValidationError {
         value: String,
         array: String,
     },
-    /// An untyped expression whose error is reported elsewhere; `validate_ast` drops it.
+    /// An untyped expression whose error is reported elsewhere; `validate` drops it.
     Reported,
     UnnamedStructLiteral {
         name: String,

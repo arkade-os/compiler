@@ -6,13 +6,13 @@ use std::collections::HashMap;
 use super::walk::{Visitor, Walk};
 use super::{Finding, FindingKind};
 use crate::diagnostics::Span;
-use crate::models::{
-    AssignmentTarget, Contract, ExprKind, Expression, LocatedStatement, Statement,
-};
+use crate::hir::body::{Expr, ExprId, LocalId, Res, Stmt, StmtId, Target};
+use crate::hir::{FileId, Program};
 use crate::operators::{BinaryOperator, UnaryOperator};
+use crate::validator::body::{checkers, Checker};
 
-pub(super) fn check(contract: &Contract, findings: &mut Vec<Finding>) {
-    for function in contract.functions.iter().filter(|f| !f.is_imported()) {
+pub(super) fn check(program: &Program, file: FileId, findings: &mut Vec<Finding>) {
+    for (at, statements) in checkers(program, file) {
         let mut results = Results {
             root: false,
             branches: Vec::new(),
@@ -20,7 +20,7 @@ pub(super) fn check(contract: &Contract, findings: &mut Vec<Finding>) {
             binding: None,
             findings: Vec::new(),
         };
-        Walk::default().statements(&function.statements, &mut results);
+        Walk::default().statements(&at, statements, &mut results);
         findings.append(&mut results.findings);
     }
 }
@@ -29,60 +29,53 @@ pub(super) fn check(contract: &Contract, findings: &mut Vec<Finding>) {
 /// condition, a `||` operand, a negation or a comparison does, rather than having to hold.
 /// `bound` maps a variable holding a signature check to that check, reported where it decides.
 /// `binding` is the variable the walked `let` or assignment sets, and its value.
-struct Results<'a> {
+struct Results {
     root: bool,
     branches: Vec<bool>,
-    bound: HashMap<&'a str, (Span, &'static str)>,
-    binding: Option<(&'a str, &'a Expression)>,
+    bound: HashMap<LocalId, (Span, &'static str)>,
+    binding: Option<(LocalId, ExprId)>,
     findings: Vec<Finding>,
 }
 
-impl<'a> Visitor<'a> for Results<'a> {
-    fn statement(&mut self, statement: &'a LocatedStatement) {
-        self.root = matches!(statement.statement, Statement::IfElse { .. });
-        match &statement.statement {
-            Statement::LetBinding { name, value, .. } => self.binding = Some((name, value)),
-            Statement::VarAssign {
-                target: AssignmentTarget::Binding(path),
+impl Visitor for Results {
+    fn statement(&mut self, at: &Checker, statement: StmtId) {
+        self.root = matches!(at.body.stmts[statement], Stmt::If { .. });
+        match &at.body.stmts[statement] {
+            Stmt::Let { local, value, .. } => self.binding = Some((*local, *value)),
+            Stmt::Assign {
+                target: Target::Place(place),
                 value,
-            } if path.segments.is_empty() => self.binding = Some((&path.root, value)),
-            // A loop variable can take the name of a variable whose scope has closed.
-            Statement::ForIn {
-                index_var,
-                value_var,
-                ..
-            } => {
-                self.bound.remove(index_var.as_str());
-                self.bound.remove(value_var.as_str());
-            }
-            Statement::ForRange { index_var, .. } => {
-                self.bound.remove(index_var.as_str());
-            }
+            } => match place.res {
+                Res::Local(local) if place.segments.is_empty() => {
+                    self.binding = Some((local, *value))
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
 
-    fn expression(&mut self, expression: &'a Expression) {
+    fn expression(&mut self, at: &Checker, expr: ExprId) {
         let branches = self.branches.last().copied().unwrap_or(self.root);
-        let children = match &expression.kind {
-            ExprKind::Builtin { builtin, .. }
-                if branches && signature_check(expression).is_some() =>
-            {
-                self.report(expression.span, builtin.name);
+        let children = match at.node(expr) {
+            Expr::Builtin { builtin, .. } if branches && signature_check(at, expr).is_some() => {
+                self.report(at.span(expr), builtin.name);
                 false
             }
-            ExprKind::Name(path) if branches && path.segments.is_empty() => {
-                if let Some((span, check)) = self.bound.remove(path.root.as_str()) {
-                    self.report(span, check);
+            Expr::Path(place) if branches && place.segments.is_empty() => {
+                if let Res::Local(local) = place.res {
+                    if let Some((span, check)) = self.bound.remove(&local) {
+                        self.report(span, check);
+                    }
                 }
                 false
             }
-            ExprKind::BinaryOp {
+            Expr::BinaryOp {
                 op: BinaryOperator::And,
                 ..
             } => branches,
-            ExprKind::BinaryOp { op, .. } => *op == BinaryOperator::Or || op.compares(),
-            ExprKind::Unary {
+            Expr::BinaryOp { op, .. } => *op == BinaryOperator::Or || op.compares(),
+            Expr::Unary {
                 op: UnaryOperator::Not,
                 ..
             } => true,
@@ -91,30 +84,30 @@ impl<'a> Visitor<'a> for Results<'a> {
         self.branches.push(children);
     }
 
-    fn leave_expression(&mut self, _expression: &'a Expression) {
+    fn leave_expression(&mut self, at: &Checker, _expr: ExprId) {
         self.branches.pop();
         // A variable takes its value only after the value, which can read the old one.
         if self.branches.is_empty() {
-            if let Some((name, value)) = self.binding.take() {
-                match signature_check(value) {
-                    Some(check) => self.bound.insert(name, (value.span, check)),
-                    None => self.bound.remove(name),
+            if let Some((local, value)) = self.binding.take() {
+                match signature_check(at, value) {
+                    Some(check) => self.bound.insert(local, (at.span(value), check)),
+                    None => self.bound.remove(&local),
                 };
             }
         }
     }
 }
 
-impl Results<'_> {
+impl Results {
     fn report(&mut self, span: Span, check: &'static str) {
         self.findings
             .push(Finding::new(span, FindingKind::SignatureMayFail { check }));
     }
 }
 
-fn signature_check(expression: &Expression) -> Option<&'static str> {
-    match &expression.kind {
-        ExprKind::Builtin { builtin, .. }
+fn signature_check(at: &Checker, expr: ExprId) -> Option<&'static str> {
+    match at.node(expr) {
+        Expr::Builtin { builtin, .. }
             if matches!(
                 builtin.name,
                 "checkSig" | "checkSigFromStack" | "checkMultisig"

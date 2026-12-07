@@ -7,6 +7,7 @@ mod builtins;
 mod compiler;
 pub mod diagnostics;
 pub mod errors;
+mod hir;
 mod imports;
 pub mod lint;
 pub mod models;

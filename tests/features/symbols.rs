@@ -118,12 +118,8 @@ fn symbols_resolve_bindings_calls_and_constants_across_files() {
         references(&files, symbols),
         [
             "fees.ark:3:49 amount -> Parameter amount int fees.ark:3:28",
-            "main.ark:6:29 LIMIT -> Constant LIMIT int main.ark:4:15",
-            "main.ark:9:56 Fees -> Library Fees fees.ark:1:9",
-            "main.ark:9:61 DELAY -> Constant DELAY int fees.ark:2:15",
-            "main.ark:15:63 Vault -> Contract Vault main.ark:3:10",
-            "main.ark:15:69 LIMIT -> Constant LIMIT int main.ark:4:15",
             "main.ark:6:21 xs -> Parameter xs int[2] main.ark:5:42",
+            "main.ark:6:29 LIMIT -> Constant LIMIT int main.ark:4:15",
             "main.ark:7:23 xs -> Parameter xs int[2] main.ark:5:42",
             "main.ark:8:27 x -> Variable x int main.ark:7:17",
             "main.ark:8:34 doubled -> Variable doubled int main.ark:8:17",
@@ -134,12 +130,18 @@ fn symbols_resolve_bindings_calls_and_constants_across_files() {
             "main.ark:9:36 Fees -> Library Fees fees.ark:1:9",
             "main.ark:9:41 calculate -> Function calculate int fees.ark:3:14",
             "main.ark:9:51 x -> Variable x int main.ark:7:17",
+            "main.ark:9:56 Fees -> Library Fees fees.ark:1:9",
+            "main.ark:9:61 DELAY -> Constant DELAY int fees.ark:2:15",
             "main.ark:11:26 sig -> Parameter sig signature main.ark:5:30",
             "main.ark:11:31 owner -> Parameter owner pubkey main.ark:3:32",
             "main.ark:12:17 helper -> Function helper int main.ark:15:22",
             "main.ark:12:24 total -> Variable total int main.ark:6:13",
             "main.ark:12:34 p -> Parameter p Point main.ark:3:22",
             "main.ark:15:54 amount -> Parameter amount int main.ark:15:33",
+            "main.ark:15:63 Vault -> Contract Vault main.ark:3:10",
+            "main.ark:15:69 LIMIT -> Constant LIMIT int main.ark:4:15",
+            "main.ark:18:26 ownerSig -> Parameter ownerSig signature main.ark:16:35",
+            "main.ark:18:36 owner -> Parameter owner pubkey main.ark:3:32",
         ]
     );
 }
@@ -206,6 +208,19 @@ fn symbols_survive_constant_and_scope_errors() {
             .definition_at("main.ark", source.find("n > 0").unwrap());
         assert_eq!(n.map(|n| n.kind), Some(SymbolKind::Parameter), "{source}");
     }
+}
+
+#[test]
+fn an_inferred_local_is_typed_in_a_file_that_fails_a_scope_check() {
+    let source = "contract C() { function spend(int n, Missing m) { let total = n + 1; require(total > 0); } }";
+    let files = BTreeMap::from([("main.ark".to_string(), source.to_string())]);
+    let analysis = analyze("main.ark", &files);
+    assert!(analysis.contract().is_none());
+    let total = analysis
+        .symbols()
+        .definition_at("main.ark", source.find("total > 0").unwrap())
+        .unwrap();
+    assert_eq!(describe(&files, total), "Variable total int main.ark:1:55");
 }
 
 #[test]
@@ -495,4 +510,68 @@ contract C(Limits l, Policy own, pubkey k) {
         let found = found.map(|definition| describe(&files, definition));
         assert_eq!(found.as_deref(), Some(definition), "{at}");
     }
+}
+
+#[test]
+fn members_spaced_around_the_dot_resolve_to_their_definitions() {
+    let main = MAIN.replace(
+        "Fees.calculate(x) + Fees.DELAY",
+        "Fees . calculate(x) + Fees /* fee */ . DELAY",
+    );
+    let files = project(&main);
+    let analysis = analyze("main.ark", &files);
+    for (spelled, name) in [("calculate(x)", "calculate"), ("DELAY);", "DELAY")] {
+        let offset = main.find(spelled).expect("spelled in main");
+        let definition = analysis.symbols().definition_at("main.ark", offset);
+        assert_eq!(definition.map(|d| d.name.as_str()), Some(name), "{spelled}");
+    }
+}
+
+#[test]
+fn a_type_sized_by_a_constant_is_shown_with_its_size() {
+    let source = "struct Pair { int[N] both; } contract C(pubkey[N] keys) { const int N = 2; function spend(int[N] xs, signature s) { int[N] ys = xs; require(ys[0] > 0); require(checkSig(s, keys[0])); } }";
+    let files = BTreeMap::from([("main.ark".to_string(), source.to_string())]);
+    let analysis = analyze("main.ark", &files);
+    for (name, ty) in [
+        ("both;", "int[2]"),
+        ("keys)", "pubkey[2]"),
+        ("xs,", "int[2]"),
+        ("ys =", "int[2]"),
+    ] {
+        let definition = analysis
+            .symbols()
+            .definition_at("main.ark", source.find(name).unwrap())
+            .unwrap();
+        assert_eq!(definition.ty.as_ref().unwrap().to_string(), ty, "{name}");
+    }
+}
+
+#[test]
+fn a_duplicated_helper_completes_as_its_first_declaration() {
+    let source = "contract C(pubkey owner) { private function helper(int a) int { return a; } private function helper(int a) bool { return a > 0; } function spend(signature s, int n) { require(helper(n) > 0); require(checkSig(s, owner)); } }";
+    let files = BTreeMap::from([("main.ark".to_string(), source.to_string())]);
+    let analysis = analyze("main.ark", &files);
+    let symbols = analysis.symbols();
+    let call = source.find("helper(n)").unwrap();
+    let visible = symbols.visible_at("main.ark", call);
+    let (_, completed) = visible.iter().find(|(name, _)| *name == "helper").unwrap();
+    assert_eq!(*completed, symbols.definition_at("main.ark", call).unwrap());
+    assert_eq!(completed.ty.as_ref().unwrap().to_string(), "int");
+}
+
+#[test]
+fn kind_names_are_the_npm_symbol_kinds() {
+    use SymbolKind::*;
+    let npm = include_str!("../../npm/src/index.ts");
+    let union = (npm.lines())
+        .find_map(|line| line.strip_prefix("export type SymbolKind = "))
+        .expect("npm declares SymbolKind");
+    let kinds = [
+        Contract, Library, Struct, Constant, Function, Tapscript, Parameter, Variable, Field,
+    ];
+    let names: Vec<_> = kinds
+        .iter()
+        .map(|kind| format!("\"{}\"", kind.name()))
+        .collect();
+    assert_eq!(names.join(" | ") + ";", union);
 }

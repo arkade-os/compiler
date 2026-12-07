@@ -2,19 +2,25 @@
 
 use super::walk::{Visitor, Walk};
 use super::{Finding, FindingKind};
-use crate::models::{Contract, ExprKind, Expression, Function, HashFn, KeyExpr, TapItem, TypeName};
+use crate::hir::body::{Expr, ExprId, Res};
+use crate::hir::{DefKind, FileId, Program};
+use crate::models::{Contract, HashFn, KeyExpr, TapItem, TypeName};
 use crate::operators::BinaryOperator;
 use crate::types::ArkType;
+use crate::validator::body::{checkers, Checker};
 
-pub(super) fn check(contract: &Contract, findings: &mut Vec<Finding>) {
-    for function in contract.functions.iter().filter(|f| !f.is_imported()) {
+pub(super) fn check(
+    contract: &Contract,
+    (program, file): (&Program, FileId),
+    findings: &mut Vec<Finding>,
+) {
+    for (at, statements) in checkers(program, file) {
         let mut lints = Expressions {
-            contract,
-            function,
             findings: &mut *findings,
         };
-        Walk::default().statements(&function.statements, &mut lints);
+        Walk::default().statements(&at, statements, &mut lints);
     }
+    // TODO(ir): reads the leaf syntax code generation builds leaves from.
     for tapscript in &contract.tapscripts {
         for item in &tapscript.items {
             let TapItem::Sig { keys, .. } = item else {
@@ -39,69 +45,64 @@ pub(super) fn check(contract: &Contract, findings: &mut Vec<Finding>) {
     }
 }
 
-struct Expressions<'f, 'c> {
-    contract: &'c Contract,
-    function: &'c Function,
+struct Expressions<'f> {
     findings: &'f mut Vec<Finding>,
 }
 
-impl<'a> Visitor<'a> for Expressions<'_, '_> {
-    fn expression(&mut self, expression: &'a Expression) {
-        match &expression.kind {
-            ExprKind::BinaryOp { left, op, right } => {
+impl Visitor for Expressions<'_> {
+    fn expression(&mut self, at: &Checker, expr: ExprId) {
+        let span = at.span(expr);
+        match at.node(expr) {
+            Expr::BinaryOp { left, op, right } => {
                 if (op.compares() || matches!(op, BinaryOperator::And | BinaryOperator::Or))
-                    && same(left, right)
+                    && same(at, *left, *right)
                 {
                     self.findings
-                        .push(Finding::new(expression.span, FindingKind::SelfComparison));
+                        .push(Finding::new(span, FindingKind::SelfComparison));
                 }
                 // `(a / b) * b` rounds down to a multiple of b on purpose.
-                let divides = |side: &Expression, scale: &Expression| {
-                    matches!(&side.kind, ExprKind::BinaryOp {
+                let divides = |side: ExprId, scale: ExprId| {
+                    matches!(at.node(side), Expr::BinaryOp {
                         op: BinaryOperator::Div,
                         right: divisor,
                         ..
-                    } if divisor.source_text().contains("<expr>")
-                        || divisor.source_text() != scale.source_text())
+                    } if !at.same(*divisor, scale))
                 };
-                if *op == BinaryOperator::Mul && (divides(left, right) || divides(right, left)) {
-                    self.findings.push(Finding::new(
-                        expression.span,
-                        FindingKind::DivideBeforeMultiply,
-                    ));
+                if *op == BinaryOperator::Mul && (divides(*left, *right) || divides(*right, *left))
+                {
+                    self.findings
+                        .push(Finding::new(span, FindingKind::DivideBeforeMultiply));
                 }
             }
-            ExprKind::Builtin { builtin, args }
+            Expr::Builtin { builtin, args }
                 if builtin.name.starts_with("sha256") || HashFn::parse(builtin.name).is_some() =>
             {
-                for data in args {
+                for &data in args {
                     let mut parts = Vec::new();
-                    concatenated(data, &mut parts);
+                    concatenated(at, data, &mut parts);
                     let variable: Vec<String> = parts
                         .into_iter()
-                        .filter(|part| self.variable_length(part))
-                        .map(Expression::source_text)
+                        .filter(|&part| variable_length(at, part))
+                        .map(|part| at.text(part))
                         .collect();
                     if variable.len() >= 2 {
-                        self.findings.push(Finding::new(
-                            data.span,
-                            FindingKind::AmbiguousHashConcat {
-                                hash: builtin.name,
-                                parts: variable,
-                            },
-                        ));
+                        let kind = FindingKind::AmbiguousHashConcat {
+                            hash: builtin.name,
+                            parts: variable,
+                        };
+                        self.findings.push(Finding::new(at.span(data), kind));
                     }
                 }
             }
-            ExprKind::Builtin { builtin, args } if builtin.name == "checkMultisig" => {
-                if let Some(ExprKind::ArrayLiteral(keys)) = args.first().map(|keys| &keys.kind) {
-                    let repeated = keys.iter().enumerate().find_map(|(at, key)| {
-                        keys[..at].iter().any(|k| same(k, key)).then_some(key)
+            Expr::Builtin { builtin, args } if builtin.name == "checkMultisig" => {
+                if let Some(Expr::ArrayLiteral(keys)) = args.first().map(|&keys| at.node(keys)) {
+                    let repeated = keys.iter().enumerate().find_map(|(i, &key)| {
+                        keys[..i].iter().any(|&k| same(at, k, key)).then_some(key)
                     });
                     if let Some(key) = repeated {
-                        let key = format!("'{}'", key.source_text());
+                        let key = format!("'{}'", at.text(key));
                         self.findings.push(Finding::new(
-                            expression.span,
+                            span,
                             FindingKind::DuplicateMultisigKey { key },
                         ));
                     }
@@ -112,45 +113,45 @@ impl<'a> Visitor<'a> for Expressions<'_, '_> {
     }
 }
 
-impl Expressions<'_, '_> {
-    /// A `bytes`, `pubkey` or `signature` parameter of the contract or the function, whose
-    /// length the witness or the instantiation chooses.
-    fn variable_length(&self, expression: &Expression) -> bool {
-        match &expression.kind {
-            ExprKind::Name(path) if path.segments.is_empty() => self
-                .contract
-                .parameters
-                .iter()
-                .chain(&self.function.parameters)
-                .any(|p| {
-                    p.name == path.root
-                        && matches!(&p.param_type, TypeName::Named(name)
-                            if matches!(name.as_str(), "bytes" | "pubkey" | "signature"))
-                }),
-            _ => false,
+/// A `bytes`, `pubkey` or `signature` parameter of the contract or the function, whose
+/// length the witness or the instantiation chooses.
+fn variable_length(at: &Checker, expr: ExprId) -> bool {
+    let Expr::Path(place) = at.node(expr) else {
+        return false;
+    };
+    let variable = |ty: Option<&TypeName>| {
+        matches!(ty, Some(TypeName::Named(name))
+            if matches!(name.as_str(), "bytes" | "pubkey" | "signature"))
+    };
+    place.segments.is_empty()
+        && match place.res {
+            Res::Def(def) => {
+                at.program.defs[def].kind == DefKind::Parameter
+                    && variable(at.program.written.get(&def))
+            }
+            Res::Local(local) => {
+                at.body.params.contains(&local) && variable(at.map.types.get(&local))
+            }
+            Res::Operator(_) | Res::Err => false,
         }
-    }
 }
 
 /// Two operands that are the same name or access, so the result never depends on them.
-fn same(left: &Expression, right: &Expression) -> bool {
-    let text = left.source_text();
-    !matches!(left.kind, ExprKind::Literal(_))
-        && !text.contains("<expr>")
-        && text == right.source_text()
+fn same(at: &Checker, left: ExprId, right: ExprId) -> bool {
+    !at.is_literal(left) && at.same(left, right)
 }
 
 /// The operands of a chain of `+` on bytes, in order.
-fn concatenated<'a>(expression: &'a Expression, parts: &mut Vec<&'a Expression>) {
-    match &expression.kind {
-        ExprKind::BinaryOp {
+fn concatenated(at: &Checker, expr: ExprId, parts: &mut Vec<ExprId>) {
+    match at.node(expr) {
+        Expr::BinaryOp {
             left,
             op: BinaryOperator::Add,
             right,
-        } if expression.ty != ArkType::Int => {
-            concatenated(left, parts);
-            concatenated(right, parts);
+        } if at.ty(expr) != ArkType::Int => {
+            concatenated(at, *left, parts);
+            concatenated(at, *right, parts);
         }
-        _ => parts.push(expression),
+        _ => parts.push(expr),
     }
 }
