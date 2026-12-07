@@ -11,12 +11,13 @@ use pest::iterators::{Pair, Pairs};
 use pest::Parser;
 use pest_derive::Parser;
 
+use crate::builtins;
+use crate::compiler;
 use crate::diagnostics::{CompileError, Diagnostic, Span};
 use crate::models::{
     ArraySize, AssignmentTarget, Attribute, AttributeArg, Constant, Contract, ExprKind, Expression,
     Function, LocatedStatement, NamedTapscript, Parameter, Statement, StructDefinition, TypeName,
 };
-use crate::{builtins, compiler};
 
 #[derive(Parser)]
 #[grammar = "parser/grammar.pest"]
@@ -35,7 +36,10 @@ use error::Result;
 
 #[cfg(test)]
 pub fn parse(source: &str) -> Result<Contract, CompileError> {
-    build_ast(parse_main(source)?, &[])
+    let mut contract = build_ast(parse_main(source)?, &[])?;
+    compiler::resolve_constants(&mut contract)?;
+    compiler::leaf::fill(&mut contract)?;
+    Ok(contract)
 }
 
 /// A name `import { ... } from` lists, with its span, and the alias `as` gives it, with its span.
@@ -563,7 +567,9 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
         })
         .collect::<Result<Vec<_>, _>>()?;
     contract.constants.extend(constants);
-    compiler::resolve_constants(contract)?;
+    // An invalid constant is reported before the bodies that read it; the HIR takes the
+    // constants unfolded, so only a copy is resolved here.
+    compiler::resolve_constants(&mut contract.clone())?;
     let mut parsing_constants = contract.constants.clone();
     parsing_constants.extend(
         contract
@@ -593,8 +599,7 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
             if contract.is_library {
                 return Err(CompileError::from(ParseError::LibraryTapscript).at(span));
             }
-            let ts = tapscript::parse_named_tapscript(func_pair, &parsing_constants)
-                .map_err(|error| error.at(span))?;
+            let ts = tapscript::parse_named_tapscript(func_pair).map_err(|error| error.at(span))?;
             contract
                 .tapscripts
                 .push(NamedTapscript { attributes, ..ts });
@@ -740,8 +745,9 @@ fn parse_statement(
         }
         Rule::var_assign => {
             let mut inner = pair.into_inner();
-            let target =
-                parse_assignment_target(inner.next().ok_or(missing("assignment target"))?)?;
+            let target = inner.next().ok_or(missing("assignment target"))?;
+            let (target, target_names) = parse_assignment_target(target)?;
+            names = target_names;
             let value_pair = inner.next().ok_or(missing("value in assignment"))?;
             let value = expr::parse_general_expression(value_pair)?;
 
@@ -834,6 +840,7 @@ fn parse_statement(
         Rule::function_call_stmt => {
             let mut inner = pair.into_inner();
             let mut name = Vec::new();
+            let mut names = Vec::new();
             let args = loop {
                 let part = inner.next().ok_or(ParseError::Missing {
                     part: "call arguments",
@@ -842,6 +849,7 @@ fn parse_statement(
                     break part;
                 }
                 name.push(part.as_str());
+                names.push(part.as_span().into());
             };
             let name = name.join(".");
             if name == "this.tunnel" || builtins::find(&name).is_some() {
@@ -865,7 +873,7 @@ fn parse_statement(
                     .map(require)
                     .into());
             }
-            Statement::Call(expr::parse_call(name, args, call)?)
+            Statement::Call(expr::parse_call(name, args, call)?.named(names))
         }
         Rule::return_stmt => {
             let value = pair
@@ -905,17 +913,23 @@ fn parse_statement(
     }])
 }
 
-fn parse_assignment_target(pair: Pair<Rule>) -> Result<AssignmentTarget> {
+/// The target, and the spans of the identifiers in a binding or array target's path.
+fn parse_assignment_target(pair: Pair<Rule>) -> Result<(AssignmentTarget, Vec<Span>)> {
     Ok(match expr::parse_property_access(pair)? {
         Expression {
             kind: ExprKind::Name(path),
+            names,
             ..
-        } => AssignmentTarget::Binding(path),
+        } => (AssignmentTarget::Binding(path), names.to_vec()),
         Expression {
             kind: ExprKind::ArrayIndex { array, index },
+            names,
             ..
-        } => AssignmentTarget::ArrayIndex { array, index },
-        value => AssignmentTarget::Access(Box::new(value)),
+        } => (
+            AssignmentTarget::ArrayIndex { array, index },
+            names.to_vec(),
+        ),
+        value => (AssignmentTarget::Access(Box::new(value)), Vec::new()),
     })
 }
 

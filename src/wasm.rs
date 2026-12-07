@@ -208,7 +208,7 @@ pub fn symbol_at(entry: &str, files: &str, line: usize, column: usize) -> Result
         .map_or(definition.span, |reference| reference.span);
     Ok(serde_json::json!({
         "name": definition.name,
-        "kind": format!("{:?}", definition.kind).to_lowercase(),
+        "kind": definition.kind.name(),
         "type": definition.ty.as_ref().map(ToString::to_string),
         "at": location(&entry, at),
         "definition": location(&definition.file, definition.span),
@@ -269,7 +269,7 @@ pub fn completions_at(
         let item = |name: &str| {
             serde_json::json!({
                 "name": name,
-                "kind": format!("{:?}", definition.kind).to_lowercase(),
+                "kind": definition.kind.name(),
                 "type": definition.ty.as_ref().map(ToString::to_string),
             })
         };

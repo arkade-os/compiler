@@ -4,40 +4,41 @@
 use std::collections::HashSet;
 
 use super::{Finding, FindingKind};
-use crate::models::{Contract, Statement};
-use crate::validator;
-use crate::validator::references::live_reads;
+use crate::hir::body::Stmt;
+use crate::hir::{DefKind, FileId, Program};
+use crate::validator::liveness::{live_reads, tapscript_reads};
 
-pub(super) fn check(contract: &Contract, findings: &mut Vec<Finding>) {
-    let mut used: HashSet<&str> = contract
-        .tapscripts
-        .iter()
-        .flat_map(validator::tapscript_reads)
+pub(super) fn check(program: &Program, file: FileId, findings: &mut Vec<Finding>) {
+    let Some(owner) = program.files[file].contract else {
+        return;
+    };
+    let tapscripts = program.children(owner, DefKind::Tapscript);
+    let tapscripts = tapscripts.filter_map(|tapscript| program.tapscripts.get(&tapscript));
+    let mut used: HashSet<&str> = tapscripts
+        .flat_map(|(body, _)| tapscript_reads(program, body))
         .collect();
-    for function in contract.functions.iter().filter(|f| !f.is_imported()) {
-        let (live, mut dead) = live_reads(&function.statements);
+    for function in program.children(owner, DefKind::Function) {
+        let Some((body, map, statements)) = program.function_body(function) else {
+            continue;
+        };
+        let (live, mut dead) = live_reads(program, body, statements);
         used.extend(live);
-        dead.sort_by_key(|statement| statement.span.start);
+        dead.sort_by_key(|statement| map.stmts[statement].start);
         for statement in dead {
-            if let Statement::Declaration { name, .. } | Statement::LetBinding { name, .. } =
-                &statement.statement
-            {
+            if let Stmt::Declare { local, .. } | Stmt::Let { local, .. } = &body.stmts[statement] {
                 let kind = FindingKind::UnusedVariable {
-                    name: name.clone(),
-                    function: function.name.clone(),
+                    name: body.locals[*local].name.clone(),
+                    function: program.defs[function].name.clone(),
                 };
-                findings.push(Finding::new(statement.span, kind));
+                findings.push(Finding::new(map.stmts[&statement], kind));
             }
         }
     }
-    for parameter in contract
-        .parameters
-        .iter()
-        .filter(|p| !used.contains(p.name.as_str()))
-    {
-        let kind = FindingKind::UnusedParameter {
-            name: parameter.name.clone(),
-        };
-        findings.push(Finding::new(parameter.span, kind));
+    for parameter in program.children(owner, DefKind::Parameter) {
+        let name = &program.defs[parameter].name;
+        if !used.contains(name.as_str()) {
+            let kind = FindingKind::UnusedParameter { name: name.clone() };
+            findings.push(Finding::new(program.defs[parameter].span, kind));
+        }
     }
 }

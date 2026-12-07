@@ -1,6 +1,6 @@
 //! L1 tapscript leaves: checks each tapscript against the closure shapes the operator recognizes, emits
-//! its leaf assembly and witness, and groups leaves with their Arkade Script functions into the
-//! artifact's spend groups.
+//! its leaf assembly and witness, and groups leaves with their functions into the artifact's spend
+//! groups.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::{error, fmt};
@@ -8,8 +8,9 @@ use std::{error, fmt};
 use super::error::{CompileErrorKind, InternalError};
 use crate::diagnostics::CompileError;
 use crate::models::{
-    self, AbiFunctionGroup, AbiLeaf, ArkadeScript, Contract, HashFn, KeyExpr, NamedTapscript,
-    Parameter, Path, TapItem, TapOperand, TimeUnit, WitnessElement, OPERATOR, OPERATOR_EXIT_DELAY,
+    self, AbiFunctionGroup, AbiLeaf, ArkadeScript, Contract, Function, HashFn, KeyExpr,
+    NamedTapscript, Parameter, Path, TapItem, TapOperand, TimeUnit, WitnessElement, OPERATOR,
+    OPERATOR_EXIT_DELAY,
 };
 use crate::opcodes::{
     OP_CHECKLOCKTIMEVERIFY, OP_CHECKSEQUENCEVERIFY, OP_CHECKSIG, OP_CHECKSIGVERIFY, OP_DROP,
@@ -46,8 +47,10 @@ pub(crate) enum TapscriptError {
     EmptyKeySet {
         tapscript: String,
     },
-    PrivateFunctionBinding {
+    HelperBinding {
         tapscript: String,
+        func: String,
+        is_static: bool,
     },
     TweakToOtherFunction {
         tapscript: String,
@@ -179,9 +182,19 @@ impl fmt::Display for TapscriptError {
             TapscriptError::EmptyKeySet { tapscript } => {
                 write!(f, "tapscript `{tapscript}`: empty key set (F1)")
             }
-            TapscriptError::PrivateFunctionBinding { tapscript } => write!(
+            TapscriptError::HelperBinding {
+                tapscript,
+                func,
+                is_static,
+            } => write!(
                 f,
-                "tapscript '{tapscript}' cannot bind to a private function"
+                "tapscript `{tapscript}` cannot bind to `{func}`, which {} and so has no Arkade \
+                 Script of its own",
+                if *is_static {
+                    "is static"
+                } else {
+                    "returns a value"
+                }
             ),
             TapscriptError::TweakToOtherFunction { tapscript, func } => write!(
                 f,
@@ -201,7 +214,7 @@ impl fmt::Display for TapscriptError {
             ),
             TapscriptError::TweakTargetsDiffer { tapscript } => write!(
                 f,
-                "tapscript `{tapscript}`: keys may be tweaked to only one Arkade Script function"
+                "tapscript `{tapscript}`: keys may be tweaked to only one function"
             ),
             TapscriptError::InputInLeafScript {
                 tapscript,
@@ -512,29 +525,32 @@ pub(crate) fn validate_closure_shape(c: &Closure, ts_name: &str) -> Result<(), T
     Ok(())
 }
 
-/// A leaf named after an Arkade Script function tweaks a key to that function, so the leaf binds
-/// its Arkade Script, and has no CSV delay, since a CSV leaf sits beside the function's default
-/// leaf, which carries that name.
+/// The function named `name`, if any; an error if it is one that no leaf can tweak a key to.
+fn tweak_target<'a>(
+    contract: &'a Contract,
+    ts: &NamedTapscript,
+    name: &str,
+) -> Result<Option<&'a Function>, TapscriptError> {
+    match contract.functions.iter().find(|f| f.name == name) {
+        Some(f) if f.is_static || f.return_type.is_some() => Err(TapscriptError::HelperBinding {
+            tapscript: ts.name.clone(),
+            func: name.to_string(),
+            is_static: f.is_static,
+        }),
+        function => Ok(function),
+    }
+}
+
+/// A leaf named after a function tweaks a key to that function, so the leaf binds its Arkade
+/// Script. Unless the function is private, the leaf has no CSV delay, since a CSV leaf sits beside
+/// the function's default leaf, which carries that name.
 pub(crate) fn resolve_binding(
     contract: &Contract,
     ts: &NamedTapscript,
 ) -> Result<(), TapscriptError> {
-    if contract
-        .functions
-        .iter()
-        .any(|f| f.is_private && f.name == ts.name)
-    {
-        return Err(TapscriptError::PrivateFunctionBinding {
-            tapscript: ts.name.clone(),
-        });
-    }
-    if !contract
-        .functions
-        .iter()
-        .any(|f| !f.is_private && f.name == ts.name)
-    {
+    let Some(function) = tweak_target(contract, ts, &ts.name)? else {
         return Ok(());
-    }
+    };
     let keys = ts
         .items
         .iter()
@@ -549,10 +565,11 @@ pub(crate) fn resolve_binding(
             func,
         }),
         Some(_)
-            if ts
-                .items
-                .iter()
-                .any(|item| matches!(item, TapItem::Older { .. })) =>
+            if !function.is_private
+                && ts
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, TapItem::Older { .. })) =>
         {
             Err(TapscriptError::CsvDelayOnFunctionLeaf {
                 tapscript: ts.name.clone(),
@@ -565,8 +582,8 @@ pub(crate) fn resolve_binding(
     }
 }
 
-/// The one Arkade Script function this leaf tweaks a key to. A leaf joins one `leaves` array, so
-/// its tweaks may name only one function.
+/// The one function this leaf tweaks a key to. A leaf joins one `leaves` array, so its tweaks may
+/// name only one function.
 pub(crate) fn shared_tweak_func(
     ts_name: &str,
     keys: &[KeyExpr],
@@ -589,11 +606,18 @@ pub(crate) fn shared_tweak_func(
     Ok(target)
 }
 
-/// Whether `func` keeps its synthesized default leaf: no author-written non-CSV leaf joins its
-/// spend group. An offchain spend sets nSequence final, so a CSV leaf is never an offchain path;
-/// the default stays beside it and keeps the Arkade Script reachable offchain.
+/// Whether `func` keeps its synthesized default leaf: it is not private, and no author-written
+/// non-CSV leaf joins its spend group. The default stays beside a CSV leaf and keeps the Arkade
+/// Script reachable offchain.
 pub(crate) fn keeps_default_leaf(contract: &Contract, func: &str) -> bool {
-    !contract.tapscripts.iter().any(|ts| {
+    let private = |f: &Function| f.is_private && f.name == func;
+    !contract.functions.iter().any(private) && !has_offchain_leaf(contract, func)
+}
+
+/// Whether an author-written non-CSV leaf joins `func`'s spend group. An offchain spend sets
+/// nSequence final, so a CSV leaf is never an offchain path.
+pub(crate) fn has_offchain_leaf(contract: &Contract, func: &str) -> bool {
+    contract.tapscripts.iter().any(|ts| {
         assemble_closure(ts).is_ok_and(|c| {
             c.class.is_forfeit()
                 && shared_tweak_func(&ts.name, &c.keys)
@@ -652,11 +676,7 @@ pub fn validate_arkd_rules(
                         func: func.clone(),
                     });
                 }
-                if !contract
-                    .functions
-                    .iter()
-                    .any(|f| !f.is_private && &f.name == func)
-                {
+                if tweak_target(contract, ts, func)?.is_none() {
                     return Err(TapscriptError::UnknownTweakFunction {
                         tapscript: ts.name.clone(),
                         base: base.clone(),
@@ -993,7 +1013,7 @@ pub(crate) fn check_tapscript(
     Ok(CheckedLeaf { script, group_key })
 }
 
-/// One group per public Arkade Script function, then one per standalone leaf. `leaves` are the
+/// One group per function with its own script, then one per standalone leaf. `leaves` are the
 /// contract's tapscripts as `prepare` checked them, in declaration order.
 pub(crate) fn build_function_groups(
     contract: &Contract,
@@ -1022,7 +1042,11 @@ pub(crate) fn build_function_groups(
 
     let mut groups = Vec::new();
 
-    for f in contract.functions.iter().filter(|f| !f.is_private) {
+    for f in contract
+        .functions
+        .iter()
+        .filter(|f| contract.has_own_script(f))
+    {
         let arkade = scripts.remove(&f.name);
         let mut leaves = grouped.remove(&f.name).unwrap_or_default();
         if keeps_default_leaf(contract, &f.name) {
@@ -1035,7 +1059,7 @@ pub(crate) fn build_function_groups(
         });
     }
 
-    // Standalone groups follow Arkade Script function groups, in tapscript declaration order.
+    // Standalone groups follow function groups, in tapscript declaration order.
     for ts in &contract.tapscripts {
         if let Some((name, leaves)) = grouped.remove_entry(&ts.name) {
             groups.push(AbiFunctionGroup {
@@ -1106,7 +1130,7 @@ fn synthesize_default_leaf(func: &str) -> AbiLeaf {
 mod tests {
     use super::*;
     use crate::diagnostics::Span;
-    use crate::models::{Contract, Function, Parameter, Path};
+    use crate::models::{Contract, Parameter, Path};
 
     fn ts(items: Vec<TapItem>) -> NamedTapscript {
         NamedTapscript {
@@ -1115,6 +1139,7 @@ mod tests {
             attributes: vec![],
             name: "t".into(),
             inputs: vec![],
+            requires: vec![],
             items,
         }
     }
@@ -1317,6 +1342,7 @@ mod tests {
             attributes: vec![],
             name: name.into(),
             inputs: sig_params(keys.len()),
+            requires: vec![],
             items: vec![sig(keys)],
         }
     }
@@ -1433,6 +1459,7 @@ mod tests {
             attributes: vec![],
             name: "unilateral".into(),
             inputs: vec![],
+            requires: vec![],
             items: vec![sig(vec![ident("owner")])],
         };
         let c = contract_with(&["claim"], vec![leaf.clone()]);
@@ -1465,6 +1492,7 @@ mod tests {
             attributes: vec![],
             name: "liquidate".into(),
             inputs: sig_params(2),
+            requires: vec![],
             items: vec![sig(vec![ident("owner"), ident("backup")])],
         };
         let c = contract_with(&[], vec![leaf.clone()]);
@@ -1495,6 +1523,7 @@ mod tests {
             attributes: vec![],
             name: "unilateral".into(),
             inputs: sig_params(1),
+            requires: vec![],
             items: vec![
                 TapItem::Older {
                     value: TapOperand::Literal("512".into()),
@@ -1517,6 +1546,7 @@ mod tests {
             attributes: vec![],
             name: "x".into(),
             inputs: vec![],
+            requires: vec![],
             items: vec![sig(vec![ident("operator"), ident("ghost")])],
         };
         let c = contract_with(&[], vec![leaf.clone()]);
@@ -1636,6 +1666,7 @@ mod tests {
                 attributes: vec![],
                 name: "exit".into(),
                 inputs: sig_params(2),
+                requires: vec![],
                 items: vec![timelock, sig(vec![ident("operator"), ident("owner")])],
             };
             let c = contract_with(&[], vec![leaf.clone()]);
@@ -1680,6 +1711,7 @@ mod tests {
                 name: "operatorSig".into(),
                 param_type: "signature".into(),
             }],
+            requires: vec![],
             items: vec![TapItem::Sig {
                 keys: vec![ident("operator"), tweak("operator", "x")],
                 sigs: vec!["operatorSig".into()],
@@ -1703,6 +1735,7 @@ mod tests {
             attributes: vec![],
             name: "x".into(),
             inputs: vec![],
+            requires: vec![],
             items: vec![TapItem::Sig {
                 keys: vec![ident("operator")],
                 sigs: vec!["ghostSig".into()],
@@ -1726,6 +1759,7 @@ mod tests {
             attributes: vec![],
             name: "exit".into(),
             inputs: sig_params(1),
+            requires: vec![],
             items: vec![
                 TapItem::After {
                     value: TapOperand::Name("typoDelay".into()),
@@ -1763,6 +1797,7 @@ mod tests {
                     param_type: "signature".into(),
                 },
             ],
+            requires: vec![],
             items: vec![
                 TapItem::Hash {
                     hash_fn: HashFn::Hash160,
@@ -1810,6 +1845,7 @@ mod tests {
                     param_type: "signature".into(),
                 },
             ],
+            requires: vec![],
             items: vec![
                 TapItem::Hash {
                     hash_fn: HashFn::Hash160,
@@ -1852,6 +1888,7 @@ mod tests {
             attributes: vec![],
             name: "refund".into(),
             inputs: sig_params(1),
+            requires: vec![],
             items: vec![
                 TapItem::After {
                     value: TapOperand::Name("refundTime".into()),
@@ -1885,6 +1922,7 @@ mod tests {
                 name: "senderSig".into(),
                 param_type: "signature".into(),
             }],
+            requires: vec![],
             items: vec![
                 TapItem::Older {
                     value: TapOperand::Literal("512".into()),
@@ -1924,7 +1962,7 @@ mod tests {
         let claim = |leaves: &str| {
             let src = format!(
                 r#"
-pragma arkade ^0.2.0;
+pragma arkade ^0.3.0;
 contract Demo(pubkey insurer) {{
   function claim() {{ require(tx.input.current.value >= 1, "funded"); }}{leaves}
 }}
@@ -1990,7 +2028,7 @@ contract Demo(pubkey insurer) {{
     #[test]
     fn an_author_leaf_replaces_the_default_and_a_csv_tweak_joins_it() {
         let src = r#"
-pragma arkade ^0.2.0;
+pragma arkade ^0.3.0;
 contract Demo(pubkey insurer) {
   function claim() {
     require(tx.input.current.value >= 1, "funded");
@@ -2030,7 +2068,7 @@ contract Demo(pubkey insurer) {
     #[test]
     fn constructor_tweak_rejects_an_unknown_base_or_function() {
         let unknown_base = r#"
-pragma arkade ^0.2.0;
+pragma arkade ^0.3.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function race(signature ownerSig, signature insurerSig) tapscript {
@@ -2039,7 +2077,7 @@ contract Demo(pubkey insurer) {
 }
 "#;
         let no_emulator_role = r#"
-pragma arkade ^0.2.0;
+pragma arkade ^0.3.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function race(signature operatorSig, signature emulatorSig) tapscript {
@@ -2048,7 +2086,7 @@ contract Demo(pubkey insurer) {
 }
 "#;
         let missing_fn = r#"
-pragma arkade ^0.2.0;
+pragma arkade ^0.3.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function race(signature operatorSig, signature insurerSig) tapscript {
@@ -2057,7 +2095,7 @@ contract Demo(pubkey insurer) {
 }
 "#;
         let tapscript_fn = r#"
-pragma arkade ^0.2.0;
+pragma arkade ^0.3.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function late(signature insurerSig) tapscript {
@@ -2067,7 +2105,7 @@ contract Demo(pubkey insurer) {
 }
 "#;
         let two_funcs = r#"
-pragma arkade ^0.2.0;
+pragma arkade ^0.3.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function refund() { require(tx.input.current.value >= 1, "funded"); }
@@ -2095,7 +2133,7 @@ contract Demo(pubkey insurer) {
     #[test]
     fn a_tapscript_may_tweak_keys_to_only_one_function() {
         let two_keys = r#"
-pragma arkade ^0.2.0;
+pragma arkade ^0.3.0;
 contract Demo(pubkey insurer, pubkey backup) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function refund() { require(tx.input.current.value >= 1, "funded"); }
@@ -2106,7 +2144,7 @@ contract Demo(pubkey insurer, pubkey backup) {
 }
 "#;
         let operator_and_constructor = r#"
-pragma arkade ^0.2.0;
+pragma arkade ^0.3.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function refund() { require(tx.input.current.value >= 1, "funded"); }
@@ -2117,7 +2155,7 @@ contract Demo(pubkey insurer) {
 }
 "#;
         let name_matched = r#"
-pragma arkade ^0.2.0;
+pragma arkade ^0.3.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function refund() { require(tx.input.current.value >= 1, "funded"); }
@@ -2132,7 +2170,7 @@ contract Demo(pubkey insurer) {
         for src in [two_keys, operator_and_constructor, name_matched] {
             let err = super::super::compile(src).unwrap_err();
             assert!(
-                err.contains("keys may be tweaked to only one Arkade Script function"),
+                err.contains("keys may be tweaked to only one function"),
                 "{err}"
             );
         }

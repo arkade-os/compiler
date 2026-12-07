@@ -5,7 +5,8 @@ use std::cmp::Reverse;
 
 use super::{Finding, FindingKind, Level, Lint};
 use crate::diagnostics::Span;
-use crate::models::{Attribute, AttributeArg, Contract};
+use crate::hir;
+use crate::models::{Attribute, AttributeArg};
 use crate::validator::ValidationError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,13 +71,13 @@ struct Entry {
     fulfilled: bool,
 }
 
-/// `findings` each with the level `contract`'s attributes give it, or `None` where none does,
+/// `findings` each with the level `file`'s attributes give it, or `None` where none does,
 /// plus an `unknown-lint` finding for each unknown name and an `unfulfilled-expectation` finding
 /// for each `@expect` whose lint did not fire.
-pub(super) fn levels(contract: &Contract, findings: Vec<Finding>) -> Vec<(Finding, Option<Level>)> {
+pub(super) fn levels(file: &hir::File, findings: Vec<Finding>) -> Vec<(Finding, Option<Level>)> {
     let mut entries = Vec::new();
     let mut unknown = Vec::new();
-    for (declaration, attributes) in contract.attributed() {
+    for (declaration, attributes) in &file.attributes {
         // An attribute is in force over its node's own attributes too, as rustc's are.
         let scope = Span {
             start: attributes[0].span.start,

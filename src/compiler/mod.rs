@@ -16,8 +16,8 @@ use crate::models::{
     Statement, StructDefinition, TypeName, ARTIFACT_FORMAT_VERSION, RESERVED_PLACEHOLDERS,
 };
 use crate::opcodes::Opcode;
-use crate::validator::{self, references};
-use crate::{imports, types};
+use crate::validator;
+use crate::{hir, imports, types};
 use error::{CompileErrorKind, InternalError};
 
 pub mod tapscript;
@@ -33,8 +33,10 @@ pub(crate) use constants::{fold as fold_constants, resolve as resolve_constants}
 mod expr;
 mod functions;
 mod ir;
+mod references;
 pub(crate) use ir::{Op, Spanned};
 mod introspection;
+pub(crate) mod leaf;
 mod loops;
 mod lowering;
 mod optimization;
@@ -442,11 +444,12 @@ pub(crate) struct Prepared {
 /// `diagnostics::render_errors` adds `line N, column M: ` when it joins them.
 pub(crate) fn prepare(
     contract: &mut Contract,
+    checked: (&hir::Program, hir::FileId),
     require_entrypoint: bool,
     file: &str,
 ) -> Result<Prepared, Vec<Diagnostic>> {
     types::annotate(contract);
-    let ast_issues = validator::validate_ast(contract, require_entrypoint);
+    let ast_issues = validator::validate(checked, require_entrypoint);
     if !ast_issues.is_empty() {
         return Err(ast_issues
             .iter()
@@ -481,7 +484,7 @@ pub(crate) fn prepare(
         return Err(leaf_errors);
     }
     Ok(Prepared {
-        lints: lint::check(contract),
+        lints: lint::check(contract, checked),
         leaves,
     })
 }
@@ -521,7 +524,11 @@ pub(crate) fn emit(
     };
 
     let mut scripts: HashMap<String, ArkadeScript> = HashMap::new();
-    for function in contract.functions.iter().filter(|f| !f.is_private) {
+    for function in contract
+        .functions
+        .iter()
+        .filter(|f| contract.has_own_script(f))
+    {
         scripts.insert(
             function.name.clone(),
             arkade_script_for(

@@ -2,566 +2,568 @@
 //! literal shapes against their expected types, recursion, loop unrolling limits, and that every
 //! entrypoint path enforces a requirement.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
+use super::body::Checker;
+use super::declarations::Declarations;
 use super::error::{Declared, ValueContext};
-use super::{ValidationError, ValidationIssue};
+use super::{locate, ValidationError, ValidationIssue};
 use crate::builtins::BUILTINS;
 use crate::compiler::MAX_LOOP_ITERATIONS;
 use crate::diagnostics::Span;
 use crate::errors;
-use crate::models::{
-    self, Contract, ExprKind, Expression, Function, LocatedStatement, Parameter, Statement,
-    StructDefinition, TypeName,
-};
+use crate::hir::body::{access_root, Body, Expr, ExprId, LocalId, Res, Stmt, StmtId};
+use crate::hir::ty::Ty;
+use crate::hir::{consts, DefId, DefKind, FileId, Program};
+use crate::models::TypeName;
 use crate::operators::OperatorClass;
 use crate::types::{self, ArkType};
 
-pub(super) fn validate_functions(contract: &Contract, issues: &mut Vec<ValidationIssue>) {
-    let definitions = contract
-        .structs
-        .iter()
-        .map(|s| (s.name.as_str(), s))
-        .collect();
-    for function in contract.functions.iter().filter(|f| !f.is_imported()) {
+pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<ValidationIssue>) {
+    let Some(owner) = program.files[file].contract else {
+        return;
+    };
+    let functions: Vec<_> = program.children(owner, DefKind::Function).collect();
+    let declarations = Declarations::new(program, file);
+    for &function in &functions {
         let first = issues.len();
-        if let Some(result) = &function.return_type {
-            if !function.is_private {
-                let function = function.name.clone();
+        let name = &program.defs[function].name;
+        if let Some(result) = program.written.get(&function) {
+            if !program.private.contains(&function) {
+                let function = name.clone();
                 issues.push(ValidationError::EntrypointReturnType { function }.into());
             }
-            super::validate_declared_type(result, Declared::ReturnType, &definitions, issues);
+            let ty = program.types.get(&function);
+            declarations.declared_type(Some(result), ty, Declared::ReturnType, issues);
         }
-        if function.is_static {
-            let referenced = super::references::referenced_parameters(&function.statements, &[]);
-            for parameter in &contract.parameters {
-                if referenced.contains(parameter.name.as_str()) {
-                    let error = ValidationError::StaticReadsConstructorParameter {
-                        function: function.name.clone(),
-                        parameter: parameter.name.clone(),
-                    };
-                    issues.push(error.into());
+        if let Some((checker, statements)) = Checker::of(program, function) {
+            if program.statics.contains(&function) {
+                let read = checker.read_names();
+                for parameter in program.children(owner, DefKind::Parameter) {
+                    let parameter = &program.defs[parameter].name;
+                    if read.contains(parameter.as_str()) {
+                        let error = ValidationError::StaticReadsConstructorParameter {
+                            function: name.clone(),
+                            parameter: parameter.clone(),
+                        };
+                        issues.push(error.into());
+                    }
                 }
             }
+            checker.calls_in(statements, issues);
         }
-        validate_body(&function.statements, function, contract, issues);
-        super::locate(&mut issues[first..], function.span);
+        locate(&mut issues[first..], program.defs[function].span);
     }
 
-    let mut guarantees = HashMap::new();
-    for function in contract.functions.iter().filter(|f| !f.is_imported()) {
-        if let Err(cycle) = analyze_function(function, contract, &mut Vec::new(), &mut guarantees) {
-            issues.push(ValidationError::RecursiveCall { cycle }.at(function.span));
+    let mut flows = Flows {
+        program,
+        file,
+        guarantees: HashMap::new(),
+        unrolled: HashMap::new(),
+    };
+    for &function in &functions {
+        if let Err(cycle) = flows.analyze(function, &mut Vec::new()) {
+            let span = program.defs[function].span;
+            issues.push(ValidationError::RecursiveCall { cycle }.at(span));
             return;
         }
     }
-    let mut unrolled = HashMap::new();
-    for function in contract.functions.iter().filter(|f| !f.is_imported()) {
-        unrolled_function(function, contract, &mut unrolled, issues);
+    for &function in &functions {
+        flows.unrolled_function(function, issues);
     }
-    for function in contract.functions.iter().filter(|f| !f.is_imported()) {
-        let flow = flow_block(&function.statements, Paths::UNENFORCED, &guarantees);
-        if function.is_private && function.return_type.is_some() && flow.fallthrough.any() {
-            let error = ValidationError::MissingReturnPath {
-                function: function.name.clone(),
-            };
-            issues.push(error.at(function.span));
+    for &function in &functions {
+        let Some((body, _, statements)) = program.function_body(function) else {
+            continue;
+        };
+        let flow = flows.block(body, statements, Paths::UNENFORCED);
+        let name = &program.defs[function].name;
+        let span = program.defs[function].span;
+        let private = program.private.contains(&function);
+        if private && program.types.contains_key(&function) && flow.fallthrough.any() {
+            let function = name.clone();
+            issues.push(ValidationError::MissingReturnPath { function }.at(span));
         }
-        if !function.is_private && flow.has_unenforced() {
-            let error = ValidationError::UnenforcedPath {
-                function: function.name.clone(),
-            };
-            issues.push(error.at(function.span));
+        if program.has_own_script(function) && flow.has_unenforced() {
+            let function = name.clone();
+            issues.push(ValidationError::UnenforcedPath { function }.at(span));
         }
     }
 }
 
-fn validate_body(
-    statements: &[LocatedStatement],
-    function: &Function,
-    contract: &Contract,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    for located in statements {
+impl Checker<'_> {
+    /// The roots of the names the body reads, outside assignment targets.
+    fn read_names(&self) -> HashSet<&str> {
+        let mut names = HashSet::new();
+        for (_, expr) in self.body.exprs.iter() {
+            if let Expr::Path(place) | Expr::ArrayIndex { array: place, .. } = expr {
+                names.insert(place.written.root.as_str());
+            }
+        }
+        names
+    }
+
+    fn calls_in(&self, statements: &[StmtId], issues: &mut Vec<ValidationIssue>) {
+        for &statement in statements {
+            let first = issues.len();
+            let call = matches!(self.body.stmts[statement], Stmt::Call(_));
+            for expr in self.body.statement_exprs(statement) {
+                self.calls(expr, !call, issues);
+            }
+            let function = self.function_name();
+            match &self.body.stmts[statement] {
+                Stmt::Return(value) => {
+                    if self.program.has_own_script(self.function) {
+                        let function = function.clone();
+                        issues.push(ValidationError::ReturnInEntrypoint { function }.into());
+                    }
+                    let result = self.result_type();
+                    match (result, value) {
+                        (Some(expected), Some(value)) => {
+                            let context = ValueContext::Return { function };
+                            self.literal(&expected, *value, context, issues)
+                        }
+                        (Some(_), None) => {
+                            let error = ValidationError::MissingReturnValue { function };
+                            issues.push(error.into());
+                        }
+                        (None, Some(_)) => {
+                            let error = ValidationError::VoidReturnsValue { function };
+                            issues.push(error.into());
+                        }
+                        (None, None) => {}
+                    }
+                }
+                // Other initializers, named literals included, are type-checked with the
+                // declaration.
+                Stmt::Let { local, value, .. } => {
+                    let literal = matches!(
+                        self.node(*value),
+                        Expr::ArrayLiteral(_) | Expr::StructLiteral { ty: None, .. }
+                    );
+                    if let (Some(expected), true) = (self.local_type(*local), literal) {
+                        let name = self.body.locals[*local].name.clone();
+                        let context = ValueContext::Binding { name, function };
+                        self.literal(&expected, *value, context, issues);
+                    }
+                }
+                _ => {}
+            }
+            for block in self.body.blocks(statement) {
+                self.calls_in(block, issues);
+            }
+            locate(&mut issues[first..], self.map.stmts[&statement]);
+        }
+    }
+
+    /// The type this function returns, as its declaration spells it with sizes folded.
+    fn result_type(&self) -> Option<TypeName> {
+        let written = self.program.written.get(&self.function)?;
+        let ty = self.program.def_ty(self.function);
+        Some(self.spelled(written, &ty))
+    }
+
+    fn local_type(&self, local: LocalId) -> Option<TypeName> {
+        let written = self.map.types.get(&local)?;
+        let ty = self.body.locals[local].ty.as_ref()?;
+        Some(self.spelled(written, &self.program.ty(ty)))
+    }
+
+    fn spelled(&self, written: &TypeName, ty: &Ty) -> TypeName {
+        self.program.spelled(self.file, written, ty)
+    }
+
+    fn calls(&self, expr: ExprId, value_position: bool, issues: &mut Vec<ValidationIssue>) {
         let first = issues.len();
-        let statement = &located.statement;
-        for expression in statement.expressions() {
-            validate_calls(
-                expression,
-                !matches!(statement, Statement::Call(_)),
-                function,
-                contract,
-                issues,
-            );
+        if let Expr::BinaryOp { left, op, right } = self.node(expr) {
+            if op.compares() {
+                self.comparison_literals(*left, *right, issues);
+            }
         }
-        match statement {
-            Statement::Return(value) => {
-                if !function.is_private {
-                    let function = function.name.clone();
-                    issues.push(ValidationError::ReturnInEntrypoint { function }.into());
-                }
-                let name = function.name.clone();
-                match (&function.return_type, value) {
-                    (Some(expected), Some(value)) => validate_value(
-                        expected,
-                        value,
-                        &contract.structs,
-                        ValueContext::Return { function: name },
-                        issues,
-                    ),
-                    (Some(_), None) => {
-                        let error = ValidationError::MissingReturnValue { function: name };
-                        issues.push(error.into());
-                    }
-                    (None, Some(_)) => {
-                        let error = ValidationError::VoidReturnsValue { function: name };
-                        issues.push(error.into());
-                    }
-                    (None, None) => {}
-                }
-            }
-            Statement::LetBinding {
-                name,
-                declared_type,
-                value,
-            } => {
-                // Other initializers, named literals included, are type-checked with the declaration.
-                if let (
-                    Some(expected),
-                    ExprKind::ArrayLiteral(_) | ExprKind::StructLiteral { name: None, .. },
-                ) = (declared_type, &value.kind)
-                {
-                    validate_value(
-                        expected,
-                        value,
-                        &contract.structs,
-                        ValueContext::Binding {
-                            name: name.clone(),
-                            function: function.name.clone(),
-                        },
-                        issues,
-                    );
-                }
-            }
-            Statement::IfElse {
-                then_body,
-                else_body,
-                ..
-            } => {
-                validate_body(then_body, function, contract, issues);
-                if let Some(body) = else_body {
-                    validate_body(body, function, contract, issues);
-                }
-            }
-            Statement::ForIn { body, .. }
-            | Statement::ForCount { body, .. }
-            | Statement::ForRange { body, .. } => {
-                validate_body(body, function, contract, issues);
-            }
-            Statement::Declaration { .. }
-            | Statement::Call(_)
-            | Statement::Require(_)
-            | Statement::VarAssign { .. } => {}
-        }
-        super::locate(&mut issues[first..], located.span);
-    }
-}
-
-fn validate_comparison_literals(
-    left: &Expression,
-    right: &Expression,
-    function: &Function,
-    contract: &Contract,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    for (value, other) in [(left, right), (right, left)] {
-        if matches!(
-            &value.kind,
-            ExprKind::ArrayLiteral(_) | ExprKind::StructLiteral { .. }
-        ) && matches!(other.ty, ArkType::Array(..) | ArkType::Struct(_))
-            && types::resolved(&other.ty)
+        if let Expr::Call {
+            function,
+            name,
+            args,
+        } = self.node(expr)
         {
-            validate_value(
-                &TypeName::from(&other.ty),
-                value,
-                &contract.structs,
-                ValueContext::Comparison {
-                    function: function.name.clone(),
-                },
-                issues,
-            );
-        }
-    }
-}
-
-fn validate_calls(
-    expression: &Expression,
-    value_position: bool,
-    caller: &Function,
-    contract: &Contract,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    let first = issues.len();
-    if let ExprKind::BinaryOp { left, op, right } = &expression.kind {
-        if op.compares() {
-            validate_comparison_literals(left, right, caller, contract, issues);
-        }
-    }
-    if let ExprKind::Call { name, args, .. } = &expression.kind {
-        match contract.functions.iter().find(|f| f.name == *name) {
-            // `require(ok, 5);` parses as a call only because its message is not a string.
-            None if name == "require" && !value_position && args.len() == 2 => {
-                issues.push(ValidationError::RequireMessageNotString.into())
-            }
-            None => {
-                let issue =
-                    ValidationIssue::from(ValidationError::UnknownFunction { name: name.clone() });
-                let own = contract.functions.iter().map(|f| f.name.as_str());
-                let builtins = BUILTINS.iter().map(|b| b.name);
-                let span = Span {
-                    start: expression.span.start,
-                    end: expression.span.start + name.len(),
-                };
-                issues.push(match errors::closest(name, own.chain(builtins)) {
-                    Some(candidate) => issue.suggest(candidate, Some(span)),
-                    None => issue,
-                });
-            }
-            Some(function) => {
-                if !function.is_private {
-                    let name = name.clone();
-                    issues.push(ValidationError::EntrypointCalled { name }.into());
+            // Another file lends only its static helpers.
+            let program = self.program;
+            let callee = match function {
+                Res::Def(def)
+                    if program.defs[*def].kind == DefKind::Function
+                        && (program.defs[*def].file == self.file
+                            || program.statics.contains(def)) =>
+                {
+                    Some(*def)
                 }
-                if caller.is_static && !function.is_static {
-                    let error = ValidationError::StaticCallsNonStatic {
-                        caller: caller.name.clone(),
-                        callee: name.clone(),
-                    };
-                    issues.push(error.into());
+                _ => None,
+            };
+            match callee {
+                // `require(ok, 5);` parses as a call only because its message is not a string.
+                None if name == "require" && !value_position && args.len() == 2 => {
+                    issues.push(ValidationError::RequireMessageNotString.into())
                 }
-                if !value_position && function.return_type.is_some() {
-                    let name = name.clone();
-                    issues.push(ValidationError::UnusedReturnValue { name }.into());
-                }
-                if function.parameters.len() != args.len() {
-                    let error = ValidationError::ArgumentCount {
+                None => {
+                    let issue = ValidationIssue::from(ValidationError::UnknownFunction {
                         name: name.clone(),
-                        expected: function.parameters.len(),
-                        got: args.len(),
+                    });
+                    let own = self.callable_names();
+                    let builtins = BUILTINS.iter().map(|b| b.name.to_string());
+                    let start = self.span(expr).start;
+                    let span = Span {
+                        start,
+                        end: start + name.len(),
                     };
-                    issues.push(error.into());
+                    let candidates: Vec<_> = own.into_iter().chain(builtins).collect();
+                    let suggestion = errors::closest(name, candidates.iter().map(String::as_str));
+                    issues.push(match suggestion {
+                        Some(candidate) => issue.suggest(candidate, Some(span)),
+                        None => issue,
+                    });
                 }
-                for (parameter, argument) in function.parameters.iter().zip(args) {
-                    let context = ValueContext::Argument {
-                        parameter: parameter.name.clone(),
-                        function: name.clone(),
-                    };
-                    validate_value(
-                        &parameter.param_type,
-                        argument,
-                        &contract.structs,
-                        context,
-                        issues,
-                    );
-                }
+                Some(callee) => self.call(callee, name, args, value_position, issues),
             }
         }
+        // A named literal is checked against its own type; its position checks only the name.
+        if let Expr::StructLiteral {
+            ty: Some(_),
+            fields,
+            ..
+        } = self.node(expr)
+        {
+            if let ArkType::Struct(name) = self.ty(expr) {
+                let context = ValueContext::Literal { name: name.clone() };
+                self.fields(&name, fields, context, issues);
+            }
+        }
+        locate(&mut issues[first..], self.span(expr));
+        for child in self.node(expr).children() {
+            self.calls(child, true, issues);
+        }
     }
-    // A named literal is checked against its own type; its position checks only the name.
-    if let ExprKind::StructLiteral {
-        name: Some(name),
-        fields,
-    } = &expression.kind
-    {
-        let context = ValueContext::Literal { name: name.clone() };
-        validate_fields(name, fields, &contract.structs, context, issues);
-    }
-    super::locate(&mut issues[first..], expression.span);
-    for child in models::child_exprs(expression) {
-        validate_calls(child, true, caller, contract, issues);
-    }
-}
 
-pub(super) fn validate_value(
-    expected: &TypeName,
-    value: &Expression,
-    structs: &[StructDefinition],
-    context: ValueContext,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    let first = issues.len();
-    let expected_type = expected.ark_type();
-    match (&value.kind, expected.array_parts(), &expected_type) {
-        (ExprKind::ArrayLiteral(elements), Some((element, length)), _) => {
-            if elements.len() != length {
-                let error = ValidationError::ArrayLiteralLength {
-                    context: context.clone(),
-                    expected: length,
-                    got: elements.len(),
-                };
-                issues.push(error.into());
-            }
-            for (index, value) in elements.iter().enumerate() {
-                let of = Box::new(context.clone());
-                let context = ValueContext::Element { of, index };
-                validate_value(element, value, structs, context, issues);
-            }
+    fn call(
+        &self,
+        callee: DefId,
+        name: &str,
+        args: &[ExprId],
+        value_position: bool,
+        issues: &mut Vec<ValidationIssue>,
+    ) {
+        let program = self.program;
+        if !program.private.contains(&callee) {
+            let name = name.to_string();
+            issues.push(ValidationError::EntrypointCalled { name }.into());
         }
-        (ExprKind::StructLiteral { name: None, fields }, _, ArkType::Struct(name)) => {
-            validate_fields(name, fields, structs, context, issues)
+        if program.statics.contains(&self.function) && !program.statics.contains(&callee) {
+            let error = ValidationError::StaticCallsNonStatic {
+                caller: self.function_name(),
+                callee: name.to_string(),
+            };
+            issues.push(error.into());
         }
-        _ => {
-            let actual = &value.ty;
-            if !expected_type.accepts(actual) {
-                let error = ValidationError::ValueType {
-                    context,
-                    expected: expected.clone(),
-                    actual: actual.into(),
-                };
-                issues.push(error.into());
-            }
+        if !value_position && program.types.contains_key(&callee) {
+            let name = name.to_string();
+            issues.push(ValidationError::UnusedReturnValue { name }.into());
         }
-    }
-    super::locate(&mut issues[first..], value.span);
-}
-
-fn validate_fields(
-    name: &str,
-    fields: &[(String, Expression)],
-    structs: &[StructDefinition],
-    context: ValueContext,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    let native = models::builtin_struct_fields(name).map(|fields| StructDefinition {
-        span: Default::default(),
-        name: name.to_string(),
-        fields: fields
-            .iter()
-            .map(|(name, ty)| Parameter {
-                span: Default::default(),
+        let Some((body, map)) = program.bodies.get(&callee) else {
+            return;
+        };
+        if body.params.len() != args.len() {
+            let error = ValidationError::ArgumentCount {
                 name: name.to_string(),
-                param_type: TypeName::parse(ty),
-            })
-            .collect(),
-    });
-    if let Some(definition) = native
-        .as_ref()
-        .or_else(|| structs.iter().find(|s| s.name == *name))
-    {
-        let mut seen = HashSet::new();
-        for (name, value) in fields {
-            if !seen.insert(name) {
-                let (context, field) = (context.clone(), name.clone());
-                issues.push(ValidationError::DuplicateLiteralField { context, field }.into());
-            }
-            if let Some(field) = definition.fields.iter().find(|f| f.name == *name) {
-                let of = Box::new(context.clone());
-                let context = ValueContext::Field {
-                    of,
-                    name: name.clone(),
-                };
-                validate_value(&field.param_type, value, structs, context, issues);
-            } else {
-                let (context, field) = (context.clone(), name.clone());
-                issues.push(ValidationError::UnknownLiteralField { context, field }.into());
+                expected: body.params.len(),
+                got: args.len(),
+            };
+            issues.push(error.into());
+        }
+        for (&parameter, &argument) in body.params.iter().zip(args) {
+            let local = &body.locals[parameter];
+            let (Some(written), Some(ty)) = (map.types.get(&parameter), local.ty.as_ref()) else {
+                continue;
+            };
+            let expected = self.spelled(written, &program.ty(ty));
+            let context = ValueContext::Argument {
+                parameter: local.name.clone(),
+                function: name.to_string(),
+            };
+            self.literal(&expected, argument, context, issues);
+        }
+    }
+
+    /// The functions a call in this file can name, as the AST lists them: its own, then the
+    /// static helpers of every contract it reaches, by the loader's names, sorted.
+    fn callable_names(&self) -> Vec<String> {
+        let program = self.program;
+        let file = &program.files[self.file];
+        let functions = |owner| program.children(owner, DefKind::Function);
+        let own = file.contract.into_iter().flat_map(functions);
+        let own = own.map(|f| program.defs[f].name.clone());
+        let mut helpers = BTreeSet::new();
+        for (local, &def) in &file.names {
+            let kind = program.defs[def].kind;
+            if matches!(kind, DefKind::Contract | DefKind::Library) && Some(def) != file.contract {
+                let statics = functions(def).filter(|f| program.statics.contains(f));
+                helpers.extend(statics.map(|f| format!("{local}.{}", program.defs[f].name)));
             }
         }
-        for field in &definition.fields {
-            if !seen.contains(&field.name) {
-                let (context, field) = (context.clone(), field.name.clone());
-                issues.push(ValidationError::MissingLiteralField { context, field }.into());
+        own.chain(helpers).collect()
+    }
+
+    fn comparison_literals(&self, left: ExprId, right: ExprId, issues: &mut Vec<ValidationIssue>) {
+        for (value, other) in [(left, right), (right, left)] {
+            let literal = matches!(
+                self.node(value),
+                Expr::ArrayLiteral(_) | Expr::StructLiteral { .. }
+            );
+            let other = self.ty(other);
+            let composite = matches!(other, ArkType::Array(..) | ArkType::Struct(_));
+            if literal && composite && types::resolved(&other) {
+                let function = self.function_name();
+                let context = ValueContext::Comparison { function };
+                self.literal(&TypeName::from(&other), value, context, issues);
             }
-        }
-        if name == "AssetId" {
-            super::assets::validate_gidx(fields, issues);
         }
     }
 }
 
-fn analyze_function(
-    function: &Function,
-    contract: &Contract,
-    visiting: &mut Vec<String>,
-    guarantees: &mut HashMap<String, bool>,
-) -> Result<(), Vec<String>> {
-    if guarantees.contains_key(&function.name) {
-        return Ok(());
-    }
-    if visiting.contains(&function.name) {
-        visiting.push(function.name.clone());
-        return Err(visiting.clone());
-    }
-    visiting.push(function.name.clone());
-    analyze_calls(&function.statements, contract, visiting, guarantees)?;
-    let flow = flow_block(&function.statements, Paths::UNENFORCED, guarantees);
-    guarantees.insert(function.name.clone(), !flow.has_unenforced());
-    visiting.pop();
-    Ok(())
+/// The functions of a file and what their bodies guarantee and unroll.
+struct Flows<'a> {
+    program: &'a Program,
+    file: FileId,
+    /// Whether each function enforces a requirement on every path.
+    guarantees: HashMap<DefId, bool>,
+    /// The iterations each function unrolls along its deepest nest of loops.
+    unrolled: HashMap<DefId, usize>,
 }
 
-fn analyze_calls(
-    statements: &[LocatedStatement],
-    contract: &Contract,
-    visiting: &mut Vec<String>,
-    guarantees: &mut HashMap<String, bool>,
-) -> Result<(), Vec<String>> {
-    for statement in statements {
-        let statement = &statement.statement;
-        for expression in statement.expressions() {
-            analyze_expression(expression, contract, visiting, guarantees)?;
+impl<'a> Flows<'a> {
+    /// The name the file calls `function` by, as the recursion cycle prints it.
+    fn name(&self, function: DefId) -> String {
+        let def = &self.program.defs[function];
+        if def.file == self.file {
+            return def.name.clone();
         }
-        match statement {
-            Statement::IfElse {
-                then_body,
-                else_body,
+        let owner = self.program.files[def.file].contract;
+        let names = &self.program.files[self.file].names;
+        let owner = owner.and_then(|owner| names.iter().find(|(_, &d)| d == owner));
+        let owner = owner.map(|(name, _)| name.as_str()).unwrap_or_default();
+        format!("{owner}.{}", def.name)
+    }
+
+    fn body(&self, function: DefId) -> Option<(&'a Body, &'a [StmtId])> {
+        let (body, _, statements) = self.program.function_body(function)?;
+        Some((body, statements))
+    }
+
+    fn analyze(&mut self, function: DefId, visiting: &mut Vec<DefId>) -> Result<(), Vec<String>> {
+        if self.guarantees.contains_key(&function) {
+            return Ok(());
+        }
+        if visiting.contains(&function) {
+            visiting.push(function);
+            return Err(visiting.iter().map(|&f| self.name(f)).collect());
+        }
+        let Some((body, statements)) = self.body(function) else {
+            return Ok(());
+        };
+        visiting.push(function);
+        for (_, expr) in body.exprs.iter() {
+            if let Expr::Call {
+                function: Res::Def(callee),
                 ..
-            } => {
-                analyze_calls(then_body, contract, visiting, guarantees)?;
-                if let Some(body) = else_body {
-                    analyze_calls(body, contract, visiting, guarantees)?;
+            } = expr
+            {
+                if self.program.defs[*callee].kind == DefKind::Function {
+                    self.analyze(*callee, visiting)?;
                 }
             }
-            Statement::ForIn { body, .. }
-            | Statement::ForCount { body, .. }
-            | Statement::ForRange { body, .. } => {
-                analyze_calls(body, contract, visiting, guarantees)?
+        }
+        let flow = self.block(body, statements, Paths::UNENFORCED);
+        self.guarantees.insert(function, !flow.has_unenforced());
+        visiting.pop();
+        Ok(())
+    }
+
+    fn enforces(&self, body: &Body, expr: ExprId) -> bool {
+        // Conservatively count only the always-evaluated left operand, even for literal conditions.
+        if let Expr::BinaryOp { left, op, .. } = &body.exprs[expr] {
+            if op.class() == OperatorClass::Logical {
+                return self.enforces(body, *left);
+            }
+        }
+        let call = matches!(&body.exprs[expr], Expr::Call { function: Res::Def(f), .. }
+            if self.guarantees.get(f) == Some(&true));
+        call || body.exprs[expr]
+            .children()
+            .into_iter()
+            .any(|child| self.enforces(body, child))
+    }
+
+    fn block(&self, body: &Body, statements: &[StmtId], incoming: Paths) -> Flow {
+        let mut flow = Flow {
+            fallthrough: incoming,
+            returned: Paths::NONE,
+        };
+        for &statement in statements {
+            if !flow.fallthrough.any() {
+                break;
+            }
+            let exprs = body.statement_exprs(statement);
+            if exprs.into_iter().any(|expr| self.enforces(body, expr)) {
+                flow.fallthrough = Paths::ENFORCED;
+            }
+            match &body.stmts[statement] {
+                Stmt::Require { .. } => flow.fallthrough = Paths::ENFORCED,
+                Stmt::Return(_) => {
+                    flow.returned = flow.returned.or(flow.fallthrough);
+                    flow.fallthrough = Paths::NONE;
+                }
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    let left = self.block(body, then, flow.fallthrough);
+                    let otherwise = otherwise.as_deref().unwrap_or_default();
+                    let right = self.block(body, otherwise, flow.fallthrough);
+                    flow.fallthrough = left.fallthrough.or(right.fallthrough);
+                    flow.returned = flow.returned.or(left.returned).or(right.returned);
+                }
+                // A loop that runs zero times is an error, so every loop executes at least once.
+                Stmt::ForIn { body: inner, .. }
+                | Stmt::ForCount { body: inner, .. }
+                | Stmt::ForRange { body: inner, .. } => {
+                    let inner = self.block(body, inner, flow.fallthrough);
+                    flow.fallthrough = inner.fallthrough;
+                    flow.returned = flow.returned.or(inner.returned);
+                }
+                Stmt::Declare { .. } | Stmt::Call(_) | Stmt::Let { .. } | Stmt::Assign { .. } => {}
+            }
+        }
+        flow
+    }
+
+    /// The iterations `function` unrolls along its deepest nest of loops, counting the loops of
+    /// the helpers it inlines. Recursion is rejected first, so the walk ends.
+    fn unrolled_function(&mut self, function: DefId, issues: &mut Vec<ValidationIssue>) -> usize {
+        if let Some(&iterations) = self.unrolled.get(&function) {
+            return iterations;
+        }
+        let iterations = match Checker::of(self.program, function) {
+            Some((at, statements)) => self.unrolled_body(&at, statements, &HashMap::new(), issues),
+            None => 1,
+        };
+        self.unrolled.insert(function, iterations);
+        iterations
+    }
+
+    /// The iterations `statements` unroll along their deepest nest of loops, after reporting each
+    /// loop that runs zero times or unrolls above the limit. `rereads` holds the iterations each
+    /// use of a loop item unrolls when its iterable is read again at every use.
+    fn unrolled_body(
+        &mut self,
+        at: &Checker,
+        statements: &[StmtId],
+        rereads: &HashMap<LocalId, usize>,
+        issues: &mut Vec<ValidationIssue>,
+    ) -> usize {
+        let mut most = 1;
+        for &statement in statements {
+            for expr in at.body.statement_exprs(statement) {
+                most = most.max(self.unrolled_calls(at, expr, rereads, issues));
+            }
+            most = most.max(match &at.body.stmts[statement] {
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    let then = self.unrolled_body(at, then, rereads, issues);
+                    let otherwise = otherwise.as_deref().unwrap_or_default();
+                    then.max(self.unrolled_body(at, otherwise, rereads, issues))
+                }
+                Stmt::ForIn { body, .. }
+                | Stmt::ForCount { body, .. }
+                | Stmt::ForRange { body, .. } => {
+                    let mut rereads = rereads.clone();
+                    // Lowering may read a path iterable, calls in its indexes included, at each
+                    // use of the item instead of binding it once.
+                    // LIMITATION: counted also where lowering binds it, because the body writes
+                    // nothing the iterable reads; share lowering's choice if that rejects a real
+                    // contract.
+                    if let Stmt::ForIn {
+                        value, iterable, ..
+                    } = &at.body.stmts[statement]
+                    {
+                        if access_root(&at.body.exprs, *iterable).is_some() {
+                            let calls = self.unrolled_calls(at, *iterable, &rereads, issues);
+                            rereads.insert(*value, calls);
+                        }
+                    }
+                    let inner = self.unrolled_body(at, body, &rereads, issues);
+                    // An invalid count or range is reported with the loop's bindings.
+                    let count = self.loop_count(at, statement).unwrap_or(1);
+                    let total = count.saturating_mul(inner);
+                    let span = at.map.stmts[&statement];
+                    if count == 0 {
+                        issues.push(ValidationError::LoopRunsZeroTimes.at(span));
+                    } else if total > MAX_LOOP_ITERATIONS && inner <= MAX_LOOP_ITERATIONS {
+                        // A nest already above the limit is reported at its own loop.
+                        issues.push(ValidationError::LoopUnrollLimit { total }.at(span));
+                    }
+                    total
+                }
+                _ => 1,
+            });
+        }
+        most
+    }
+
+    /// The iterations loop `statement` runs, when its count, range or iterable length is known.
+    fn loop_count(&self, at: &Checker, statement: StmtId) -> Option<usize> {
+        let value = |expr| {
+            consts::evaluate_expr(self.program, at.body, expr)
+                .ok()?
+                .parse::<usize>()
+                .ok()
+        };
+        match &at.body.stmts[statement] {
+            Stmt::ForIn { iterable, .. } => match at.ty(*iterable) {
+                ArkType::Array(_, len) => Some(len),
+                _ => None,
+            },
+            Stmt::ForCount { count, .. } => value(*count),
+            Stmt::ForRange { start, end, .. } => {
+                let (start, end) = (value(*start)?, value(*end)?);
+                (start <= end).then(|| end - start)
+            }
+            _ => None,
+        }
+    }
+
+    fn unrolled_calls(
+        &mut self,
+        at: &Checker,
+        expr: ExprId,
+        rereads: &HashMap<LocalId, usize>,
+        issues: &mut Vec<ValidationIssue>,
+    ) -> usize {
+        let mut most = 1;
+        match &at.body.exprs[expr] {
+            Expr::Call {
+                function: Res::Def(function),
+                ..
+            } if self.program.defs[*function].kind == DefKind::Function => {
+                most = self.unrolled_function(*function, issues);
+            }
+            Expr::Path(place) | Expr::ArrayIndex { array: place, .. } => {
+                if let Res::Local(local) = place.res {
+                    most = rereads.get(&local).copied().unwrap_or(1);
+                }
             }
             _ => {}
         }
-    }
-    Ok(())
-}
-
-fn analyze_expression(
-    expression: &Expression,
-    contract: &Contract,
-    visiting: &mut Vec<String>,
-    guarantees: &mut HashMap<String, bool>,
-) -> Result<(), Vec<String>> {
-    if let ExprKind::Call { name, .. } = &expression.kind {
-        if let Some(function) = contract.functions.iter().find(|f| f.name == *name) {
-            analyze_function(function, contract, visiting, guarantees)?;
+        for child in at.body.exprs[expr].children() {
+            most = most.max(self.unrolled_calls(at, child, rereads, issues));
         }
+        most
     }
-    for child in models::child_exprs(expression) {
-        analyze_expression(child, contract, visiting, guarantees)?;
-    }
-    Ok(())
-}
-
-/// The iterations `function` unrolls along its deepest nest of loops, counting the loops of the
-/// helpers it inlines. Recursion is rejected first, so the walk ends.
-fn unrolled_function(
-    function: &Function,
-    contract: &Contract,
-    unrolled: &mut HashMap<String, usize>,
-    issues: &mut Vec<ValidationIssue>,
-) -> usize {
-    if let Some(&iterations) = unrolled.get(&function.name) {
-        return iterations;
-    }
-    let iterations = unrolled_body(
-        &function.statements,
-        contract,
-        &HashMap::new(),
-        unrolled,
-        issues,
-    );
-    unrolled.insert(function.name.clone(), iterations);
-    iterations
-}
-
-/// The iterations `statements` unroll along their deepest nest of loops, after reporting each
-/// loop that runs zero times or unrolls above the limit. Both are checked before unrolling.
-/// `rereads` holds the iterations each use of a loop item unrolls when its iterable is read again
-/// at every use.
-fn unrolled_body(
-    statements: &[LocatedStatement],
-    contract: &Contract,
-    rereads: &HashMap<String, usize>,
-    unrolled: &mut HashMap<String, usize>,
-    issues: &mut Vec<ValidationIssue>,
-) -> usize {
-    let limit = MAX_LOOP_ITERATIONS;
-    let mut most = 1;
-    for located in statements {
-        let statement = &located.statement;
-        for expression in statement.expressions() {
-            most = most.max(unrolled_calls(
-                expression, contract, rereads, unrolled, issues,
-            ));
-        }
-        most = most.max(match statement {
-            Statement::IfElse {
-                then_body,
-                else_body,
-                ..
-            } => {
-                let then = unrolled_body(then_body, contract, rereads, unrolled, issues);
-                let other = else_body.as_deref().unwrap_or_default();
-                then.max(unrolled_body(other, contract, rereads, unrolled, issues))
-            }
-            Statement::ForIn { body, .. }
-            | Statement::ForCount { body, .. }
-            | Statement::ForRange { body, .. } => {
-                let mut rereads = rereads.clone();
-                // Lowering may read a path iterable, calls in its indexes included, at each use of
-                // the item instead of binding it once.
-                // LIMITATION: counted also where lowering binds it, because the body writes
-                // nothing the iterable reads; share lowering's choice if that rejects a real
-                // contract.
-                if let Statement::ForIn {
-                    value_var,
-                    iterable,
-                    ..
-                } = statement
-                {
-                    if iterable.binding_path().is_some() {
-                        let calls = unrolled_calls(iterable, contract, &rereads, unrolled, issues);
-                        rereads.insert(value_var.clone(), calls);
-                    }
-                }
-                let body = unrolled_body(body, contract, &rereads, unrolled, issues);
-                // An invalid count or range is reported with the loop's bindings.
-                let count = models::loop_indexes(statement).map_or(1, |range| range.len());
-                let total = count.saturating_mul(body);
-                if count == 0 {
-                    issues.push(ValidationError::LoopRunsZeroTimes.at(located.span));
-                } else if total > limit && body <= limit {
-                    // A nest already above the limit is reported at its own loop.
-                    issues.push(ValidationError::LoopUnrollLimit { total }.at(located.span));
-                }
-                total
-            }
-            _ => 1,
-        });
-    }
-    most
-}
-
-fn unrolled_calls(
-    expression: &Expression,
-    contract: &Contract,
-    rereads: &HashMap<String, usize>,
-    unrolled: &mut HashMap<String, usize>,
-    issues: &mut Vec<ValidationIssue>,
-) -> usize {
-    let mut most = 1;
-    match &expression.kind {
-        ExprKind::Call { name, .. } => {
-            if let Some(function) = contract.functions.iter().find(|f| f.name == *name) {
-                most = unrolled_function(function, contract, unrolled, issues);
-            }
-        }
-        ExprKind::Name(path) | ExprKind::ArrayIndex { array: path, .. } => {
-            most = rereads.get(&path.root).copied().unwrap_or(1);
-        }
-        _ => {}
-    }
-    for child in models::child_exprs(expression) {
-        most = most.max(unrolled_calls(child, contract, rereads, unrolled, issues));
-    }
-    most
 }
 
 /// Which paths reach a point: some without an enforced requirement, some with one.
@@ -606,82 +608,4 @@ impl Flow {
     fn has_unenforced(&self) -> bool {
         self.fallthrough.unenforced || self.returned.unenforced
     }
-}
-
-fn expression_enforces(expression: &Expression, guarantees: &HashMap<String, bool>) -> bool {
-    // Conservatively count only the always-evaluated left operand, even for literal conditions.
-    if let ExprKind::BinaryOp { left, op, .. } = &expression.kind {
-        if op.class() == OperatorClass::Logical {
-            return expression_enforces(left, guarantees);
-        }
-    }
-    matches!(&expression.kind, ExprKind::Call { name, .. } if guarantees.get(name) == Some(&true))
-        || models::child_exprs(expression)
-            .into_iter()
-            .any(|child| expression_enforces(child, guarantees))
-}
-
-fn flow_block(
-    statements: &[LocatedStatement],
-    incoming: Paths,
-    guarantees: &HashMap<String, bool>,
-) -> Flow {
-    let mut flow = Flow {
-        fallthrough: incoming,
-        returned: Paths::NONE,
-    };
-    for statement in statements {
-        if !flow.fallthrough.any() {
-            break;
-        }
-        let statement = &statement.statement;
-        if statement
-            .expressions()
-            .into_iter()
-            .any(|e| expression_enforces(e, guarantees))
-        {
-            flow.fallthrough = Paths::ENFORCED;
-        }
-        match statement {
-            Statement::Require(_) => flow.fallthrough = Paths::ENFORCED,
-            Statement::Return(_) => {
-                flow.returned = flow.returned.or(flow.fallthrough);
-                flow.fallthrough = Paths::NONE;
-            }
-            Statement::IfElse {
-                then_body,
-                else_body,
-                ..
-            } => {
-                let left = flow_block(then_body, flow.fallthrough, guarantees);
-                let right = flow_block(
-                    else_body.as_deref().unwrap_or_default(),
-                    flow.fallthrough,
-                    guarantees,
-                );
-                flow.fallthrough = left.fallthrough.or(right.fallthrough);
-                flow.returned = flow.returned.or(left.returned).or(right.returned);
-            }
-            Statement::ForIn { body, .. }
-            | Statement::ForCount { body, .. }
-            | Statement::ForRange { body, .. } => {
-                // A loop that runs zero times is an error, so every loop executes at least once.
-                let body = flow_block(body, flow.fallthrough, guarantees);
-                flow.fallthrough = body.fallthrough;
-                flow.returned = flow.returned.or(body.returned);
-            }
-            Statement::Declaration { .. }
-            | Statement::Call(_)
-            | Statement::LetBinding { .. }
-            | Statement::VarAssign { .. } => {}
-        }
-    }
-    flow
-}
-
-/// Whether any path reaches the next statement, independent of spend conditions.
-pub(crate) fn falls_through(statements: &[LocatedStatement]) -> bool {
-    flow_block(statements, Paths::UNENFORCED, &HashMap::new())
-        .fallthrough
-        .any()
 }
