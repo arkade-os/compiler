@@ -137,6 +137,8 @@ struct Lowerer<'a, 'c> {
     vars: HashMap<Var, Option<Tree<ValueId>>>,
     /// The statement being lowered, which each instruction it adds keeps.
     origin: Option<(FileId, Span)>,
+    /// Loop values that name an element of their iterable, by the iterable and the index.
+    aliases: HashMap<LocalId, (ExprId, usize)>,
 }
 
 impl<'a, 'c> Lowerer<'a, 'c> {
@@ -171,6 +173,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             function: Function::new(&program.defs[def].name, &params, results),
             vars: HashMap::new(),
             origin: None,
+            aliases: HashMap::new(),
         };
         let mut leaves = lowerer.function.params().to_vec().into_iter();
         for (&param, layout) in body.params.iter().zip(&layouts) {
@@ -382,14 +385,21 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 let Tree::Elements(elements) = self.expr(region, *iterable)? else {
                     return unsupported("iterating over a value that is not an array");
                 };
+                // Over a local, `value` names the element in place: each use reads it again and
+                // sees the body's writes. The read above checks the indexes at entry.
+                let in_place = self.local_place(*iterable);
                 for (i, element) in elements.into_iter().enumerate() {
                     self.unless_returned(region, |this, region| {
+                        if in_place {
+                            this.aliases.insert(*value, (*iterable, i));
+                        }
                         let i = this.int(region, i);
                         this.vars.insert(Var::Local(*index), Some(Tree::Leaf(i)));
                         this.vars.insert(Var::Local(*value), Some(element));
                         this.scoped(region, body)
                     })?;
                 }
+                self.aliases.remove(value);
             }
             Stmt::Call(call) => {
                 self.expr(region, *call)?;
@@ -404,6 +414,18 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             }
         }
         Ok(())
+    }
+
+    fn local_place(&self, expr: ExprId) -> bool {
+        match &self.body.exprs[expr] {
+            Expr::Path(place) | Expr::ArrayIndex { array: place, .. } => {
+                matches!(place.res, Res::Local(_))
+            }
+            Expr::IndexAccess { value, .. } | Expr::FieldAccess { value, .. } => {
+                self.local_place(*value)
+            }
+            _ => false,
+        }
     }
 
     /// Maps what follows to `expr`, as an `if` maps its branch to its condition.
@@ -789,6 +811,13 @@ impl<'a, 'c> Lowerer<'a, 'c> {
 
     fn place(&mut self, region: RegionId, place: &Place) -> Result<Tree<ValueId>> {
         let root = match place.res {
+            Res::Local(local) if self.aliases.contains_key(&local) => {
+                let (iterable, i) = self.aliases[&local];
+                let Tree::Elements(mut elements) = self.expr(region, iterable)? else {
+                    return unsupported("iterating over a value that is not an array");
+                };
+                elements.swap_remove(i)
+            }
             Res::Local(local) => match &self.vars[&Var::Local(local)] {
                 Some(value) => value.clone(),
                 None => return self.declared_length(region, place),
@@ -1209,7 +1238,7 @@ fn names(root: &str, layout: &Tree<Ty>) -> Vec<String> {
 }
 
 fn decode_hex(hex: &str) -> Option<Vec<u8>> {
-    if hex.len() % 2 != 0 {
+    if !hex.len().is_multiple_of(2) {
         return None;
     }
     (0..hex.len())

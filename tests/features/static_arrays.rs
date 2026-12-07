@@ -848,18 +848,21 @@ contract Loops() {
 }
 
 #[test]
-fn a_loop_reads_each_element_after_the_writes_before_it() {
+fn a_loop_value_over_a_local_reads_its_element_at_each_use() {
     let source = "struct S { int[2] vals; } contract C() { function spend(int expected) {
         S[2] local = [{ vals: [1, 2] }, { vals: [3, 4] }];
         int k = 0;
         int total = 0;
         for (j, y) in local[k].vals { total = total + y; k = k + 1; }
         for (j, y) in local[0].vals { local[0].vals[1] = 100; total = total * 10 + y; }
+        for (j, y) in local[1].vals { local[1].vals[j] = 7; total = total * 10 + y; }
+        int v = 1;
+        for (j, w) in [v, 5] { v = 9; total = total * 10 + w; }
         require(total == expected);
     } }";
     let output = arkade_compiler::compile(source).unwrap();
     assert_eq!(
         common::arkade_asm_tokens(&output, "spend"),
-        ["610", "OP_NUMEQUAL"]
+        ["6107715", "OP_NUMEQUAL"]
     );
 }

@@ -104,10 +104,10 @@ impl Verifier<'_> {
             }
             // Each takes a count of its repeated operands, as the VM reads it.
             InstKind::Op(Opcode::EcPairing) => {
-                args.len() >= 8 && (args.len() - 2) % 6 == 0 && results.len() == 1
+                args.len() >= 8 && (args.len() - 2).is_multiple_of(6) && results.len() == 1
             }
             InstKind::Op(Opcode::Tunnel) => {
-                args.len() >= 3 && (args.len() - 3) % 2 == 0 && results.len() == 1
+                args.len() >= 3 && (args.len() - 3).is_multiple_of(2) && results.len() == 1
             }
             InstKind::Op(opcode) => {
                 !moves_data(*opcode) && signature(*opcode) == Some((args.len(), results.len()))

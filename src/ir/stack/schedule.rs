@@ -460,7 +460,7 @@ impl Scheduler<'_> {
         }
         out.push(Item::Op(if select { Opcode::Pick } else { Opcode::Put }));
         self.stack.truncate(self.stack.len() - above);
-        for k in 0..elements.len() {
+        for (k, _) in elements.iter().enumerate() {
             let slot = self.stack.len() - 1 - from - k;
             self.stack[slot] = match select {
                 true => self.alive(self.stack[slot]),
