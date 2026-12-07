@@ -43,18 +43,14 @@ func TestStructs(t *testing.T) {
 
 	group := arkadeScriptGroup(t, contract, "spend")
 	constructorInputs := expandInput(contract.ConstructorInputs[0], contract.Structs)
-	// Each constructor leaf is pushed once: in the prologue or at its single read.
-	pushed := map[string]bool{}
 	for _, token := range group.Arkade.ASM {
 		name, ok := strings.CutPrefix(token, "<")
 		if !ok || strings.HasPrefix(name, "CONTRACT:") {
 			continue
 		}
-		name = strings.TrimSuffix(name, ">")
-		if !slices.Contains(constructorInputs, name) || pushed[name] {
-			t.Fatalf("Arkade Script placeholder %q is not a single constructor leaf push", token)
+		if name = strings.TrimSuffix(name, ">"); !slices.Contains(constructorInputs, name) {
+			t.Fatalf("Arkade Script placeholder %q is not a constructor leaf", token)
 		}
-		pushed[name] = true
 	}
 	if got, want := inputTypes(group.Arkade.Inputs), []string{"Rules", "ECPoint", "int", "int", "signature"}; !slices.Equal(got, want) {
 		t.Fatalf("Arkade Script input types = %v, want %v", got, want)

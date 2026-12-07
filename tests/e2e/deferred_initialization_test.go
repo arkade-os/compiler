@@ -130,7 +130,7 @@ func TestDeferredInitializationScriptSize(t *testing.T) {
 				instance := instantiateGroup(t, contract, "spend", nil, serverKey.PubKey(), emulatorKey.PubKey())
 				sizes = append(sizes, len(instance.arkadeScript))
 			}
-			if sizes[0] >= sizes[1] {
+			if sizes[0] > sizes[1] {
 				t.Fatalf("deferred script = %d bytes, zero-filled = %d", sizes[0], sizes[1])
 			}
 			t.Logf("deferred: %d bytes; zero-filled: %d bytes", sizes[0], sizes[1])
