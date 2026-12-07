@@ -2,6 +2,7 @@
 //! moved to the top of the stack, and the arms of each `if` meet on one layout.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::{mem, result};
 
 use super::peephole::peephole;
@@ -92,9 +93,10 @@ pub(super) fn schedule_in(function: &Function, order: Order) -> Result<Block> {
         remaining: uses,
         stack: params,
         dfs: order.dfs,
-        nested,
+        nested: Rc::new(nested),
         protected: 0,
         estimating: false,
+        spent: Vec::new(),
         keep: order.keep,
         repush: order.repush,
     };
@@ -144,7 +146,50 @@ fn used_once(function: &Function, uses: &HashMap<ValueId, usize>) -> HashSet<Ins
             }
         }
     }
+    cut_deep_nests(function, &mut nested);
     nested
+}
+
+/// The deepest nest scheduled inside its user: scheduling recurses once per level, and pricing
+/// an operand order reschedules the nest below, so an unbounded chain overflows the stack and
+/// takes quadratic time.
+const MAX_NEST_DEPTH: usize = 64;
+
+/// Unnests every instruction at a multiple of `MAX_NEST_DEPTH` levels below its nest's root,
+/// so it is scheduled in order before its user.
+fn cut_deep_nests(function: &Function, nested: &mut HashSet<InstId>) {
+    let nested_args = |id: InstId, nested: &HashSet<InstId>| -> Vec<InstId> {
+        let args = function.insts[id].args.iter();
+        let defs = args.filter_map(|&arg| match function.values[arg].def {
+            Def::Result(def, 0) if nested.contains(&def) => Some(def),
+            _ => None,
+        });
+        defs.collect()
+    };
+    let ids = function.insts.iter().map(|(id, _)| id);
+    let roots: Vec<InstId> = ids.filter(|id| !nested.contains(id)).collect();
+    let mut height: HashMap<InstId, usize> = HashMap::new();
+    for root in roots {
+        let mut stack = vec![(root, false)];
+        while let Some((id, done)) = stack.pop() {
+            let args = nested_args(id, nested);
+            if !done {
+                stack.push((id, true));
+                stack.extend(args.into_iter().map(|arg| (arg, false)));
+                continue;
+            }
+            let mut tallest = 0;
+            for arg in args {
+                match height[&arg] {
+                    MAX_NEST_DEPTH => {
+                        nested.remove(&arg);
+                    }
+                    below => tallest = tallest.max(below),
+                }
+            }
+            height.insert(id, tallest + 1);
+        }
+    }
 }
 
 /// Counts each value's uses in `region`, its arms and its yields.
@@ -257,12 +302,14 @@ struct Scheduler<'a> {
     stack: Vec<Slot>,
     dfs: bool,
     /// Instructions computed when their user takes its operands.
-    nested: HashSet<InstId>,
+    nested: Rc<HashSet<InstId>>,
     /// Operands on top that an instruction computed for them must not move.
     protected: usize,
     /// Pricing an operand order, so nested operands keep theirs: trying both at every level
     /// is exponential in the depth of the expression.
     estimating: bool,
+    /// The uses spent while estimating, given back after.
+    spent: Vec<ValueId>,
     keep: bool,
     repush: bool,
 }
@@ -546,10 +593,7 @@ impl Scheduler<'_> {
                     self.protected += taken;
                     self.inst(def, out)?;
                     self.protected -= taken;
-                    *self
-                        .remaining
-                        .get_mut(&arg)
-                        .ok_or("a use was not counted")? -= 1;
+                    self.spend(arg)?;
                 }
                 _ => self.bring(arg, taken, out)?,
             }
@@ -562,30 +606,48 @@ impl Scheduler<'_> {
     }
 
     /// `args`, or for a commutative `opcode` the reverse if bringing it to the top is cheaper.
-    fn cheaper_order(&self, opcode: Opcode, args: &[ValueId]) -> Result<Vec<ValueId>> {
+    fn cheaper_order(&mut self, opcode: Opcode, args: &[ValueId]) -> Result<Vec<ValueId>> {
         let reversed: Vec<ValueId> = args.iter().rev().copied().collect();
         if !COMMUTATIVE.contains(&opcode) || self.estimating {
             return Ok(args.to_vec());
         }
-        let cost = |args: &[ValueId]| {
-            let mut block = Block::new();
-            let mut trial = self.clone();
-            trial.estimating = true;
-            let fetched = trial.operands(args, &mut block);
-            fetched.map(|()| bytes(&peephole(block)))
-        };
-        Ok(match cost(&reversed)? < cost(args)? {
+        Ok(match self.estimate(&reversed)? < self.estimate(args)? {
             true => reversed,
             false => args.to_vec(),
         })
     }
 
-    /// Moves `value` to the top for an opcode that leaves it there, so it is never copied.
-    fn kept(&mut self, value: ValueId, out: &mut Block) -> Result {
-        *self
+    /// The bytes that put `args` on top take, leaving the scheduler as it was. Undoing the
+    /// trial rather than running it on a clone keeps a long chain of operands linear.
+    fn estimate(&mut self, args: &[ValueId]) -> Result<usize> {
+        let (stack, protected) = (self.stack.clone(), self.protected);
+        self.estimating = true;
+        let mut block = Block::new();
+        let fetched = self.operands(args, &mut block);
+        self.estimating = false;
+        for value in mem::take(&mut self.spent) {
+            *self.remaining.get_mut(&value).expect("spent") += 1;
+        }
+        (self.stack, self.protected) = (stack, protected);
+        fetched.map(|()| bytes(&peephole(block)))
+    }
+
+    /// Takes one use of `value`, returning the uses left.
+    fn spend(&mut self, value: ValueId) -> Result<usize> {
+        let remaining = self
             .remaining
             .get_mut(&value)
-            .ok_or("a use was not counted")? -= 1;
+            .ok_or("a use was not counted")?;
+        *remaining -= 1;
+        if self.estimating {
+            self.spent.push(value);
+        }
+        Ok(*remaining)
+    }
+
+    /// Moves `value` to the top for an opcode that leaves it there, so it is never copied.
+    fn kept(&mut self, value: ValueId, out: &mut Block) -> Result {
+        self.spend(value)?;
         let mut below = self.stack.iter().rev().skip(self.protected);
         let below = below.position(|&slot| slot == Slot::Value(value));
         match below.map(|depth| depth + self.protected) {
@@ -608,12 +670,7 @@ impl Scheduler<'_> {
     /// Puts `value` on top for one use: a copy if it is used again, else the item itself.
     /// The top `taken` items are operands already brought, which stay where they are.
     fn bring(&mut self, value: ValueId, taken: usize, out: &mut Block) -> Result {
-        let remaining = self
-            .remaining
-            .get_mut(&value)
-            .ok_or("a use was not counted")?;
-        *remaining -= 1;
-        let last = *remaining == 0;
+        let last = self.spend(value)? == 0;
         let push = self.push_of(value);
         let cheap = |push: &&Push| push_bytes(push) <= 2 || self.repush;
         if let Some(push) = push.as_ref().filter(cheap) {
@@ -824,9 +881,10 @@ impl Scheduler<'_> {
             remaining: HashMap::new(),
             stack: stack.to_vec(),
             dfs: self.dfs,
-            nested: HashSet::new(),
+            nested: Rc::default(),
             protected: 0,
             estimating: false,
+            spent: Vec::new(),
             keep: false,
             repush: self.repush,
         };

@@ -27,7 +27,10 @@ pub(super) fn peephole(block: Block) -> Block {
         simplify_end(&mut optimized, is, |_, _, to| {
             to.iter().map(|&opcode| emit(opcode)).collect()
         });
-        marks.retain(|&(at, _)| at < optimized.len());
+        // Marks are in order, so those past a shortened end are the last ones.
+        while marks.last().is_some_and(|&(at, _)| at >= optimized.len()) {
+            marks.pop();
+        }
     }
     let mut marked = Vec::with_capacity(optimized.len() + marks.len());
     let mut marks = marks.into_iter().peekable();
