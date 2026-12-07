@@ -122,7 +122,8 @@ pub(super) fn schedule_in(function: &Function, order: Order) -> Result<Block> {
 fn used_once(function: &Function, uses: &HashMap<ValueId, usize>) -> HashSet<InstId> {
     let mut nested = HashSet::new();
     for (_, user) in function.insts.iter() {
-        if !matches!(user.kind, InstKind::Op(_)) {
+        // `OP_SIZE` keeps its operand, which `kept` finds on the stack rather than computes.
+        if !matches!(user.kind, InstKind::Op(op) if op != Opcode::Size) {
             continue;
         }
         for &arg in &user.args {

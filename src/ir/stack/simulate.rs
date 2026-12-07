@@ -131,6 +131,7 @@ impl Terms {
         if let (0, Term::Apply(Opcode::Equal, args)) = (index, &self.terms[application]) {
             let one = |term| self.literal(term).and_then(|literal| truth(&literal)) == Some(true);
             match args[..] {
+                [same, other] if same == other => return self.one(),
                 [flag, other] | [other, flag] if self.flag(flag) && one(other) => return flag,
                 _ => {}
             }
@@ -176,6 +177,7 @@ impl Terms {
                 .collect();
             match self.terms[term].clone() {
                 Term::Apply(Opcode::BoolAnd, args) if self.booleans(&args) => {}
+                Term::Apply(Opcode::Verify, _) if self.passes(term) => {}
                 Term::Apply(Opcode::Verify, args) => match self.terms[args[0]].clone() {
                     Term::Out(and, 0) => match self.terms[and].clone() {
                         Term::Apply(Opcode::BoolAnd, operands) => {
