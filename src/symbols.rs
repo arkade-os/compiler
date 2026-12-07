@@ -205,17 +205,20 @@ impl Symbols {
         let functions: Vec<_> = children(hir::DefKind::Function).collect();
         for &function in &functions {
             let id = collector.def(function, SymbolKind::Function);
-            // An entrypoint cannot be called, so only a helper is a name in scope.
-            if program.private.contains(&function) {
+            // An entrypoint cannot be called, so only a helper is a name in scope: the first
+            // declaration of its name, which is the one a call resolves to.
+            let name = &program.defs[function].name;
+            let first = functions.iter().find(|&&f| &program.defs[f].name == name);
+            if program.private.contains(&function) && first == Some(&function) {
                 let exported = program.exported.contains(&function);
                 names.member(owner, &program.defs[function].name, id, exported);
             }
         }
         for tapscript in children(hir::DefKind::Tapscript) {
             let id = collector.def(tapscript, SymbolKind::Tapscript);
-            names
-                .globals
-                .insert(program.defs[tapscript].name.clone(), id);
+            // A helper with the same name is what a call means.
+            let name = program.defs[tapscript].name.clone();
+            names.globals.entry(name).or_insert(id);
             if let Some((body, map)) = program.tapscripts.get(&tapscript) {
                 collector.inputs(&body.locals, &body.inputs, map);
             }
@@ -254,14 +257,12 @@ impl Symbols {
             }
         }
         for function in functions {
-            let Some((body, map)) = program.bodies.get(&function) else {
+            let Some((body, map, statements)) = program.function_body(function) else {
                 continue;
             };
             collector.inputs(&body.locals, &body.params, map);
-            if let hir::body::Root::Statements(statements) = &body.root {
-                let types = program.typeck.get(&function);
-                collector.statements((body, map, types), statements, map.declaration.end);
-            }
+            let types = program.typeck.get(&function);
+            collector.statements((body, map, types), statements, map.declaration.end);
         }
         self.exports.insert(path.to_string(), names.exports);
     }
@@ -349,9 +350,13 @@ impl Collector<'_> {
         self.symbols.definitions.len() - 1
     }
 
-    /// Define a file-level declaration, with its type as written.
+    /// Define a file-level declaration, with its type as written and its array sizes folded.
     fn def(&mut self, def: hir::DefId, kind: SymbolKind) -> usize {
-        let ty = self.program.written.get(&def).cloned();
+        let written = self.program.written.get(&def);
+        let ty = written.map(|ty| {
+            self.program
+                .spelled(self.file, ty, &self.program.def_ty(def))
+        });
         let def = &self.program.defs[def];
         self.define(&def.name, kind, ty, def.span, None)
     }
@@ -359,11 +364,25 @@ impl Collector<'_> {
     /// Define the parameters or inputs `locals` declares, visible across their declaration.
     fn inputs(&mut self, locals: &Arena<Local>, inputs: &[LocalId], map: &BodySourceMap) {
         for &input in inputs {
-            let ty = map.types.get(&input).cloned();
+            let ty = self.declared(locals, map, input);
             let visible = Some(map.declaration);
             let name = &locals[input].name;
             self.define(name, SymbolKind::Parameter, ty, map.locals[&input], visible);
         }
+    }
+
+    /// The type `local` declares, as written with its array sizes folded.
+    fn declared(
+        &self,
+        locals: &Arena<Local>,
+        map: &BodySourceMap,
+        local: LocalId,
+    ) -> Option<TypeName> {
+        let written = map.types.get(&local)?;
+        Some(match &locals[local].ty {
+            Some(ty) => (self.program).spelled(self.file, written, &self.program.ty(ty)),
+            None => written.clone(),
+        })
     }
 
     fn local(&mut self, at: At, local: LocalId, ty: Option<TypeName>, start: usize, end: usize) {
@@ -394,12 +413,13 @@ impl Collector<'_> {
             let after = map.stmts[&statement].end;
             match &body.stmts[statement] {
                 Stmt::Declare { local, .. } => {
-                    let ty = map.types.get(local).cloned();
+                    let ty = self.declared(&body.locals, map, *local);
                     self.local(at, *local, ty, after, end)
                 }
                 Stmt::Let { local, value, .. } => {
                     let inferred = || known(&self.type_of(at, *value)?);
-                    let ty = map.types.get(local).cloned().or_else(inferred);
+                    let declared = self.declared(&body.locals, map, *local);
+                    let ty = declared.or_else(inferred);
                     self.local(at, *local, ty, after, end);
                 }
                 Stmt::If {
@@ -444,25 +464,4 @@ impl Collector<'_> {
 
 fn known(ty: &ArkType) -> Option<TypeName> {
     (*ty != ArkType::Unknown).then(|| TypeName::from(ty))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::SymbolKind::*;
-
-    #[test]
-    fn kind_names_are_the_npm_symbol_kinds() {
-        let npm = include_str!("../npm/src/index.ts");
-        let union = (npm.lines())
-            .find_map(|line| line.strip_prefix("export type SymbolKind = "))
-            .expect("npm declares SymbolKind");
-        let kinds = [
-            Contract, Library, Struct, Constant, Function, Tapscript, Parameter, Variable, Field,
-        ];
-        let names: Vec<_> = kinds
-            .iter()
-            .map(|kind| format!("\"{}\"", kind.name()))
-            .collect();
-        assert_eq!(names.join(" | ") + ";", union);
-    }
 }

@@ -91,8 +91,8 @@ pub(crate) fn lower(program: &Program, file: FileId) -> Result<Module> {
         return Ok(context.module);
     };
     for function in program.children(contract, DefKind::Function) {
-        if !program.private.contains(&function) && !program.statics.contains(&function) {
-            Lowerer::function(&mut context, function)?;
+        if program.has_own_script(function) {
+            Lowerer::function(&mut context, function, true)?;
         }
     }
     Ok(context.module)
@@ -140,9 +140,10 @@ struct Lowerer<'a, 'c> {
 }
 
 impl<'a, 'c> Lowerer<'a, 'c> {
-    /// The IR function `def` lowers to, lowering it on first use.
-    fn function(context: &mut Context<'a>, def: DefId) -> Result<FuncId> {
-        if let Some(&function) = context.functions.get(&def) {
+    /// The IR function `def` lowers to, lowering it on first use. An entry checks its witness
+    /// and is never shared with calls, which a private function with its own script may have.
+    fn function(context: &mut Context<'a>, def: DefId, entry: bool) -> Result<FuncId> {
+        if let Some(&function) = context.functions.get(&def).filter(|_| !entry) {
             return Ok(function);
         }
         let program = context.program;
@@ -157,8 +158,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             false => None,
         };
         let results = result.as_ref().map(Tree::leaves).unwrap_or_default();
-        let public = !program.private.contains(&def) && !program.statics.contains(&def);
-        if public && result.is_some() {
+        if entry && result.is_some() {
             return unsupported("a public function with a result");
         }
         let mut lowerer = Lowerer {
@@ -177,25 +177,27 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             let value = layout.refill(&mut leaves);
             lowerer.vars.insert(Var::Local(param), Some(value));
         }
-        let entry = lowerer.function.body;
-        if public {
-            lowerer.pin_witness(entry);
+        let body_region = lowerer.function.body;
+        if entry {
+            lowerer.pin_witness(body_region);
         }
         let Root::Statements(statements) = &body.root else {
             return unsupported("a function without statements");
         };
-        lowerer.block(entry, statements)?;
+        lowerer.block(body_region, statements)?;
         if result.is_some() {
             let Some(Some(value)) = lowerer.vars.get(&Var::Result) else {
                 return unsupported("a function that can end without returning");
             };
-            lowerer.function.regions[entry].yields = value.leaves();
+            lowerer.function.regions[body_region].yields = value.leaves();
         }
         let Lowerer {
             context, function, ..
         } = lowerer;
         let id = context.module.functions.alloc(function);
-        context.functions.insert(def, id);
+        if !entry {
+            context.functions.insert(def, id);
+        }
         Ok(id)
     }
 
@@ -708,7 +710,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 for &arg in args {
                     operands.extend(self.expr(region, arg)?.leaves());
                 }
-                let callee = Lowerer::function(self.context, *def)?;
+                let callee = Lowerer::function(self.context, *def, false)?;
                 let results = self.context.module.functions[callee].results.clone();
                 let inst = self.push(region, InstKind::Call(callee), operands, &results);
                 let values = self.function.insts[inst].results.clone();

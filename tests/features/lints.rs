@@ -243,6 +243,38 @@ fn security_lints_report_unauthorized_and_half_constrained_spends() {
             &[],
         ),
         (
+            "private function w(int x) { require(x > 0); } function leaf(signature a) tapscript { require(checkSig(a, tweak(operator, w))); }",
+            &["unsigned-spend-path"],
+        ),
+        (
+            "@allow(unsigned-spend-path, \"test\") private function w(int x) { require(x > 0); } function leaf(signature a) tapscript { require(checkSig(a, tweak(operator, w))); }",
+            &[],
+        ),
+        (
+            "private function w(int x) { require(x > 0); } function leaf(signature a, signature b) tapscript { require(older(blocks(144))); require(checkMultisig([owner, tweak(oracle, w)], [a, b])); }",
+            &[],
+        ),
+        (
+            "private function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operator, w))); }",
+            &[],
+        ),
+        (
+            "private function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operator, w))); } function now(signature a) tapscript { require(checkSig(a, tweak(operator, w))); }",
+            &["offchain-locktime"],
+        ),
+        (
+            "function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operator, w))); }",
+            &["offchain-locktime"],
+        ),
+        (
+            "private function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function f(signature s) { w(s); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operator, w))); }",
+            &["offchain-locktime"],
+        ),
+        (
+            "private function w(signature s, pubkey k) { require(checkSig(s, k)); } function leaf(signature a) tapscript { require(checkSig(a, tweak(operator, w))); }",
+            &["signer-from-witness"],
+        ),
+        (
             "const pubkey KEY = 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798; function w(int x) { require(x > 0); } function w(signature a, signature b, signature c) tapscript { require(checkMultisig([KEY, operator, tweak(operator, w)], [a, b, c], 3)); }",
             &[],
         ),
@@ -816,4 +848,29 @@ fn an_attribute_applies_to_findings_on_its_own_node_but_not_a_sibling() {
         )),
         [Lint::UnknownLint]
     );
+}
+
+#[test]
+fn a_constant_operand_is_its_value() {
+    let with = |index: &str, scale: &str| {
+        lints(&format!(
+            "const int FIRST = 0; const int TWO = 2; function f(signature s, signature t, pubkey[2] keys, int a) {{ require(checkMultisig([keys[{index}], keys[0]], [s, t])); require(a / TWO * {scale} > 1); }}"
+        ))
+    };
+    assert_eq!(with("FIRST", "2"), with("0", "TWO"));
+    assert!(with("FIRST", "2").contains(&"duplicate-multisig-key".to_string()));
+    assert!(!with("FIRST", "2").contains(&"divide-before-multiply".to_string()));
+    assert!(with("1", "3").contains(&"divide-before-multiply".to_string()));
+    assert!(!with("1", "3").contains(&"duplicate-multisig-key".to_string()));
+}
+
+#[test]
+fn a_negated_constant_compared_with_itself_is_a_literal() {
+    let compared = |operand: &str| {
+        lints(&format!(
+            "const int K = 2; function f(int a) {{ require((-{operand}) == (-{operand})); require(a > 0); }}"
+        ))
+    };
+    assert!(!compared("K").contains(&"self-comparison".to_string()));
+    assert!(compared("a").contains(&"self-comparison".to_string()));
 }

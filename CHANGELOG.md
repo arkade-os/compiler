@@ -2,6 +2,10 @@
 
 All notable changes to the Arkade Compiler are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `arkade-compiler` and `@arkade-os/compiler` share one version.
 
+## [Unreleased]
+
+- A tapscript can tweak a key to a `private function` that returns no value, as in `tweak(operator, pay)`. The function then gets its own spend group with the same Arkade Script and inputs as without `private`, but never a synthesized default leaf, so the leaves that tweak to it are the only ones that spend it, and it can still be called. It must `require` on every path and cannot `return`, and the function lints cover it. A leaf named after it must tweak a key to it and may have a CSV delay.
+
 ## [0.2.0] - 2026-12-04
 
 - `import { A, B } from "path";` imports only the structs, contract or library it lists, and a listed library brings its constants and helpers. The file still loads whole and the scripts and `codeHash` are the ones `import "path";` gives, but the importing file cannot name what it leaves out: using such a name says it is not in the list of names imported from that file. A name the file does not declare is an error at the import, with a suggestion when one is close, and `check`, `symbolAt` and `completionsAt` follow the selection. `import "path";` still imports every name.

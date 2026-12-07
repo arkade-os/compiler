@@ -48,7 +48,7 @@ pub struct WitnessElement {
     pub injected: bool,
 }
 
-/// The Arkade Script that the operator runs for an Arkade Script function's spend group.
+/// The Arkade Script that the operator runs for a function's spend group.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ArkadeScript {
     /// Function inputs, one per declared function parameter. No operator sigs.
@@ -106,7 +106,7 @@ pub struct AbiLeaf {
 /// A spend group: an optional Arkade Script plus its L1 leaves.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct AbiFunctionGroup {
-    /// Group name (Arkade Script function name, or a standalone leaf's own name).
+    /// Group name (function name, or a standalone leaf's own name).
     pub name: String,
     /// Absent for groups containing only standalone leaves.
     #[serde(skip_serializing_if = "Option::is_none")]

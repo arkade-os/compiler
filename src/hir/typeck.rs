@@ -313,7 +313,11 @@ impl Typeck<'_> {
         match node {
             Expr::Path(place) => self.place(place),
             Expr::Literal(value) if matches!(value.as_str(), "true" | "false") => Ty::Bool,
-            Expr::Literal(value) if value.starts_with("0x") => Ty::of_width(self.width(expr)),
+            Expr::Literal(value) if value.starts_with("0x") => {
+                Ty::of_width(width(self.program, self.body, expr, &|expr| {
+                    self.ty(expr).width()
+                }))
+            }
             Expr::Literal(_) => Ty::Int,
             Expr::Call { function, .. } => match function {
                 Res::Def(function) if self.program.types.contains_key(function) => {
@@ -397,7 +401,9 @@ impl Typeck<'_> {
             Expr::Unary {
                 op: UnaryOperator::Invert,
                 ..
-            } => Ty::of_width(self.width(expr)),
+            } => Ty::of_width(width(self.program, self.body, expr, &|expr| {
+                self.ty(expr).width()
+            })),
             Expr::Unary { op, .. } => Ty::parse(op.operand_type()),
             Expr::Tunnel { .. } => Ty::Bool,
             Expr::ContractInstance { .. } => Ty::Builtin("ScriptPubKey".to_string()),
@@ -417,27 +423,47 @@ impl Typeck<'_> {
                     Ty::Bytes
                 }
                 OperatorClass::Arithmetic | OperatorClass::Shift => Ty::Int,
-                OperatorClass::Bytewise => Ty::of_width(self.width(expr)),
+                OperatorClass::Bytewise => {
+                    Ty::of_width(width(self.program, self.body, expr, &|expr| {
+                        self.ty(expr).width()
+                    }))
+                }
                 OperatorClass::Ordering | OperatorClass::Equality | OperatorClass::Logical => {
                     Ty::Bool
                 }
             },
         }
     }
+}
 
-    /// The width `expr` has in bytes when it is known statically.
-    fn width(&self, expr: ExprId) -> Option<usize> {
-        match &self.body.exprs[expr] {
-            Expr::Literal(value) if value.starts_with("0x") => Some((value.len() - 2) / 2),
-            // Bytewise operands share one length, so either side's known width is the result's.
-            Expr::BinaryOp { left, op, right } if op.class() == OperatorClass::Bytewise => {
-                self.width(*left).or_else(|| self.width(*right))
-            }
-            Expr::Unary {
-                op: UnaryOperator::Invert,
-                value,
-            } => self.width(*value),
-            _ => self.ty(expr).width(),
+/// The width `expr` has in bytes when it is known statically, `typed` giving the width of an
+/// expression's type. A constant has the width of its value, as the literal it folds to has.
+pub(crate) fn width(
+    program: &Program,
+    body: &Body,
+    expr: ExprId,
+    typed: &dyn Fn(ExprId) -> Option<usize>,
+) -> Option<usize> {
+    let value = match &body.exprs[expr] {
+        Expr::Literal(value) => Some(value),
+        Expr::Path(place) if place.segments.is_empty() => match place.res {
+            Res::Def(def) => program
+                .constants
+                .get(&def)
+                .and_then(|value| value.as_ref().ok()),
+            _ => None,
+        },
+        // Bytewise operands share one length, so either side's known width is the result's.
+        Expr::BinaryOp { left, op, right } if op.class() == OperatorClass::Bytewise => {
+            return width(program, body, *left, typed)
+                .or_else(|| width(program, body, *right, typed));
         }
-    }
+        Expr::Unary {
+            op: UnaryOperator::Invert,
+            value,
+        } => return width(program, body, *value, typed),
+        _ => None,
+    };
+    let hex = value.and_then(|value| value.strip_prefix("0x"));
+    hex.map(|hex| hex.len() / 2).or_else(|| typed(expr))
 }

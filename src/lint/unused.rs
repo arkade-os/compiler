@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use super::{Finding, FindingKind};
-use crate::hir::body::{Root, Stmt};
+use crate::hir::body::Stmt;
 use crate::hir::{DefKind, FileId, Program};
 use crate::validator::liveness::{live_reads, tapscript_reads};
 
@@ -18,13 +18,10 @@ pub(super) fn check(program: &Program, file: FileId, findings: &mut Vec<Finding>
         .flat_map(|(body, _)| tapscript_reads(program, body))
         .collect();
     for function in program.children(owner, DefKind::Function) {
-        let Some((body, map)) = program.bodies.get(&function) else {
+        let Some((body, map, statements)) = program.function_body(function) else {
             continue;
         };
-        let Root::Statements(statements) = &body.root else {
-            continue;
-        };
-        let (live, mut dead) = live_reads(body, statements);
+        let (live, mut dead) = live_reads(program, body, statements);
         used.extend(live);
         dead.sort_by_key(|statement| map.stmts[statement].start);
         for statement in dead {

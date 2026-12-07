@@ -3,6 +3,9 @@ use crate::common::{
     witness_names,
 };
 use arkade_compiler::{compile, diagnostics};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 #[test]
 fn arkade_script_opcodes_report_their_context_in_tapscript() {
@@ -894,4 +897,34 @@ fn check_time_substitutes_loop_bindings_and_extracts_helper_calls() {
     );
     assert!(!asm.contains("<deadline>"), "{asm}");
     assert!(!asm.contains("$call"), "{asm}");
+}
+
+#[test]
+fn a_tunnel_policy_field_that_folds_is_its_value() {
+    let spend = |parameters: &str, script: &str| {
+        compile(&format!(
+            "contract C() {{ function spend({parameters}) {{ require(this.tunnel(0, {{ script: {script}, value: true, assets: true }})); }} }}"
+        ))
+    };
+    let error = spend("bool flag", "true || flag").unwrap_err().to_string();
+    assert!(
+        error.contains("parameter 'flag' of function 'spend' is never used"),
+        "{error}"
+    );
+    spend("", "true || (1 / 0 == 0)").unwrap();
+    assert!(spend("bool flag", "flag").is_err());
+}
+
+#[test]
+fn a_renewal_window_evaluates_each_constant_once() {
+    let doubled: String = (1..=40)
+        .map(|i| format!("const int Z{i} = Z{} + Z{};", i - 1, i - 1))
+        .collect();
+    let source = format!(
+        "contract C() {{ const int Z0 = 0; {doubled} const int W = 86400 + Z40; function renew() {{ requireRenewal(W); }} }}"
+    );
+    let done = mpsc::channel();
+    thread::spawn(move || done.0.send(compile(&source).is_ok()));
+    let compiled = done.1.recv_timeout(Duration::from_secs(20));
+    assert_eq!(compiled, Ok(true));
 }

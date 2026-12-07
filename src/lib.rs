@@ -33,6 +33,9 @@ pub use imports::Analysis;
 pub use models::{
     Contract, ContractJson, Expression, Function, Parameter, StructDefinition, WitnessElement,
 };
+/// The optimizer's peephole rewrites, exposed so that `tools/superopt` can prove them.
+#[doc(hidden)]
+pub use opcodes::rewrites::{BOOLEAN_RESULTS, REWRITES};
 pub use types::ArkType;
 
 /// Per-call compiler settings. Optimizations are enabled by default. Outside this crate, start

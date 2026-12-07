@@ -213,15 +213,146 @@ fn invalid_function_signatures_calls_and_returns_are_rejected() {
 }
 
 #[test]
-fn tapscript_cannot_call_bind_or_tweak_private_helpers() {
+fn tapscript_cannot_call_private_helpers() {
     for body in [
         "function exit(signature sig) tapscript { helper(); require(checkSig(sig, owner)); }",
         "function exit(signature sig) tapscript { require(helper()); require(checkSig(sig, owner)); }",
-        "function helper(signature sig) tapscript { require(checkSig(sig, owner)); }",
-        "function exit(signature sig) tapscript { require(checkSig(sig, tweak(operator, helper))); }",
     ] {
         let source = format!("contract C(pubkey owner) {{ function spend() {{ require(true); }} private function helper() bool {{ return true; }} {body} }}");
         assert!(compile(&source).is_err(), "{body}");
+    }
+}
+
+const TWEAKED: &str = r#"
+struct Split { int fee; int[2] parts; }
+contract C(pubkey owner, pubkey backup, bytes32 hash, int limit) {
+    function first(int x) { require(x > limit); }
+    private function check(Split split, int[2] extra, bool high) {
+        require(split.fee + split.parts[1] + extra[0] >= limit, "low");
+        if (high) { require(extra[1] > limit); }
+    }
+    private function untweaked(int x) { require(x > limit); }
+    function last(int x) { untweaked(x); }
+    function claim(bytes32 preimage, signature operatorSig) tapscript {
+        require(sha256(preimage) == hash);
+        require(checkSig(operatorSig, tweak(operator, check)));
+    }
+    function late(signature ownerSig, signature backupSig) tapscript {
+        require(older(blocks(10)));
+        require(checkMultisig([owner, tweak(backup, check)], [ownerSig, backupSig]));
+    }
+}
+"#;
+
+#[test]
+fn a_tweaked_private_function_compiles_like_a_public_one_whether_or_not_it_is_called() {
+    let call = "untweaked(x); check(Split { fee: x, parts: [x, 2] }, [x, 4], true);";
+    let compilers: [fn(&str) -> Result<_, _>; 2] = [compile, arkade_compiler::compile];
+    for compile in compilers {
+        let private = compile(TWEAKED).expect("tweaked private function");
+        let public = compile(&TWEAKED.replace("private function check", "function check"))
+            .expect("tweaked public function");
+        assert_eq!(private.code_hash, public.code_hash);
+        let names: Vec<_> = private.functions.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["first", "check", "last"]);
+        assert_eq!(arkade_inputs(&private, "check"), ["split", "extra", "high"]);
+
+        let called =
+            compile(&TWEAKED.replace("untweaked(x);", call)).expect("called and tweaked function");
+        assert_eq!(
+            arkade_asm_tokens(&called, "check"),
+            arkade_asm_tokens(&private, "check")
+        );
+        let copy = TWEAKED
+            .replace("untweaked(x);", &call.replace("check(", "copied("))
+            .replace(
+                "private function untweaked",
+                r#"private function copied(Split split, int[2] extra, bool high) {
+                    require(split.fee + split.parts[1] + extra[0] >= limit, "low");
+                    if (high) { require(extra[1] > limit); }
+                }
+                private function untweaked"#,
+            );
+        assert_eq!(
+            arkade_asm_tokens(&called, "last"),
+            arkade_asm_tokens(&compile(&copy).expect("untweaked copy"), "last")
+        );
+    }
+}
+
+#[test]
+fn a_private_function_has_only_the_leaves_that_tweak_to_it() {
+    let source = |leaf: &str| {
+        format!("contract C(pubkey owner, int limit) {{ private function pay(int x) {{ require(x > limit); }} function exit(signature s) tapscript {{ require(older(blocks(9))); require(checkSig(s, owner)); }} {leaf} }}")
+    };
+    for (leaf, name, asm) in [
+        (
+            "function late(signature s) tapscript { require(older(blocks(10))); require(checkSig(s, tweak(operator, pay))); }",
+            "late",
+            "10 OP_CHECKSEQUENCEVERIFY OP_DROP <OPERATOR_KEY:pay> OP_CHECKSIG",
+        ),
+        (
+            "function pay(signature s) tapscript { require(older(blocks(10))); require(checkSig(s, tweak(operator, pay))); }",
+            "pay",
+            "10 OP_CHECKSEQUENCEVERIFY OP_DROP <OPERATOR_KEY:pay> OP_CHECKSIG",
+        ),
+        (
+            "function pay(signature s) tapscript { require(checkSig(s, tweak(operator, pay))); }",
+            "pay",
+            "<OPERATOR_KEY:pay> OP_CHECKSIG",
+        ),
+        (
+            "function both(signature o, signature s) tapscript { require(checkMultisig([owner, tweak(operator, pay)], [o, s])); }",
+            "both",
+            "<owner> OP_CHECKSIGVERIFY <OPERATOR_KEY:pay> OP_CHECKSIG",
+        ),
+    ] {
+        let output = compile(&source(leaf)).unwrap_or_else(|error| panic!("{leaf}: {error}"));
+        let names: Vec<_> = output.functions.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["pay", "exit"], "{leaf}");
+        assert_eq!(group(&output, "pay").leaves.len(), 1, "{leaf}");
+        assert_eq!(leaf_asm(&output, "pay", name), asm, "{leaf}");
+    }
+    let output = compile(&source("")).expect("untweaked private function");
+    assert_eq!(output.functions.len(), 1);
+}
+
+#[test]
+fn invalid_tweaks_to_private_functions_are_rejected() {
+    let leaf = "function leaf(signature s) tapscript { require(checkSig(s, tweak(operator, f))); }";
+    for (body, expected) in [
+        (
+            format!("static function f(int x) {{ require(x > 5); }} {leaf}"),
+            "line 1, column 79: tapscript `leaf` cannot bind to `f`, which is static and so has no Arkade Script of its own",
+        ),
+        (
+            format!("private function f(int x) bool {{ return x > 5; }} {leaf}"),
+            "line 1, column 83: tapscript `leaf` cannot bind to `f`, which returns a value and so has no Arkade Script of its own",
+        ),
+        (
+            "static function f(int x) { require(x > 5); } function f(signature s) tapscript { require(checkSig(s, operator)); }".into(),
+            "tapscript `f` cannot bind to `f`, which is static",
+        ),
+        (
+            "private function f(int x) { require(x > 5); } function f(signature s) tapscript { require(checkSig(s, operator)); }".into(),
+            "function-bound tapscript `f` must tweak a key to `f`",
+        ),
+        (
+            format!("private function g(int x) {{ require(x > 5); }} {leaf}"),
+            "tweak(operator, f) in tapscript `leaf`: no function named `f`",
+        ),
+        (
+            format!("private function f(int x) {{ require(x > 5); if (x > 9) {{ return; }} require(x > limit); }} {leaf}"),
+            "line 1, column 82: return is only allowed in private functions that no tapscript tweaks a key to: 'f'",
+        ),
+        (
+            format!("private function f(int x) {{ if (x > 5) {{ require(x < limit); }} }} {leaf}"),
+            "line 1, column 42: function 'f' has a spend path with no require()",
+        ),
+    ] {
+        let source = format!("contract C(int limit) {{ {body} }}");
+        let error = compile(&source).expect_err(&body).to_string();
+        assert!(error.contains(expected), "{body}: expected {expected}, got {error}");
     }
 }
 

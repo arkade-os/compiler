@@ -1619,3 +1619,18 @@ fn bytes2uint_appends_a_pushed_zero_byte() {
         "{asm:?}"
     );
 }
+
+#[test]
+fn a_bytes_constant_operand_has_the_width_of_its_value() {
+    let compile = |mask: &str| {
+        compile(&format!(
+            "contract Ops(bytes32 h) {{ const bytes MASK = 0x{mask}; function spend() {{ require((MASK & h) == h); }} }}"
+        ))
+    };
+    let error = compile("01").unwrap_err().to_string();
+    assert!(
+        error.contains("bytewise '&' operands must have equal lengths, got 1 and 32 bytes"),
+        "{error}"
+    );
+    compile(&"0f".repeat(32)).unwrap();
+}

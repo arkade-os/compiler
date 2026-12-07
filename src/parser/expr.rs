@@ -404,12 +404,17 @@ pub(crate) fn apply_suffixes(
             (Suffix::Index(index, end), kind) => {
                 let value = Box::new(Expression { kind, ..value });
                 let index = Box::new(parse_general_expression(index.clone())?);
-                (ExprKind::IndexAccess { value, index }, end, Vec::new())
+                (
+                    ExprKind::IndexAccess { value, index },
+                    end,
+                    Default::default(),
+                )
             }
         };
         // Suffixes after a call apply to a computed value, so they no longer extend a binding path.
         plain &= !matches!(suffix, Suffix::Call(..));
-        value = Expression::new(kind, Span { start, end: *end }).named(names);
+        value = Expression::new(kind, Span { start, end: *end });
+        value.names = names;
     }
     Ok(value)
 }

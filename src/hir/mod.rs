@@ -15,9 +15,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::arena::{Arena, Idx};
 use crate::compiler::constants::ConstantError;
 use crate::diagnostics::Span;
-use crate::models::{Attribute, Contract, TypeName};
+use crate::models::{Attribute, Contract, Function, TypeName};
 use crate::parser::Selection;
-use body::{Body, BodySourceMap, Res, TapBody, Type};
+use body::{Body, BodySourceMap, Key, Res, Root, StmtId, TapBody, TapCheck, Type};
 
 pub(crate) type FileId = Idx<File>;
 pub(crate) type DefId = Idx<Def>;
@@ -87,7 +87,7 @@ pub(crate) struct Program {
     pub(crate) written: HashMap<DefId, TypeName>,
     /// The members of each contract and library, and the fields of each struct.
     children: HashMap<DefId, Vec<DefId>>,
-    /// The private functions, which a transaction cannot call.
+    /// The private functions, which are spent only through leaves that tweak a key to them.
     pub(crate) private: HashSet<DefId>,
     /// The static helpers, which cannot read the constructor.
     pub(crate) statics: HashSet<DefId>,
@@ -103,6 +103,19 @@ pub(crate) struct Program {
 }
 
 impl Program {
+    /// [`Contract::has_own_script`] for `function`.
+    pub(crate) fn has_own_script(&self, function: DefId) -> bool {
+        let tweaks =
+            |key: &Key| matches!(key, Key::Tweak { function: Res::Def(f), .. } if *f == function);
+        let leaves = self.tapscripts.values();
+        !self.private.contains(&function)
+            || !self.statics.contains(&function)
+                && !self.types.contains_key(&function)
+                && leaves.flat_map(|(body, _)| &body.requires).any(
+                    |r| matches!(&r.check, TapCheck::Sig { keys, .. } if keys.iter().any(tweaks)),
+                )
+    }
+
     /// Add `module`, a file that parsed, whether or not it checks; the files it imports were
     /// added before it.
     pub(crate) fn add(&mut self, module: &SourceFile) -> FileId {
@@ -159,11 +172,32 @@ impl Program {
         let own = contract.constants.iter().filter(|c| !c.name.contains('.'));
         let constants = self.children(owner, DefKind::Constant).zip(own);
         types.extend(constants.map(|(def, c)| ty(def, &c.const_type)));
-        let own = contract.functions.iter().filter(|f| !f.is_imported());
-        let functions = self.children(owner, DefKind::Function).zip(own);
+        let functions = self.functions(owner, contract);
         let results = functions.filter_map(|(def, f)| Some(ty(def, f.return_type.as_ref()?)));
         types.extend(results);
         types
+    }
+
+    /// `function`'s body, its spans and its statements.
+    pub(crate) fn function_body(
+        &self,
+        function: DefId,
+    ) -> Option<(&Body, &BodySourceMap, &[StmtId])> {
+        let (body, map) = self.bodies.get(&function)?;
+        match &body.root {
+            Root::Statements(statements) => Some((body, map, statements)),
+            Root::Value(_) => None,
+        }
+    }
+
+    /// Each function `owner` declares, with its syntax in `ast`.
+    fn functions<'a>(
+        &'a self,
+        owner: DefId,
+        ast: &'a Contract,
+    ) -> impl Iterator<Item = (DefId, &'a Function)> {
+        let own = ast.functions.iter().filter(|f| !f.is_imported());
+        self.children(owner, DefKind::Function).zip(own)
     }
 
     /// The bodies of `module`'s functions and constants, which `file` declares.
@@ -172,7 +206,7 @@ impl Program {
             return Vec::new();
         };
         let ast = &module.ast;
-        let functions = self.children(owner, DefKind::Function).zip(&ast.functions);
+        let functions = self.functions(owner, ast);
         let functions = functions.map(|(def, f)| (def, lower::function(self, file, owner, f)));
         let own = ast.constants.iter().filter(|c| !c.name.contains('.'));
         let constants = self.children(owner, DefKind::Constant).zip(own);
@@ -190,9 +224,10 @@ impl Program {
                 dependencies.push(imported);
             }
         }
+        let mut named: HashSet<DefId> = names.values().copied().collect();
         for dependency in dependencies {
             for &def in self.files[dependency].names.values() {
-                if names.values().any(|&named| named == def) {
+                if !named.insert(def) {
                     continue;
                 }
                 let declared = &self.defs[def].name;

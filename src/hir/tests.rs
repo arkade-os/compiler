@@ -11,7 +11,9 @@ fn program(files: &[Source]) -> Program {
     for (path, source, imports) in files {
         program.add(&SourceFile {
             path: path.to_string(),
-            ast: parser::parse(source).expect("source parses"),
+            // Unfolded, as the loader builds it: the program evaluates the constants.
+            ast: parser::build_ast(parser::parse_main(source).expect("source parses"), &[])
+                .expect("source builds"),
             imports: imports.clone(),
         });
     }
@@ -216,7 +218,7 @@ fn expressions_are_the_same_by_meaning_not_spelling() {
         let Expr::BinaryOp { left, right, .. } = &body.exprs[*condition] else {
             panic!("each condition compares");
         };
-        body.same(*left, *right)
+        body.same(*left, *right, &|_| None)
     });
     assert_eq!(
         sides.collect::<Vec<_>>(),

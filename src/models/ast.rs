@@ -1,7 +1,8 @@
 //! The abstract syntax tree of an Arkade Language contract, as the parser builds it.
 //! Constant folding and `types::annotate` rewrite it in place before compilation.
 use std::fmt;
-use std::ops::Range;
+use std::ops::{Deref, Range};
+use std::vec;
 
 use super::{Parameter, StructDefinition, TypeName};
 use crate::builtins::Builtin;
@@ -136,6 +137,19 @@ pub struct Contract {
 }
 
 impl Contract {
+    /// Whether `function` compiles to an Arkade Script of its own: always without a modifier, and
+    /// as a private function that returns no value once a tapscript tweaks a key to it.
+    pub(crate) fn has_own_script(&self, function: &Function) -> bool {
+        let tweaks =
+            |key: &KeyExpr| matches!(key, KeyExpr::Tweak { func, .. } if *func == function.name);
+        !function.is_private
+            || !function.is_static
+                && function.return_type.is_none()
+                && self.tapscripts.iter().flat_map(|ts| &ts.items).any(
+                    |item| matches!(item, TapItem::Sig { keys, .. } if keys.iter().any(tweaks)),
+                )
+    }
+
     /// Each node of this file that has attributes, with the node's declaration span: the
     /// contract, its functions and tapscripts, and their statements.
     pub(crate) fn attributed(&self) -> Vec<(Span, &[Attribute])> {
@@ -214,7 +228,8 @@ pub struct Function {
     pub declaration: Span,
     /// Function body statements.
     pub statements: Vec<LocatedStatement>,
-    /// Whether this is a callable helper rather than a transaction entrypoint.
+    /// Whether this is a callable helper, which is spent only through tapscripts that tweak a key
+    /// to it.
     pub is_private: bool,
     /// Whether this helper cannot see constructor state.
     pub is_static: bool,
@@ -634,6 +649,44 @@ impl GroupIOSource {
     }
 }
 
+/// The byte ranges of the identifiers a node spells. Most nodes spell none, so the list is behind
+/// one pointer to keep `Expression`, which the parser recurses on and emission clones, small.
+#[derive(Debug, Clone, Default)]
+#[expect(
+    clippy::box_collection,
+    reason = "a boxed slice is two words, this is one"
+)]
+pub(crate) struct Names(Option<Box<Vec<Span>>>);
+
+impl Deref for Names {
+    type Target = [Span];
+
+    fn deref(&self) -> &[Span] {
+        self.0.as_ref().map_or(&[], |names| names)
+    }
+}
+
+impl From<Vec<Span>> for Names {
+    fn from(names: Vec<Span>) -> Self {
+        Self((!names.is_empty()).then(|| Box::new(names)))
+    }
+}
+
+impl FromIterator<Span> for Names {
+    fn from_iter<I: IntoIterator<Item = Span>>(spans: I) -> Self {
+        Vec::from_iter(spans).into()
+    }
+}
+
+impl IntoIterator for Names {
+    type Item = Span;
+    type IntoIter = vec::IntoIter<Span>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.map_or_else(Vec::new, |names| *names).into_iter()
+    }
+}
+
 /// An expression with the byte range of the source text it came from.
 /// Nodes the compiler builds in place of another keep that node's span.
 #[derive(Debug, Clone)]
@@ -643,7 +696,7 @@ pub struct Expression {
     /// Byte ranges of the identifiers the node spells itself, in order: a name's root and
     /// fields, a callee and its owner, an instantiated contract or a struct literal's type.
     /// Empty for nodes the compiler builds.
-    pub(crate) names: Vec<Span>,
+    pub(crate) names: Names,
     /// Set by `types::annotate`; `Unknown` until then.
     pub(crate) ty: ArkType,
 }
@@ -653,13 +706,13 @@ impl Expression {
         Self {
             kind,
             span,
-            names: Vec::new(),
+            names: Names::default(),
             ty: ArkType::Unknown,
         }
     }
 
     pub(crate) fn named(mut self, names: Vec<Span>) -> Self {
-        self.names = names;
+        self.names = names.into();
         self
     }
 
@@ -688,7 +741,7 @@ pub enum ExprKind {
     Call {
         name: String,
         args: Vec<Expression>,
-        return_type: Option<TypeName>,
+        return_type: Option<Box<TypeName>>,
     },
     /// A builtin function call; its arguments are in parameter order.
     Builtin {
@@ -1048,5 +1101,16 @@ impl Expression {
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Expression;
+
+    #[test]
+    fn an_expression_stays_small() {
+        // The parser recurses on it and emission clones it, so growth costs stack and time.
+        assert!(size_of::<Expression>() <= 120);
     }
 }

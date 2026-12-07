@@ -258,7 +258,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn expr(&mut self, expression: &Expression) -> ExprId {
-        let names = &expression.names;
+        let names = &expression.names[..];
         let expr = match &expression.kind {
             ExprKind::Name(path) => Expr::Path(self.place(path, names)),
             ExprKind::Literal(value) => Expr::Literal(value.clone()),
@@ -389,7 +389,7 @@ impl<'a> Lowerer<'a> {
             ExprKind::GroupControlIs { group, asset_id } => match self.declaration(group) {
                 Some(_) => {
                     let name = format!("{}.controlIs", group.source_text());
-                    let names = [group.names.clone(), names.clone()].concat();
+                    let names = [&group.names[..], names].concat();
                     Expr::Call {
                         function: self.callee(&name, &names),
                         name,

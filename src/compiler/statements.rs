@@ -228,7 +228,7 @@ fn emit_statement(stmt: &LocatedStatement, generator: &mut Generator) -> Result<
             let result_type = declared_type
                 .clone()
                 .or_else(|| match &value.kind {
-                    ExprKind::Call { return_type, .. } => return_type.clone(),
+                    ExprKind::Call { return_type, .. } => return_type.as_deref().cloned(),
                     _ => models::expression_result_struct(value).map(TypeName::from),
                 })
                 .or_else(|| generator.composite_type(value));

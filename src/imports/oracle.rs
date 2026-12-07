@@ -2,6 +2,7 @@
 // TODO(ir): goes once emission reads the HIR.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::{self, Write as _};
 
 use super::Loaded;
 use crate::diagnostics::Span;
@@ -59,7 +60,7 @@ impl Loaded {
                 let mut stack = vec![(root, None)];
                 while let Some((e, parent)) = stack.pop() {
                     if parent != Some(e.span) {
-                        let kind = variant(&format!("{:?}", e.kind));
+                        let kind = variant(&e.kind);
                         typed.entry((e.span, kind)).or_default().push(e.ty.clone());
                     }
                     stack.extend(
@@ -85,7 +86,7 @@ impl Loaded {
                     }
                     _ => false,
                 };
-                let kind = match variant(&format!("{node:?}")).as_str() {
+                let kind = match variant(node).as_str() {
                     "Path" if matches!(node, hir::body::Expr::Path(place) if constant(place)) => {
                         "Literal".to_string()
                     }
@@ -153,10 +154,19 @@ fn visit_ast(statements: &[LocatedStatement], visit: &mut impl FnMut(&Expression
     }
 }
 
-/// The name of the variant a `Debug` rendering starts with.
-fn variant(debug: &str) -> String {
-    let end = debug
-        .find(|c: char| !c.is_alphanumeric())
-        .unwrap_or(debug.len());
-    debug[..end].to_string()
+/// The name of the variant `value`'s `Debug` rendering starts with.
+fn variant(value: &impl fmt::Debug) -> String {
+    /// Keeps the leading name and fails at what follows, so the rest is never rendered.
+    struct Name(String);
+    impl fmt::Write for Name {
+        fn write_str(&mut self, text: &str) -> fmt::Result {
+            let end = text.find(|c: char| !c.is_alphanumeric());
+            self.0.push_str(&text[..end.unwrap_or(text.len())]);
+            end.map_or(Ok(()), |_| Err(fmt::Error))
+        }
+    }
+    let mut name = Name(String::new());
+    // The error only ends the rendering.
+    let _ = write!(name, "{value:?}");
+    name.0
 }

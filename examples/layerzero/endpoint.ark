@@ -1,4 +1,4 @@
-pragma arkade ^0.2.0;
+pragma arkade ^0.3.0;
 
 // Endpoint Contract — LayerZero / USDT0 pathway state
 //

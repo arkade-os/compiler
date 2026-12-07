@@ -33,6 +33,8 @@ Lints report code that compiles but is likely unsafe or wrong. Each lint has:
 
 Outputs at a computed index are not tracked.
 
+A private function that a tapscript tweaks a key to is checked like an Arkade Script function, except that `offchain-locktime` skips one whose leaves all have a CSV delay, since it has no offchain path.
+
 ## In source
 
 An attribute sets the level of the lints it names on the contract, function or statement after it and everything inside it, as in Rust. `@allow` and `@expect` need a reason; `@warn` and `@deny` take one optionally:

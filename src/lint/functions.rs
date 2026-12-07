@@ -6,7 +6,7 @@ use std::{fmt, mem};
 
 use super::walk::{Visitor, Walk};
 use super::{Finding, FindingKind};
-use crate::compiler::tapscript::{keeps_default_leaf, shared_tweak_func};
+use crate::compiler::tapscript::{has_offchain_leaf, keeps_default_leaf, shared_tweak_func};
 use crate::diagnostics::Span;
 use crate::hir::body::{Expr, ExprId, Stmt, StmtId};
 use crate::hir::{consts, FileId, Program};
@@ -127,7 +127,7 @@ pub(super) fn check(
 ) {
     let mut functions = Vec::new();
     for (at, statements) in checkers(program, file) {
-        if program.private.contains(&at.function) {
+        if !program.has_own_script(at.function) {
             continue;
         }
         let mut facts = Facts::default();
@@ -140,6 +140,10 @@ pub(super) fn check(
         find_witness_choices(&at, statements, &witness, &mut facts);
         Walk::into_helpers().statements(&at, statements, &mut facts);
         let (name, span) = (at.function_name(), program.defs[at.function].span);
+        // A private function has no default leaf, so with only CSV leaves it has no offchain path.
+        if program.private.contains(&at.function) && !has_offchain_leaf(contract, &name) {
+            facts.locktime.clear();
+        }
         report(&name, span, &facts, findings);
         functions.push((name, span, facts.path));
     }
@@ -147,8 +151,8 @@ pub(super) fn check(
 }
 
 /// A tapscript leaf, or the synthesized default leaf of an Arkade Script function that keeps it:
-/// whether it needs a constructor key's signature, and the Arkade Script function whose tweaked
-/// key it signs with, which must then pass too.
+/// whether it needs a constructor key's signature, and the function whose tweaked key it signs
+/// with, which must then pass too.
 // TODO(ir): reads the leaf syntax code generation builds leaves from.
 type SpendingPath<'a> = (bool, Option<&'a Walked>);
 
@@ -183,9 +187,9 @@ fn spending_paths<'a>(contract: &Contract, functions: &'a [Walked]) -> Vec<Spend
     paths
 }
 
-/// Reports each Arkade Script function with a path that checks no transaction signature,
-/// through a leaf that needs no constructor key's signature either. Introspection does not
-/// count: such a path may still be sound, as a hash lock or a stateful covenant is.
+/// Reports each function with a path that checks no transaction signature, through a leaf that
+/// needs no constructor key's signature either. Introspection does not count: such a path may
+/// still be sound, as a hash lock or a stateful covenant is.
 fn unsigned_spend_path(functions: &[Walked], paths: &[SpendingPath], findings: &mut Vec<Finding>) {
     for (function, span, path) in functions {
         let unsigned_leaf = paths

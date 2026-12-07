@@ -579,7 +579,11 @@ pub(crate) fn emit(
     }
     let module = module.optimize(options);
     let mut scripts: HashMap<String, ArkadeScript> = HashMap::new();
-    for function in contract.functions.iter().filter(|f| !f.is_private) {
+    for function in contract
+        .functions
+        .iter()
+        .filter(|f| contract.has_own_script(f))
+    {
         let Some((_, ir)) = module
             .functions
             .iter()

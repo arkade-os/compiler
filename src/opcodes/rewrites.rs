@@ -4,7 +4,7 @@
 use super::Opcode;
 
 /// Opcodes that leave a minimal 0 or 1, which `NotEqual0` returns unchanged.
-pub(crate) const BOOLEAN_RESULTS: [Opcode; 13] = [
+pub const BOOLEAN_RESULTS: [Opcode; 13] = [
     Opcode::Equal,
     Opcode::NumEqual,
     Opcode::NumNotEqual,
@@ -22,7 +22,7 @@ pub(crate) const BOOLEAN_RESULTS: [Opcode; 13] = [
 
 /// Rewrites of the output's last tokens, tried in order. A leading token that only guards a
 /// rewrite reappears in its replacement.
-pub(crate) const REWRITES: &[(&[Opcode], &[Opcode])] = {
+pub const REWRITES: &[(&[Opcode], &[Opcode])] = {
     use Opcode::{
         Add, Add1, CheckSig, CheckSigVerify, Drop, Drop2, Dup, Dup2, Dup3, Equal, EqualVerify,
         InspectInputPacket, InspectPacket, Int0, Int1, Int2, Int3, Int4, Int5, Nip, Not, NotEqual0,

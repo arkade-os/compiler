@@ -37,7 +37,27 @@ pub(crate) fn evaluate_expr(program: &Program, body: &Body, expr: ExprId) -> Res
         values: HashMap::new(),
         active: Vec::new(),
     };
+    // An operand that is no constant has no kind to check; whether it is read is `evaluate`'s.
+    if let Err(
+        error @ (ConstantError::RequiresBool { .. }
+        | ConstantError::RequiresSameType { .. }
+        | ConstantError::ExpectedInteger),
+    ) = evaluator.kind(body, expr)
+    {
+        return Err(error);
+    }
     evaluator.evaluate(body, expr)
+}
+
+/// The expressions `expr` evaluates. A tunnel policy field that folds is its value, so its
+/// operands are left out.
+pub(crate) fn operands(program: &Program, body: &Body, expr: ExprId) -> Vec<ExprId> {
+    let mut operands = body.exprs[expr].children();
+    if let Expr::Tunnel { policy, .. } = &body.exprs[expr] {
+        let folds = |field: &ExprId| evaluate_expr(program, body, *field).is_ok();
+        operands.retain(|operand| !policy.contains(operand) || !folds(operand));
+    }
+    operands
 }
 
 struct Evaluator<'a> {
@@ -109,7 +129,7 @@ impl Evaluator<'_> {
             }
             Res::Def(def) => self.program.defs[def].name.clone(),
             Res::Local(local) => body.locals[local].name.clone(),
-            Res::Operator(_) | Res::Err => String::new(),
+            Res::Operator(_) | Res::Err => place.written.key(),
         };
         Err(ConstantError::UnknownConstant { name })
     }

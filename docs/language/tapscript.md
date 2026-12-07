@@ -45,9 +45,10 @@ A constant key must be a 32-byte x-only key: a tapscript signature check accepts
 ## Binding a leaf to an Arkade Script function
 
 - Any leaf without a CSV delay is a forfeit path and must include `operator` or `tweak(operator, fn)`. Any `older(...)` counts as a CSV delay, even one whose delay is zero; `blocks(n)` and `seconds(n)` reject zero.
-- A leaf whose name matches an Arkade Script function must tweak at least one key to that function, so it binds the function's Arkade Script. Bare `operator` is never tweaked implicitly.
-- Such a leaf must also have no CSV delay. A CSV leaf sits beside the function's synthesized leaf, which carries the function's name, so give it another name. It still joins the function's spend group through its tweak.
-- A leaf with no matching Arkade Script function either stays standalone or binds to one Arkade Script function with `tweak(operator, fn)` or `tweak(constructorPubkey, fn)`.
+- `fn` in a tweak is an Arkade Script function or a `private function` without a return type, which then has [its own spend group](functions.md#private-functions-with-a-spend-group). A static function is an error.
+- A leaf whose name matches a function must tweak at least one key to that function, so it binds the function's Arkade Script. Bare `operator` is never tweaked implicitly.
+- Such a leaf must also have no CSV delay, unless the function is private. A CSV leaf sits beside an Arkade Script function's synthesized leaf, which carries the function's name, so give it another name. It still joins the function's spend group through its tweak.
+- A leaf with no matching function either stays standalone or binds to one function with `tweak(operator, fn)` or `tweak(constructorPubkey, fn)`.
 - Every tweak in a tapscript must name that same function.
 
 ## Reserved names

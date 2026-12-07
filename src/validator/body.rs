@@ -16,11 +16,11 @@ use crate::compiler::Op;
 use crate::diagnostics::Span;
 use crate::errors;
 use crate::hir::body::{
-    access_root, Body, BodySourceMap, Expr, ExprId, LocalId, Place, Res, Root, Stmt, StmtId, Target,
+    access_root, Body, BodySourceMap, Expr, ExprId, LocalId, Place, Res, Stmt, StmtId, Target,
 };
 use crate::hir::consts;
 use crate::hir::ty::Ty;
-use crate::hir::typeck::Types;
+use crate::hir::typeck::{self, Types};
 use crate::hir::{DefId, DefKind, FileId, Program};
 use crate::models::{self, GroupIOSource, Path, Segment, TypeName};
 use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
@@ -105,11 +105,8 @@ impl<'a> Checker<'a> {
     pub(crate) fn of(program: &'a Program, function: DefId) -> Option<(Self, &'a [StmtId])> {
         let file = program.defs[function].file;
         let owner = program.files[file].contract?;
-        let (body, map) = program.bodies.get(&function)?;
+        let (body, map, statements) = program.function_body(function)?;
         let types = program.typeck.get(&function)?;
-        let Root::Statements(statements) = &body.root else {
-            return None;
-        };
         let checker = Checker::new(program, file, owner, function, (body, map), types);
         Some((checker, statements))
     }
@@ -165,10 +162,16 @@ impl<'a> Checker<'a> {
             Expr::Unary {
                 op: UnaryOperator::Neg,
                 value,
-            } => matches!(self.node(*value), Expr::Literal(_)),
+            } => self.is_literal(*value),
             Expr::Path(place) => self.is_constant(place) && place.segments.is_empty(),
             _ => false,
         }
+    }
+
+    /// Whether `a` and `b` are the same expression, a constant being the same as its value.
+    pub(crate) fn same(&self, a: ExprId, b: ExprId) -> bool {
+        let value = |expr| self.is_literal(expr).then(|| self.evaluate(expr)).flatten();
+        self.body.same(a, b, &value)
     }
 
     fn is_constant(&self, place: &Place) -> bool {
@@ -647,9 +650,19 @@ impl<'a> Checker<'a> {
         issues: &mut Vec<ValidationIssue>,
     ) {
         // Folding put a constant's value in its place.
-        if self.is_constant(place) {
-            return;
+        if !self.is_constant(place) {
+            self.bound(place, name, label, issues);
         }
+    }
+
+    /// Reports `name` when `place` reads no binding, or one not yet initialized.
+    fn bound(
+        &self,
+        place: &Place,
+        name: &str,
+        label: &'static str,
+        issues: &mut Vec<ValidationIssue>,
+    ) {
         let binding = if name == place.written.root {
             self.root(place)
         } else {
@@ -1100,7 +1113,14 @@ impl<'a> Checker<'a> {
             Expr::StructLiteral { ty: None, .. } if value_position => {
                 issues.push(ValidationError::UntypedStructLiteral.into());
             }
-            Expr::Path(place) if self.is_constant(place) => {}
+            // A constant is its value, and so is its `.length`; any other access finds no binding.
+            Expr::Path(place)
+                if self.is_constant(place)
+                    && match &place.segments[..] {
+                        [] => true,
+                        [Segment::Field(field)] => field == "length",
+                        _ => false,
+                    } => {}
             // `tx` and `this` are reserved, so no binding resolves a path under them.
             Expr::Path(place) | Expr::ArrayIndex { array: place, .. }
                 if matches!(place.written.root.as_str(), "tx" | "this") =>
@@ -1113,7 +1133,7 @@ impl<'a> Checker<'a> {
             Expr::Path(place) | Expr::ArrayIndex { array: place, .. }
                 if self.root(place).is_none() =>
             {
-                self.named(place, &place.written.root, "binding", issues);
+                self.bound(place, &place.written.root, "binding", issues);
             }
             // A root of unknown type was reported where its type was lost.
             _ if self
@@ -1164,7 +1184,14 @@ impl<'a> Checker<'a> {
             Expr::ContractInstance { args, .. } => {
                 for &argument in args {
                     match self.node(argument) {
-                        Expr::Path(place) if self.is_constant(place) => {}
+                        // A constant is its value, and so is its `.length`; any other access finds no binding.
+                        Expr::Path(place)
+                            if self.is_constant(place)
+                                && match &place.segments[..] {
+                                    [] => true,
+                                    [Segment::Field(field)] => field == "length",
+                                    _ => false,
+                                } => {}
                         Expr::Path(place) if place.segments.is_empty() => {
                             if let Some(binding) = self.root(place) {
                                 if binding.source != Source::Constructor {
@@ -1283,7 +1310,7 @@ impl<'a> Checker<'a> {
                 | Expr::GroupControlIs { .. }
         );
         let value_position = !matches!(node, Expr::ContractInstance { .. });
-        for child in node.children() {
+        for child in consts::operands(self.program, self.body, expr) {
             if whole {
                 self.value(child, issues);
             } else {
@@ -1410,21 +1437,12 @@ impl<'a> Checker<'a> {
     }
 
     fn width(&self, expr: ExprId) -> Option<usize> {
-        match self.node(expr) {
-            Expr::Literal(value) if value.starts_with("0x") => Some((value.len() - 2) / 2),
-            Expr::BinaryOp { left, op, right } if op.class() == OperatorClass::Bytewise => {
-                self.width(*left).or_else(|| self.width(*right))
-            }
-            Expr::Unary {
-                op: UnaryOperator::Invert,
-                value,
-            } => self.width(*value),
-            _ => match self.ty(expr) {
-                ArkType::Bytes20 => Some(20),
-                ArkType::Bytes32 => Some(32),
-                _ => None,
-            },
-        }
+        let typed = |expr| match self.ty(expr) {
+            ArkType::Bytes20 => Some(20),
+            ArkType::Bytes32 => Some(32),
+            _ => None,
+        };
+        typeck::width(self.program, self.body, expr, &typed)
     }
 
     /// Arrays and structs compare only with `==` and `!=`, against the same type.
@@ -1695,14 +1713,16 @@ impl<'a> Checker<'a> {
                     .collect(),
             ),
             None => self.program.files[self.file]
-                .scope
+                .names
                 .get(name)
                 .map(|&definition| {
                     let fields = self.program.children(definition, DefKind::Field);
                     let written = |field: DefId| self.program.written.get(&field).cloned();
                     fields
                         .filter_map(|field| {
-                            Some((self.program.defs[field].name.clone(), written(field)?))
+                            let ty = self.program.def_ty(field);
+                            let spelled = self.program.spelled(self.file, &written(field)?, &ty);
+                            Some((self.program.defs[field].name.clone(), spelled))
                         })
                         .collect()
                 }),

@@ -147,6 +147,18 @@ fn symbols_resolve_bindings_calls_and_constants_across_files() {
 }
 
 #[test]
+fn a_call_means_the_helper_and_not_the_tapscript_that_shares_its_name() {
+    let source = "contract C(int min) { function spend(int x) { pay(x); } private function pay(int x) { require(x > min); } function pay(signature s) tapscript { require(checkSig(s, tweak(operator, pay))); } }";
+    let analysis = analyze("main.ark", &[("main.ark".into(), source.into())].into());
+    let call = source.find("pay(x)").unwrap();
+    let callee = analysis.symbols().definition_at("main.ark", call);
+    assert_eq!(callee.unwrap().kind, SymbolKind::Function);
+    let visible = analysis.symbols().visible_at("main.ark", call);
+    let (_, completed) = visible.iter().find(|(name, _)| *name == "pay").unwrap();
+    assert_eq!(completed.kind, SymbolKind::Function);
+}
+
+#[test]
 fn definition_at_finds_a_name_from_its_uses_and_locals_are_visible_in_their_block() {
     let files = project(MAIN);
     let analysis = analyze("main.ark", &files);
@@ -525,4 +537,53 @@ fn members_spaced_around_the_dot_resolve_to_their_definitions() {
         let definition = analysis.symbols().definition_at("main.ark", offset);
         assert_eq!(definition.map(|d| d.name.as_str()), Some(name), "{spelled}");
     }
+}
+
+#[test]
+fn a_type_sized_by_a_constant_is_shown_with_its_size() {
+    let source = "struct Pair { int[N] both; } contract C(pubkey[N] keys) { const int N = 2; function spend(int[N] xs, signature s) { int[N] ys = xs; require(ys[0] > 0); require(checkSig(s, keys[0])); } }";
+    let files = BTreeMap::from([("main.ark".to_string(), source.to_string())]);
+    let analysis = analyze("main.ark", &files);
+    for (name, ty) in [
+        ("both;", "int[2]"),
+        ("keys)", "pubkey[2]"),
+        ("xs,", "int[2]"),
+        ("ys =", "int[2]"),
+    ] {
+        let definition = analysis
+            .symbols()
+            .definition_at("main.ark", source.find(name).unwrap())
+            .unwrap();
+        assert_eq!(definition.ty.as_ref().unwrap().to_string(), ty, "{name}");
+    }
+}
+
+#[test]
+fn a_duplicated_helper_completes_as_its_first_declaration() {
+    let source = "contract C(pubkey owner) { private function helper(int a) int { return a; } private function helper(int a) bool { return a > 0; } function spend(signature s, int n) { require(helper(n) > 0); require(checkSig(s, owner)); } }";
+    let files = BTreeMap::from([("main.ark".to_string(), source.to_string())]);
+    let analysis = analyze("main.ark", &files);
+    let symbols = analysis.symbols();
+    let call = source.find("helper(n)").unwrap();
+    let visible = symbols.visible_at("main.ark", call);
+    let (_, completed) = visible.iter().find(|(name, _)| *name == "helper").unwrap();
+    assert_eq!(*completed, symbols.definition_at("main.ark", call).unwrap());
+    assert_eq!(completed.ty.as_ref().unwrap().to_string(), "int");
+}
+
+#[test]
+fn kind_names_are_the_npm_symbol_kinds() {
+    use SymbolKind::*;
+    let npm = include_str!("../../npm/src/index.ts");
+    let union = (npm.lines())
+        .find_map(|line| line.strip_prefix("export type SymbolKind = "))
+        .expect("npm declares SymbolKind");
+    let kinds = [
+        Contract, Library, Struct, Constant, Function, Tapscript, Parameter, Variable, Field,
+    ];
+    let names: Vec<_> = kinds
+        .iter()
+        .map(|kind| format!("\"{}\"", kind.name()))
+        .collect();
+    assert_eq!(names.join(" | ") + ";", union);
 }

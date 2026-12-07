@@ -444,6 +444,9 @@ pub(crate) fn short_circuit(left: &str, op: BinaryOperator) -> Option<Result<Str
 /// `left op right`, two constants; a logical `op` gives the right operand.
 pub(crate) fn binary(left: String, op: BinaryOperator, right: String) -> Result<String> {
     if op.class() == OperatorClass::Logical {
+        if kind(&left) != "bool" || kind(&right) != "bool" {
+            return Err(ConstantError::RequiresBool { op });
+        }
         return Ok(right);
     }
     if op.class() == OperatorClass::Equality {
@@ -612,7 +615,11 @@ fn fold_expression(expression: &mut Expression, values: &HashMap<String, String>
 /// constants that reads, or `None` when it does not evaluate.
 // TODO(ir): for `requireRenewal`'s window, which the parser checks until lowering expands it.
 pub(crate) fn value_of(path: &Path, constants: &[Constant]) -> Option<String> {
-    fn value(key: &str, constants: &[Constant], depth: usize) -> Result<String> {
+    type Known = HashMap<String, String>;
+    fn value(key: &str, constants: &[Constant], depth: usize, known: &mut Known) -> Result<String> {
+        if let Some(value) = known.get(key) {
+            return Ok(value.clone());
+        }
         let constant = constants.iter().find(|c| c.name == key);
         let constant = constant.ok_or_else(|| ConstantError::UnknownConstant {
             name: key.to_string(),
@@ -620,11 +627,13 @@ pub(crate) fn value_of(path: &Path, constants: &[Constant]) -> Option<String> {
         if depth >= 128 {
             return Err(ConstantError::TooDeep);
         }
-        evaluate(&constant.value, &mut |path| {
-            value(&path.key(), constants, depth + 1)
-        })
+        let value = evaluate(&constant.value, &mut |path| {
+            value(&path.key(), constants, depth + 1, known)
+        })?;
+        known.insert(key.to_string(), value.clone());
+        Ok(value)
     }
-    value(&path.key(), constants, 0).ok()
+    value(&path.key(), constants, 0, &mut HashMap::new()).ok()
 }
 
 /// The literal value of the constant `path` names among `constants`.

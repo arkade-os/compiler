@@ -226,7 +226,7 @@ fn check_unused(program: &hir::Program, file: hir::FileId, issues: &mut Vec<Vali
         }
     }
     for (checker, statements) in body::checkers(program, file) {
-        let (used, _) = liveness::live_reads(checker.body, statements);
+        let (used, _) = liveness::live_reads(program, checker.body, statements);
         for &parameter in &checker.body.params {
             let name = &checker.body.locals[parameter].name;
             if !used.contains(name.as_str()) {
@@ -666,14 +666,42 @@ contract Demo() {
             &mut paths,
         );
         assert!(!paths.is_empty());
+        // Emission reads the AST's types, so each expression of it has one.
+        fn untyped(statements: &[LocatedStatement], found: &mut Vec<Span>) {
+            for located in statements {
+                let mut pending = located.statement.expressions();
+                while let Some(expression) = pending.pop() {
+                    if *expression.ty() == ArkType::Unknown {
+                        found.push(expression.span);
+                    }
+                    pending.extend(models::child_exprs(expression));
+                }
+                match &located.statement {
+                    Statement::IfElse {
+                        then_body,
+                        else_body,
+                        ..
+                    } => {
+                        untyped(then_body, found);
+                        untyped(else_body.as_deref().unwrap_or_default(), found);
+                    }
+                    Statement::ForIn { body, .. }
+                    | Statement::ForCount { body, .. }
+                    | Statement::ForRange { body, .. } => untyped(body, found),
+                    _ => {}
+                }
+            }
+        }
         for path in paths {
-            // Validation reports what typing left unknown, so compiling is being fully typed.
             let analysis = crate::analyze_file(&path);
-            assert!(
-                analysis.contract().is_some(),
-                "{} does not compile",
-                path.display()
-            );
+            let contract = analysis
+                .contract()
+                .unwrap_or_else(|| panic!("{} does not compile", path.display()));
+            let mut found = Vec::new();
+            for function in contract.functions.iter().filter(|f| !f.is_imported()) {
+                untyped(&function.statements, &mut found);
+            }
+            assert!(found.is_empty(), "{}: {found:?}", path.display());
         }
 
         let group = "let g = tx.assetGroups.lookup(aid);";
