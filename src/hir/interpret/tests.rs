@@ -809,7 +809,10 @@ fn the_interpreter_runs_both_verdicts_on_a_handful_of_contracts() {
 
 /// Writes the vectors `TestHIRInterpreterMatchesVM` replays to `$HIR_VECTORS`.
 #[test]
-#[expect(clippy::print_stderr, reason = "the coverage summary is this test's report")]
+#[expect(
+    clippy::print_stderr,
+    reason = "the coverage summary is this test's report"
+)]
 #[ignore = "writes the vectors for the Go differential test; run by scripts/hir-differential.sh"]
 fn write_differential_vectors() {
     let path = env::var("HIR_VECTORS").expect("HIR_VECTORS names the output file");
