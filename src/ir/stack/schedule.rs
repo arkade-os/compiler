@@ -64,6 +64,7 @@ pub(super) fn schedule_in(function: &Function, dfs: bool, nested: bool) -> Resul
         dfs,
         nested,
         protected: 0,
+        estimating: false,
     };
     let mut out = Block::new();
     let insts = order(function, function.body, dfs);
@@ -226,6 +227,9 @@ struct Scheduler<'a> {
     nested: HashSet<InstId>,
     /// Operands on top that an instruction computed for them must not move.
     protected: usize,
+    /// Pricing an operand order, so nested operands keep theirs: trying both at every level
+    /// is exponential in the depth of the expression.
+    estimating: bool,
 }
 
 impl Scheduler<'_> {
@@ -493,12 +497,14 @@ impl Scheduler<'_> {
     /// `args`, or for a commutative `opcode` the reverse if bringing it to the top is cheaper.
     fn cheaper_order(&self, opcode: Opcode, args: &[ValueId]) -> Result<Vec<ValueId>> {
         let reversed: Vec<ValueId> = args.iter().rev().copied().collect();
-        if !COMMUTATIVE.contains(&opcode) {
+        if !COMMUTATIVE.contains(&opcode) || self.estimating {
             return Ok(args.to_vec());
         }
         let cost = |args: &[ValueId]| {
             let mut block = Block::new();
-            let fetched = self.clone().operands(args, &mut block);
+            let mut trial = self.clone();
+            trial.estimating = true;
+            let fetched = trial.operands(args, &mut block);
             fetched.map(|()| bytes(&peephole(block)))
         };
         Ok(match cost(&reversed)? < cost(args)? {
@@ -742,6 +748,7 @@ impl Scheduler<'_> {
             dfs: self.dfs,
             nested: HashSet::new(),
             protected: 0,
+            estimating: false,
         };
         let mut out = Block::new();
         let rest = &wanted[prefix..];
