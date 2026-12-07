@@ -365,3 +365,23 @@ fn multisig_thresholds_are_checked_in_both_modes_where_folding_removes_the_call(
         }
     }
 }
+
+#[test]
+fn helpers_that_inline_to_more_than_the_expansion_limit_do_not_compile() {
+    let helpers = |depth: usize| {
+        let mut source = String::from("private function h0(int x) int { return x * 3; }\n");
+        for i in 1..=depth {
+            source += &format!(
+                "private function h{i}(int x) int {{ return h{j}(x) + h{j}(x + 1); }}\n",
+                j = i - 1
+            );
+        }
+        format!("contract C(int k) {{ {source} function spend(int a) {{ require(h{depth}(a) == k); }} }}")
+    };
+    compile(&helpers(8)).expect("8 levels");
+    let error = compile_error(&helpers(14));
+    assert!(
+        error.contains("expressions once inlined and unrolled, above the limit of 100000"),
+        "{error}"
+    );
+}
