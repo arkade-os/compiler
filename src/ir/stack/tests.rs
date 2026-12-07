@@ -50,6 +50,18 @@ fn a_script_that_computes_the_function_validates() {
 }
 
 #[test]
+fn a_rejection_prints_shared_terms_in_bounded_space() {
+    let module = module(SUM);
+    let mut doubled = Block::new();
+    for _ in 0..20 {
+        doubled.extend(ops(&[Dup, Add]));
+    }
+    doubled.extend(ops(&[NumEqual, Nip]));
+    let error = validate(spend(&module), &doubled).unwrap_err();
+    assert!(error.len() < 10_000, "{} bytes", error.len());
+}
+
+#[test]
 fn a_script_that_differs_on_any_path_is_rejected() {
     let module = module(SUM);
     for script in [
