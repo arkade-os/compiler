@@ -14,8 +14,12 @@ use super::{DefId, DefKind, Program};
 use crate::builtins::Builtin;
 use crate::models::{self, Segment};
 use crate::operators::{BinaryOperator, UnaryOperator};
+use crate::properties::{InputProperty, OutputProperty, ThisProperty, TxProperty};
 
 const MAX_ELEMENT: usize = 520;
+/// Unix times the operator's clock is past and not yet at, 2023 and 2100.
+const CLOCK_PAST: i128 = 1_700_000_000;
+const CLOCK_FUTURE: i128 = 4_102_444_800;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Value {
@@ -29,6 +33,8 @@ pub(crate) enum Value {
     /// Fields in declaration order.
     Struct(Vec<(String, Value)>),
     Unit,
+    /// A witness number that is not minimally encoded: comparing it fails the spend.
+    Unnormalized(Vec<u8>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +42,10 @@ pub(crate) enum Sig {
     Empty,
     /// A valid signature by test key `key` over what its check verifies; `slot` is its witness
     /// item.
-    By { key: u8, slot: usize },
+    By {
+        key: u8,
+        slot: usize,
+    },
 }
 
 /// One stack item of a witness or constructor argument.
@@ -60,6 +69,15 @@ pub(crate) enum Verdict {
     Accept,
     Reject(String),
     Unsupported(String),
+}
+
+/// The spending transaction: version 2, the one input being spent, which has sequence 0 and a
+/// taproot coin, then `outputs`, each to a taproot script, and last the extension output.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Tx {
+    pub(crate) locktime: i128,
+    pub(crate) input_value: i128,
+    pub(crate) outputs: Vec<i128>,
 }
 
 pub(crate) struct Run {
@@ -137,9 +155,11 @@ pub(crate) fn run(
     function: DefId,
     constructor: &HashMap<DefId, Vec<Item>>,
     witness: &[Item],
+    tx: &Tx,
 ) -> Run {
     let mut interpreter = Interpreter {
         program,
+        tx,
         constructor: HashMap::new(),
         signed: HashMap::new(),
         requires: Vec::new(),
@@ -170,6 +190,7 @@ struct Frame<'p> {
 
 struct Interpreter<'p> {
     program: &'p Program,
+    tx: &'p Tx,
     constructor: HashMap<DefId, Value>,
     signed: HashMap<usize, Signed>,
     requires: Vec<(DefId, StmtId, bool)>,
@@ -198,7 +219,12 @@ impl<'p> Interpreter<'p> {
         let mut slot = 0;
         let mut frame = self.frame(function)?;
         for &param in &body.params {
-            let ty = frame.types.locals.get(&param).cloned().unwrap_or(Ty::Unknown);
+            let ty = frame
+                .types
+                .locals
+                .get(&param)
+                .cloned()
+                .unwrap_or(Ty::Unknown);
             let value = self.decode(&ty, &mut items, Some(&mut slot))?;
             frame.locals.insert(param, value);
         }
@@ -210,7 +236,8 @@ impl<'p> Interpreter<'p> {
 
     fn frame(&self, def: DefId) -> Flow<Frame<'p>> {
         let program = self.program;
-        let (Some((body, _, _)), Some(types)) = (program.function_body(def), program.typeck.get(&def))
+        let (Some((body, _, _)), Some(types)) =
+            (program.function_body(def), program.typeck.get(&def))
         else {
             return unsupported("a function without a body");
         };
@@ -286,6 +313,9 @@ impl<'p> Interpreter<'p> {
                 _ if witness => reject("a bool witness other than empty or 0x01"),
                 _ => unsupported("a non-canonical bool"),
             },
+            (Ty::Int, Item::Bytes(bytes)) if witness && !minimal(bytes) => {
+                Ok(Value::Unnormalized(bytes.clone()))
+            }
             (Ty::Int, Item::Bytes(bytes)) if minimal(bytes) => match decode_number(bytes) {
                 Some(n) => Ok(Value::Int(n)),
                 None => unsupported("an int outside i128"),
@@ -423,10 +453,14 @@ impl<'p> Interpreter<'p> {
                 }
                 (Step::Index(index), Value::Array(elements)) => {
                     let last = int(elements.len())? - 1;
-                    match usize::try_from(index).ok().and_then(|i| elements.get_mut(i)) {
+                    match usize::try_from(index)
+                        .ok()
+                        .and_then(|i| elements.get_mut(i))
+                    {
                         Some(element) => element,
                         None => {
-                            let fits = [0, last].map(|fit| vec![(Value::Int(index), Value::Int(fit))]);
+                            let fits =
+                                [0, last].map(|fit| vec![(Value::Int(index), Value::Int(fit))]);
                             self.hints.extend(fits);
                             return reject(format!("an index out of range at step {depth}"));
                         }
@@ -591,7 +625,43 @@ impl<'p> Interpreter<'p> {
                 (op, value) => unsupported(format!("{op:?} of {value:?}")),
             },
             Expr::Cast { target, data } => self.cast(frame, target, *data),
-            other => unsupported(format!("{}", variant(other))),
+            Expr::This(ThisProperty::ActiveInputIndex) => Ok(Value::Int(0)),
+            Expr::TxIntrospection(property) => match property {
+                TxProperty::Version => Ok(Value::Int(2)),
+                TxProperty::Locktime => Ok(Value::Int(self.tx.locktime)),
+                TxProperty::NumInputs => Ok(Value::Int(1)),
+                TxProperty::NumOutputs => Ok(Value::Int(int(self.tx.outputs.len())? + 1)),
+                property => unsupported(format!("tx.{property:?}")),
+            },
+            Expr::InputIntrospection { index, property } => {
+                if self.integer(frame, *index)? != 0 {
+                    return reject("an input index out of range");
+                }
+                match property {
+                    InputProperty::Value => Ok(Value::Int(self.tx.input_value)),
+                    InputProperty::Sequence => Ok(Value::Int(0)),
+                    InputProperty::WitnessVersion => Ok(Value::Int(1)),
+                    property => unsupported(format!("input {property:?}")),
+                }
+            }
+            Expr::OutputIntrospection { index, property } => {
+                let index = self.integer(frame, *index)?;
+                let count = int(self.tx.outputs.len())?;
+                let output = usize::try_from(index)
+                    .ok()
+                    .and_then(|i| self.tx.outputs.get(i));
+                let (value, version) = match output {
+                    Some(value) => (*value, 1),
+                    None if index == count => (0, -1),
+                    None => return reject("an output index out of range"),
+                };
+                match property {
+                    OutputProperty::Value => Ok(Value::Int(value)),
+                    OutputProperty::WitnessVersion => Ok(Value::Int(version)),
+                    property => unsupported(format!("output {property:?}")),
+                }
+            }
+            other => unsupported(variant(other)),
         }
     }
 
@@ -641,6 +711,10 @@ impl<'p> Interpreter<'p> {
             self.hint(&left, &right);
         }
         match (op, left, right) {
+            (B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge, Value::Unnormalized(_), _)
+            | (B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge, _, Value::Unnormalized(_)) => {
+                reject("a comparison of a number that is not minimally encoded")
+            }
             (B::Eq, a, b) => Ok(Value::Bool(equal(&a, &b)?)),
             (B::Ne, a, b) => Ok(Value::Bool(!equal(&a, &b)?)),
             (B::Add, Value::Bytes(mut a), Value::Bytes(b)) => {
@@ -711,9 +785,11 @@ impl<'p> Interpreter<'p> {
         let backward = pairs.iter().map(|(a, b)| (b.clone(), a.clone())).collect();
         if let [(Value::Int(a), Value::Int(b))] = pairs.as_slice() {
             let near = [b.checked_add(1), b.checked_sub(1)].into_iter().flatten();
-            self.hints.extend(near.map(|b| vec![(Value::Int(*a), Value::Int(b))]));
+            self.hints
+                .extend(near.map(|b| vec![(Value::Int(*a), Value::Int(b))]));
             let near = [a.checked_add(1), a.checked_sub(1)].into_iter().flatten();
-            self.hints.extend(near.map(|a| vec![(Value::Int(*b), Value::Int(a))]));
+            self.hints
+                .extend(near.map(|a| vec![(Value::Int(*b), Value::Int(a))]));
         }
         self.hints.push(pairs);
         self.hints.push(backward);
@@ -726,7 +802,9 @@ impl<'p> Interpreter<'p> {
                 let bytes = decode_hex(hex)?;
                 let mut n: i128 = 0;
                 for byte in bytes {
-                    let shifted = n.checked_mul(256).and_then(|n| n.checked_add(i128::from(byte)));
+                    let shifted = n
+                        .checked_mul(256)
+                        .and_then(|n| n.checked_add(i128::from(byte)));
                     n = checked_int(shifted)?;
                 }
                 return Ok(Value::Int(n));
@@ -740,6 +818,10 @@ impl<'p> Interpreter<'p> {
             ("int", Value::Bool(b)) => Ok(Value::Int(i128::from(b))),
             ("bool", Value::Int(n)) => Ok(Value::Bool(n != 0)),
             ("bytes", Value::Int(n)) => Ok(Value::Bytes(encode_number(n))),
+            ("bytes", Value::Unnormalized(bytes)) => match decode_number(&bytes) {
+                Some(n) => Ok(Value::Bytes(encode_number(n))),
+                None => unsupported("an int outside i128"),
+            },
             ("bytes", Value::Bool(b)) => Ok(Value::Bytes(if b { vec![1] } else { Vec::new() })),
             ("bytes" | "pubkey" | "signature", value @ (Value::Bytes(_) | Value::Key(_))) => {
                 Ok(value)
@@ -830,9 +912,14 @@ impl<'p> Interpreter<'p> {
             ("abs", [Int(n)]) => checked(n.checked_abs()),
             ("min", [Int(a), Int(b)]) => Ok(Int(*a.min(b))),
             ("max", [Int(a), Int(b)]) => Ok(Int(*a.max(b))),
-            ("within", [Int(n), Int(low), Int(high)]) => {
-                Ok(Value::Bool(low <= n && n < high))
-            }
+            ("within", [Int(n), Int(low), Int(high)]) => Ok(Value::Bool(low <= n && n < high)),
+            ("checkTime", [Int(time)]) => match *time {
+                time if time < 0 => reject("a negative timestamp"),
+                // The operator's clock is the time the VM runs at.
+                ..=CLOCK_PAST => Ok(Value::Bool(true)),
+                CLOCK_FUTURE.. => Ok(Value::Bool(false)),
+                _ => unsupported("a timestamp near now"),
+            },
             ("checkSig", [signature, pubkey]) => self.check_sig(signature, pubkey, None),
             ("checkSigFromStack", [signature, pubkey, Bytes(message)]) => {
                 self.check_sig(signature, pubkey, Some(message))
@@ -868,7 +955,12 @@ impl<'p> Interpreter<'p> {
 
     /// A signature check over the transaction, or over `message`, as the VM runs it: an empty
     /// signature is false, and a non-empty one that is not valid fails the spend.
-    fn check_sig(&mut self, signature: &Value, pubkey: &Value, message: Option<&[u8]>) -> Flow<Value> {
+    fn check_sig(
+        &mut self,
+        signature: &Value,
+        pubkey: &Value,
+        message: Option<&[u8]>,
+    ) -> Flow<Value> {
         self.hints.push(vec![(signature.clone(), pubkey.clone())]);
         if message.is_none() && *pubkey == Value::Bytes(Vec::new()) {
             return reject("an empty pubkey");
@@ -890,7 +982,9 @@ impl<'p> Interpreter<'p> {
             value => return unsupported(format!("a pubkey {value:?}")),
         }
         match self.signed.get(&slot) {
-            Some(signed) if *signed != signs => unsupported("a signature checked over two messages"),
+            Some(signed) if *signed != signs => {
+                unsupported("a signature checked over two messages")
+            }
             _ => {
                 self.signed.insert(slot, signs);
                 Ok(Value::Bool(true))
@@ -919,7 +1013,9 @@ fn scalar_pairs(a: &Value, b: &Value, pairs: &mut Vec<(Value, Value)>) {
             a.iter().zip(b).for_each(|(a, b)| scalar_pairs(a, b, pairs));
         }
         (Value::Struct(a), Value::Struct(b)) => {
-            a.iter().zip(b).for_each(|((_, a), (_, b))| scalar_pairs(a, b, pairs));
+            a.iter()
+                .zip(b)
+                .for_each(|((_, a), (_, b))| scalar_pairs(a, b, pairs));
         }
         (a, b) if a != b => pairs.push((a.clone(), b.clone())),
         _ => {}
@@ -948,6 +1044,9 @@ fn member(value: Value, field: &str) -> Flow<Value> {
 
 fn equal(a: &Value, b: &Value) -> Flow<bool> {
     match (a, b) {
+        (Value::Unnormalized(_), _) | (_, Value::Unnormalized(_)) => {
+            reject("a comparison of a number that is not minimally encoded")
+        }
         (Value::Int(a), Value::Int(b)) => Ok(a == b),
         (Value::Bool(a), Value::Bool(b)) => Ok(a == b),
         (Value::Bytes(a), Value::Bytes(b)) => Ok(a == b),
@@ -1019,14 +1118,22 @@ fn decode_number(bytes: &[u8]) -> Option<i128> {
     };
     let mut magnitude: u128 = 0;
     for (position, &byte) in bytes.iter().enumerate().rev() {
-        let byte = if position + 1 == bytes.len() { byte & 0x7f } else { byte };
+        let byte = if position + 1 == bytes.len() {
+            byte & 0x7f
+        } else {
+            byte
+        };
         if magnitude.leading_zeros() < 8 {
             return None;
         }
         magnitude = (magnitude << 8) | u128::from(byte);
     }
     let magnitude = i128::try_from(magnitude).ok()?;
-    Some(if last & 0x80 == 0 { magnitude } else { -magnitude })
+    Some(if last & 0x80 == 0 {
+        magnitude
+    } else {
+        -magnitude
+    })
 }
 
 fn minimal(bytes: &[u8]) -> bool {

@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
+	"github.com/btcsuite/btcd/psbt/v2"
+	"github.com/btcsuite/btcd/wire/v2"
 )
 
 type hirVector struct {
@@ -19,6 +21,9 @@ type hirVector struct {
 	Function    string
 	Constructor map[string]string
 	Witness     map[string]string
+	Locktime    uint32 `json:",string"`
+	InputValue  int64  `json:",string"`
+	Outputs     []string
 	Accept      bool
 }
 
@@ -62,9 +67,20 @@ func TestHIRInterpreterMatchesVM(t *testing.T) {
 			constructor, _ := hirItems(t, vector.Constructor)
 			instance := instantiateGroup(t, contract, vector.Function, constructor, serverKey.PubKey(), emulatorKey.PubKey())
 			group := arkadeScriptGroup(t, contract, vector.Function)
-			deployment := fundingTx(instance.pkScript, 10_000)
+			deployment := fundingTx(instance.pkScript, vector.InputValue)
+			outputs := make([]*wire.TxOut, len(vector.Outputs))
+			for index, value := range vector.Outputs {
+				amount, err := strconv.ParseInt(value, 10, 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				outputs[index] = &wire.TxOut{Value: amount, PkScript: instance.pkScript}
+			}
+			spending := func(witness map[string][]byte) *psbt.Packet {
+				return spendingPSBTOutputs(t, deployment, instance, vector.Locktime, outputs, arkadeScriptWitness(t, contract, group, witness))
+			}
 			witness, signers := hirItems(t, vector.Witness)
-			unsigned := spendingPSBTWithWitness(t, deployment, instance, 10_000, instance.pkScript, arkadeScriptWitness(t, contract, group, witness))
+			unsigned := spending(witness)
 			for input, spelled := range signers {
 				parts := strings.Split(spelled, ":")
 				key, err := strconv.Atoi(parts[1])
@@ -81,8 +97,7 @@ func TestHIRInterpreterMatchesVM(t *testing.T) {
 					witness[input] = signArkadeSighash(t, unsigned, 0, fixedPrivateKey(hirKey(key)))
 				}
 			}
-			spend := spendingPSBTWithWitness(t, deployment, instance, 10_000, instance.pkScript, arkadeScriptWitness(t, contract, group, witness))
-			err := executeArkadeScripts(spend, emulatorKey.PubKey())
+			err := executeArkadeScripts(spending(witness), emulatorKey.PubKey())
 			if vector.Accept && err != nil {
 				t.Errorf("the VM rejected, the interpreter accepted: %v\n%s", err, lines.Text())
 			}
