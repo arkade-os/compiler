@@ -40,6 +40,17 @@ pub(crate) fn evaluate_expr(program: &Program, body: &Body, expr: ExprId) -> Res
     evaluator.evaluate(body, expr)
 }
 
+/// The expressions `expr` evaluates. A tunnel policy field that folds is its value, so its
+/// operands are left out.
+pub(crate) fn operands(program: &Program, body: &Body, expr: ExprId) -> Vec<ExprId> {
+    let mut operands = body.exprs[expr].children();
+    if let Expr::Tunnel { policy, .. } = &body.exprs[expr] {
+        let folds = |field: &ExprId| evaluate_expr(program, body, *field).is_ok();
+        operands.retain(|operand| !policy.contains(operand) || !folds(operand));
+    }
+    operands
+}
+
 struct Evaluator<'a> {
     program: &'a Program,
     values: HashMap<DefId, Result<String>>,

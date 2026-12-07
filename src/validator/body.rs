@@ -20,7 +20,7 @@ use crate::hir::body::{
 };
 use crate::hir::consts;
 use crate::hir::ty::Ty;
-use crate::hir::typeck::Types;
+use crate::hir::typeck::{self, Types};
 use crate::hir::{DefId, DefKind, FileId, Program};
 use crate::models::{self, GroupIOSource, Path, Segment, TypeName};
 use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
@@ -169,6 +169,12 @@ impl<'a> Checker<'a> {
             Expr::Path(place) => self.is_constant(place) && place.segments.is_empty(),
             _ => false,
         }
+    }
+
+    /// Whether `a` and `b` are the same expression, a constant being the same as its value.
+    pub(crate) fn same(&self, a: ExprId, b: ExprId) -> bool {
+        let value = |expr| self.is_literal(expr).then(|| self.evaluate(expr)).flatten();
+        self.body.same(a, b, &value)
     }
 
     fn is_constant(&self, place: &Place) -> bool {
@@ -1283,7 +1289,7 @@ impl<'a> Checker<'a> {
                 | Expr::GroupControlIs { .. }
         );
         let value_position = !matches!(node, Expr::ContractInstance { .. });
-        for child in node.children() {
+        for child in consts::operands(self.program, self.body, expr) {
             if whole {
                 self.value(child, issues);
             } else {
@@ -1410,21 +1416,12 @@ impl<'a> Checker<'a> {
     }
 
     fn width(&self, expr: ExprId) -> Option<usize> {
-        match self.node(expr) {
-            Expr::Literal(value) if value.starts_with("0x") => Some((value.len() - 2) / 2),
-            Expr::BinaryOp { left, op, right } if op.class() == OperatorClass::Bytewise => {
-                self.width(*left).or_else(|| self.width(*right))
-            }
-            Expr::Unary {
-                op: UnaryOperator::Invert,
-                value,
-            } => self.width(*value),
-            _ => match self.ty(expr) {
-                ArkType::Bytes20 => Some(20),
-                ArkType::Bytes32 => Some(32),
-                _ => None,
-            },
-        }
+        let typed = |expr| match self.ty(expr) {
+            ArkType::Bytes20 => Some(20),
+            ArkType::Bytes32 => Some(32),
+            _ => None,
+        };
+        typeck::width(self.program, self.body, expr, &typed)
     }
 
     /// Arrays and structs compare only with `==` and `!=`, against the same type.
@@ -1686,7 +1683,7 @@ impl<'a> Checker<'a> {
                     .collect(),
             ),
             None => self.program.files[self.file]
-                .scope
+                .names
                 .get(name)
                 .map(|&definition| {
                     let fields = self.program.children(definition, DefKind::Field);

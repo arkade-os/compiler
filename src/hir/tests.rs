@@ -216,7 +216,7 @@ fn expressions_are_the_same_by_meaning_not_spelling() {
         let Expr::BinaryOp { left, right, .. } = &body.exprs[*condition] else {
             panic!("each condition compares");
         };
-        body.same(*left, *right)
+        body.same(*left, *right, &|_| None)
     });
     assert_eq!(
         sides.collect::<Vec<_>>(),

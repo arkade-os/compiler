@@ -226,7 +226,7 @@ fn check_unused(program: &hir::Program, file: hir::FileId, issues: &mut Vec<Vali
         }
     }
     for (checker, statements) in body::checkers(program, file) {
-        let (used, _) = liveness::live_reads(checker.body, statements);
+        let (used, _) = liveness::live_reads(program, checker.body, statements);
         for &parameter in &checker.body.params {
             let name = &checker.body.locals[parameter].name;
             if !used.contains(name.as_str()) {

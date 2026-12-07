@@ -24,7 +24,7 @@ pub(super) fn check(program: &Program, file: FileId, findings: &mut Vec<Finding>
         let Root::Statements(statements) = &body.root else {
             continue;
         };
-        let (live, mut dead) = live_reads(body, statements);
+        let (live, mut dead) = live_reads(program, body, statements);
         used.extend(live);
         dead.sort_by_key(|statement| map.stmts[statement].start);
         for statement in dead {

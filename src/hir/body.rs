@@ -357,9 +357,18 @@ impl Body {
             _ => Vec::new(),
         }
     }
-    /// Whether `a` and `b` are the same expression: the same names, operators and literals.
-    pub(crate) fn same(&self, a: ExprId, b: ExprId) -> bool {
+    /// Whether `a` and `b` are the same expression: the same names, operators and literals. Two
+    /// expressions `value` gives a constant for are the same when their constants are.
+    pub(crate) fn same(
+        &self,
+        a: ExprId,
+        b: ExprId,
+        value: &dyn Fn(ExprId) -> Option<String>,
+    ) -> bool {
         use Expr as E;
+        if let (Some(a), Some(b)) = (value(a), value(b)) {
+            return a == b;
+        }
         let place = |p: &Place, q: &Place| p.res == q.res && p.segments == q.segments;
         let node = match (&self.exprs[a], &self.exprs[b]) {
             (E::Path(p), E::Path(q))
@@ -456,7 +465,11 @@ impl Body {
             _ => false,
         };
         let (left, right) = (self.exprs[a].children(), self.exprs[b].children());
-        node && left.len() == right.len() && left.iter().zip(&right).all(|(&a, &b)| self.same(a, b))
+        node && left.len() == right.len()
+            && left
+                .iter()
+                .zip(&right)
+                .all(|(&a, &b)| self.same(a, b, value))
     }
 }
 
