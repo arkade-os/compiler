@@ -133,7 +133,7 @@ struct Lowerer<'a, 'c> {
     /// Each variable's current value; `None` until a declared local is assigned. `Returned` is
     /// absent until a path may have returned.
     vars: HashMap<Var, Option<Tree<ValueId>>>,
-    /// The source of the expression being lowered, which each instruction it adds keeps.
+    /// The statement being lowered, which each instruction it adds keeps.
     origin: Option<(FileId, Span)>,
 }
 
@@ -224,7 +224,19 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     /// Lowers `statements` up to a `return`. After an `if` with an arm that always returns, the
     /// rest lowers into the other arm; once a path may have returned, under an `if` on none having.
     fn block(&mut self, region: RegionId, statements: &[StmtId]) -> Result<()> {
+        let outer = self.origin;
+        let lowered = self.statements(region, statements);
+        self.origin = outer;
+        lowered
+    }
+
+    fn statements(&mut self, region: RegionId, statements: &[StmtId]) -> Result<()> {
         for (position, &statement) in statements.iter().enumerate() {
+            self.origin = self
+                .map
+                .stmts
+                .get(&statement)
+                .map(|&span| (self.file, span));
             if self.vars.contains_key(&Var::Returned) {
                 let rest = &statements[position..];
                 return self.unless_returned(region, |this, arm| this.block(arm, rest));
@@ -588,16 +600,6 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     }
 
     fn expr(&mut self, region: RegionId, expr: ExprId) -> Result<Tree<ValueId>> {
-        let outer = self.origin;
-        if let Some(&span) = self.map.exprs.get(&expr) {
-            self.origin = Some((self.file, span));
-        }
-        let value = self.expr_kind(region, expr);
-        self.origin = outer;
-        value
-    }
-
-    fn expr_kind(&mut self, region: RegionId, expr: ExprId) -> Result<Tree<ValueId>> {
         Ok(match &self.body.exprs[expr] {
             Expr::Literal(text) => Tree::Leaf(self.literal(region, text, expr)?),
             Expr::Path(place) => self.place(region, place)?,
