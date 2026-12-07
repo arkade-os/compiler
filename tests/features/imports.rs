@@ -1861,3 +1861,21 @@ fn a_literal_of_a_struct_an_import_does_not_list_is_checked() {
         assert!(error.to_string().contains(expected), "{literal}: {error}");
     }
 }
+
+#[test]
+fn a_nested_literal_is_checked_against_the_struct_its_declaring_file_names() {
+    let inner = "struct Inner { int n; }";
+    let aliased = "import { Inner as Q } from \"inner.ark\"; struct Pair { Q item; } library L { function value(Pair p) int { return p.item.n; } }";
+    let shadowed = "struct Inner { int n; } struct Pair { Inner item; } library L { function value(Pair p) int { return p.item.n; } }";
+    for (library, local) in [(aliased, "Q"), (shadowed, "Inner")] {
+        let main = format!(
+            "import {{ L }} from \"lib.ark\"; struct {local} {{ bool other; }} contract C() {{ function f(int x, {local} q) {{ require(q.other); require(L.value({{item: {{n: 1}}}}) == x); }} }}"
+        );
+        let files = [
+            ("main.ark", main.as_str()),
+            ("lib.ark", library),
+            ("inner.ark", inner),
+        ];
+        project("main.ark", &files).unwrap();
+    }
+}

@@ -831,3 +831,14 @@ fn a_constant_operand_is_its_value() {
     assert!(with("1", "3").contains(&"divide-before-multiply".to_string()));
     assert!(!with("1", "3").contains(&"duplicate-multisig-key".to_string()));
 }
+
+#[test]
+fn a_negated_constant_compared_with_itself_is_a_literal() {
+    let compared = |operand: &str| {
+        lints(&format!(
+            "const int K = 2; function f(int a) {{ require((-{operand}) == (-{operand})); require(a > 0); }}"
+        ))
+    };
+    assert!(!compared("K").contains(&"self-comparison".to_string()));
+    assert!(compared("a").contains(&"self-comparison".to_string()));
+}
