@@ -145,6 +145,16 @@ fn symbols_resolve_bindings_calls_and_constants_across_files() {
 }
 
 #[test]
+fn a_call_means_the_helper_and_not_the_tapscript_that_shares_its_name() {
+    let source = "contract C(int min) { function spend(int x) { pay(x); } private function pay(int x) { require(x > min); } function pay(signature s) tapscript { require(checkSig(s, tweak(operator, pay))); } }";
+    let analysis = analyze("main.ark", &[("main.ark".into(), source.into())].into());
+    let callee = analysis
+        .symbols()
+        .definition_at("main.ark", source.find("pay(x)").unwrap());
+    assert_eq!(callee.unwrap().kind, SymbolKind::Function);
+}
+
+#[test]
 fn definition_at_finds_a_name_from_its_uses_and_locals_are_visible_in_their_block() {
     let files = project(MAIN);
     let analysis = analyze("main.ark", &files);

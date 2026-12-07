@@ -217,7 +217,8 @@ impl Symbols {
         for tapscript in &contract.tapscripts {
             let span = tapscript.span;
             let id = collector.define(&tapscript.name, SymbolKind::Tapscript, None, span, None);
-            names.globals.insert(tapscript.name.clone(), id);
+            // A helper with the same name is what a call means.
+            names.globals.entry(tapscript.name.clone()).or_insert(id);
             for input in &tapscript.inputs {
                 let ty = Some(input.param_type.clone());
                 let visible = Some(tapscript.declaration);

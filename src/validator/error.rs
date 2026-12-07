@@ -625,7 +625,8 @@ impl fmt::Display for ValidationError {
             ),
             ValidationError::ReturnInEntrypoint { function } => write!(
                 f,
-                "return is only allowed in private functions: '{function}'"
+                "return is only allowed in private functions that no tapscript tweaks a key to: \
+                 '{function}'"
             ),
             ValidationError::MissingReturnValue { function } => {
                 write!(f, "function '{function}' must return a value")

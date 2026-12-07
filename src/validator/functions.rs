@@ -67,7 +67,7 @@ pub(super) fn validate_functions(contract: &Contract, issues: &mut Vec<Validatio
             };
             issues.push(error.at(function.span));
         }
-        if !function.is_private && flow.has_unenforced() {
+        if contract.has_own_script(function) && flow.has_unenforced() {
             let error = ValidationError::UnenforcedPath {
                 function: function.name.clone(),
             };
@@ -96,7 +96,7 @@ fn validate_body(
         }
         match statement {
             Statement::Return(value) => {
-                if !function.is_private {
+                if contract.has_own_script(function) {
                     let function = function.name.clone();
                     issues.push(ValidationError::ReturnInEntrypoint { function }.into());
                 }

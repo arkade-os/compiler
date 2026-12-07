@@ -114,7 +114,7 @@ pub(super) fn check(contract: &Contract, findings: &mut Vec<Finding>) {
     for function in contract
         .functions
         .iter()
-        .filter(|f| !f.is_private && !f.is_imported())
+        .filter(|f| contract.has_own_script(f))
     {
         let mut facts = Facts::default();
         let witness: HashSet<&str> = function
@@ -131,8 +131,8 @@ pub(super) fn check(contract: &Contract, findings: &mut Vec<Finding>) {
 }
 
 /// A tapscript leaf, or the synthesized default leaf of an Arkade Script function that keeps it:
-/// whether it needs a constructor key's signature, and the Arkade Script function whose tweaked
-/// key it signs with, which must then pass too.
+/// whether it needs a constructor key's signature, and the function whose tweaked key it signs
+/// with, which must then pass too.
 type SpendingPath<'a> = (bool, Option<(&'a Function, PathFacts)>);
 
 fn spending_paths<'a>(
@@ -163,15 +163,15 @@ fn spending_paths<'a>(
     paths.extend(
         functions
             .iter()
-            .filter(|(f, _)| keeps_default_leaf(contract, &f.name))
+            .filter(|(f, _)| keeps_default_leaf(contract, f))
             .map(|&function| (false, Some(function))),
     );
     paths
 }
 
-/// Reports each Arkade Script function with a path that checks no transaction signature,
-/// through a leaf that needs no constructor key's signature either. Introspection does not
-/// count: such a path may still be sound, as a hash lock or a stateful covenant is.
+/// Reports each function with a path that checks no transaction signature, through a leaf that
+/// needs no constructor key's signature either. Introspection does not count: such a path may
+/// still be sound, as a hash lock or a stateful covenant is.
 fn unsigned_spend_path(
     functions: &[(&Function, PathFacts)],
     paths: &[SpendingPath],

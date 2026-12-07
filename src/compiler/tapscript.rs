@@ -8,8 +8,9 @@ use std::{error, fmt};
 use super::error::{CompileErrorKind, InternalError};
 use crate::diagnostics::CompileError;
 use crate::models::{
-    self, AbiFunctionGroup, AbiLeaf, ArkadeScript, Contract, HashFn, KeyExpr, NamedTapscript,
-    Parameter, Path, TapItem, TapOperand, TimeUnit, WitnessElement, OPERATOR, OPERATOR_EXIT_DELAY,
+    self, AbiFunctionGroup, AbiLeaf, ArkadeScript, Contract, Function, HashFn, KeyExpr,
+    NamedTapscript, Parameter, Path, TapItem, TapOperand, TimeUnit, WitnessElement, OPERATOR,
+    OPERATOR_EXIT_DELAY,
 };
 use crate::opcodes::{
     OP_CHECKLOCKTIMEVERIFY, OP_CHECKSEQUENCEVERIFY, OP_CHECKSIG, OP_CHECKSIGVERIFY, OP_DROP,
@@ -46,8 +47,10 @@ pub(crate) enum TapscriptError {
     EmptyKeySet {
         tapscript: String,
     },
-    PrivateFunctionBinding {
+    HelperBinding {
         tapscript: String,
+        func: String,
+        is_static: bool,
     },
     TweakToOtherFunction {
         tapscript: String,
@@ -179,9 +182,19 @@ impl fmt::Display for TapscriptError {
             TapscriptError::EmptyKeySet { tapscript } => {
                 write!(f, "tapscript `{tapscript}`: empty key set (F1)")
             }
-            TapscriptError::PrivateFunctionBinding { tapscript } => write!(
+            TapscriptError::HelperBinding {
+                tapscript,
+                func,
+                is_static,
+            } => write!(
                 f,
-                "tapscript '{tapscript}' cannot bind to a private function"
+                "tapscript `{tapscript}` cannot bind to `{func}`, which {} and so has no Arkade \
+                 Script of its own",
+                if *is_static {
+                    "is static"
+                } else {
+                    "returns a value"
+                }
             ),
             TapscriptError::TweakToOtherFunction { tapscript, func } => write!(
                 f,
@@ -512,29 +525,32 @@ pub(crate) fn validate_closure_shape(c: &Closure, ts_name: &str) -> Result<(), T
     Ok(())
 }
 
-/// A leaf named after an Arkade Script function tweaks a key to that function, so the leaf binds
-/// its Arkade Script, and has no CSV delay, since a CSV leaf sits beside the function's default
-/// leaf, which carries that name.
+/// The function named `name`, if any; an error if it is one that no leaf can tweak a key to.
+fn tweak_target<'a>(
+    contract: &'a Contract,
+    ts: &NamedTapscript,
+    name: &str,
+) -> Result<Option<&'a Function>, TapscriptError> {
+    match contract.functions.iter().find(|f| f.name == name) {
+        Some(f) if f.is_static || f.return_type.is_some() => Err(TapscriptError::HelperBinding {
+            tapscript: ts.name.clone(),
+            func: name.to_string(),
+            is_static: f.is_static,
+        }),
+        function => Ok(function),
+    }
+}
+
+/// A leaf named after a function tweaks a key to that function, so the leaf binds its Arkade
+/// Script. Unless the function is private, the leaf has no CSV delay, since a CSV leaf sits beside
+/// the function's default leaf, which carries that name.
 pub(crate) fn resolve_binding(
     contract: &Contract,
     ts: &NamedTapscript,
 ) -> Result<(), TapscriptError> {
-    if contract
-        .functions
-        .iter()
-        .any(|f| f.is_private && f.name == ts.name)
-    {
-        return Err(TapscriptError::PrivateFunctionBinding {
-            tapscript: ts.name.clone(),
-        });
-    }
-    if !contract
-        .functions
-        .iter()
-        .any(|f| !f.is_private && f.name == ts.name)
-    {
+    let Some(function) = tweak_target(contract, ts, &ts.name)? else {
         return Ok(());
-    }
+    };
     let keys = ts
         .items
         .iter()
@@ -549,10 +565,11 @@ pub(crate) fn resolve_binding(
             func,
         }),
         Some(_)
-            if ts
-                .items
-                .iter()
-                .any(|item| matches!(item, TapItem::Older { .. })) =>
+            if !function.is_private
+                && ts
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, TapItem::Older { .. })) =>
         {
             Err(TapscriptError::CsvDelayOnFunctionLeaf {
                 tapscript: ts.name.clone(),
@@ -565,8 +582,8 @@ pub(crate) fn resolve_binding(
     }
 }
 
-/// The one Arkade Script function this leaf tweaks a key to. A leaf joins one `leaves` array, so
-/// its tweaks may name only one function.
+/// The one function this leaf tweaks a key to. A leaf joins one `leaves` array, so its tweaks may
+/// name only one function.
 pub(crate) fn shared_tweak_func(
     ts_name: &str,
     keys: &[KeyExpr],
@@ -589,20 +606,19 @@ pub(crate) fn shared_tweak_func(
     Ok(target)
 }
 
-/// Whether `func` keeps its synthesized default leaf: no author-written non-CSV leaf joins its
-/// spend group. An offchain spend sets nSequence final, so a CSV leaf is never an offchain path;
-/// the default stays beside it and keeps the Arkade Script reachable offchain.
-pub(crate) fn keeps_default_leaf(contract: &Contract, func: &str) -> bool {
-    !contract.tapscripts.iter().any(|ts| {
-        assemble_closure(ts).is_ok_and(|c| {
-            c.class.is_forfeit()
-                && shared_tweak_func(&ts.name, &c.keys)
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    == Some(func)
+/// Whether `function` keeps its synthesized default leaf: it is not private, and no author-written
+/// non-CSV leaf joins its spend group. An offchain spend sets nSequence final, so a CSV leaf is
+/// never an offchain path; the default stays beside it and keeps the Arkade Script reachable
+/// offchain.
+pub(crate) fn keeps_default_leaf(contract: &Contract, function: &Function) -> bool {
+    !function.is_private
+        && !contract.tapscripts.iter().any(|ts| {
+            assemble_closure(ts).is_ok_and(|c| {
+                c.class.is_forfeit()
+                    && shared_tweak_func(&ts.name, &c.keys).ok().flatten().as_ref()
+                        == Some(&function.name)
+            })
         })
-    })
 }
 
 /// The operator's structural rules, and resolution of every operand the leaf script pushes.
@@ -652,11 +668,7 @@ pub fn validate_arkd_rules(
                         func: func.clone(),
                     });
                 }
-                if !contract
-                    .functions
-                    .iter()
-                    .any(|f| !f.is_private && &f.name == func)
-                {
+                if tweak_target(contract, ts, func)?.is_none() {
                     return Err(TapscriptError::UnknownTweakFunction {
                         tapscript: ts.name.clone(),
                         base: base.clone(),
@@ -993,7 +1005,7 @@ pub(crate) fn check_tapscript(
     Ok(CheckedLeaf { script, group_key })
 }
 
-/// One group per public Arkade Script function, then one per standalone leaf. `leaves` are the
+/// One group per function with its own script, then one per standalone leaf. `leaves` are the
 /// contract's tapscripts as `prepare` checked them, in declaration order.
 pub(crate) fn build_function_groups(
     contract: &Contract,
@@ -1022,10 +1034,14 @@ pub(crate) fn build_function_groups(
 
     let mut groups = Vec::new();
 
-    for f in contract.functions.iter().filter(|f| !f.is_private) {
+    for f in contract
+        .functions
+        .iter()
+        .filter(|f| contract.has_own_script(f))
+    {
         let arkade = scripts.remove(&f.name);
         let mut leaves = grouped.remove(&f.name).unwrap_or_default();
-        if keeps_default_leaf(contract, &f.name) {
+        if keeps_default_leaf(contract, f) {
             leaves.insert(0, synthesize_default_leaf(&f.name));
         }
         groups.push(AbiFunctionGroup {
@@ -1035,7 +1051,7 @@ pub(crate) fn build_function_groups(
         });
     }
 
-    // Standalone groups follow Arkade Script function groups, in tapscript declaration order.
+    // Standalone groups follow function groups, in tapscript declaration order.
     for ts in &contract.tapscripts {
         if let Some((name, leaves)) = grouped.remove_entry(&ts.name) {
             groups.push(AbiFunctionGroup {
@@ -1106,7 +1122,7 @@ fn synthesize_default_leaf(func: &str) -> AbiLeaf {
 mod tests {
     use super::*;
     use crate::diagnostics::Span;
-    use crate::models::{Contract, Function, Parameter, Path};
+    use crate::models::{Contract, Parameter, Path};
 
     fn ts(items: Vec<TapItem>) -> NamedTapscript {
         NamedTapscript {
