@@ -727,3 +727,28 @@ fn the_length_of_an_unassigned_array_is_its_declared_length() {
     );
     assert!(compile(spend(&module), CompileOptions::default()).is_ok());
 }
+
+#[test]
+fn a_group_input_record_drops_a_proof_inputs_txid_as_the_old_emitter_does() {
+    let module = module(
+        "contract C() { function spend(int g, int i) {
+            require(tx.assetGroups[g].inputs[i].amount >= tx.assetGroups[g].inputs[i].index);
+        } }",
+    );
+    let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
+    let normalize = "OP_0 OP_INSPECTASSETGROUP OP_TOALTSTACK OP_TOALTSTACK OP_SIZE 32 OP_EQUAL \
+        OP_IF OP_DROP OP_ENDIF OP_FROMALTSTACK OP_FROMALTSTACK";
+    assert!(printed.contains(normalize), "{printed}");
+}
+
+#[test]
+fn a_group_input_txid_fails_unless_the_input_is_a_proof_input() {
+    let module = module(
+        "contract C(bytes32 t) { function spend(int g, int i) {
+            require(tx.assetGroups[g].inputs[i].txid == t);
+        } }",
+    );
+    let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
+    let txid = "OP_0 OP_INSPECTASSETGROUP OP_DROP OP_DROP OP_SIZE 32 OP_EQUALVERIFY OP_NIP";
+    assert!(printed.contains(txid), "{printed}");
+}
