@@ -253,7 +253,8 @@ fn the_arms_of_an_if_meet_on_the_cheaper_layout() {
     let module = module(source);
     let script = super::schedule::schedule(spend(&module)).expect("schedules");
     assert_eq!(validate(spend(&module), &script), Ok(()));
-    let expected = "1 OP_PICK 1 OP_GREATERTHAN OP_IF OP_DROP OP_ELSE OP_NIP OP_ENDIF 9 OP_LESSTHAN";
+    let expected =
+        "OP_1 OP_PICK OP_1 OP_GREATERTHAN OP_IF OP_DROP OP_ELSE OP_NIP OP_ENDIF OP_9 OP_LESSTHAN";
     assert_eq!(print(&script), expected);
 }
 
@@ -299,7 +300,8 @@ fn the_peephole_rewrites_each_straight_run_of_the_tree() {
         Item::Op(NotEqual0),
         Item::Op(Verify),
     ];
-    let expected = "OP_DUP 1 OP_IF OP_SWAP OP_ELSE OP_ROT OP_ENDIF OP_ROLL OP_1ADD OP_EQUALVERIFY";
+    let expected =
+        "OP_DUP OP_1 OP_IF OP_SWAP OP_ELSE OP_ROT OP_ENDIF OP_ROLL OP_1ADD OP_EQUALVERIFY";
     assert_eq!(print(&super::peephole::peephole(block)), expected);
 }
 
@@ -346,7 +348,7 @@ fn commutative_operands_are_taken_in_the_order_they_lie() {
     let source = "contract C() { function spend(int a, int b) { require(a + b > 1); } }";
     let module = module(source);
     let script = compile(spend(&module)).unwrap();
-    assert_eq!(print(&script), "OP_ADD 1 OP_GREATERTHAN");
+    assert_eq!(print(&script), "OP_ADD OP_1 OP_GREATERTHAN");
 }
 
 #[test]
@@ -368,7 +370,7 @@ fn a_fused_equality_takes_its_operands_in_either_order() {
     let script = compile(spend(&module)).unwrap();
     let printed = print(&script);
     assert!(
-        printed.starts_with("OP_OVER OP_0NOTEQUAL 2 OP_PICK OP_EQUALVERIFY"),
+        printed.starts_with("OP_OVER OP_0NOTEQUAL OP_2 OP_PICK OP_EQUALVERIFY"),
         "{printed}"
     );
 }
@@ -403,8 +405,9 @@ fn an_arm_writes_variables_updated_in_it_in_place() {
     } }";
     let module = module(source);
     let script = compile(spend(&module)).unwrap();
-    let expected = "OP_2OVER OP_SWAP OP_LESSTHAN OP_IF OP_DUP 3 OP_MUL 2 OP_PICK 5 OP_PICK OP_ADD \
-        2 OP_PUT OP_NIP OP_ENDIF OP_SWAP OP_GREATERTHAN OP_VERIFY 0 OP_GREATERTHAN OP_NIP";
+    let expected =
+        "OP_2OVER OP_SWAP OP_LESSTHAN OP_IF OP_DUP OP_3 OP_MUL OP_2 OP_PICK OP_5 OP_PICK OP_ADD \
+        OP_2 OP_PUT OP_NIP OP_ENDIF OP_SWAP OP_GREATERTHAN OP_VERIFY OP_0 OP_GREATERTHAN OP_NIP";
     assert_eq!(print(&script), expected);
 }
 
@@ -417,7 +420,8 @@ fn an_arm_writes_constants_into_the_variables_it_sets() {
     } }";
     let module = module(source);
     let script = compile(spend(&module)).unwrap();
-    let expected = "OP_2OVER OP_SWAP OP_LESSTHAN OP_IF 9 7 1 OP_PUT 1 OP_PUT OP_ENDIF OP_SWAP \
+    let expected =
+        "OP_2OVER OP_SWAP OP_LESSTHAN OP_IF OP_9 OP_7 OP_1 OP_PUT OP_1 OP_PUT OP_ENDIF OP_SWAP \
         OP_GREATERTHAN OP_VERIFY OP_SWAP OP_GREATERTHAN";
     assert_eq!(print(&script), expected);
 }
@@ -500,7 +504,7 @@ fn an_array_read_and_written_at_a_runtime_index_validates() {
     let module = module(source);
     let printed = print(&compile(spend(&module)).unwrap());
     assert!(
-        printed.starts_with("OP_DUP 0 3 OP_WITHIN OP_VERIFY"),
+        printed.starts_with("OP_DUP OP_0 OP_3 OP_WITHIN OP_VERIFY"),
         "{printed}"
     );
     assert_eq!(printed.matches("OP_WITHIN").count(), 1, "{printed}");
@@ -517,7 +521,8 @@ fn an_array_read_and_written_at_a_runtime_index_validates() {
 fn an_array_that_lies_in_order_is_read_where_it_lies() {
     let source = "contract C() { function spend(int[4] xs, int i) { require(xs[i] > 1); } }";
     let module = module(source);
-    let expected = "4 OP_PICK 0 4 OP_WITHIN OP_VERIFY 4 OP_ROLL OP_PICK 1 OP_GREATERTHAN \
+    let expected =
+        "OP_4 OP_PICK OP_0 OP_4 OP_WITHIN OP_VERIFY OP_4 OP_ROLL OP_PICK OP_1 OP_GREATERTHAN \
         OP_NIP OP_NIP OP_NIP OP_NIP";
     assert_eq!(print(&compile(spend(&module)).unwrap()), expected);
 }
@@ -529,7 +534,7 @@ fn a_check_that_folds_away_leaves_the_last_comparison_as_the_result() {
     } }";
     let module = module(source);
     let printed = print(&compile(spend(&module)).unwrap());
-    assert_eq!(printed, "4 OP_GREATERTHANOREQUAL OP_NOT");
+    assert_eq!(printed, "OP_4 OP_GREATERTHANOREQUAL OP_NOT");
 }
 
 #[test]

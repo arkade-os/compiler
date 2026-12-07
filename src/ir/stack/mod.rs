@@ -39,7 +39,7 @@ pub(crate) enum Push {
     Contract { name: String, args: Vec<String> },
 }
 
-/// `block` as assembly tokens.
+/// `block` as assembly tokens, spelled as the artifact holds them.
 pub(crate) fn print(block: &[Item]) -> String {
     let mut tokens = Vec::new();
     tokenize(block, &mut tokens);
@@ -49,7 +49,10 @@ pub(crate) fn print(block: &[Item]) -> String {
 fn tokenize(block: &[Item], tokens: &mut Vec<String>) {
     for item in block {
         match item {
-            Item::Push(Push::Literal(Literal::Int(number))) => tokens.push(number.clone()),
+            Item::Push(Push::Literal(Literal::Int(number))) => {
+                let small = number.parse().ok().and_then(Opcode::small_int);
+                tokens.push(small.map_or_else(|| number.clone(), |op| op.name().to_string()));
+            }
             Item::Push(Push::Literal(Literal::Bytes(bytes))) => {
                 let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
                 tokens.push(format!("0x{hex}"));
