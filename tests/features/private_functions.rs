@@ -297,6 +297,11 @@ fn a_private_function_has_only_the_leaves_that_tweak_to_it() {
             "pay",
             "<OPERATOR_KEY:pay> OP_CHECKSIG",
         ),
+        (
+            "function both(signature o, signature s) tapscript { require(checkMultisig([owner, tweak(operator, pay)], [o, s])); }",
+            "both",
+            "<owner> OP_CHECKSIGVERIFY <OPERATOR_KEY:pay> OP_CHECKSIG",
+        ),
     ] {
         let output = compile(&source(leaf)).unwrap_or_else(|error| panic!("{leaf}: {error}"));
         let names: Vec<_> = output.functions.iter().map(|g| g.name.as_str()).collect();

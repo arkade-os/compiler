@@ -1,6 +1,6 @@
 //! L1 tapscript leaves: checks each tapscript against the closure shapes the operator recognizes, emits
-//! its leaf assembly and witness, and groups leaves with their Arkade Script functions into the
-//! artifact's spend groups.
+//! its leaf assembly and witness, and groups leaves with their functions into the artifact's spend
+//! groups.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::{error, fmt};
@@ -214,7 +214,7 @@ impl fmt::Display for TapscriptError {
             ),
             TapscriptError::TweakTargetsDiffer { tapscript } => write!(
                 f,
-                "tapscript `{tapscript}`: keys may be tweaked to only one Arkade Script function"
+                "tapscript `{tapscript}`: keys may be tweaked to only one function"
             ),
             TapscriptError::InputInLeafScript {
                 tapscript,
@@ -2148,7 +2148,7 @@ contract Demo(pubkey insurer) {
         for src in [two_keys, operator_and_constructor, name_matched] {
             let err = super::super::compile(src).unwrap_err();
             assert!(
-                err.contains("keys may be tweaked to only one Arkade Script function"),
+                err.contains("keys may be tweaked to only one function"),
                 "{err}"
             );
         }

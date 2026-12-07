@@ -26,7 +26,7 @@ The two kinds of function map onto them, and the artifact carries both kinds of 
 | Function | Compiles to | Defines |
 |---|---|---|
 | Arkade Script function: a `function` without a modifier | Arkade Script | An operator-enforced path |
-| Tapscript function: a `function` marked `tapscript` | An L1 tapscript leaf | A Bitcoin-enforced path, unless it is bound to an Arkade Script function |
+| Tapscript function: a `function` marked `tapscript` | An L1 tapscript leaf | A Bitcoin-enforced path, unless it is bound to an Arkade Script or private function |
 
 ```solidity
 contract SingleSig(pubkey user) {
