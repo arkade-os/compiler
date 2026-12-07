@@ -575,9 +575,16 @@ impl Scheduler<'_> {
     /// Puts `args` on top in order. A large constant used again later is pushed first, so its
     /// copies come from below the operands.
     fn operands(&mut self, args: &[ValueId], out: &mut Block) -> Result {
-        for (index, &arg) in args.iter().enumerate() {
-            let uses = args[index..].iter().filter(|&&a| a == arg).count();
-            let first = args[..index].contains(&arg);
+        let mut later: HashMap<ValueId, usize> = HashMap::new();
+        for &arg in args {
+            *later.entry(arg).or_default() += 1;
+        }
+        let mut seen = HashSet::new();
+        for &arg in args {
+            let later = later.get_mut(&arg).expect("counted");
+            let uses = *later;
+            *later -= 1;
+            let first = !seen.insert(arg);
             let kept = self.remaining.get(&arg).copied().unwrap_or(0) > uses;
             let free = self.protected == 0;
             if free && !first && kept && self.depth(arg, self.stack.len()).is_none() {
