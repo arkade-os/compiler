@@ -219,6 +219,12 @@ fn tapscript_cannot_call_bind_or_tweak_private_helpers() {
         let source = format!("contract C(pubkey owner) {{ function spend() {{ require(true); }} private function helper() bool {{ return true; }} {body} }}");
         assert!(compile(&source).is_err(), "{body}");
     }
+    for visibility in ["private", "static"] {
+        let source = format!("contract C() {{ {visibility} function claim() {{ require(true); }} function claimLeaf(signature sig) tapscript {{ require(checkSig(sig, tweak(operator, claim))); }} }}");
+        let error = compile(&source).unwrap_err().to_string();
+        let expected = format!("tweak(operator, claim) in tapscript `claimLeaf`: `claim` is {visibility} and cannot be a tweak target");
+        assert!(error.contains(&expected), "{error}");
+    }
 }
 
 #[test]

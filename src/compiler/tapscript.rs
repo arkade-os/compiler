@@ -81,6 +81,12 @@ pub(crate) enum TapscriptError {
         base: String,
         func: String,
     },
+    HelperTweakFunction {
+        tapscript: String,
+        base: String,
+        func: String,
+        visibility: &'static str,
+    },
     AmbiguousTweakTargets {
         tapscript: String,
         base: String,
@@ -232,6 +238,16 @@ impl fmt::Display for TapscriptError {
             } => write!(
                 f,
                 "tweak({base}, {func}) in tapscript `{tapscript}`: no function named `{func}`"
+            ),
+            TapscriptError::HelperTweakFunction {
+                tapscript,
+                base,
+                func,
+                visibility,
+            } => write!(
+                f,
+                "tweak({base}, {func}) in tapscript `{tapscript}`: `{func}` is {visibility} and \
+                 cannot be a tweak target"
             ),
             TapscriptError::AmbiguousTweakTargets { tapscript, base } => write!(
                 f,
@@ -657,6 +673,18 @@ pub fn validate_arkd_rules(
                     .iter()
                     .any(|f| !f.is_private && &f.name == func)
                 {
+                    if let Some(helper) = contract.functions.iter().find(|f| &f.name == func) {
+                        return Err(TapscriptError::HelperTweakFunction {
+                            tapscript: ts.name.clone(),
+                            base: base.clone(),
+                            func: func.clone(),
+                            visibility: if helper.is_static {
+                                "static"
+                            } else {
+                                "private"
+                            },
+                        });
+                    }
                     return Err(TapscriptError::UnknownTweakFunction {
                         tapscript: ts.name.clone(),
                         base: base.clone(),
