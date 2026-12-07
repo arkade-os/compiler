@@ -843,3 +843,27 @@ fn an_if_whose_arms_yield_one_constant_is_that_constant() {
     let printed = folded.print();
     assert!(!printed.contains("const 5"), "{printed}");
 }
+
+#[test]
+fn code_after_an_arm_that_returns_lowers_into_the_other_arm() {
+    let source = "contract M() {
+        private function max3(int a, int b, int c) int {
+            if (a >= b && a >= c) { return a; }
+            if (b >= a && b >= c) { return b; }
+            return c;
+        }
+        function spend(int x, int y, int z, int w) { require(max3(x, y, z) > w); }
+    }";
+    let module = parse(source).inline().fold().dce();
+    let spend = module
+        .functions
+        .iter()
+        .find(|(_, f)| f.name == "spend")
+        .unwrap()
+        .1;
+    let results = spend.insts.iter().filter_map(|(_, inst)| match inst.kind {
+        InstKind::If { .. } => Some(inst.results.len()),
+        _ => None,
+    });
+    assert!(results.into_iter().all(|n| n <= 1), "{}", module.print());
+}
