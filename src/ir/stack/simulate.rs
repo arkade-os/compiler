@@ -364,6 +364,7 @@ type Path = Vec<(TermId, bool)>;
 pub(super) struct Trace {
     pub(super) applied: Vec<(Path, TermId)>,
     pub(super) stack: Vec<TermId>,
+    pub(super) peak: usize,
 }
 
 type Result<T = ()> = result::Result<T, String>;
@@ -371,6 +372,11 @@ type Result<T = ()> = result::Result<T, String>;
 /// Checks that `script`, run on `function`'s witness, does what the function does: the same
 /// applications on each path, in any order, and only a true result left.
 pub(super) fn validate(function: &Function, script: &[Item]) -> Result {
+    checked_peak(function, script).map(|_| ())
+}
+
+/// The most items `script` holds on both stacks at once, once `validate` accepts it.
+pub(super) fn checked_peak(function: &Function, script: &[Item]) -> Result<usize> {
     let mut terms = Terms::default();
     let expected = trace_ir(function, &mut terms)?;
     let mut actual = trace_script(script, function.params().len(), &mut terms)?;
@@ -381,7 +387,8 @@ pub(super) fn validate(function: &Function, script: &[Item]) -> Result {
         let verify = terms.apply(Opcode::Verify, vec![result]);
         actual.applied.push((Vec::new(), verify));
     }
-    same_applications(&mut terms, &expected.applied, &actual.applied)
+    same_applications(&mut terms, &expected.applied, &actual.applied)?;
+    Ok(actual.peak)
 }
 
 /// Checks that `after` yields what `before` yields and applies the same operations.
@@ -470,11 +477,13 @@ pub(super) fn trace_script(script: &[Item], inputs: usize, terms: &mut Terms) ->
         path: Vec::new(),
         applied: Vec::new(),
         bounded: HashMap::new(),
+        peak: inputs,
     };
     machine.block(script)?;
     Ok(Trace {
         applied: machine.applied,
         stack: machine.stack,
+        peak: machine.peak,
     })
 }
 
@@ -486,6 +495,7 @@ struct Machine<'a> {
     applied: Vec<(Path, TermId)>,
     /// Indexes the path has checked to be below a length.
     bounded: HashMap<TermId, usize>,
+    peak: usize,
 }
 
 /// Where a `PICK` or `PUT` reaches: a constant depth, or an index checked below a length,
@@ -502,6 +512,19 @@ enum Reach {
 impl Machine<'_> {
     fn block(&mut self, block: &[Item]) -> Result {
         for item in block {
+            if let Item::GroupInput { field } = item {
+                // A proof input's record and its size check, above the two operands it takes.
+                let held = self.stack.len() + self.alt.len() - 2;
+                self.peak = self.peak.max(held + if field.is_some() { 5 } else { 6 });
+            }
+            self.item(item)?;
+            self.peak = self.peak.max(self.stack.len() + self.alt.len());
+        }
+        Ok(())
+    }
+
+    fn item(&mut self, item: &Item) -> Result {
+        {
             match item {
                 Item::Push(push) => {
                     let term = self.terms.intern(Term::Push(push.clone()));
@@ -521,8 +544,7 @@ impl Machine<'_> {
                     let condition = self.pop()?;
                     let known = self.terms.literal(condition).and_then(|c| truth(&c));
                     if let Some(taken) = known {
-                        self.block(if taken { then } else { otherwise })?;
-                        continue;
+                        return self.block(if taken { then } else { otherwise });
                     }
                     let entry = (self.stack.clone(), self.alt.clone());
                     let bounded = self.bounded.clone();
@@ -796,6 +818,7 @@ pub(super) fn trace_ir(function: &Function, terms: &mut Terms) -> Result<Trace> 
     Ok(Trace {
         applied: tracer.applied,
         stack,
+        peak: 0,
     })
 }
 

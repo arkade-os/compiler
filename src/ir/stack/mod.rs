@@ -19,13 +19,19 @@ pub(crate) use simulate::equivalent;
 
 /// The Arkade Script for `function`, checked against it: the shortest order after peephole, or
 /// without `optimize` the one order that follows the source.
-pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Block, String> {
-    let script = match options.optimize {
+pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Script, String> {
+    let block = match options.optimize {
         true => peephole::peephole(schedule::schedule(function)?),
         false => schedule::schedule_in(function, schedule::Order::SOURCE)?,
     };
-    simulate::validate(function, &script)?;
-    Ok(script)
+    let peak = simulate::checked_peak(function, &block)?;
+    Ok(Script { block, peak })
+}
+
+pub(crate) struct Script {
+    pub(crate) block: Block,
+    /// The most items on the main and alt stacks at once.
+    pub(crate) peak: usize,
 }
 
 pub(crate) type Block = Vec<Item>;

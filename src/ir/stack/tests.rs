@@ -353,7 +353,9 @@ fn dfs_order_computes_each_value_just_before_its_first_use() {
 fn commutative_operands_are_taken_in_the_order_they_lie() {
     let source = "contract C() { function spend(int a, int b) { require(a + b > 1); } }";
     let module = module(source);
-    let script = compile(spend(&module), CompileOptions::default()).unwrap();
+    let script = compile(spend(&module), CompileOptions::default())
+        .unwrap()
+        .block;
     assert_eq!(print(&script), "OP_ADD OP_1 OP_GREATERTHAN");
 }
 
@@ -361,7 +363,9 @@ fn commutative_operands_are_taken_in_the_order_they_lie() {
 fn the_operand_of_op_size_is_moved_not_copied() {
     let source = "contract C() { function spend(bytes32 h, int a) { require(sha256(h) == h); } }";
     let module = module(source);
-    let script = compile(spend(&module), CompileOptions::default()).unwrap();
+    let script = compile(spend(&module), CompileOptions::default())
+        .unwrap()
+        .block;
     let printed = print(&script);
     assert!(
         printed.starts_with("OP_SIZE 32 OP_EQUALVERIFY"),
@@ -373,7 +377,9 @@ fn the_operand_of_op_size_is_moved_not_copied() {
 fn a_fused_equality_takes_its_operands_in_either_order() {
     let source = "contract C() { function spend(int a, bool f) { require(f); require(a > 1); } }";
     let module = module(source);
-    let script = compile(spend(&module), CompileOptions::default()).unwrap();
+    let script = compile(spend(&module), CompileOptions::default())
+        .unwrap()
+        .block;
     let printed = print(&script);
     assert!(
         printed.starts_with("OP_OVER OP_0NOTEQUAL OP_2 OP_PICK OP_EQUALVERIFY"),
@@ -410,7 +416,9 @@ fn an_arm_writes_variables_updated_in_it_in_place() {
         require(r > s); require(c > 0);
     } }";
     let module = module(source);
-    let script = compile(spend(&module), CompileOptions::default()).unwrap();
+    let script = compile(spend(&module), CompileOptions::default())
+        .unwrap()
+        .block;
     let expected =
         "OP_2OVER OP_SWAP OP_LESSTHAN OP_IF OP_DUP OP_3 OP_MUL OP_2 OP_PICK OP_5 OP_PICK OP_ADD \
         OP_2 OP_PUT OP_NIP OP_ENDIF OP_SWAP OP_GREATERTHAN OP_VERIFY OP_0 OP_GREATERTHAN OP_NIP";
@@ -425,7 +433,9 @@ fn an_arm_writes_constants_into_the_variables_it_sets() {
         require(r > s); require(c > d);
     } }";
     let module = module(source);
-    let script = compile(spend(&module), CompileOptions::default()).unwrap();
+    let script = compile(spend(&module), CompileOptions::default())
+        .unwrap()
+        .block;
     let expected =
         "OP_2OVER OP_SWAP OP_LESSTHAN OP_IF OP_9 OP_7 OP_1 OP_PUT OP_1 OP_PUT OP_ENDIF OP_SWAP \
         OP_GREATERTHAN OP_VERIFY OP_SWAP OP_GREATERTHAN";
@@ -508,7 +518,11 @@ fn an_array_read_and_written_at_a_runtime_index_validates() {
         require(xs[0] + xs[2] > 1);
     } }";
     let module = module(source);
-    let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
+    let printed = print(
+        &compile(spend(&module), CompileOptions::default())
+            .unwrap()
+            .block,
+    );
     assert!(
         printed.starts_with("OP_DUP OP_0 OP_3 OP_WITHIN OP_VERIFY"),
         "{printed}"
@@ -535,7 +549,11 @@ fn an_array_that_lies_in_order_is_read_where_it_lies() {
         "OP_4 OP_PICK OP_0 OP_4 OP_WITHIN OP_VERIFY OP_4 OP_ROLL OP_PICK OP_1 OP_GREATERTHAN \
         OP_NIP OP_NIP OP_NIP OP_NIP";
     assert_eq!(
-        print(&compile(spend(&module), CompileOptions::default()).unwrap()),
+        print(
+            &compile(spend(&module), CompileOptions::default())
+                .unwrap()
+                .block
+        ),
         expected
     );
 }
@@ -546,7 +564,11 @@ fn a_check_that_folds_away_leaves_the_last_comparison_as_the_result() {
         require(!(n >= 4)); require(!(-5 >= 8388608));
     } }";
     let module = module(source);
-    let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
+    let printed = print(
+        &compile(spend(&module), CompileOptions::default())
+            .unwrap()
+            .block,
+    );
     assert_eq!(printed, "OP_4 OP_GREATERTHANOREQUAL OP_NOT");
 }
 
@@ -556,7 +578,11 @@ fn an_operand_computed_once_is_computed_where_its_user_takes_it() {
         require(!((-9 - 2) == (c + b))); require(!(a >= 0));
     } }";
     let module = module(source);
-    let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
+    let printed = print(
+        &compile(spend(&module), CompileOptions::default())
+            .unwrap()
+            .block,
+    );
     assert!(
         printed.starts_with("-11 OP_2SWAP OP_ADD OP_NUMEQUAL"),
         "{printed}"
@@ -569,7 +595,11 @@ fn a_script_is_validated_after_its_opcodes_are_rewritten() {
         require(!(!(b))); require(!(n < -4));
     } }";
     let module = module(source);
-    let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
+    let printed = print(
+        &compile(spend(&module), CompileOptions::default())
+            .unwrap()
+            .block,
+    );
     assert!(printed.contains("OP_0NOTEQUAL OP_VERIFY"), "{printed}");
 }
 
@@ -606,7 +636,7 @@ fn arms_that_return_early_leave_the_stack_below_their_results_alike() {
         .find(|(_, f)| f.name == "spend")
         .unwrap()
         .1;
-    let printed = print(&compile(spend, CompileOptions::default()).unwrap());
+    let printed = print(&compile(spend, CompileOptions::default()).unwrap().block);
     assert!(printed.matches("OP_ROLL").count() <= 1, "{printed}");
 }
 
@@ -621,9 +651,13 @@ fn without_optimize_the_script_follows_the_source_and_still_validates() {
     });
     let plain = CompileOptions { optimize: false };
     let lowered = lower::lower(&program, file).expect("lowers").passes(plain);
-    let printed = print(&compile(spend(&lowered), plain).unwrap());
+    let printed = print(&compile(spend(&lowered), plain).unwrap().block);
     assert!(printed.contains("OP_2 OP_3 OP_ADD"), "{printed}");
-    let optimized = print(&compile(spend(&module(source)), CompileOptions::default()).unwrap());
+    let optimized = print(
+        &compile(spend(&module(source)), CompileOptions::default())
+            .unwrap()
+            .block,
+    );
     assert!(!optimized.contains("OP_2 OP_3"), "{optimized}");
 }
 
@@ -647,7 +681,9 @@ fn each_statement_maps_its_run_of_tokens_and_the_cleanup_none() {
         require(b > 2);
     } }";
     let module = module(source);
-    let (tokens, runs) = asm(&compile(spend(&module), CompileOptions::default()).unwrap());
+    let (tokens, runs) = asm(&compile(spend(&module), CompileOptions::default())
+        .unwrap()
+        .block);
     let lines: Vec<usize> = runs.iter().map(|(_, (_, span))| span.start).collect();
     let first = source.find("require(a").unwrap();
     let second = source.find("require(b").unwrap();
@@ -679,7 +715,9 @@ fn a_value_compared_with_itself_validates_once_the_comparison_is_rewritten_away(
         require(t == t);
         require(tx.input.current.value >= 0);
     } }";
-    let script = compile(spend(&module(source)), CompileOptions::default()).unwrap();
+    let script = compile(spend(&module(source)), CompileOptions::default())
+        .unwrap()
+        .block;
     assert!(
         !print(&script).contains("OP_DUP OP_EQUAL"),
         "{}",
@@ -736,7 +774,11 @@ fn a_group_input_record_drops_a_proof_inputs_txid_as_the_old_emitter_does() {
             require(record.amount >= record.index);
         } }",
     );
-    let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
+    let printed = print(
+        &compile(spend(&module), CompileOptions::default())
+            .unwrap()
+            .block,
+    );
     let normalize = "OP_0 OP_INSPECTASSETGROUP OP_TOALTSTACK OP_TOALTSTACK OP_SIZE 32 OP_EQUAL \
         OP_IF OP_DROP OP_ENDIF OP_FROMALTSTACK OP_FROMALTSTACK";
     assert!(printed.contains(normalize), "{printed}");
@@ -749,7 +791,11 @@ fn a_group_input_txid_fails_unless_the_input_is_a_proof_input() {
             require(tx.assetGroups[g].inputs[i].txid == t);
         } }",
     );
-    let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
+    let printed = print(
+        &compile(spend(&module), CompileOptions::default())
+            .unwrap()
+            .block,
+    );
     let txid = "OP_0 OP_INSPECTASSETGROUP OP_2DROP OP_SIZE 32 OP_EQUALVERIFY OP_NIP";
     assert!(printed.contains(txid), "{printed}");
 }
@@ -761,7 +807,11 @@ fn a_record_of_a_group_held_in_a_value_lowers_as_one_read_from_the_transaction()
             require(g.inputs[0].amount >= g.outputs[1].amount);
         } }",
     );
-    let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
+    let printed = print(
+        &compile(spend(&module), CompileOptions::default())
+            .unwrap()
+            .block,
+    );
     assert!(
         printed.contains("OP_INSPECTASSETGROUP OP_TOALTSTACK"),
         "{printed}"
@@ -776,7 +826,11 @@ fn the_record_count_of_a_group_read_from_the_transaction_lowers() {
             require(tx.assetGroups[1].inputs.length < tx.assetGroups[1].outputs.length);
         } }",
     );
-    let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
+    let printed = print(
+        &compile(spend(&module), CompileOptions::default())
+            .unwrap()
+            .block,
+    );
     assert_eq!(
         printed.matches("OP_INSPECTASSETGROUPNUM").count(),
         2,
@@ -791,7 +845,11 @@ fn a_constant_number_converted_to_bytes_folds_to_its_bytes() {
             require(int2bytes(127, 1) + int2bytes(-128, 2) + int2bytes(0, 0) == data);
         } }",
     );
-    let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
+    let printed = print(
+        &compile(spend(&module), CompileOptions::default())
+            .unwrap()
+            .block,
+    );
     assert!(printed.starts_with("0x7f8080 OP_EQUAL"), "{printed}");
 }
 
@@ -803,7 +861,11 @@ fn a_transaction_read_of_one_byte_is_read_again_at_each_use() {
                 >= tx.inputs[this.activeInputIndex].value);
         } }",
     );
-    let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
+    let printed = print(
+        &compile(spend(&module), CompileOptions::default())
+            .unwrap()
+            .block,
+    );
     assert_eq!(
         printed.matches("OP_PUSHCURRENTINPUTINDEX").count(),
         2,
@@ -824,10 +886,31 @@ fn one_field_of_a_group_input_record_is_read_without_the_rest() {
                 require(tx.assetGroups[g].inputs[i].{field} == n);
             }} }}"
         );
-        let printed = print(&compile(spend(&module(&source)), CompileOptions::default()).unwrap());
+        let printed = print(
+            &compile(spend(&module(&source)), CompileOptions::default())
+                .unwrap()
+                .block,
+        );
         assert!(
             printed.contains(&format!("OP_0 OP_INSPECTASSETGROUP {normalize}")),
             "{printed}"
         );
     }
+}
+
+#[test]
+fn the_peak_counts_both_stacks_and_a_group_records_size_check() {
+    let peak = |source: &str| {
+        compile(spend(&module(source)), CompileOptions::default())
+            .unwrap()
+            .peak
+    };
+    assert_eq!(
+        peak("contract C() { function spend(int a, int b) { require(a > b); } }"),
+        2
+    );
+    let record = "contract C() { function spend(int g, int i) {
+        require(tx.assetGroups[g].inputs[i].amount > 0);
+    } }";
+    assert_eq!(peak(record), 5);
 }
