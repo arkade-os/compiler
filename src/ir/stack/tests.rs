@@ -523,6 +523,35 @@ fn a_depth_that_scales_a_checked_index_picks_one_of_its_strides() {
 }
 
 #[test]
+fn a_depth_whose_constants_overflow_is_rejected() {
+    let source = "struct P { int x; int y; }
+        contract C() { function spend(P[2] ps, int i) { require(ps[i].x == 7); } }";
+    let module = module(source);
+    let check = ops(&[Int4, Pick, Int0, Int2, Within, Verify]);
+    let end = ops(&[Int7, NumEqual, Nip, Nip, Nip, Nip, Nip]);
+    // Depths of 2i(2^63 + 1) and 2i + 2^64 + 1, which the VM cannot pick, wrap to the valid
+    // 2i and 2i + 1 in usize.
+    for pick in [
+        [
+            ops(&[Int4, Pick, Int2, Mul]),
+            vec![int("9223372036854775809")],
+            ops(&[Mul, Pick]),
+        ]
+        .concat(),
+        [
+            ops(&[Int9, Int5, Pick, Int2, Mul, Int2, Add]),
+            vec![int("18446744073709551615")],
+            ops(&[Add, Pick, Nip]),
+        ]
+        .concat(),
+    ] {
+        let script = [check.clone(), pick, end.clone()].concat();
+        let result = validate(spend(&module), &script);
+        assert!(result.is_err(), "{}", print(&script));
+    }
+}
+
+#[test]
 fn an_if_on_a_constant_runs_only_the_arm_it_takes() {
     let module = module(SUM);
     let branch = |condition: &str| {
