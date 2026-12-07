@@ -767,3 +767,18 @@ fn a_record_of_a_group_held_in_a_value_lowers_as_one_read_from_the_transaction()
     );
     assert!(printed.contains("OP_1 OP_INSPECTASSETGROUP"), "{printed}");
 }
+
+#[test]
+fn the_record_count_of_a_group_read_from_the_transaction_lowers() {
+    let module = module(
+        "contract C() { function spend() {
+            require(tx.assetGroups[1].inputs.length < tx.assetGroups[1].outputs.length);
+        } }",
+    );
+    let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
+    assert_eq!(
+        printed.matches("OP_INSPECTASSETGROUPNUM").count(),
+        2,
+        "{printed}"
+    );
+}
