@@ -431,6 +431,9 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         filled.sort_by_key(|var| var.order());
         filled.dedup();
         for var in filled {
+            if !before.contains_key(&var) && matches!(var, Var::Local(_)) {
+                continue;
+            }
             let local = matches!(var, Var::Local(_));
             if !local || then_returned {
                 self.fill(var, then_region, &mut after_then, &after_else);
