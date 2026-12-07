@@ -1,7 +1,6 @@
 use crate::common::compile_unoptimized as compile;
 use arkade_compiler::opcodes::{
-    OP_1, OP_2, OP_3, OP_5, OP_CHECKSIG, OP_CHECKSIGADD, OP_GREATERTHANOREQUAL, OP_NUMEQUAL,
-    OP_VERIFY,
+    OP_2, OP_3, OP_5, OP_CHECKSIG, OP_CHECKSIGADD, OP_GREATERTHANOREQUAL, OP_NUMEQUAL,
 };
 use serde_json::Value;
 use std::fs;
@@ -67,8 +66,11 @@ fn test_threshold_multisig() {
     // Arkade Script ASM: each key is read once, so it is pushed at its checksig.
     let tof_tokens = arkade_asm_tokens(&output, "twoOfTwo");
     assert!(tof_tokens
-        .windows(4)
-        .any(|tokens| tokens == ["<signer>", OP_CHECKSIG, "<signer1>", OP_CHECKSIGADD]));
+        .windows(2)
+        .any(|tokens| tokens == ["<signer>", OP_CHECKSIG]));
+    assert!(tof_tokens
+        .windows(2)
+        .any(|tokens| tokens == ["<signer1>", OP_CHECKSIGADD]));
     assert_eq!(
         tof_tokens
             .iter()
@@ -83,9 +85,7 @@ fn test_threshold_multisig() {
             .count(),
         1
     );
-    assert!(tof_tokens
-        .windows(3)
-        .any(|tokens| { tokens[0] == OP_2 && tokens[1] == OP_NUMEQUAL && tokens[2] == OP_VERIFY }));
+    assert!(tof_tokens.ends_with(&[OP_2.to_string(), OP_NUMEQUAL.to_string()]));
 
     // Default leaf: the operator key tweaked by twoOfTwo.
     let tof_leaf = leaf_asm(&output, "twoOfTwo", "twoOfTwo");
@@ -117,9 +117,7 @@ fn test_threshold_multisig() {
             .count(),
         4
     );
-    assert!(fof_tokens
-        .windows(3)
-        .any(|tokens| { tokens[0] == OP_5 && tokens[1] == OP_NUMEQUAL && tokens[2] == OP_VERIFY }));
+    assert!(fof_tokens.ends_with(&[OP_5.to_string(), OP_NUMEQUAL.to_string()]));
 
     // Default leaf: the operator key tweaked by fiveOfFive.
     let fof_leaf = leaf_asm(&output, "fiveOfFive", "fiveOfFive");
@@ -144,18 +142,10 @@ fn test_threshold_multisig() {
             .count(),
         4
     );
-    assert!(three_tokens.windows(3).any(|tokens| {
-        tokens[0] == OP_3 && tokens[1] == OP_GREATERTHANOREQUAL && tokens[2] == OP_VERIFY
-    }));
-    let success = three_tokens
-        .iter()
-        .rposition(|token| token == OP_1)
-        .expect("explicit success result");
+    // The threshold comparison is the script's result, so nothing may follow it.
     assert!(
-        three_tokens[success + 1..]
-            .iter()
-            .all(|token| token == "OP_NIP"),
-        "only frame cleanup may follow the success result: {three_tokens:?}"
+        three_tokens.ends_with(&[OP_3.to_string(), OP_GREATERTHANOREQUAL.to_string()]),
+        "{three_tokens:?}"
     );
 
     // Default leaf: the operator key tweaked by threeOfFive.

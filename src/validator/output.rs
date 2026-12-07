@@ -43,7 +43,6 @@ pub(crate) fn validate_output(output: &ContractJson) -> Vec<ValidationError> {
                     continue;
                 }
             };
-            let mut pushed = HashSet::new();
             if arkade
                 .asm
                 .iter()
@@ -52,7 +51,7 @@ pub(crate) fn validate_output(output: &ContractJson) -> Vec<ValidationError> {
                         && token.ends_with('>')
                         && !token.starts_with("<CONTRACT:")
                 })
-                .any(|token| !placeholders.contains(token) || !pushed.insert(token))
+                .any(|token| !placeholders.contains(token))
             {
                 issues.push(ValidationError::InvalidPlaceholder { group: name() });
             }

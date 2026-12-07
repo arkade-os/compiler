@@ -155,7 +155,7 @@ fn fingerprint_identifies_artifact_content() {
     pinned.compiler.as_mut().unwrap().version = "0.0.0".into();
     assert_eq!(
         digest(&pinned),
-        "sha256:7d5202a2912d27e3bb85c10cd4f3a0b6b84431ab3296390b0f4bfb8d5f60e79f"
+        "sha256:ea4dbb4ba8761429938b10e1ddd34a1dbe4fc65d1baa2436287699bea8246e2f"
     );
     assert_eq!(first.fingerprint, second.fingerprint);
     let commented = arkade_compiler::compile(&format!("{source}\n// comment\n")).unwrap();

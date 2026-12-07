@@ -36,11 +36,14 @@ contract Vault(Policy policy, pubkey owner) {
     assert_eq!(arkade_inputs(&output, "spend"), ["sig", "amount"]);
     assert_eq!(witness_names(&output, "spend", "spend"), ["operatorSig"]);
     let asm = arkade_asm_tokens(&output, "spend");
-    // Twice-read leaves keep slots; `owner` is read once and `limits[1]` never.
-    assert_eq!(&asm[..2], ["<policy.limits.0>", "<policy.minimum>"]);
-    assert!(asm.windows(2).any(|w| w == ["<owner>", "OP_CHECKSIG"]));
+    assert_eq!(
+        asm.join(" "),
+        "<owner> OP_CHECKSIG OP_VERIFY OP_1 OP_ADD \
+         <policy.minimum> <policy.limits.0> OP_GREATERTHAN \
+         OP_IF <policy.minimum> OP_ELSE <policy.limits.0> OP_ENDIF \
+         OP_1 OP_ROLL OP_1 OP_ROLL OP_GREATERTHANOREQUAL"
+    );
     assert!(!asm.iter().any(|s| s == "<policy.limits.1>"));
-    assert!(asm.iter().any(|s| s == "OP_PUT"));
     assert!(asm.iter().all(|s| !s.contains('$') && s != "OP_RETURN"));
     assert_eq!(
         leaf_asm(&output, "spend", "spend"),
@@ -131,11 +134,12 @@ contract C() {
 "#,
     )
     .expect("branched composite return");
-    let asm = arkade_asm_tokens(&output, "spend");
-    let end = asm.iter().rposition(|token| token == "OP_ENDIF").unwrap();
+    // `a` lies above `b`, so the taken branch moves it down over `b`'s slots.
     assert_eq!(
-        &asm[end + 1..end + 5],
-        ["OP_1", "OP_ROLL", "OP_1", "OP_ROLL"]
+        arkade_asm_tokens(&output, "spend").join(" "),
+        "OP_0 OP_PICK OP_0NOTEQUAL OP_1 OP_PICK OP_EQUALVERIFY \
+         OP_IF OP_1 OP_PUT OP_1 OP_PUT OP_ELSE OP_DROP OP_DROP OP_ENDIF \
+         OP_0 OP_GREATERTHANOREQUAL OP_NIP"
     );
 }
 

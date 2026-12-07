@@ -217,17 +217,19 @@ contract RecursiveVtxo(pubkey ownerPk, int exit) {
 
     // Parameters read only by the instantiation token need no stack slots.
     let expected_arkade: Vec<&str> = vec![
-        "0",
+        "OP_0",
         "OP_INSPECTOUTPUTSCRIPTPUBKEY",
-        "OP_SWAP",
-        "<CONTRACT:SingleSig(<ownerPk>,<exit>)>",
         "OP_1",
-        "OP_SWAP",
-        "OP_2",
         "OP_ROLL",
-        "OP_EQUALVERIFY",
-        "OP_NUMEQUALVERIFY",
+        "<CONTRACT:SingleSig(<ownerPk>,<exit>)>",
+        "OP_EQUAL",
         "OP_1",
+        "OP_ROLL",
+        "OP_1",
+        "OP_NUMEQUAL",
+        "OP_1",
+        "OP_ROLL",
+        "OP_VERIFY",
     ];
     assert_eq!(
         arkade_asm_tokens(&result, "send"),
@@ -353,7 +355,7 @@ contract ZeroArgUser(pubkey ownerPk) {
         "Expected <CONTRACT:RandomNum()> placeholder in {spend_asm:?}"
     );
     // The canonical copy `codeHash` hashes keeps them too, naming the child by its `codeHash`.
-    let canonical = r#"{"formatVersion":1,"contractName":"","constructorInputs":[{"name":"$0","type":"pubkey"}],"functions":[{"name":"$0","arkade":{"inputs":[],"asm":["0","OP_INSPECTOUTPUTSCRIPTPUBKEY","OP_SWAP","<CONTRACT:CHILD()>","OP_1","OP_SWAP","OP_2","OP_ROLL","OP_EQUALVERIFY","OP_NUMEQUALVERIFY","OP_1"]},"leaves":[{"name":"$0","witness":[{"name":"$0","type":"signature","encoding":"schnorr-64","injected":true}],"asm":["<OPERATOR_KEY:$0>","OP_CHECKSIG"]}]}]}"#
+    let canonical = r#"{"formatVersion":1,"contractName":"","constructorInputs":[{"name":"$0","type":"pubkey"}],"functions":[{"name":"$0","arkade":{"inputs":[],"asm":["OP_0","OP_INSPECTOUTPUTSCRIPTPUBKEY","OP_1","OP_ROLL","<CONTRACT:CHILD()>","OP_EQUAL","OP_1","OP_ROLL","OP_1","OP_NUMEQUAL","OP_1","OP_ROLL","OP_VERIFY"]},"leaves":[{"name":"$0","witness":[{"name":"$0","type":"signature","encoding":"schnorr-64","injected":true}],"asm":["<OPERATOR_KEY:$0>","OP_CHECKSIG"]}]}]}"#
         .replace("CHILD", &result.contracts["RandomNum"]);
     use sha2::Digest;
     let digest = sha2::Sha256::digest(canonical);

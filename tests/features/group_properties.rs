@@ -3,8 +3,8 @@ use arkade_compiler::compile;
 use arkade_compiler::opcodes::{
     OP_0, OP_1, OP_2DROP, OP_DROP, OP_FINDASSETGROUPBYASSETID, OP_INSPECTASSETGROUP,
     OP_INSPECTASSETGROUPASSETID, OP_INSPECTASSETGROUPCTRL, OP_INSPECTASSETGROUPMETADATAHASH,
-    OP_INSPECTASSETGROUPNUM, OP_INSPECTASSETGROUPSUM, OP_NIP, OP_NUMEQUALVERIFY, OP_SUB, OP_SWAP,
-    OP_TXID,
+    OP_INSPECTASSETGROUPNUM, OP_INSPECTASSETGROUPSUM, OP_NIP, OP_NUMEQUAL, OP_NUMEQUALVERIFY,
+    OP_SUB, OP_SWAP, OP_TXID,
 };
 
 use crate::common::arkade_asm;
@@ -313,7 +313,7 @@ fn test_group_num_io_together() {
 }
 
 /// tx.assetGroups[k].outputs[j].amount emits OP_INSPECTASSETGROUP (source=1
-/// for outputs) followed by two OP_NIP to drop type and data, leaving amount.
+/// for outputs), uses the amount on top and drops type and data with two OP_NIP.
 #[test]
 fn test_group_io_access_output_amount() {
     let code = r#"
@@ -327,12 +327,19 @@ fn test_group_io_access_output_amount() {
 
     let output = compile(code).expect("group IO access compiles");
     let asm = common::arkade_asm_tokens(&output, "spend");
-    let window = asm
-        .windows(4)
-        .find(|w| w[0] == OP_1 && w[1] == OP_INSPECTASSETGROUP && w[2] == OP_NIP && w[3] == OP_NIP);
     assert!(
-        window.is_some(),
-        "expected OP_1 {OP_INSPECTASSETGROUP} {OP_NIP} {OP_NIP}: {asm:?}"
+        asm.ends_with(
+            &[
+                OP_1,
+                OP_INSPECTASSETGROUP,
+                OP_0,
+                "OP_GREATERTHANOREQUAL",
+                OP_NIP,
+                OP_NIP
+            ]
+            .map(String::from)
+        ),
+        "{asm:?}"
     );
 }
 
@@ -487,7 +494,10 @@ fn group_records_are_values_from_one_inspection() {
     assert!(spend.contains("OP_1 OP_INSPECTASSETGROUP"), "{spend}");
     // Field by field over type, index and amount.
     assert_eq!(count("same", OP_INSPECTASSETGROUP), 2);
-    assert_eq!(count("same", OP_NUMEQUALVERIFY), 3);
+    assert_eq!(
+        count("same", OP_NUMEQUALVERIFY) + count("same", OP_NUMEQUAL),
+        3
+    );
     assert_eq!(count("helpers", OP_INSPECTASSETGROUP), 2);
 
     let body = |statement: &str| {
@@ -542,22 +552,25 @@ fn test_group_access_as_constructor_argument_is_parsed() {
 
 #[test]
 fn inline_group_properties_emit_their_opcode() {
-    for (property, opcode) in [
-        ("numInputs", "OP_INSPECTASSETGROUPNUM"),
-        ("numOutputs", "OP_INSPECTASSETGROUPNUM"),
-        ("sumInputs", "OP_INSPECTASSETGROUPSUM"),
-        ("sumOutputs", "OP_INSPECTASSETGROUPSUM"),
+    for (property, fragments) in [
+        ("numInputs", &["OP_INSPECTASSETGROUPNUM"][..]),
+        ("numOutputs", &["OP_INSPECTASSETGROUPNUM"]),
+        ("sumInputs", &["OP_INSPECTASSETGROUPSUM"]),
+        ("sumOutputs", &["OP_INSPECTASSETGROUPSUM"]),
         (
             "delta",
-            "OP_DUP OP_1 OP_INSPECTASSETGROUPSUM OP_SWAP OP_0 OP_INSPECTASSETGROUPSUM OP_SUB",
+            &[
+                "OP_1 OP_INSPECTASSETGROUPSUM",
+                "OP_0 OP_INSPECTASSETGROUPSUM OP_SUB",
+            ],
         ),
-        ("hasControl", "OP_INSPECTASSETGROUPCTRL OP_NIP OP_NIP"),
-        ("controlAssetId", "OP_INSPECTASSETGROUPCTRL OP_VERIFY"),
-        ("metadataHash", "OP_INSPECTASSETGROUPMETADATAHASH"),
-        ("assetId", "OP_INSPECTASSETGROUPASSETID"),
+        ("hasControl", &["OP_INSPECTASSETGROUPCTRL", "OP_NIP OP_NIP"]),
+        ("controlAssetId", &["OP_INSPECTASSETGROUPCTRL OP_VERIFY"]),
+        ("metadataHash", &["OP_INSPECTASSETGROUPMETADATAHASH"]),
+        ("assetId", &["OP_INSPECTASSETGROUPASSETID"]),
         (
             "isFresh",
-            "OP_INSPECTASSETGROUPASSETID OP_DROP OP_TXID OP_EQUAL",
+            &["OP_INSPECTASSETGROUPASSETID OP_DROP OP_TXID OP_EQUAL"],
         ),
     ] {
         for group in [
@@ -569,7 +582,13 @@ fn inline_group_properties_emit_their_opcode() {
             );
             let output = compile(&code).unwrap_or_else(|error| panic!("{code}: {error}"));
             let asm = arkade_asm(&output, "spend");
-            assert!(asm.contains(opcode), "{group}.{property}: {asm}");
+            let mut rest = asm.as_str();
+            for fragment in fragments {
+                let at = rest
+                    .find(fragment)
+                    .unwrap_or_else(|| panic!("{group}.{property}: {asm}"));
+                rest = &rest[at + fragment.len()..];
+            }
         }
     }
 }

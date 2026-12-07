@@ -263,7 +263,7 @@ mod tests {
         );
         for (placeholders, valid) in [
             (["<values.0>", "<limit>"], true),
-            (["<limit>", "<limit>"], false),
+            (["<limit>", "<limit>"], true),
             (["<unknown>", "<limit>"], false),
         ] {
             let mut output = output.clone();

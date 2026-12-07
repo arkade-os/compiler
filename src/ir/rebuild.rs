@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use super::stack::Origin;
 use super::{Function, InstId, InstKind, Module, RegionId, Ty, ValueId};
 
 pub(super) trait Rewrite {
@@ -20,6 +21,8 @@ pub(super) struct Rebuild<'a> {
     pub(super) from: &'a Function,
     pub(super) to: &'a mut Function,
     pub(super) values: HashMap<ValueId, ValueId>,
+    /// The call an inlined body is copied for: its statement replaces any of another file.
+    pub(super) site: Origin,
 }
 
 impl Module {
@@ -46,6 +49,7 @@ impl Function {
             from: self,
             to: &mut copy,
             values: renamed.collect(),
+            site: None,
         };
         let yields = ir.region(pass, self.body, body);
         copy.regions[body].yields = yields;
@@ -86,7 +90,7 @@ impl Rebuild<'_> {
         };
         let types = self.from.types(&inst.results);
         let (copy, then_copy, else_copy) = self.to.push_if(into, args[0], &types);
-        self.to.insts[copy].origin = inst.origin;
+        self.to.insts[copy].origin = self.origin(id);
         let yields = self.region(pass, then, then_copy);
         self.to.regions[then_copy].yields = yields;
         let yields = self.region(pass, otherwise, else_copy);
@@ -122,7 +126,16 @@ impl Rebuild<'_> {
         into: RegionId,
     ) -> Vec<ValueId> {
         let copy = self.to.push(into, kind, args, types);
-        self.to.insts[copy].origin = self.from.insts[id].origin;
+        self.to.insts[copy].origin = self.origin(id);
+        self.to.insts[copy].check = self.from.insts[id].check.clone();
         self.to.insts[copy].results.clone()
+    }
+
+    fn origin(&self, id: InstId) -> Origin {
+        let origin = self.from.insts[id].origin;
+        match (self.site, origin) {
+            (Some(site), Some((file, _))) if file != site.0 => Some(site),
+            _ => origin,
+        }
     }
 }

@@ -65,7 +65,7 @@ fn analysis_errors_stop_compilation_and_code_generation_errors_wait_for_it() {
         .unwrap();
     assert_eq!(error.code.as_deref(), Some("emission"));
     let span = error.span.expect("located");
-    assert_eq!(&source[span.start..span.end], "require(xs[i + 1] == x);");
+    assert_eq!(&source[span.start..span.end], "i + 1");
 }
 
 #[test]

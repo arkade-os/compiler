@@ -1,9 +1,9 @@
 use crate::common;
 use crate::common::{compile_unoptimized as compile, opcode_count_in_arkade};
 use arkade_compiler::opcodes::{
-    OP_ADD, OP_BOOLAND, OP_CHECKSIG, OP_CHECKSIGFROMSTACK, OP_DUP, OP_ENDIF,
-    OP_INSPECTASSETGROUPASSETID, OP_INSPECTINPUTOUTPOINT, OP_MOD, OP_NOT, OP_NUMEQUAL,
-    OP_NUMEQUALVERIFY, OP_PICK, OP_PUT, OP_ROLL, OP_SHA256, OP_SWAP, OP_VERIFY, OP_WITHIN,
+    OP_ADD, OP_BOOLAND, OP_CHECKSIG, OP_CHECKSIGFROMSTACK, OP_ENDIF, OP_INSPECTASSETGROUPASSETID,
+    OP_INSPECTINPUTOUTPOINT, OP_MOD, OP_NOT, OP_NUMEQUAL, OP_PICK, OP_PUT, OP_SHA256, OP_VERIFY,
+    OP_WITHIN,
 };
 
 #[test]
@@ -151,16 +151,20 @@ contract Vault(Policy policy) {
     let arkade = output.functions[0].arkade.as_ref().expect("Arkade Script");
     assert_eq!(arkade.inputs[0].name, "candidate");
     assert_eq!(arkade.inputs[0].param_type, "Policy");
-    // Constructor leaves are pushed at their only read; `limits` is only measured.
+    // `limits` is only measured, so its constructor leaves are never pushed.
     let asm = arkade.asm.join(" ");
     assert!(
+        asm.starts_with("OP_5 OP_ROLL OP_SIZE 32 OP_EQUALVERIFY"),
+        "{asm}"
+    );
+    assert!(
         asm.contains(&format!(
-            "OP_4 OP_ROLL <policy.primary.key> OP_6 OP_ROLL OP_SWAP {OP_CHECKSIGFROMSTACK}"
+            "OP_5 OP_ROLL OP_1 OP_ROLL <policy.primary.key> {OP_CHECKSIGFROMSTACK} OP_VERIFY"
         )),
         "{asm}"
     );
     assert!(
-        asm.contains("OP_3 OP_PICK <policy.primary.weight> OP_GREATERTHANOREQUAL"),
+        asm.contains("OP_DROP OP_DROP OP_DROP <policy.primary.weight> OP_GREATERTHANOREQUAL"),
         "{asm}"
     );
     assert!(!asm.contains("policy.limits"), "{asm}");
@@ -281,13 +285,12 @@ contract C(Pair left) {
     )
     .expect("struct equality compares leaf by leaf");
     let asm = common::arkade_asm_tokens(&output, "spend");
-    assert_eq!(
-        asm.iter()
-            .filter(|token| *token == OP_NUMEQUALVERIFY)
-            .count(),
-        4,
-        "every leaf of the nested struct is verified: {asm:?}"
-    );
+    for leaf in ["<left.a.x>", "<left.a.y>", "<left.b.x>", "<left.b.y>"] {
+        assert!(asm.contains(&leaf.to_string()), "{leaf}: {asm:?}");
+    }
+    // Three results are verified; the fourth is the script's final value.
+    let count = |op: &str| asm.iter().filter(|token| *token == op).count();
+    assert_eq!((count(OP_NUMEQUAL), count(OP_VERIFY)), (4, 3), "{asm:?}");
 
     let mismatch = compile(
         r#"
@@ -338,8 +341,7 @@ fn struct_inequality_checks_the_final_leaf() {
     assert_eq!(asm.iter().filter(|token| *token == OP_NUMEQUAL).count(), 4);
     assert_eq!(asm.iter().filter(|token| *token == OP_BOOLAND).count(), 3);
     assert!(
-        asm.windows(4)
-            .any(|tokens| tokens == [OP_NUMEQUAL, OP_BOOLAND, OP_NOT, OP_VERIFY]),
+        asm.ends_with(&[OP_BOOLAND.to_string(), OP_NOT.to_string()]),
         "{asm:?}"
     );
 }
@@ -359,7 +361,7 @@ contract C() {
 "#,
     )
     .expect("helper parameter types stay inside the helper");
-    assert!(common::arkade_asm(&after_call, "spend").contains(OP_NUMEQUALVERIFY));
+    assert_eq!(opcode_count_in_arkade(&after_call, "spend", OP_NUMEQUAL), 3);
 
     let after_block = compile(
         r#"
@@ -513,9 +515,11 @@ contract C() {
     assert_eq!(common::arkade_inputs(&output, "spend"), ["index", "next"]);
     let asm = &script.asm;
     assert!(asm.iter().any(|token| token == OP_PUT), "{asm:?}");
-    assert!(
-        asm.windows(5)
-            .any(|tokens| { tokens == [OP_DUP, "OP_0", "OP_3", OP_WITHIN, OP_VERIFY] }),
+    assert_eq!(
+        asm.windows(4)
+            .filter(|tokens| *tokens == ["OP_0", "OP_3", OP_WITHIN, OP_VERIFY])
+            .count(),
+        2,
         "missing bounds check: {asm:?}"
     );
 }
@@ -591,7 +595,7 @@ contract C() {
         .expect("Arkade Script")
         .asm;
     assert!(asm.iter().all(|token| !token.contains("policy.")));
-    assert!(asm.iter().filter(|token| *token == OP_PICK).count() >= 2);
+    assert!(asm.windows(2).any(|tokens| tokens == ["OP_1", OP_PICK]));
     assert!(asm.iter().any(|token| token == OP_NUMEQUAL));
 }
 
@@ -618,14 +622,13 @@ contract C(Snapshot expected) {
         .as_ref()
         .expect("Arkade Script")
         .asm;
-    assert_eq!(asm[0], "<expected.minimumVout>");
-    assert!(asm
-        .windows(2)
-        .any(|tokens| tokens == ["<expected.outpoint.vout>", "OP_GREATERTHANOREQUAL"]));
+    assert!(asm.windows(3).any(|tokens| tokens
+        == [
+            OP_INSPECTINPUTOUTPOINT,
+            "<expected.outpoint.vout>",
+            "OP_GREATERTHANOREQUAL"
+        ]));
     assert!(asm.iter().all(|token| token != "<expected.outpoint.txid>"));
-    assert!(asm.iter().any(|token| token == OP_INSPECTINPUTOUTPOINT));
-    assert!(asm.iter().any(|token| token == OP_SWAP));
-    assert!(asm.iter().filter(|token| *token == OP_ROLL).count() >= 2);
 }
 
 #[test]
@@ -753,15 +756,13 @@ contract C(Point origin, bytes32 t) {{
     assert_eq!(
         common::arkade_asm_tokens(&tunnel, "spend"),
         [
-            "0",
-            "7",
+            "OP_0",
+            "OP_7",
             "<t>",
             "OP_3",
             "OP_ROLL",
-            "1",
-            "OP_TUNNEL",
-            "OP_VERIFY",
-            "OP_1"
+            "OP_1",
+            "OP_TUNNEL"
         ]
     );
 }

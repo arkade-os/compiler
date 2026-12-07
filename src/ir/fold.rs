@@ -6,12 +6,23 @@ use std::collections::HashMap;
 
 use super::eval::{eval, truth};
 use super::rebuild::{Rebuild, Rewrite};
-use super::{Def, InstId, InstKind, Literal, Module, RegionId, ValueId};
+use super::stack::Origin;
+use super::{Check, Def, InstId, InstKind, Literal, Module, RegionId, ValueId};
 use crate::opcodes::Opcode;
 
 impl Module {
     pub(crate) fn fold(&self) -> Module {
         self.map(|function| function.rebuild(&mut Folder::default()))
+    }
+
+    /// The first source check that fails on constants in code that runs, with its value and the
+    /// statement it is in.
+    pub(crate) fn failed_check(&self) -> Option<(Check, Literal, Origin)> {
+        self.functions.iter().find_map(|(_, function)| {
+            let mut folder = Folder::default();
+            function.rebuild(&mut folder);
+            folder.failed
+        })
     }
 }
 
@@ -19,6 +30,7 @@ impl Module {
 struct Folder {
     /// The copy's values known to be constants.
     constants: HashMap<ValueId, Literal>,
+    failed: Option<(Check, Literal, Origin)>,
 }
 
 impl Rewrite for Folder {
@@ -42,6 +54,10 @@ impl Rewrite for Folder {
             (InstKind::Op(opcode), Some(literals)) if inst.results.len() == 1 => {
                 match eval(*opcode, &literals) {
                     Some(literal) => {
+                        if let (Some(check), Some(false)) = (&inst.check, truth(&literal)) {
+                            let failed = (check.clone(), literals[0].clone(), inst.origin);
+                            self.failed.get_or_insert(failed);
+                        }
                         let constant = InstKind::Const(literal.clone());
                         let results = ir.push(id, constant, Vec::new(), into);
                         self.constants.insert(results[0], literal);

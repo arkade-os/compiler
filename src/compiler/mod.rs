@@ -17,7 +17,7 @@ use crate::models::{
 };
 use crate::opcodes::Opcode;
 use crate::validator;
-use crate::{hir, imports, types};
+use crate::{hir, imports, ir, types};
 use error::{CompileErrorKind, InternalError};
 
 pub mod tapscript;
@@ -61,7 +61,7 @@ enum StackItem {
 }
 
 /// Data and alt stack items the VM allows at once (`txscript.MaxStackSize`).
-const MAX_STACK_ITEMS: usize = 1000;
+pub(crate) const MAX_STACK_ITEMS: usize = 1000;
 /// Bytes the VM allows in a script (`txscript.MaxScriptSize`).
 const MAX_SCRIPT_SIZE: usize = 10_000;
 /// Iterations a loop and the loops nested in it may unroll, checked before unrolling. An
@@ -489,6 +489,8 @@ pub(crate) fn prepare(
 }
 
 pub(crate) fn emit(
+    program: &hir::Program,
+    entry: hir::FileId,
     contract: &Contract,
     leaves: &[tapscript::CheckedLeaf],
     source: SourceBundle,
@@ -522,16 +524,81 @@ pub(crate) fn emit(
         warnings,
     };
 
+    let module = ir::lower::lower(program, entry)
+        .map_err(|unsupported| InternalError::Ir {
+            message: unsupported.0,
+        })?
+        .inline();
+    if let Some((check, value, origin)) = module.failed_check() {
+        let value = match value {
+            ir::Literal::Int(number) => number,
+            ir::Literal::Bytes(_) => unreachable!("a check compares numbers"),
+        };
+        let (error, at) = match check {
+            ir::Check::Index { len, array, at } => {
+                let array = array.unwrap_or_else(|| format!("an array of {len}"));
+                let error = CompileErrorKind::IndexOutOfRange {
+                    index: value,
+                    array,
+                };
+                (error, Some(at))
+            }
+            ir::Check::Threshold => (CompileErrorKind::MultisigThresholdRange, None),
+        };
+        // Spans of an imported helper index another file: its call's statement stands in.
+        let span = match (at, origin) {
+            (Some((file, span)), _) if file == entry => Some(span),
+            (_, origin) => origin.map(|(_, statement)| statement),
+        };
+        let error = CompileError::from(error);
+        return Err(match span {
+            Some(span) => error.at(span),
+            None => error,
+        });
+    }
+    // Before folding, which could turn a push the VM rejects into a constant result.
+    for (_, ir) in module.functions.iter() {
+        let oversized = ir.insts.iter().any(|(_, inst)| match &inst.kind {
+            ir::InstKind::Const(literal) => literal_op(literal).pushes_more_than(MAX_ELEMENT_SIZE),
+            _ => false,
+        });
+        if oversized {
+            let span = contract
+                .functions
+                .iter()
+                .find(|f| f.name == ir.name)
+                .map(|f| f.span);
+            let error = CompileError::from(CompileErrorKind::ElementSizeLimit {
+                function: ir.name.clone(),
+            });
+            return Err(match span {
+                Some(span) => error.at(span),
+                None => error,
+            });
+        }
+    }
+    let module = module.optimize(options);
     let mut scripts: HashMap<String, ArkadeScript> = HashMap::new();
     for function in contract.functions.iter().filter(|f| !f.is_private) {
+        let Some((_, ir)) = module
+            .functions
+            .iter()
+            .find(|(_, ir)| ir.name == function.name)
+        else {
+            return Err(InternalError::Ir {
+                message: format!("no IR for '{}'", function.name),
+            }
+            .into());
+        };
         scripts.insert(
             function.name.clone(),
             arkade_script_for(
                 function,
+                ir,
+                entry,
                 &contract.parameters,
                 &contract.structs,
-                &contract.functions,
-                options.optimize,
+                options,
             )
             .map(|(inputs, ops, costs)| ArkadeScript {
                 inputs,
@@ -760,92 +827,28 @@ pub(crate) fn expanded_placeholder_params(
 /// operator's limits rather than enforcing defaults here.
 fn arkade_script_for(
     function: &Function,
+    ir: &ir::Function,
+    entry: hir::FileId,
     constructor_parameters: &[Parameter],
     structs: &[StructDefinition],
-    functions: &[Function],
-    optimize: bool,
+    options: crate::CompileOptions,
 ) -> Result<(Vec<FunctionInput>, Vec<Spanned>, Vec<Cost>)> {
-    let inputs = function_inputs(&function.parameters);
-    let references = references::referenced_parameters(&function.statements, functions);
-    let retained_parameters = constructor_parameters
-        .iter()
-        .filter(|parameter| references.contains(parameter.name.as_str()))
-        .cloned()
-        .collect::<Vec<_>>();
-    let new = |inlined: &HashSet<Path>| -> Result<Generator> {
-        let mut generator =
-            Generator::new(&function.parameters, &retained_parameters, structs, inlined)?;
-        generator.optimize = optimize;
-        generator.functions = functions.to_vec();
-        Ok(generator)
-    };
-    let mut counting = new(&Default::default())?;
-    if !optimize {
-        let mut checked = HashSet::new();
-        lowering::check_folded(
-            &function.statements,
-            &counting.scope,
-            &counting.constructor_scope,
-            structs,
-            functions,
-            &mut checked,
-        )?;
-    }
-    let body = counting.lower(&function.statements)?;
-    emit_body(&body, &mut counting)?;
-    // A leaf read once costs no more as an inline push than as a prologue slot; an unread leaf is never pushed.
-    let mut inlined = HashSet::new();
-    for parameter in &retained_parameters {
-        for_each_expanded_param(parameter, structs, |_, binding_name, _| {
-            if counting
-                .constructor_reads
-                .get(&binding_name)
-                .copied()
-                .unwrap_or(0)
-                <= 1
-            {
-                inlined.insert(binding_name);
-            }
-        })?;
-    }
-    // A wide literal is bound once when its pushes cost more than one push, a 3-byte read per
-    // use and a final drop.
-    let hoisted: Vec<_> = counting
-        .wide_pushes
-        .iter()
-        .filter(|&(literal, &uses)| {
-            let width = Op::Push(literal.to_string()).min_size(&|_| 0);
-            optimize && uses * width > width + 3 * uses + 1
+    let script =
+        ir::stack::compile(ir, options).map_err(|message| InternalError::Ir { message })?;
+    let ops: Vec<Spanned> = ir::stack::ops(&script.block)
+        .into_iter()
+        .map(|(op, origin)| {
+            (
+                op,
+                origin
+                    .filter(|(file, _)| *file == entry)
+                    .map(|(_, span)| span),
+            )
         })
-        .map(|(literal, _)| literal.clone())
         .collect();
-    let emit = |analysis: Generator, hoisted: &[String]| -> Result<(Vec<Spanned>, usize)> {
-        let mut generator = new(&inlined)?;
-        generator.final_reads = analysis.final_reads;
-        generator.read_cursor = Some(0);
-        emit_function(&body, &mut generator, hoisted)?;
-        if generator.read_cursor != Some(generator.final_reads.len()) {
-            return Err(InternalError::FinalUseDiverged.into());
-        }
-        let (mut ops, mut peak) = generator.finish()?;
-        if optimize {
-            let (optimized, raise) = optimization::optimize(ops);
-            ops = optimized;
-            peak += raise;
-        }
-        Ok((ops, peak))
-    };
-    // Without inlined leaves the counting pass already has the emission layout.
-    let analysis = if inlined.is_empty() {
-        counting
-    } else {
-        let mut analysis = new(&inlined)?;
-        emit_body(&body, &mut analysis)?;
-        analysis
-    };
-    let (mut ops, mut peak) = emit(analysis, &[])?;
+    let peak = script.peak;
     let mut widths = HashMap::new();
-    for parameter in &retained_parameters {
+    for parameter in constructor_parameters {
         for leaf in
             models::flatten_value(&Path::new(&parameter.name), &parameter.param_type, structs)?
         {
@@ -861,19 +864,7 @@ fn arkade_script_for(
     let width = |name: &str| widths.get(name).copied().unwrap_or(0);
     // A lower bound: a variable-width parameter counts as its shortest push, so an instance
     // with long values can still exceed the limit.
-    let size_of =
-        |ops: &[Spanned]| -> usize { ops.iter().map(|(op, _)| op.min_size(&width)).sum() };
-    // Bound at the start, the literals sit below every local, so assigning the top local still
-    // replaces it in place. They deepen reads of the inputs below them, so they are kept only
-    // when the script gets smaller.
-    if !hoisted.is_empty() {
-        let mut analysis = new(&inlined)?;
-        emit_function(&body, &mut analysis, &hoisted)?;
-        let (hoisted_ops, hoisted_peak) = emit(analysis, &hoisted)?;
-        if size_of(&hoisted_ops) < size_of(&ops) && hoisted_peak <= MAX_STACK_ITEMS {
-            (ops, peak) = (hoisted_ops, hoisted_peak);
-        }
-    }
+    let size: usize = ops.iter().map(|(op, _)| op.min_size(&width)).sum();
     if peak > MAX_STACK_ITEMS {
         return Err(CompileErrorKind::StackLimit {
             function: function.name.clone(),
@@ -881,7 +872,6 @@ fn arkade_script_for(
         }
         .into());
     }
-    let size = size_of(&ops);
     if size > MAX_SCRIPT_SIZE {
         return Err(CompileErrorKind::ScriptSizeLimit {
             function: function.name.clone(),
@@ -918,7 +908,17 @@ fn arkade_script_for(
     for (opcode, count) in executions {
         costs.push(cost(opcode.name(), count));
     }
-    Ok((inputs, ops, costs))
+    Ok((function_inputs(&function.parameters), ops, costs))
+}
+
+fn literal_op(literal: &ir::Literal) -> Op {
+    match literal {
+        ir::Literal::Int(number) => Op::Push(number.clone()),
+        ir::Literal::Bytes(bytes) => Op::Push(format!(
+            "0x{}",
+            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        )),
+    }
 }
 
 /// Runs of `ops` from one statement, located in `source`.

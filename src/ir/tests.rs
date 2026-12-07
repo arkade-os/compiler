@@ -770,26 +770,25 @@ fn constants_fold_and_a_branch_on_a_constant_keeps_its_arm() {
   v5: int = const 2
   v6: int = const 1
   v7: bool = const 1
-  v8: int = const 5
-  v9: int = const -5
-  v10: int = const 2
-  v11: int = const -10
-  v12: bool = OP_LESSTHAN v0, v11
-  OP_VERIFY v12
-  v13: bool = const 1
-  v14: int = const 7
-  v15: int = const 0
-  v16: int = OP_DIV v14, v15
-  v17: bool = OP_NUMNOTEQUAL v0, v16
-  OP_VERIFY v17
-  v18: bytes20 = const 0x0102030405060708090a0b0c0d0e0f1011121314
+  v8: int = const -5
+  v9: int = const 2
+  v10: int = const -10
+  v11: bool = OP_LESSTHAN v0, v10
+  OP_VERIFY v11
+  v12: bool = const 1
+  v13: int = const 7
+  v14: int = const 0
+  v15: int = OP_DIV v13, v14
+  v16: bool = OP_NUMNOTEQUAL v0, v15
+  OP_VERIFY v16
+  v17: bytes20 = const 0x0102030405060708090a0b0c0d0e0f1011121314
+  v18: int = const 20
   v19: int = const 20
-  v20: int = const 20
-  v21: bytes20 = const 0x0102030405060708090a0b0c0d0e0f1011121314
-  v22: bool = const 1
-  v23: bytes = const 0x021111111111111111111111111111111111111111111111111111111111111111
-  v24: pubkey = cast v23
-  v25: bool = const 1
+  v20: bytes20 = const 0x0102030405060708090a0b0c0d0e0f1011121314
+  v21: bool = const 1
+  v22: bytes = const 0x021111111111111111111111111111111111111111111111111111111111111111
+  v23: pubkey = cast v22
+  v24: bool = const 1
   yield
 }
 ";

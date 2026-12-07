@@ -27,13 +27,16 @@ fn script_binds_program_and_version_from_one_inspection() {
         opcode_count_in_arkade(&output, "spend", OP_INSPECTINPUTSCRIPTPUBKEY),
         2
     );
-    let asm = arkade_asm_tokens(&output, "spend");
-    assert!(asm
-        .windows(3)
-        .any(|w| w == ["0", OP_INSPECTOUTPUTSCRIPTPUBKEY, OP_SWAP]));
-    assert!(asm
-        .windows(3)
-        .any(|w| w == ["1", OP_INSPECTINPUTSCRIPTPUBKEY, OP_SWAP]));
+    let asm = arkade_asm_tokens(&output, "spend").join(" ");
+    // The version is on top, so the program is fetched from beneath it or kept when it is dropped.
+    assert!(
+        asm.contains("OP_0 OP_INSPECTOUTPUTSCRIPTPUBKEY OP_1 OP_ROLL <program> OP_EQUAL OP_VERIFY OP_1 OP_NUMEQUAL OP_VERIFY"),
+        "{asm}"
+    );
+    assert!(
+        asm.contains("OP_1 OP_INSPECTINPUTSCRIPTPUBKEY OP_DROP <program> OP_EQUAL"),
+        "{asm}"
+    );
 }
 
 const D: (&str, &str) = (
@@ -59,21 +62,16 @@ fn contract_instances_return_versioned_scripts() {
             let output = project("main.ark", &[("main.ark", &source), D])
                 .expect("script equality compares the program and version");
             let asm = arkade_asm_tokens(&output, "spend");
-            assert!(asm.windows(2).any(|w| w == ["<CONTRACT:D()>", OP_1]));
-            if comparison.contains(" == ") {
-                assert_eq!(
-                    [OP_EQUALVERIFY, OP_NUMEQUALVERIFY]
-                        .map(|opcode| asm.iter().filter(|op| *op == opcode).count()),
-                    [1, 1]
-                );
-            } else {
-                assert_eq!(
-                    [OP_EQUAL, OP_NUMEQUAL]
-                        .map(|opcode| asm.iter().filter(|op| *op == opcode).count()),
-                    [1, 1]
-                );
-                assert!(asm.iter().any(|op| op == OP_BOOLAND));
-            }
+            assert!(asm.iter().any(|op| op == "<CONTRACT:D()>"), "{asm:?}");
+            assert!(asm.windows(2).any(|w| w == [OP_1, OP_NUMEQUAL]), "{asm:?}");
+            assert_eq!(
+                [[OP_EQUAL, OP_EQUALVERIFY], [OP_NUMEQUAL, OP_NUMEQUALVERIFY]]
+                    .map(|ops| asm.iter().filter(|op| ops.contains(&op.as_str())).count()),
+                [1, 1],
+                "{asm:?}"
+            );
+            let negated = asm.ends_with(&[OP_BOOLAND.to_string(), OP_NOT.to_string()]);
+            assert_eq!(negated, comparison.contains(" != "), "{asm:?}");
             assert_eq!(output.functions.len(), 1);
             assert_eq!(output.functions[0].leaves.len(), 1);
             assert!(output.functions[0]
@@ -154,13 +152,16 @@ fn bare_asset_entry_binds_asset_id_and_amount_from_one_inspection() {
         1
     );
     let asm = arkade_asm_tokens(&output, "spend");
-    // [txid gidx amount] reverses so the first field is nearest the top.
-    assert!(asm
-        .windows(6)
-        .any(|w| w == ["1", "0", OP_INSPECTINASSETAT, OP_SWAP, OP_2, OP_ROLL]));
-    assert!(asm
-        .windows(6)
-        .any(|w| w == ["2", "1", OP_INSPECTOUTASSETAT, OP_SWAP, OP_2, OP_ROLL]));
+    let asm = asm.join(" ");
+    // The results sit as [txid gidx amount], amount on top.
+    assert!(
+        asm.contains("OP_1 OP_0 OP_INSPECTINASSETAT OP_2 OP_PICK <txid> OP_EQUAL OP_VERIFY OP_1 OP_PICK OP_2 OP_NUMEQUAL OP_VERIFY OP_0 OP_PICK 100 OP_GREATERTHANOREQUAL OP_VERIFY"),
+        "{asm}"
+    );
+    assert!(
+        asm.contains("OP_2 OP_1 OP_INSPECTOUTASSETAT OP_3 OP_ROLL OP_NUMEQUAL OP_NIP OP_NIP"),
+        "{asm}"
+    );
 }
 
 #[test]

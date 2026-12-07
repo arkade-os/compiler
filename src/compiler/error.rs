@@ -97,6 +97,7 @@ pub(crate) enum InternalError {
     UnloweredControlFlow,
     LeavesMismatch,
     ContractNotLoaded { name: String },
+    Ir { message: String },
 }
 
 impl fmt::Display for CompileErrorKind {
@@ -310,6 +311,7 @@ impl fmt::Display for InternalError {
             InternalError::ContractNotLoaded { name } => {
                 write!(f, "contract '{name}' is not loaded")
             }
+            InternalError::Ir { message } => write!(f, "{message}"),
         }
     }
 }

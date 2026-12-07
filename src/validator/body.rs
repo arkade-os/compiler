@@ -1507,6 +1507,15 @@ impl<'a> Checker<'a> {
         operands: &[ExprId],
         issues: &mut Vec<ValidationIssue>,
     ) {
+        let untyped = |&operand: &ExprId| match self.node(operand) {
+            Expr::ArrayLiteral(elements) => elements
+                .iter()
+                .any(|&element| matches!(self.node(element), Expr::StructLiteral { ty: None, .. })),
+            _ => false,
+        };
+        if operands.iter().any(untyped) {
+            issues.push(ValidationError::UntypedStructLiteral.into());
+        }
         let params = operands::find(name).expect("every registered builtin has a signature");
         let mut length = None;
         for (&operand, declared) in operands.iter().zip(params) {

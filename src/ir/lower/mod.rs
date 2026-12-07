@@ -15,7 +15,7 @@ use crate::hir::typeck::Types;
 use crate::hir::{consts, DefId, DefKind, FileId, Program};
 use crate::models::{self, GroupIOSource, Segment};
 use crate::opcodes::Opcode;
-use crate::operators::{BinaryOperator, OperatorClass};
+use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::properties::{GroupIoProperty, GroupProperty};
 use crate::types::group_io_source;
 
@@ -83,6 +83,7 @@ fn unsupported<T>(what: impl Into<String>) -> Result<T> {
 pub(crate) fn lower(program: &Program, file: FileId) -> Result<Module> {
     let mut context = Context {
         program,
+        entry: file,
         module: Module::default(),
         functions: HashMap::new(),
     };
@@ -99,6 +100,7 @@ pub(crate) fn lower(program: &Program, file: FileId) -> Result<Module> {
 
 struct Context<'a> {
     program: &'a Program,
+    entry: FileId,
     module: Module,
     functions: HashMap<DefId, FuncId>,
 }
@@ -254,6 +256,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                         true => (&[][..], rest),
                         false => (rest, &[][..]),
                     };
+                    self.at(*condition);
                     let condition = self.scalar(region, *condition)?;
                     return self.branch(
                         region,
@@ -314,6 +317,12 @@ impl<'a, 'c> Lowerer<'a, 'c> {
 
     fn statement(&mut self, region: RegionId, statement: StmtId) -> Result<()> {
         match &self.body.stmts[statement] {
+            // A lookup verifies that the group exists; its index, which may be 0, is no condition.
+            Stmt::Require { condition, .. }
+                if matches!(self.body.exprs[*condition], Expr::GroupLookup { .. }) =>
+            {
+                self.scalar(region, *condition)?;
+            }
             Stmt::Require { condition, .. } => {
                 let condition = self.scalar(region, *condition)?;
                 self.check(region, Opcode::Verify, &[condition]);
@@ -334,6 +343,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 then,
                 otherwise,
             } => {
+                self.at(*condition);
                 let condition = self.scalar(region, *condition)?;
                 let otherwise = otherwise.as_deref().unwrap_or_default();
                 let then = |this: &mut Self, arm| this.scoped(arm, then);
@@ -366,6 +376,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 iterable,
                 body,
             } => {
+                self.at(*iterable);
                 let Tree::Elements(elements) = self.expr(region, *iterable)? else {
                     return unsupported("iterating over a value that is not an array");
                 };
@@ -391,6 +402,13 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             }
         }
         Ok(())
+    }
+
+    /// Maps what follows to `expr`, as an `if` maps its branch to its condition.
+    fn at(&mut self, expr: ExprId) {
+        if let Some(&span) = self.map.exprs.get(&expr) {
+            self.origin = Some((self.file, span));
+        }
     }
 
     /// Lowers `statements`, whose own locals end with them.
@@ -582,7 +600,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         index: ExprId,
         value: Tree<ValueId>,
     ) -> Result<Tree<ValueId>> {
-        if let Ok(index) = self.constant_index(index) {
+        if let Some(index) = self.literal_index(index) {
             let mut elements = elements.to_vec();
             let Some(slot) = elements.get_mut(index) else {
                 return unsupported("a constant index past the end");
@@ -590,7 +608,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             *slot = value;
             return Ok(Tree::Elements(elements));
         }
-        let index = self.bounded_index(region, index, elements.len())?;
+        let index = self.bounded_index(region, index, elements.len(), None)?;
         let columns: Vec<Vec<ValueId>> = elements.iter().map(Tree::leaves).collect();
         let mut updated = vec![Vec::new(); elements.len()];
         for (leaf, &new) in value.leaves().iter().enumerate() {
@@ -626,12 +644,12 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 }
                 None => {
                     let root = self.place(region, array)?;
-                    self.index(region, &root, *index)?
+                    self.index(region, &root, *index, expr)?
                 }
             },
             Expr::IndexAccess { value, index } => {
                 let value = self.expr(region, *value)?;
-                self.index(region, &value, *index)?
+                self.index(region, &value, *index, expr)?
             }
             Expr::FieldAccess { value, field } if field == "txid" => {
                 let Expr::ArrayIndex { array, index } = &self.body.exprs[*value] else {
@@ -668,6 +686,15 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 Tree::Fields(lowered)
             }
             Expr::Unary { op, value } => {
+                if let (UnaryOperator::Neg, Expr::Literal(text)) = (op, &self.body.exprs[*value]) {
+                    if text.bytes().all(|byte| byte.is_ascii_digit()) {
+                        let negative = match text.trim_start_matches('0') {
+                            "" => "0".to_string(),
+                            _ => format!("-{text}"),
+                        };
+                        return Ok(Tree::Leaf(self.literal(region, &negative, expr)?));
+                    }
+                }
                 let value = self.scalar(region, *value)?;
                 let ty = self.function.values[value].ty;
                 Tree::Leaf(self.op(region, op.opcode(), &[value], ty))
@@ -941,17 +968,22 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         region: RegionId,
         value: &Tree<ValueId>,
         index: ExprId,
+        access: ExprId,
     ) -> Result<Tree<ValueId>> {
         let Tree::Elements(elements) = value else {
             return unsupported("indexing a value that is not an array");
         };
-        if let Ok(index) = self.constant_index(index) {
+        if let Some(index) = self.literal_index(index) {
             return match elements.get(index) {
                 Some(element) => Ok(element.clone()),
                 None => unsupported("a constant index past the end"),
             };
         }
-        let index = self.bounded_index(region, index, elements.len())?;
+        let array = self.types.exprs.get(&access).map(|element| {
+            let ty = HirTy::Array(Box::new(element.clone()), elements.len());
+            self.program.ark_type(self.file, &ty).as_str()
+        });
+        let index = self.bounded_index(region, index, elements.len(), array)?;
         let columns: Vec<Vec<ValueId>> = elements.iter().map(Tree::leaves).collect();
         let mut selected = Vec::new();
         for leaf in 0..columns[0].len() {
@@ -965,12 +997,38 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     }
 
     /// `index`, checked to be in `0..len`.
-    fn bounded_index(&mut self, region: RegionId, index: ExprId, len: usize) -> Result<ValueId> {
-        let index = self.scalar(region, index)?;
-        let (zero, len) = (self.int(region, 0), self.int(region, len));
-        let within = self.op(region, Opcode::Within, &[index, zero, len], Ty::Bool);
+    fn bounded_index(
+        &mut self,
+        region: RegionId,
+        index: ExprId,
+        len: usize,
+        array: Option<String>,
+    ) -> Result<ValueId> {
+        let at = (
+            self.file,
+            self.map.exprs.get(&index).copied().unwrap_or_default(),
+        );
+        let value = self.scalar(region, index)?;
+        let (zero, end) = (self.int(region, 0), self.int(region, len));
+        let within = self.op(region, Opcode::Within, &[value, zero, end], Ty::Bool);
+        self.checked(within, super::Check::Index { len, array, at });
         self.check(region, Opcode::Verify, &[within]);
-        Ok(index)
+        Ok(value)
+    }
+
+    /// Marks the `WITHIN` that defines `within` as `check`.
+    pub(super) fn checked(&mut self, within: ValueId, check: super::Check) {
+        if let super::Def::Result(inst, _) = self.function.values[within].def {
+            self.function.insts[inst].check = Some(check);
+        }
+    }
+
+    /// Whether `expr` is a number literal, and which.
+    fn literal_index(&self, expr: ExprId) -> Option<usize> {
+        match &self.body.exprs[expr] {
+            Expr::Literal(text) => text.parse().ok(),
+            _ => None,
+        }
     }
 
     fn constant_index(&self, expr: ExprId) -> Result<usize> {

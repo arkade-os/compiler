@@ -80,6 +80,20 @@ pub(crate) struct Inst {
     pub(crate) results: Vec<ValueId>,
     pub(crate) region: RegionId,
     pub(crate) origin: Option<(FileId, Span)>,
+    /// The source check a `WITHIN` makes, which is an error where it fails on constants.
+    pub(crate) check: Option<Check>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Check {
+    /// An index into an array of `len` elements, spelled by its type where lowering knows it,
+    /// at the index expression.
+    Index {
+        len: usize,
+        array: Option<String>,
+        at: (FileId, Span),
+    },
+    Threshold,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -124,10 +138,14 @@ pub(crate) enum Literal {
 impl Module {
     /// The entry functions, each with every call inlined and the passes `options` asks for.
     pub(crate) fn passes(&self, options: CompileOptions) -> Module {
-        let inlined = self.inline();
+        self.inline().optimize(options)
+    }
+
+    /// The passes after inlining that `options` asks for.
+    pub(crate) fn optimize(&self, options: CompileOptions) -> Module {
         match options.optimize {
-            true => inlined.fold().dce().gvn().split_checks(),
-            false => inlined.split_checks(),
+            true => self.fold().dce().gvn().split_checks(),
+            false => self.split_checks(),
         }
     }
 }
@@ -170,6 +188,7 @@ impl Function {
             results: Vec::new(),
             region,
             origin: None,
+            check: None,
         });
         for (index, &ty) in results.iter().enumerate() {
             let value = self.values.alloc(Value {

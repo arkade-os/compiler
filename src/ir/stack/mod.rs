@@ -8,6 +8,7 @@ mod simulate;
 mod tests;
 
 use super::{Function, Literal};
+use crate::compiler::{Op, MAX_STACK_ITEMS};
 use crate::diagnostics::Span;
 use crate::hir::FileId;
 use crate::opcodes::Opcode;
@@ -21,10 +22,20 @@ pub(crate) use simulate::equivalent;
 /// without `optimize` the one order that follows the source.
 pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Script, String> {
     let block = match options.optimize {
-        true => peephole::peephole(schedule::schedule(function)?),
+        true => peephole::peephole(schedule::schedule(function, false)?),
         false => schedule::schedule_in(function, schedule::Order::SOURCE)?,
     };
     let peak = simulate::checked_peak(function, &block)?;
+    if options.optimize && peak > MAX_STACK_ITEMS {
+        let block = peephole::peephole(schedule::schedule(function, true)?);
+        let repushed = simulate::checked_peak(function, &block)?;
+        if repushed < peak {
+            return Ok(Script {
+                block,
+                peak: repushed,
+            });
+        }
+    }
     Ok(Script { block, peak })
 }
 
@@ -103,60 +114,73 @@ pub(crate) fn print(block: &[Item]) -> String {
 
 /// `block`'s tokens and their runs.
 pub(crate) fn asm(block: &[Item]) -> (Vec<String>, Vec<Run>) {
+    let ops = ops(block);
+    let mut runs: Vec<Run> = Vec::new();
+    for (index, (_, origin)) in ops.iter().enumerate() {
+        let Some(origin) = *origin else {
+            continue;
+        };
+        match runs.last_mut() {
+            Some((run, last)) if *last == origin && run[1] == index => run[1] += 1,
+            _ => runs.push(([index, index + 1], origin)),
+        }
+    }
+    (ops.iter().map(|(op, _)| op.spell()).collect(), runs)
+}
+
+/// `block` as the artifact's instructions, each with the statement it comes from.
+pub(crate) fn ops(block: &[Item]) -> Vec<(Op, Origin)> {
     let mut asm = Asm::default();
     asm.block(block);
-    (asm.tokens, asm.runs)
+    asm.ops
 }
 
 #[derive(Default)]
 struct Asm {
-    tokens: Vec<String>,
-    runs: Vec<Run>,
+    ops: Vec<(Op, Origin)>,
     at: Origin,
 }
 
 impl Asm {
-    fn token(&mut self, token: String) {
-        let index = self.tokens.len();
-        self.tokens.push(token);
-        let Some(origin) = self.at else {
-            return;
-        };
-        match self.runs.last_mut() {
-            Some((run, last)) if *last == origin && run[1] == index => run[1] += 1,
-            _ => self.runs.push(([index, index + 1], origin)),
-        }
+    fn op(&mut self, op: impl Into<Op>) {
+        self.ops.push((op.into(), self.at));
     }
 
     fn block(&mut self, block: &[Item]) {
         for item in block {
             match item {
                 Item::Push(Push::Literal(Literal::Int(number))) => {
-                    let small = number.parse().ok().and_then(Opcode::small_int);
-                    self.token(small.map_or_else(|| number.clone(), |op| op.name().to_string()));
+                    match number.parse().ok().and_then(Opcode::small_int) {
+                        Some(opcode) => self.op(opcode),
+                        None => self.op(Op::Push(number.clone())),
+                    }
+                }
+                Item::Push(Push::Literal(Literal::Bytes(bytes))) if bytes.is_empty() => {
+                    self.op(Opcode::Int0);
                 }
                 Item::Push(Push::Literal(Literal::Bytes(bytes))) => {
                     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-                    self.token(format!("0x{hex}"));
+                    self.op(Op::Push(format!("0x{hex}")));
                 }
-                Item::Push(Push::Constructor(name)) => self.token(format!("<{name}>")),
-                Item::Push(Push::Contract { name, args }) => {
-                    self.token(format!("<CONTRACT:{name}({})>", args.join(",")));
-                }
-                Item::Op(opcode) => self.token(opcode.name().to_string()),
+                Item::Push(Push::Constructor(name)) => self.op(Op::Param(name.clone())),
+                Item::Push(Push::Contract { name, args }) => self.op(Op::Contract {
+                    name: name.clone(),
+                    args: args.iter().map(|arg| vec![Op::Push(arg.clone())]).collect(),
+                }),
+                Item::Op(opcode) => self.op(*opcode),
                 Item::Loc(origin) => self.at = *origin,
                 Item::GroupInput { field } => self.block(&group_input(*field)),
                 Item::If { then, otherwise } => {
                     let at = self.at;
-                    self.token(Opcode::If.name().to_string());
+                    self.op(Opcode::If);
                     self.block(then);
                     self.at = at;
                     if !otherwise.is_empty() {
-                        self.token(Opcode::Else.name().to_string());
+                        self.op(Opcode::Else);
                         self.block(otherwise);
                         self.at = at;
                     }
-                    self.token(Opcode::EndIf.name().to_string());
+                    self.op(Opcode::EndIf);
                 }
             }
         }

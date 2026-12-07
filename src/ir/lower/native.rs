@@ -4,8 +4,8 @@ use super::{layout, unsupported, Lowerer, Result, Tree};
 use crate::builtins::{Builtin, Lowering};
 use crate::hir::body::{Expr, ExprId, Res};
 use crate::hir::ty::Ty as HirTy;
-use crate::hir::DefKind;
-use crate::ir::{InstKind, Literal, RegionId, Ty, ValueId};
+use crate::hir::{consts, DefKind};
+use crate::ir::{Check, InstKind, Literal, RegionId, Ty, ValueId};
 use crate::models::{AssetLookupSource, GroupIOSource};
 use crate::opcodes::Opcode;
 use crate::properties::{
@@ -160,10 +160,14 @@ impl Lowerer<'_, '_> {
                 exceptions,
             } => {
                 let mut args = vec![self.scalar(region, *output_index)?];
-                let set = |&flag: &ExprId| matches!(&self.body.exprs[flag], Expr::Literal(l) if l == "true");
-                let flags = (policy.iter().enumerate())
-                    .filter(|(_, flag)| set(flag))
-                    .fold(0, |flags, (bit, _)| flags | 1 << bit);
+                let mut flags = 0;
+                for (bit, &flag) in policy.iter().enumerate() {
+                    match consts::evaluate_expr(self.program, self.body, flag).as_deref() {
+                        Ok("true" | "1") => flags |= 1 << bit,
+                        Ok("false" | "0") => {}
+                        _ => return unsupported("a tunnel policy flag that is not constant"),
+                    }
+                }
                 args.push(self.int(region, flags));
                 for &exception in exceptions {
                     args.extend(self.pair(region, exception)?);
@@ -178,13 +182,16 @@ impl Lowerer<'_, '_> {
             Expr::Call { name, .. } => return unsupported(format!("a call to `{name}`")),
             Expr::ContractInstance {
                 contract,
-                name,
+                name: name_written,
                 args,
             } => {
+                // The artifact names a child as the entry file does, by a stand-in where it must.
+                let names = &self.program.files[self.context.entry].names;
                 let name = match contract {
-                    Res::Def(def) => self.program.defs[*def].name.clone(),
-                    _ => name.clone(),
+                    Res::Def(def) => names.iter().find(|(_, d)| *d == def).map(|(n, _)| n),
+                    _ => None,
                 };
+                let name = name.cloned().unwrap_or_else(|| name_written.clone());
                 let args = args.iter().map(|&arg| self.deployed(arg));
                 let args = args.collect::<Result<Vec<_>>>()?.concat();
                 let kind = InstKind::Contract { name, args };
@@ -539,6 +546,7 @@ impl Lowerer<'_, '_> {
                 let threshold = self.scalar(region, args[2])?;
                 let (one, above) = (self.int(region, 1), self.int(region, all + 1));
                 let within = self.op(region, Opcode::Within, &[threshold, one, above], Ty::Bool);
+                self.checked(within, Check::Threshold);
                 self.check(region, Opcode::Verify, &[within]);
                 (threshold, Opcode::GreaterThanOrEqual)
             }

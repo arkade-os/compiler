@@ -475,7 +475,11 @@ contract BytesCasts(pubkey owner) {
     let asm = common::arkade_asm(&output, "spend");
     assert_eq!(asm.matches("OP_BIN2NUM").count(), 4, "{asm}");
     // `bytes(n > 0)` needs no normalization: the comparison already leaves 0 or 1.
-    assert_eq!(asm.matches("OP_0NOTEQUAL").count(), 5, "{asm}");
+    assert!(
+        asm.contains("OP_0 OP_GREATERTHAN 0x01 OP_EQUALVERIFY"),
+        "{asm}"
+    );
+    assert_eq!(asm.matches("OP_0NOTEQUAL").count(), 2, "{asm}");
     assert!(!asm.contains("OP_NUM2BIN"), "{asm}");
     // Only the h20 and h32 witness inputs are width-checked; widening casts add none.
     assert_eq!(asm.matches("OP_SIZE").count(), 2, "{asm}");
@@ -523,8 +527,8 @@ contract SameType(pubkey owner) {
     let asm = common::arkade_asm(&output, "spend");
     assert_eq!(
         asm.matches("OP_0NOTEQUAL").count(),
-        2,
-        "only the flag witness check and bool(2) convert: {asm}"
+        1,
+        "only the flag witness check converts; bool(flag) adds none: {asm}"
     );
     assert_eq!(
         asm.matches("OP_SIZE").count(),
@@ -537,9 +541,9 @@ contract SameType(pubkey owner) {
 fn sized_witness_inputs_check_width_at_entry() {
     let source = "contract C(bytes32 d) { function spend(bytes20 a, int n, bytes32[2] xs, bytes raw) { require(hash160(a) == hash160(raw)); require(sha256(xs[0]) == d); require(sha256(xs[1]) == d); require(n > 0); } }";
     let asm = common::arkade_asm(&common::compile_unoptimized(source).unwrap(), "spend");
-    // Inputs sit below the constructor prologue, first input on top.
+    // First input on top.
     assert!(
-        asm.starts_with("<d> OP_1 OP_PICK OP_SIZE 20 OP_EQUALVERIFY OP_DROP OP_3 OP_PICK OP_SIZE 32 OP_EQUALVERIFY OP_DROP OP_4 OP_PICK OP_SIZE 32 OP_EQUALVERIFY OP_DROP "),
+        asm.starts_with("OP_SIZE 20 OP_EQUALVERIFY OP_2 OP_ROLL OP_SIZE 32 OP_EQUALVERIFY OP_3 OP_ROLL OP_SIZE 32 OP_EQUALVERIFY "),
         "{asm}"
     );
     assert_eq!(asm.matches("OP_SIZE").count(), 3, "{asm}");
@@ -550,16 +554,26 @@ fn sized_witness_inputs_check_width_at_entry() {
 #[test]
 fn bool_witness_inputs_must_be_canonical_at_entry() {
     let source = "struct Flag { bool value; } contract C() { function spend(bool flag, Flag f, bool[2] fs) { require(flag); require(f.value != true); require(fs[0] != fs[1]); } }";
-    let check = "OP_DUP OP_0NOTEQUAL OP_EQUALVERIFY";
     let asm = common::arkade_asm(&common::compile_unoptimized(source).unwrap(), "spend");
     assert!(
-        asm.starts_with(&format!(
-            "OP_DUP {check} OP_1 OP_PICK {check} OP_2 OP_PICK {check} OP_3 OP_PICK {check} "
-        )),
+        asm.starts_with(
+            "OP_0 OP_PICK OP_0NOTEQUAL OP_1 OP_PICK OP_EQUALVERIFY \
+             OP_1 OP_PICK OP_0NOTEQUAL OP_2 OP_PICK OP_EQUALVERIFY \
+             OP_2 OP_PICK OP_0NOTEQUAL OP_3 OP_PICK OP_EQUALVERIFY \
+             OP_3 OP_PICK OP_0NOTEQUAL OP_4 OP_PICK OP_EQUALVERIFY "
+        ),
         "{asm}"
     );
     let optimized = common::arkade_asm(&compile_ok(source), "spend");
-    assert_eq!(optimized.matches(check).count(), 4, "{optimized}");
+    assert!(
+        optimized.starts_with(
+            "OP_DUP OP_0NOTEQUAL OP_OVER OP_EQUALVERIFY \
+             OP_OVER OP_0NOTEQUAL OP_2 OP_PICK OP_EQUALVERIFY \
+             OP_2 OP_PICK OP_0NOTEQUAL OP_3 OP_PICK OP_EQUALVERIFY \
+             OP_3 OP_PICK OP_0NOTEQUAL OP_4 OP_PICK OP_EQUALVERIFY "
+        ),
+        "{optimized}"
+    );
 }
 
 #[test]

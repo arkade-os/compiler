@@ -12,6 +12,10 @@ fn compile_asm(source: &str) -> Vec<String> {
     common::arkade_asm_tokens(&output, "compare")
 }
 
+fn count(asm: &[String], opcode: &str) -> usize {
+    asm.iter().filter(|token| *token == opcode).count()
+}
+
 fn contains_tokens(asm: &[String], expected: &[&str]) -> bool {
     asm.windows(expected.len()).any(|window| {
         window
@@ -160,11 +164,11 @@ fn declared_scalar_types_compare_directly() {
             _ => (&[OP_EQUAL], &[OP_EQUAL, OP_NOT]),
         };
         assert!(
-            contains_tokens(&asm, &[&[OP_0, OP_PICK, "OP_2", OP_PICK], equal].concat()),
+            contains_tokens(&asm, &[&[OP_1, OP_PICK, OP_1, OP_PICK], equal].concat()),
             "{scalar_type} equality must emit {equal:?}: {asm:?}"
         );
         assert!(
-            contains_tokens(&asm, &[&[OP_0, OP_ROLL, OP_1, OP_ROLL], not_equal].concat()),
+            contains_tokens(&asm, &[&[OP_1, OP_ROLL, OP_1, OP_ROLL], not_equal].concat()),
             "{scalar_type} inequality must emit {not_equal:?}: {asm:?}"
         );
         assert!(
@@ -179,7 +183,7 @@ fn declared_scalar_types_compare_directly() {
 }
 
 #[test]
-fn active_input_index_comparison_preserves_operand_order() {
+fn active_input_index_compares_with_an_operand_on_either_side() {
     let asm = compile_asm(
         "contract Compare(int index) {
             function compare() {
@@ -189,19 +193,12 @@ fn active_input_index_comparison_preserves_operand_order() {
         }",
     );
 
-    assert!(
-        contains_tokens(
-            &asm,
-            &[OP_0, OP_PICK, OP_PUSHCURRENTINPUTINDEX, OP_NUMEQUAL]
-        ),
-        "reversed comparison must emit the variable first: {asm:?}"
-    );
-    assert!(
-        contains_tokens(
-            &asm,
-            &[OP_PUSHCURRENTINPUTINDEX, OP_1, OP_ROLL, OP_NUMEQUAL]
-        ),
-        "property-first comparison must emit the property first: {asm:?}"
+    assert_eq!(
+        asm.windows(3)
+            .filter(|window| *window == [OP_PUSHCURRENTINPUTINDEX, "<index>", OP_NUMEQUAL])
+            .count(),
+        2,
+        "both comparisons must compare the index with the active input index: {asm:?}"
     );
     assert!(
         !asm.iter().any(|token| token == "<this.activeInputIndex>"),
@@ -225,7 +222,7 @@ fn require_accepts_direct_boolean_expressions() {
         "a bool variable must be verified directly: {asm:?}"
     );
     assert!(
-        contains_tokens(&asm, &[OP_0, OP_ROLL, "<owner>", OP_CHECKSIG, OP_VERIFY]),
+        asm.ends_with(&["<owner>".to_string(), OP_CHECKSIG.to_string()]),
         "checkSig must be accepted as a direct boolean requirement: {asm:?}"
     );
     assert!(
@@ -245,10 +242,9 @@ fn boolean_literals_emit_canonical_script_values() {
         }",
     );
 
-    // Each require() fails fast via OP_VERIFY; the Arkade Script terminates with OP_1.
     assert_eq!(
         asm,
-        [OP_1, OP_VERIFY, OP_0, OP_VERIFY, OP_1],
+        [OP_1, OP_VERIFY, OP_0],
         "boolean literals must be canonical: {asm:?}"
     );
     assert!(
@@ -293,10 +289,7 @@ fn boolean_calls_can_be_compared_or_required_directly() {
         "checkSig result must be comparable: {asm:?}"
     );
     assert!(
-        contains_tokens(
-            &asm,
-            &[OP_CHECKSIGFROMSTACK, "OP_3", OP_ROLL, OP_NUMNOTEQUAL]
-        ),
+        contains_tokens(&asm, &[OP_CHECKSIGFROMSTACK, "<expected>", OP_NUMNOTEQUAL]),
         "checkSigFromStack result must support inequality: {asm:?}"
     );
     assert_eq!(
@@ -379,15 +372,21 @@ contract Compare(pubkey owner, ScriptPubKey expectedScript, bytes32 expectedTxid
     let asm = common::arkade_asm_tokens(&output, "compare");
 
     assert!(
-        asm.windows(3).any(|window| {
-            window[0] == "<expectedScript.version>"
-                && window[1] == "<expectedScript.program>"
-                && window[2].contains("CONTRACT:SingleSig(")
-        }),
-        "constructor comparison must preserve the reversed operand order: {asm:?}"
+        contains_tokens(
+            &asm,
+            &[
+                "<expectedScript.program>",
+                "<CONTRACT:SingleSig(<owner>)>",
+                OP_EQUAL,
+                "<expectedScript.version>",
+                OP_1,
+                OP_NUMEQUAL
+            ]
+        ),
+        "constructor comparison must compare both script leaves: {asm:?}"
     );
     assert!(
-        contains_tokens(&asm, &["<expectedTxid>", "OP_TXID", OP_EQUAL]),
+        contains_tokens(&asm, &["OP_TXID", "<expectedTxid>", OP_EQUAL]),
         "introspection comparison must emit its native opcode: {asm:?}"
     );
 }
@@ -435,11 +434,10 @@ fn array_equality_compares_every_element() {
             }
         }",
     );
+    // The last pair's result is the script's final value.
     assert_eq!(
-        asm.iter()
-            .filter(|token| *token == OP_NUMEQUALVERIFY)
-            .count(),
-        3,
+        (count(&asm, OP_NUMEQUAL), count(&asm, OP_VERIFY)),
+        (3, 2),
         "every element pair must be verified: {asm:?}"
     );
     assert!(
@@ -477,7 +475,7 @@ fn array_inequality_negates_the_folded_comparison() {
         "both element pairs are compared: {asm:?}"
     );
     assert!(
-        contains_tokens(&asm, &[OP_BOOLAND, OP_NOT, OP_VERIFY]),
+        asm.ends_with(&[OP_BOOLAND.to_string(), OP_NOT.to_string()]),
         "the folded result must be negated: {asm:?}"
     );
 }
@@ -485,8 +483,8 @@ fn array_inequality_negates_the_folded_comparison() {
 #[test]
 fn composite_comparison_expressions_fold_every_leaf_into_one_condition() {
     for (op, folded) in [
-        ("==", &[OP_EQUAL, OP_BOOLAND, OP_IF][..]),
-        ("!=", &[OP_EQUAL, OP_BOOLAND, OP_NOT, OP_IF]),
+        ("==", &[OP_BOOLAND, OP_IF][..]),
+        ("!=", &[OP_BOOLAND, OP_NOT, OP_IF]),
     ] {
         let asm = compile_asm(&format!(
             "struct Item {{ int value; bytes tag; }}
@@ -501,6 +499,7 @@ fn composite_comparison_expressions_fold_every_leaf_into_one_condition() {
             1,
             "{op}: the int leaf compares numerically: {asm:?}"
         );
+        assert_eq!(count(&asm, OP_EQUAL), 1, "{op}: {asm:?}");
         assert!(
             contains_tokens(&asm, folded),
             "{op}: the bytes leaf folds into the condition: {asm:?}"
@@ -591,13 +590,14 @@ fn composite_comparisons_resolve_inferred_locals() {
             }
         }";
     let asm = compile_asm(source);
+    assert_eq!(count(&asm, OP_NUMEQUAL), 11, "{asm:?}");
     assert_eq!(
-        asm.iter()
-            .filter(|token| *token == OP_NUMEQUALVERIFY)
+        asm.windows(3)
+            .filter(|window| *window == [OP_BOOLAND, OP_NOT, OP_VERIFY])
             .count(),
-        6
+        2,
+        "{asm:?}"
     );
-    assert_eq!(asm.iter().filter(|token| *token == OP_BOOLAND).count(), 2);
 }
 
 #[test]
@@ -642,6 +642,7 @@ fn logical_expressions_short_circuit_and_match_truth_tables() {
                 }
                 _ => stack.push(
                     token
+                        .trim_start_matches("OP_")
                         .parse()
                         .unwrap_or_else(|_| panic!("unexpected token: {token}")),
                 ),

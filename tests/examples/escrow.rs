@@ -73,7 +73,7 @@ fn test_payouts_are_pinned_to_committed_destinations() {
     let output = escrow();
 
     let complete = arkade_asm(&output, "complete");
-    let single_input = format!("{OP_INSPECTNUMINPUTS} 1 OP_NUMEQUALVERIFY");
+    let single_input = format!("{OP_INSPECTNUMINPUTS} OP_1 OP_NUMEQUALVERIFY");
     assert!(
         complete.contains(&single_input),
         "complete must require exactly one input: {complete}"

@@ -970,7 +970,15 @@ impl Loaded {
             })
             .collect();
         let source = bundle.files.get(&bundle.entry).cloned().unwrap_or_default();
+        let file = self.program.file(entry).ok_or_else(|| {
+            let error = CompileError::from(InternalError::ContractNotLoaded {
+                name: entry.to_string(),
+            });
+            EmitError::Code(error, source.clone())
+        })?;
         compiler::emit(
+            &self.program,
+            file,
             &root.contract,
             &root.leaves,
             bundle,

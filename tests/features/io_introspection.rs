@@ -1,10 +1,10 @@
 use crate::common;
 use crate::common::compile_unoptimized as compile;
 use arkade_compiler::opcodes::{
-    OP_EQUALVERIFY, OP_INSPECTINPUTARKADESCRIPTHASH, OP_INSPECTINPUTARKADEWITNESSHASH,
+    OP_EQUAL, OP_EQUALVERIFY, OP_INSPECTINPUTARKADESCRIPTHASH, OP_INSPECTINPUTARKADEWITNESSHASH,
     OP_INSPECTINPUTOUTPOINT, OP_INSPECTINPUTSCRIPTPUBKEY, OP_INSPECTINPUTSEQUENCE,
-    OP_INSPECTINPUTVALUE, OP_INSPECTOUTPUTSCRIPTPUBKEY, OP_INSPECTOUTPUTVALUE, OP_NUMEQUALVERIFY,
-    OP_SWAP,
+    OP_INSPECTINPUTVALUE, OP_INSPECTOUTPUTSCRIPTPUBKEY, OP_INSPECTOUTPUTVALUE, OP_NUMEQUAL,
+    OP_NUMEQUALVERIFY,
 };
 
 /// Test input introspection opcodes
@@ -104,7 +104,12 @@ fn test_input_outpoint_returns_struct() {
     let output = compile(code).expect("outpoint returns an Outpoint struct");
     let asm = common::arkade_asm_tokens(&output, "checkOutpoint");
     assert!(asm.iter().any(|token| token == OP_INSPECTINPUTOUTPOINT));
-    assert!(asm.iter().any(|token| token == OP_SWAP));
+    let asm = asm.join(" ");
+    assert!(asm.contains("<expectedTxid> OP_EQUAL OP_VERIFY"), "{asm}");
+    assert!(
+        asm.contains("<expectedVout> OP_NUMEQUAL OP_VERIFY"),
+        "{asm}"
+    );
 }
 
 #[test]
@@ -130,8 +135,10 @@ fn test_input_outpoint_is_compared_field_by_field() {
         "both outpoints are inspected: {asm:?}"
     );
     assert_eq!(
-        [OP_EQUALVERIFY, OP_NUMEQUALVERIFY]
-            .map(|opcode| asm.iter().filter(|token| *token == opcode).count()),
+        [[OP_EQUAL, OP_EQUALVERIFY], [OP_NUMEQUAL, OP_NUMEQUALVERIFY]].map(|opcodes| asm
+            .iter()
+            .filter(|token| opcodes.contains(&token.as_str()))
+            .count()),
         [1, 1],
         "the txid is verified as bytes and the vout as a number: {asm:?}"
     );
@@ -212,7 +219,7 @@ fn test_variable_index_input() {
     let output = result.unwrap();
     let asm_str = common::arkade_asm(&output, "checkInput");
     assert!(
-        asm_str.contains("OP_ROLL OP_INSPECTINPUTVALUE"),
+        asm_str.contains("OP_VERIFY OP_INSPECTINPUTVALUE OP_1 OP_ROLL OP_GREATERTHANOREQUAL"),
         "{asm_str}"
     );
     assert!(
@@ -246,7 +253,7 @@ fn test_variable_index_output() {
     let output = result.unwrap();
     let asm_str = common::arkade_asm(&output, "checkOutput");
     assert!(
-        asm_str.contains("OP_ROLL OP_INSPECTOUTPUTVALUE"),
+        asm_str.contains("OP_VERIFY OP_INSPECTOUTPUTVALUE OP_1 OP_ROLL OP_GREATERTHANOREQUAL"),
         "{asm_str}"
     );
     assert!(
@@ -365,15 +372,17 @@ fn witness_version_keeps_the_second_script_pubkey_result() {
     for (expression, expected) in [
         (
             "tx.inputs[1].witnessVersion",
-            format!("1 {OP_INSPECTINPUTSCRIPTPUBKEY} OP_NIP"),
+            format!("OP_1 {OP_INSPECTINPUTSCRIPTPUBKEY} OP_1 OP_NUMEQUAL OP_NIP"),
         ),
         (
             "tx.outputs[2].witnessVersion",
-            format!("2 {OP_INSPECTOUTPUTSCRIPTPUBKEY} OP_NIP"),
+            format!("OP_2 {OP_INSPECTOUTPUTSCRIPTPUBKEY} OP_1 OP_NUMEQUAL OP_NIP"),
         ),
         (
             "tx.input.current.witnessVersion",
-            format!("OP_PUSHCURRENTINPUTINDEX {OP_INSPECTINPUTSCRIPTPUBKEY} OP_NIP"),
+            format!(
+                "OP_PUSHCURRENTINPUTINDEX {OP_INSPECTINPUTSCRIPTPUBKEY} OP_1 OP_NUMEQUAL OP_NIP"
+            ),
         ),
     ] {
         let code = format!("contract V() {{ function spend() {{ require({expression} == 1); }} }}");

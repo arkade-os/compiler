@@ -38,6 +38,8 @@ pub(super) struct Order {
     /// A value that dies in an `if` stays until the join rather than moving out in one arm, so
     /// the arms leave the stack below their results alike.
     pub(super) keep: bool,
+    /// Every constant is pushed at each use, which no copy of it then holds the stack for.
+    pub(super) repush: bool,
 }
 
 impl Order {
@@ -46,22 +48,24 @@ impl Order {
         dfs: false,
         nested: false,
         keep: true,
+        repush: false,
     };
 }
 
-pub(super) fn orders() -> impl Iterator<Item = Order> {
-    (0..8).map(|bits| Order {
+pub(super) fn orders(repush: bool) -> impl Iterator<Item = Order> {
+    (0..8).map(move |bits| Order {
         dfs: bits & 1 != 0,
         nested: bits & 2 != 0,
         keep: bits & 4 != 0,
+        repush,
     })
 }
 
 /// The shortest schedule after peephole.
-pub(super) fn schedule(function: &Function) -> Result<Block> {
+pub(super) fn schedule(function: &Function, repush: bool) -> Result<Block> {
     let cost = |block: &Block| bytes(&peephole(block.clone()));
     let mut best: Option<Block> = None;
-    for order in orders() {
+    for order in orders(repush) {
         let block = schedule_in(function, order)?;
         if best.as_ref().is_none_or(|best| cost(&block) < cost(best)) {
             best = Some(block);
@@ -92,6 +96,7 @@ pub(super) fn schedule_in(function: &Function, order: Order) -> Result<Block> {
         protected: 0,
         estimating: false,
         keep: order.keep,
+        repush: order.repush,
     };
     let mut out = Block::new();
     let insts = self::order(function, function.body, order.dfs);
@@ -259,6 +264,7 @@ struct Scheduler<'a> {
     /// is exponential in the depth of the expression.
     estimating: bool,
     keep: bool,
+    repush: bool,
 }
 
 impl Scheduler<'_> {
@@ -491,6 +497,12 @@ impl Scheduler<'_> {
         }
     }
 
+    /// The push of a constant worth keeping on the stack for its later uses.
+    fn shared(&self, value: ValueId) -> Option<Push> {
+        let push = self.push_of(value)?;
+        (!self.repush && push_bytes(&push) > 2).then_some(push)
+    }
+
     /// The push that makes `value`, if a constant defines it.
     fn push_of(&self, value: ValueId) -> Option<Push> {
         let Def::Result(inst, _) = self.function.values[value].def else {
@@ -522,7 +534,7 @@ impl Scheduler<'_> {
             let kept = self.remaining.get(&arg).copied().unwrap_or(0) > uses;
             let free = self.protected == 0;
             if free && !first && kept && self.depth(arg, self.stack.len()).is_none() {
-                if let Some(push) = self.push_of(arg).filter(|push| push_bytes(push) > 2) {
+                if let Some(push) = self.shared(arg) {
                     out.push(Item::Push(push));
                     self.stack.push(Slot::Value(arg));
                 }
@@ -603,7 +615,8 @@ impl Scheduler<'_> {
         *remaining -= 1;
         let last = *remaining == 0;
         let push = self.push_of(value);
-        if let Some(push) = push.as_ref().filter(|push| push_bytes(push) <= 2) {
+        let cheap = |push: &&Push| push_bytes(push) <= 2 || self.repush;
+        if let Some(push) = push.as_ref().filter(cheap) {
             out.push(Item::Push(push.clone()));
             self.stack.push(Slot::Value(value));
             return Ok(());
@@ -671,7 +684,7 @@ impl Scheduler<'_> {
         shared.sort_by_key(|value| value.index());
         shared.dedup();
         for value in shared {
-            if let Some(push) = self.push_of(value).filter(|push| push_bytes(push) > 4) {
+            if let Some(push) = self.shared(value).filter(|push| push_bytes(push) > 4) {
                 out.push(Item::Push(push));
                 self.stack.push(Slot::Value(value));
             }
@@ -815,6 +828,7 @@ impl Scheduler<'_> {
             protected: 0,
             estimating: false,
             keep: false,
+            repush: self.repush,
         };
         let mut out = Block::new();
         let rest = &wanted[prefix..];

@@ -54,7 +54,7 @@ fn test_htlc_contract() {
     );
     assert!(
         claim_script.contains(
-            "<CONTRACT:SingleSig(<receiver>)> OP_1 OP_SWAP OP_ROT OP_EQUALVERIFY OP_NUMEQUALVERIFY"
+            "OP_PUSHCURRENTINPUTINDEX OP_INSPECTOUTPUTSCRIPTPUBKEY OP_SWAP <CONTRACT:SingleSig(<receiver>)> OP_EQUALVERIFY OP_1 OP_NUMEQUALVERIFY"
         ),
         "claim Arkade Script should pay the receiver: {claim_script}"
     );
@@ -87,7 +87,7 @@ fn test_htlc_contract() {
     );
     assert!(
         refund_script.contains(
-            "<CONTRACT:SingleSig(<sender>)> OP_1 OP_SWAP OP_ROT OP_EQUALVERIFY OP_NUMEQUALVERIFY"
+            "OP_PUSHCURRENTINPUTINDEX OP_INSPECTOUTPUTSCRIPTPUBKEY OP_SWAP <CONTRACT:SingleSig(<sender>)> OP_EQUALVERIFY OP_1 OP_NUMEQUALVERIFY"
         ),
         "refund Arkade Script should pay the sender: {refund_script}"
     );

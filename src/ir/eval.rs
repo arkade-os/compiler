@@ -67,10 +67,9 @@ pub(crate) fn eval(opcode: Opcode, args: &[Literal]) -> Option<Literal> {
 
 const MAX_ELEMENT: usize = 520;
 
-/// `n` padded to `size` bytes with its sign moved to the last; only 4-byte operands, which every
-/// VM the compiler targets reads.
+/// `n` padded to `size` bytes with its sign moved to the last.
 fn num2bin(n: i128, size: usize) -> Option<Literal> {
-    if i32::try_from(n).is_err() || size > MAX_ELEMENT {
+    if size > MAX_ELEMENT {
         return None;
     }
     let mut padded = bytes(&Literal::Int(n.to_string()))?;

@@ -82,12 +82,15 @@ contract LoopHash(bytes32 tag) {
 "#;
     let out = common::compile_unoptimized(code).expect("compile");
     let asm = common::arkade_asm(&out, "check");
-    for (k, depth) in [2, 3, 4].into_iter().enumerate() {
-        assert!(
-            asm.contains(&format!("OP_{depth} OP_PICK 8 OP_NUM2BIN")),
-            "Expected iteration {k} to read its array element slot; asm:\n{asm}"
-        );
-    }
+    // With no OP_PICK, each conversion consumes a distinct witness element.
+    assert_eq!(
+        asm.matches("OP_8 OP_NUM2BIN <tag> OP_1 OP_ROLL OP_CAT OP_SHA256")
+            .count(),
+        3,
+        "Expected each iteration to hash its own array element; asm:\n{asm}"
+    );
+    assert!(asm.starts_with("OP_8 OP_NUM2BIN"), "{asm}");
+    assert!(!asm.contains("OP_PICK"), "{asm}");
     assert!(
         !asm.contains("<p>"),
         "Loop value variable must not survive unrolling; asm:\n{asm}"

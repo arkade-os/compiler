@@ -45,6 +45,7 @@ impl Rewrite for Copier<'_> {
             from: callee,
             to: &mut *ir.to,
             values,
+            site: ir.site.or(ir.from.insts[id].origin),
         };
         body.region(self, callee.body, into)
     }

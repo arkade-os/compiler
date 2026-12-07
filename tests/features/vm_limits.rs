@@ -218,16 +218,14 @@ fn opcode_counts_do_not_enforce_emulator_compute_limits() {
             .unwrap()
             .costs
             .iter()
-            .find(|cost| cost.name == opcode)
-            .unwrap()
-            .used
+            .filter(|cost| cost.name == opcode)
+            .map(|cost| cost.used)
+            .sum::<usize>()
     };
+    let checks = |source: &str| count(source, "OP_CHECKSIGVERIFY") + count(source, "OP_CHECKSIG");
     for keys in [50, 51] {
         assert_eq!(
-            count(
-                &signatures(keys, &format!("require(n > 0); {EACH_KEY}")),
-                "OP_CHECKSIGVERIFY"
-            ),
+            checks(&signatures(keys, &format!("require(n > 0); {EACH_KEY}"))),
             keys
         );
     }
@@ -242,12 +240,14 @@ fn opcode_counts_do_not_enforce_emulator_compute_limits() {
         );
     }
     let branches = format!("if (n > 0) {{ {EACH_KEY} }} else {{ {EACH_KEY} }}");
-    assert_eq!(count(&signatures(30, &branches), "OP_CHECKSIGVERIFY"), 30);
+    assert_eq!(checks(&signatures(30, &branches)), 30);
+    // Pairs each key with a different signature, so no check repeats one of `EACH_KEY`.
+    let reversed = "for (i, key) in keys { require(checkSig(sigs[29 - i], key)); }";
     assert_eq!(
-        count(
-            &signatures(30, &format!("require(n > 0); {EACH_KEY} {EACH_KEY}")),
-            "OP_CHECKSIGVERIFY"
-        ),
+        checks(&signatures(
+            30,
+            &format!("require(n > 0); {EACH_KEY} {reversed}")
+        )),
         60
     );
 }

@@ -33,7 +33,7 @@ fn loop_indexes_encoding_requirements_and_branches_match_static_code() {
     );
     let raw = compile_unoptimized(&looped).unwrap();
     let optimized = arkade_asm_tokens(&output, "spend");
-    for opcode in ["OP_NUM2BIN", "OP_IF", "OP_MUL", "OP_LESSTHAN", "OP_WITHIN"] {
+    for opcode in ["OP_NUM2BIN", "OP_IF", "OP_ADD", "OP_LESSTHAN", "OP_WITHIN"] {
         assert!(
             !optimized.iter().any(|token| token == opcode),
             "{opcode}: {optimized:?}"
@@ -97,30 +97,28 @@ fn literal_locals_and_helper_arguments_fold_like_inline_code() {
     };
     let expected = [
         "OP_DUP",
-        "11",
-        "1",
+        "OP_11",
+        "OP_1",
         "OP_SUBSTR",
         "OP_5",
         "OP_PICK",
         "OP_EQUALVERIFY",
         "OP_DUP",
         "20",
-        "1",
-        "OP_SUBSTR",
-        "OP_5",
-        "OP_PICK",
-        "OP_EQUALVERIFY",
-        "OP_DUP",
-        "29",
-        "1",
-        "OP_SUBSTR",
-        "OP_5",
-        "OP_PICK",
-        "OP_EQUALVERIFY",
-        "OP_2DROP",
-        "OP_2DROP",
-        "OP_DROP",
         "OP_1",
+        "OP_SUBSTR",
+        "OP_5",
+        "OP_PICK",
+        "OP_EQUALVERIFY",
+        "29",
+        "OP_1",
+        "OP_SUBSTR",
+        "OP_4",
+        "OP_ROLL",
+        "OP_EQUAL",
+        "OP_NIP",
+        "OP_NIP",
+        "OP_NIP",
     ];
     for body in [
         "require(substr(b, (r + 1) * 9 + 2, 1) == expected);",
@@ -169,9 +167,9 @@ fn repeated_wide_literals_are_pushed_once_when_optimizing() {
     const Q: &str = "21888242871839275222246405745257275088548364400416034343698204186575808495617";
     // Eight squarings take 290 bytes with a push of Q in each, and 69 with Q bound below `a`.
     let source = format!("contract C() {{ const int Q = {Q}; function spend(int x, int y) {{ int a = x; for (8) {{ a = a * a % Q; }} require(a == y); }} }}");
-    let mut expected = vec![Q, "OP_SWAP"];
-    expected.extend(["OP_DUP", "OP_MUL", "OP_OVER", "OP_MOD"].repeat(8));
-    expected.extend(["OP_ROT", "OP_NUMEQUAL", "OP_NIP"]);
+    let mut expected = vec!["OP_DUP", "OP_MUL", Q, "OP_SWAP", "OP_OVER", "OP_MOD"];
+    expected.extend(["OP_DUP", "OP_MUL", "OP_OVER", "OP_MOD"].repeat(6));
+    expected.extend(["OP_DUP", "OP_MUL", "OP_SWAP", "OP_MOD", "OP_NUMEQUAL"]);
     assert_eq!(asm(&source), expected);
     let unoptimized = arkade_asm_tokens(&compile_unoptimized(&source).unwrap(), "spend");
     assert_eq!(unoptimized.iter().filter(|token| *token == Q).count(), 8);
@@ -183,16 +181,16 @@ fn repeated_wide_literals_are_pushed_once_when_optimizing() {
         "{tokens:?}"
     );
     // A binding that would take the stack past the VM limit is left out.
-    let tokens = asm(&format!("contract C() {{ function spend(int[998] xs) {{ require(xs[0] == {Q}); require(xs[1] == {Q}); require(xs[2] == {Q}); }} }}"));
+    let tokens = asm(&format!("contract C() {{ function spend(int[999] xs) {{ require(xs[0] == {Q}); require(xs[1] == {Q}); require(xs[2] == {Q}); }} }}"));
     assert_eq!(tokens.iter().filter(|token| *token == Q).count(), 3);
-    // A binding whose deeper reads cost more than it saves is left out: bound, this takes 55
-    // bytes instead of 52.
-    let tokens = asm("contract C() { function spend(int a, int b, int c) { require(a < b + 8388608); require(c - a != b); require(c > a - 8388608); require(c - a != b); if (c == a) { require(a != 8388608); } require(c > a - 8388608); } }");
-    assert_eq!(
-        tokens.iter().filter(|token| *token == "8388608").count(),
-        4,
-        "{tokens:?}"
-    );
+    // Whether to bind a literal is decided by bytes: no longer than the 52 of four pushes.
+    let output = compile("contract C() { function spend(int a, int b, int c) { require(a < b + 8388608); require(c - a != b); require(c > a - 8388608); require(c - a != b); if (c == a) { require(a != 8388608); } require(c > a - 8388608); } }").unwrap();
+    let costs = &output.functions[0].arkade.as_ref().unwrap().costs;
+    let bytes = costs
+        .iter()
+        .find(|cost| cost.name == "script bytes (min)")
+        .unwrap();
+    assert!(bytes.used <= 52, "{}", bytes.used);
 }
 
 #[test]
@@ -409,7 +407,7 @@ fn unrolled_index_validation_skips_dead_branches_and_returned_iterations_in_both
 fn unoptimized_builds_check_unrolled_indexes_past_the_end_of_removed_code_at_runtime() {
     // Index 3 is past the end of each array only in code folding removes: a branch whose
     // condition becomes false, and the iterations after an unconditional return.
-    let check = ["OP_DUP", "OP_0", "OP_3", "OP_WITHIN", "OP_VERIFY"];
+    let check = ["OP_0", "OP_3", "OP_WITHIN", "OP_VERIFY"];
     for access in [
         "t = t + xs[i];",
         "t = t + ps[i].b;",
@@ -421,17 +419,14 @@ fn unoptimized_builds_check_unrolled_indexes_past_the_end_of_removed_code_at_run
         let optimized = compile(&source).unwrap();
         let raw = compile_unoptimized(&source).unwrap();
         if access.contains("xs[i]") {
-            // The dead read picks the index past `xs[0]`, which iteration 0 reads at depth 5.
             let tokens = arkade_asm_tokens(&raw, "branch").join(" ");
-            assert!(
-                tokens.contains("OP_0 OP_ROLL OP_5 OP_PICK OP_ADD"),
-                "{tokens}"
-            );
-            let dead = format!(
-                "OP_0 OP_ROLL OP_3 {} OP_5 OP_ADD OP_PICK OP_ADD",
-                check.join(" ")
-            );
-            assert!(tokens.contains(&dead), "{tokens}");
+            for index in ["OP_0", "OP_3"] {
+                let read = format!(
+                    "{index} {} <xs.2> <xs.1> <xs.0> {index} OP_PICK",
+                    check.join(" ")
+                );
+                assert!(tokens.contains(&read), "{tokens}");
+            }
         }
         for function in ["branch", "returned"] {
             let tokens = arkade_asm_tokens(&raw, function);
@@ -753,7 +748,9 @@ fn optimization_preserves_numeric_execution_across_scopes_and_returns() {
 #[test]
 fn folding_keeps_byte_size_failures_and_concatenation() {
     let source = "contract C() { function spend(bytes expected) { require(bytes32(int2bytes(1, 1)) == expected); } }";
-    assert!(asm(source).iter().any(|token| token == "OP_SIZE"));
+    assert!(asm(source)
+        .windows(3)
+        .any(|tokens| tokens == ["OP_1", "32", "OP_EQUALVERIFY"]));
     let oversized = "00".repeat(521);
     let source = format!(
         "contract C() {{ function spend() {{ require(0x{oversized} == 0x{oversized}); }} }}"
@@ -765,7 +762,7 @@ fn folding_keeps_byte_size_failures_and_concatenation() {
     );
     let source =
         "contract C() { function spend(bytes expected) { require(0x01 + 0x02 == expected); } }";
-    assert!(asm(source).iter().any(|token| token == "OP_CAT"));
+    assert!(asm(source).iter().any(|token| token == "0x0102"));
 }
 
 #[test]
@@ -774,7 +771,7 @@ fn an_arkade_script_that_only_checks_its_witness_is_not_empty() {
         let source = format!("contract C() {{ function spend(bool b) {{ {body} }} }}");
         assert_eq!(
             asm(&source),
-            ["OP_DUP", "OP_DUP", "OP_0NOTEQUAL", "OP_EQUALVERIFY"],
+            ["OP_DUP", "OP_0NOTEQUAL", "OP_OVER", "OP_EQUALVERIFY"],
             "{body}"
         );
     }
