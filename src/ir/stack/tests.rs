@@ -752,3 +752,18 @@ fn a_group_input_txid_fails_unless_the_input_is_a_proof_input() {
     let txid = "OP_0 OP_INSPECTASSETGROUP OP_DROP OP_DROP OP_SIZE 32 OP_EQUALVERIFY OP_NIP";
     assert!(printed.contains(txid), "{printed}");
 }
+
+#[test]
+fn a_record_of_a_group_held_in_a_value_lowers_as_one_read_from_the_transaction() {
+    let module = module(
+        "contract C() { function spend(AssetGroup g) {
+            require(g.inputs[0].amount >= g.outputs[1].amount);
+        } }",
+    );
+    let printed = print(&compile(spend(&module), CompileOptions::default()).unwrap());
+    assert!(
+        printed.contains("OP_INSPECTASSETGROUP OP_TOALTSTACK"),
+        "{printed}"
+    );
+    assert!(printed.contains("OP_1 OP_INSPECTASSETGROUP"), "{printed}");
+}
