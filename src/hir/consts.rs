@@ -37,6 +37,15 @@ pub(crate) fn evaluate_expr(program: &Program, body: &Body, expr: ExprId) -> Res
         values: HashMap::new(),
         active: Vec::new(),
     };
+    // An operand that is no constant has no kind to check; whether it is read is `evaluate`'s.
+    if let Err(
+        error @ (ConstantError::RequiresBool { .. }
+        | ConstantError::RequiresSameType { .. }
+        | ConstantError::ExpectedInteger),
+    ) = evaluator.kind(body, expr)
+    {
+        return Err(error);
+    }
     evaluator.evaluate(body, expr)
 }
 

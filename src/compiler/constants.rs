@@ -444,6 +444,9 @@ pub(crate) fn short_circuit(left: &str, op: BinaryOperator) -> Option<Result<Str
 /// `left op right`, two constants; a logical `op` gives the right operand.
 pub(crate) fn binary(left: String, op: BinaryOperator, right: String) -> Result<String> {
     if op.class() == OperatorClass::Logical {
+        if kind(&left) != "bool" || kind(&right) != "bool" {
+            return Err(ConstantError::RequiresBool { op });
+        }
         return Ok(right);
     }
     if op.class() == OperatorClass::Equality {

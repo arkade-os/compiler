@@ -231,6 +231,6 @@ fn a_timelock_checks_its_logical_operands() {
         ))
     };
     let error = exit("true && 144").unwrap_err().to_string();
-    assert!(error.contains("'&&'"), "{error}");
+    assert!(error.contains("timelock `true && 144`"), "{error}");
     exit("144").unwrap();
 }
