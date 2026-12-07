@@ -388,3 +388,40 @@ fn helpers_that_inline_to_more_than_the_expansion_limit_do_not_compile() {
         );
     }
 }
+
+#[test]
+fn source_nested_past_the_limit_is_rejected_before_its_ast_is_built() {
+    let source =
+        |body: String| format!("contract C(int k) {{ function spend(int a) {{ {body} }} }}");
+    let brackets = |depth: usize| {
+        let ifs = "if (a > 0) {".repeat(depth) + "s = 1;" + &"}".repeat(depth);
+        let elses = vec!["if (a == 0) { s = 1; }"; depth].join(" else ");
+        [
+            format!("require({}a{} == k);", "(".repeat(depth), ")".repeat(depth)),
+            format!(
+                "require({}a{} == k);",
+                "abs(".repeat(depth),
+                ")".repeat(depth)
+            ),
+            format!("int s = 0; {ifs} require(s == k);"),
+            format!("int s = 0; {elses} require(s == k);"),
+        ]
+    };
+    let chains = |length: usize| {
+        [
+            format!("require({}a == k);", "-".repeat(length)),
+            format!("require({} == k);", vec!["a"; length + 1].join(" + ")),
+        ]
+    };
+    for body in brackets(20).into_iter().chain(chains(150)) {
+        compile(&source(body)).expect("within the limit");
+    }
+    for body in brackets(70).into_iter().chain(chains(600)) {
+        let error = compile_error(&source(body));
+        assert!(error.contains("nested too deeply"), "{error}");
+    }
+    // Pest may give up on these first, but they must fail rather than overflow the stack.
+    for body in brackets(100_000).into_iter().chain(chains(100_000)) {
+        compile_error(&source(body));
+    }
+}
