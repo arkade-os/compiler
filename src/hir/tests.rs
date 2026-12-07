@@ -11,7 +11,9 @@ fn program(files: &[Source]) -> Program {
     for (path, source, imports) in files {
         program.add(&SourceFile {
             path: path.to_string(),
-            ast: parser::parse(source).expect("source parses"),
+            // Unfolded, as the loader builds it: the program evaluates the constants.
+            ast: parser::build_ast(parser::parse_main(source).expect("source parses"), &[])
+                .expect("source builds"),
             imports: imports.clone(),
         });
     }
