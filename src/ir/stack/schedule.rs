@@ -28,26 +28,42 @@ enum Joined {
     Junk,
 }
 
-/// The shorter, after peephole, of the schedules in source order and in DFS postorder; neither
-/// order is shorter on every function.
-pub(super) fn schedule(function: &Function) -> Result<Block> {
-    let mut best = schedule_in(function, false, false)?;
-    let cost = |block: &Block| bytes(&peephole(block.clone()));
-    for (dfs, nested) in [(true, false), (false, true), (true, true)] {
-        let block = schedule_in(function, dfs, nested)?;
-        if cost(&block) < cost(&best) {
-            best = block;
-        }
-    }
-    Ok(best)
+/// One way to schedule a function; no way is shortest on every function.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Order {
+    pub(super) dfs: bool,
+    /// A value one opcode uses once is computed when that opcode takes its operands.
+    pub(super) nested: bool,
+    /// A value that dies in an `if` stays until the join rather than moving out in one arm, so
+    /// the arms leave the stack below their results alike.
+    pub(super) keep: bool,
 }
 
-/// The script in source or DFS order; `nested` computes a value used once by the next instruction
-/// that uses it, when that instruction takes its operands, as an expression tree is evaluated.
-pub(super) fn schedule_in(function: &Function, dfs: bool, nested: bool) -> Result<Block> {
+pub(super) fn orders() -> impl Iterator<Item = Order> {
+    (0..8).map(|bits| Order {
+        dfs: bits & 1 != 0,
+        nested: bits & 2 != 0,
+        keep: bits & 4 != 0,
+    })
+}
+
+/// The shortest schedule after peephole.
+pub(super) fn schedule(function: &Function) -> Result<Block> {
+    let cost = |block: &Block| bytes(&peephole(block.clone()));
+    let mut best: Option<Block> = None;
+    for order in orders() {
+        let block = schedule_in(function, order)?;
+        if best.as_ref().is_none_or(|best| cost(&block) < cost(best)) {
+            best = Some(block);
+        }
+    }
+    Ok(best.expect("an order"))
+}
+
+pub(super) fn schedule_in(function: &Function, order: Order) -> Result<Block> {
     let mut uses = HashMap::new();
     count_uses(function, function.body, &mut uses);
-    let nested = match nested {
+    let nested = match order.nested {
         true => used_once(function, &uses),
         false => HashSet::new(),
     };
@@ -61,13 +77,14 @@ pub(super) fn schedule_in(function: &Function, dfs: bool, nested: bool) -> Resul
         function,
         remaining: uses,
         stack: params,
-        dfs,
+        dfs: order.dfs,
         nested,
         protected: 0,
         estimating: false,
+        keep: order.keep,
     };
     let mut out = Block::new();
-    let insts = order(function, function.body, dfs);
+    let insts = self::order(function, function.body, order.dfs);
     let (last, body) = match insts.split_last() {
         Some((&last, body)) => (Some(last), body),
         None => (None, &insts[..]),
@@ -230,6 +247,7 @@ struct Scheduler<'a> {
     /// Pricing an operand order, so nested operands keep theirs: trying both at every level
     /// is exponential in the depth of the expression.
     estimating: bool,
+    keep: bool,
 }
 
 impl Scheduler<'_> {
@@ -641,6 +659,15 @@ impl Scheduler<'_> {
         for (arm, other) in [(then, &else_uses), (otherwise, &then_uses)] {
             self.stack = entry.clone();
             self.remaining = without(&before, other);
+            if self.keep {
+                let count = |map: &HashMap<ValueId, usize>, v| map.get(&v).copied().unwrap_or(0);
+                let dying = before
+                    .keys()
+                    .filter(|&&v| count(&before, v) > 0 && count(&after, v) == 0);
+                for &v in dying.filter(|&&v| entry.contains(&Slot::Value(v))) {
+                    *self.remaining.get_mut(&v).expect("counted") += 1;
+                }
+            }
             if keeps && !empty(arm) {
                 let other = if arm == then { otherwise } else { then };
                 for &value in &self.function.regions[other].yields {
@@ -749,6 +776,7 @@ impl Scheduler<'_> {
             nested: HashSet::new(),
             protected: 0,
             estimating: false,
+            keep: false,
         };
         let mut out = Block::new();
         let rest = &wanted[prefix..];

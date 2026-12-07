@@ -1,4 +1,4 @@
-use super::schedule::{bytes, schedule_in};
+use super::schedule::{bytes, orders, schedule_in, Order};
 use super::simulate::{trace_script, validate, Term, Terms};
 use super::{compile, print, Block, Item, Push};
 use crate::hir::{Program, SourceFile};
@@ -187,10 +187,9 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
                 let optimized = super::peephole::peephole(script.clone());
                 assert_eq!(validate(function, &optimized), Ok(()), "{}", function.name);
                 let cost = |script| bytes(&super::peephole::peephole(script));
-                let orders = [(false, false), (true, false), (false, true), (true, true)];
-                let costs = orders.map(|(dfs, nested)| schedule_in(function, dfs, nested));
+                let costs = orders().map(|order| schedule_in(function, order));
                 let costs = costs.map(|block| block.map(cost).expect("an order fails"));
-                assert_eq!(cost(script), costs.into_iter().min().unwrap());
+                assert_eq!(cost(script), costs.min().unwrap());
                 scheduled += 1;
             }
         }
@@ -206,7 +205,14 @@ fn source_order_wins_where_dfs_moves_a_read_before_another() {
     let module = module(source);
     let cost = |dfs| {
         bytes(&super::peephole::peephole(
-            schedule_in(spend(&module), dfs, false).unwrap(),
+            schedule_in(
+                spend(&module),
+                Order {
+                    dfs,
+                    ..Order::default()
+                },
+            )
+            .unwrap(),
         ))
     };
     assert!(cost(false) < cost(true), "{} {}", cost(false), cost(true));
@@ -397,9 +403,8 @@ fn an_arm_writes_variables_updated_in_it_in_place() {
     } }";
     let module = module(source);
     let script = compile(spend(&module)).unwrap();
-    let expected = "OP_2OVER OP_SWAP OP_LESSTHAN OP_IF OP_DUP 3 OP_MUL 2 OP_PICK 5 OP_ROLL OP_ADD \
-        2 OP_PUT OP_NIP OP_ELSE 3 OP_ROLL OP_DROP OP_ENDIF OP_SWAP OP_GREATERTHAN OP_VERIFY 0 \
-        OP_GREATERTHAN";
+    let expected = "OP_2OVER OP_SWAP OP_LESSTHAN OP_IF OP_DUP 3 OP_MUL 2 OP_PICK 5 OP_PICK OP_ADD \
+        2 OP_PUT OP_NIP OP_ENDIF OP_SWAP OP_GREATERTHAN OP_VERIFY 0 OP_GREATERTHAN OP_NIP";
     assert_eq!(print(&script), expected);
 }
 
