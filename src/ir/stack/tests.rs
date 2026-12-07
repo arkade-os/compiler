@@ -102,6 +102,33 @@ fn every_shuffle_moves_items_as_bitcoin_script_specifies() {
 }
 
 #[test]
+fn a_choice_nested_on_the_same_condition_or_index_takes_its_own_arm() {
+    let mut terms = Terms::default();
+    let inputs = trace_script(&[], 3, &mut terms).expect("runs").stack;
+    let (c, x, y) = (inputs[0], inputs[1], inputs[2]);
+    let inner = terms.phi(c, x, y);
+    let flat = terms.phi(c, x, y);
+    assert_eq!(terms.phi(c, inner, y), flat);
+    assert_eq!(terms.phi(c, y, inner), y);
+    let flag = trace_script(&ops(&[NumEqual]), 3, &mut terms)
+        .expect("runs")
+        .stack[1];
+    let one = trace_script(&[int("1")], 0, &mut terms)
+        .expect("runs")
+        .stack[0];
+    let zero = trace_script(&[int("0")], 0, &mut terms)
+        .expect("runs")
+        .stack[0];
+    let own = terms.phi(flag, one, zero);
+    assert_eq!(terms.phi(flag, flag, y), terms.phi(flag, one, y));
+    assert_eq!(terms.phi(flag, y, flag), terms.phi(flag, y, zero));
+    assert_eq!(own, flag);
+    let inner = terms.select(c, vec![x, y]);
+    let flat = terms.select(c, vec![x, x]);
+    assert_eq!(terms.select(c, vec![inner, x]), flat);
+}
+
+#[test]
 fn each_arm_of_an_if_runs_under_its_condition() {
     let source = "contract C() { function spend(int a, bool f) {
         int x = 1;
@@ -385,6 +412,102 @@ fn a_fused_equality_takes_its_operands_in_either_order() {
         printed.starts_with("OP_OVER OP_0NOTEQUAL OP_2 OP_PICK OP_EQUALVERIFY"),
         "{printed}"
     );
+}
+
+#[test]
+fn pushes_of_the_same_item_are_one_term() {
+    let module = module("contract C() { function spend(bytes b) { require(b == \"\"); } }");
+    let push = |literal| vec![Item::Push(Push::Literal(literal)), Item::Op(Equal)];
+    for literal in [Literal::Bytes(Vec::new()), Literal::Int("0".to_string())] {
+        assert_eq!(validate(spend(&module), &push(literal)), Ok(()));
+    }
+    assert!(validate(spend(&module), &push(Literal::Bytes(vec![0]))).is_err());
+}
+
+#[test]
+fn a_check_kept_as_a_flag_is_the_check() {
+    let module = module("contract C() { function spend(int a, int b) { require(a == b); } }");
+    let flag = || Item::If {
+        then: vec![int("1")],
+        otherwise: vec![int("0")],
+    };
+    for script in [
+        vec![Item::Op(NumEqual), flag(), Item::Op(Verify), int("1")],
+        vec![
+            Item::Op(NumEqual),
+            flag(),
+            flag(),
+            Item::Op(Verify),
+            int("1"),
+        ],
+    ] {
+        assert_eq!(
+            validate(spend(&module), &script),
+            Ok(()),
+            "{}",
+            print(&script)
+        );
+    }
+}
+
+#[test]
+fn an_index_checked_against_two_lengths_compiles() {
+    let source = "contract C() { function spend(int[2] a, int k) {
+        int[3] b = [k, (-1), (-k)]; require((b[0] - a[k]) <= (b[k] - (2147483647 - k))); } }";
+    let module = module(source);
+    let compiled = compile(spend(&module), CompileOptions::default());
+    assert!(compiled.is_ok(), "{:?}", compiled.err());
+}
+
+#[test]
+fn a_sum_on_an_index_compiles_on_either_side_of_its_check() {
+    for sum in ["k + 1", "k * 1"] {
+        let source = format!(
+            "contract C() {{ function spend(int[2] a, int k) {{
+                int v = {sum}; require(a[k] >= 7); require(v != 12345); }} }}"
+        );
+        let module = module(&source);
+        let compiled = compile(spend(&module), CompileOptions::default());
+        assert!(compiled.is_ok(), "{sum}: {:?}", compiled.err());
+    }
+}
+
+#[test]
+fn a_checked_index_that_is_itself_a_sum_compiles() {
+    let source = "contract C() { function spend(int[3] a, bytes b) {
+        require(tx.inputs[0].value % a[5 + this.activeInputIndex] == 1); require(b.length >= 0); } }";
+    let module = module(source);
+    let compiled = compile(spend(&module), CompileOptions::default());
+    assert!(compiled.is_ok(), "{:?}", compiled.err());
+}
+
+#[test]
+fn an_if_on_a_condition_that_folds_to_a_flag_compiles() {
+    let source = "contract C() { function spend(bool w, int a) {
+        if (w || 3 < 1) { require(w); } require(a != 5); } }";
+    let module = module(source);
+    assert!(compile(spend(&module), CompileOptions::default()).is_ok());
+}
+
+#[test]
+fn a_depth_that_scales_a_checked_index_picks_one_of_its_strides() {
+    let source = "struct P { int x; int y; }
+        contract C() { function spend(P[2] ps, int i) { require(ps[i].x == 7); } }";
+    let module = module(source);
+    let check = [Int4, Pick, Int0, Int2, Within, Verify];
+    let end = [Int7, NumEqual, Nip, Nip, Nip, Nip, Nip];
+    for pick in [
+        &[Int4, Pick, Int2, Mul, Pick][..],
+        &[Int9, Int5, Pick, Int2, Mul, Int1, Add, Pick, Nip],
+    ] {
+        let script = ops(&[&check[..], pick, &end].concat());
+        assert_eq!(
+            validate(spend(&module), &script),
+            Ok(()),
+            "{}",
+            print(&script)
+        );
+    }
 }
 
 #[test]
