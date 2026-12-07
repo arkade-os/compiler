@@ -1,4 +1,4 @@
-pragma arkade ^0.2.0;
+pragma arkade ^0.3.0;
 
 // VHTLC: a hash time-locked lockup that works as a virtual output and as an L1 output.
 //
@@ -50,12 +50,12 @@ contract VHTLC(
   }
 
   @allow(unsigned-spend-path, "pays receiver covenant")
-  function payReceiver() {
+  private function payReceiver() {
     pay(receiverScript, minClaimValue, minAssetAmount);
   }
 
   @allow(unsigned-spend-path, "pays sender covenant")
-  function paySender() {
+  private function paySender() {
     pay(senderScript, 0, 0);
   }
 
