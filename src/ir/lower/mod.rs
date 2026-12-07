@@ -794,14 +794,10 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                         return unsupported("an asset group's records other than their length");
                     };
                     debug_assert_eq!(length, "length");
-                    let outputs = group_io_source(io) == Some(GroupIOSource::Outputs);
-                    let source = self.int(region, usize::from(outputs));
                     let Tree::Leaf(group) = value else {
                         unreachable!("an asset group is one value");
                     };
-                    let opcode = Opcode::InspectAssetGroupNum;
-                    let count = self.op(region, opcode, &[group, source], Ty::Int);
-                    (Tree::Leaf(count), HirTy::Int)
+                    (self.record_count(region, group, io), HirTy::Int)
                 }
                 Segment::Field(field) => self.member(region, value, &ty, field)?,
             };
@@ -832,9 +828,29 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     }
 
     fn field(&mut self, region: RegionId, value: ExprId, field: &str) -> Result<Tree<ValueId>> {
+        if let Expr::FieldAccess {
+            value: group,
+            field: io,
+        } = &self.body.exprs[value]
+        {
+            let is_group = self.types.exprs[group] == HirTy::AssetGroup;
+            if field == "length" && is_group && group_io_source(io).is_some() {
+                let io = io.clone();
+                let group = self.scalar(region, *group)?;
+                return Ok(self.record_count(region, group, &io));
+            }
+        }
         let ty = self.types.exprs[&value].clone();
         let value = self.expr(region, value)?;
         Ok(self.member(region, value, &ty, field)?.0)
+    }
+
+    /// How many records of `io`, `inputs` or `outputs`, `group` has.
+    fn record_count(&mut self, region: RegionId, group: ValueId, io: &str) -> Tree<ValueId> {
+        let outputs = group_io_source(io) == Some(GroupIOSource::Outputs);
+        let source = self.int(region, usize::from(outputs));
+        let opcode = Opcode::InspectAssetGroupNum;
+        Tree::Leaf(self.op(region, opcode, &[group, source], Ty::Int))
     }
 
     /// The group and source when `array` names a group's input or output records.
