@@ -1845,3 +1845,19 @@ fn package_imports_select_and_alias_names_from_the_root_and_include_paths() {
         assert!(checked.ends_with(&format!(": {message}\n")), "{checked}");
     }
 }
+
+#[test]
+fn a_literal_of_a_struct_an_import_does_not_list_is_checked() {
+    let library = "struct Pair { int a; int b; } library L { function sum(Pair p) int { return p.a + p.b; } }";
+    for (literal, expected) in [
+        ("{a: 1, b: 2, bogus: 3}", "unknown field 'bogus'"),
+        ("{a: 1, b: true}", "expected 'int', got 'bool'"),
+        ("{a: 1, b: 2, a: 5}", "duplicate field 'a'"),
+    ] {
+        let main = format!(
+            "import {{ L }} from \"lib.ark\"; contract C() {{ function f(int x) {{ require(L.sum({literal}) == x); }} }}"
+        );
+        let error = project("main.ark", &[("main.ark", &main), ("lib.ark", library)]).unwrap_err();
+        assert!(error.to_string().contains(expected), "{literal}: {error}");
+    }
+}

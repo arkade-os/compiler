@@ -817,3 +817,17 @@ fn an_attribute_applies_to_findings_on_its_own_node_but_not_a_sibling() {
         [Lint::UnknownLint]
     );
 }
+
+#[test]
+fn a_constant_operand_is_its_value() {
+    let with = |index: &str, scale: &str| {
+        lints(&format!(
+            "const int FIRST = 0; const int TWO = 2; function f(signature s, signature t, pubkey[2] keys, int a) {{ require(checkMultisig([keys[{index}], keys[0]], [s, t])); require(a / TWO * {scale} > 1); }}"
+        ))
+    };
+    assert_eq!(with("FIRST", "2"), with("0", "TWO"));
+    assert!(with("FIRST", "2").contains(&"duplicate-multisig-key".to_string()));
+    assert!(!with("FIRST", "2").contains(&"divide-before-multiply".to_string()));
+    assert!(with("1", "3").contains(&"divide-before-multiply".to_string()));
+    assert!(!with("1", "3").contains(&"duplicate-multisig-key".to_string()));
+}
