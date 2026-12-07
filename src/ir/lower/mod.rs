@@ -16,7 +16,7 @@ use crate::hir::{consts, DefId, DefKind, FileId, Program};
 use crate::models::{self, GroupIOSource, Segment};
 use crate::opcodes::Opcode;
 use crate::operators::{BinaryOperator, OperatorClass};
-use crate::properties::GroupProperty;
+use crate::properties::{GroupIoProperty, GroupProperty};
 use crate::types::group_io_source;
 
 /// A value split into its leaves, or the types of one.
@@ -617,19 +617,33 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         Ok(match &self.body.exprs[expr] {
             Expr::Literal(text) => Tree::Leaf(self.literal(region, text, expr)?),
             Expr::Path(place) => self.place(region, place)?,
-            Expr::ArrayIndex { array, index } => {
-                let root = self.place(region, array)?;
-                self.index(region, &root, *index)?
-            }
+            Expr::ArrayIndex { array, index } => match self.records(region, array)? {
+                Some((group, source)) => {
+                    self.record(region, group, &source, (expr, *index), None)?
+                }
+                None => {
+                    let root = self.place(region, array)?;
+                    self.index(region, &root, *index)?
+                }
+            },
             Expr::IndexAccess { value, index } => {
                 let value = self.expr(region, *value)?;
                 self.index(region, &value, *index)?
             }
-            Expr::FieldAccess { value, field } => {
-                let ty = self.types.exprs[value].clone();
-                let value = self.expr(region, *value)?;
-                self.member(region, value, &ty, field)?.0
+            Expr::FieldAccess { value, field } if field == "txid" => {
+                let Expr::ArrayIndex { array, index } = &self.body.exprs[*value] else {
+                    return self.field(region, *value, field);
+                };
+                let (array, index) = (array.clone(), *index);
+                match self.records(region, &array)? {
+                    Some((group, source)) => {
+                        let txid = Some(GroupIoProperty::Txid);
+                        self.record(region, group, &source, (*value, index), txid)?
+                    }
+                    None => self.field(region, *value, field)?,
+                }
             }
+            Expr::FieldAccess { value, field } => self.field(region, *value, field)?,
             Expr::ArrayLiteral(elements) => Tree::Elements(
                 (elements.iter())
                     .map(|&element| self.expr(region, element))
@@ -815,6 +829,49 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             HirTy::Array(_, length) if last == "length" => Ok(Tree::Leaf(self.int(region, length))),
             _ => unsupported("reading an unassigned local"),
         }
+    }
+
+    fn field(&mut self, region: RegionId, value: ExprId, field: &str) -> Result<Tree<ValueId>> {
+        let ty = self.types.exprs[&value].clone();
+        let value = self.expr(region, value)?;
+        Ok(self.member(region, value, &ty, field)?.0)
+    }
+
+    /// The group and source when `array` names a group's input or output records.
+    fn records(
+        &mut self,
+        region: RegionId,
+        array: &Place,
+    ) -> Result<Option<(ValueId, GroupIOSource)>> {
+        let Some((Segment::Field(io), path)) = array.segments.split_last() else {
+            return Ok(None);
+        };
+        let group = Place {
+            segments: path.to_vec(),
+            ..array.clone()
+        };
+        let source = group_io_source(io);
+        let is_group = self.program.place_ty(&self.types.locals, &group) == HirTy::AssetGroup;
+        let (Some(source), true) = (source, is_group) else {
+            return Ok(None);
+        };
+        let Tree::Leaf(group) = self.place(region, &group)? else {
+            unreachable!("an asset group is one value");
+        };
+        Ok(Some((group, source)))
+    }
+
+    fn record(
+        &mut self,
+        region: RegionId,
+        group: ValueId,
+        source: &GroupIOSource,
+        (record, index): (ExprId, ExprId),
+        property: Option<GroupIoProperty>,
+    ) -> Result<Tree<ValueId>> {
+        let index = self.scalar(region, index)?;
+        let whole = layout(self.program, &self.types.exprs[&record])?;
+        self.group_record(region, vec![group, index], source, property, whole)
     }
 
     /// Member `field` of `value`, of type `ty`, with its type.

@@ -346,7 +346,7 @@ impl Lowerer<'_, '_> {
         })
     }
 
-    fn group_record(
+    pub(super) fn group_record(
         &mut self,
         region: RegionId,
         mut args: Vec<ValueId>,
