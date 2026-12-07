@@ -19,9 +19,7 @@ pub(super) fn check(
     file: FileId,
     unlisted: &HashMap<String, Unlisted>,
 ) -> Result {
-    let Some(owner) = program.files[file].contract else {
-        return Ok(());
-    };
+    let owner = program.files[file].contract;
     let mut scope = Scope {
         program,
         file,
@@ -30,11 +28,16 @@ pub(super) fn check(
         bound: HashSet::new(),
     };
     let def = |def: DefId| (&program.defs[def].name, program.defs[def].span);
-    for constant in program.children(owner, DefKind::Constant) {
+    let members = |kind| {
+        owner
+            .into_iter()
+            .flat_map(move |o| program.children(o, kind))
+    };
+    for constant in members(DefKind::Constant) {
         let (name, span) = def(constant);
         scope.binding(name, span)?;
     }
-    let parameters: Vec<_> = program.children(owner, DefKind::Parameter).collect();
+    let parameters: Vec<_> = members(DefKind::Parameter).collect();
     let fields = program.files[file]
         .structs
         .iter()
@@ -44,6 +47,9 @@ pub(super) fn check(
             scope.ty(written, program.defs[def].span)?;
         }
     }
+    let Some(owner) = owner else {
+        return Ok(());
+    };
     let functions: Vec<_> = program.children(owner, DefKind::Function).collect();
     let bodies = functions.iter().filter_map(|f| program.bodies.get(f));
     let tapscripts = program
@@ -104,7 +110,7 @@ struct At<'a> {
 struct Scope<'a> {
     program: &'a Program,
     file: FileId,
-    owner: DefId,
+    owner: Option<DefId>,
     unlisted: &'a HashMap<String, Unlisted>,
     /// Every name bound so far, so a binding that takes an unlisted name is not reported as one.
     // LIMITATION: locals of other blocks and earlier functions, and every function's parameters,
@@ -230,7 +236,7 @@ impl Scope<'_> {
                     return Err(LoadError::NotStaticFunction { name: name.clone() });
                 }
                 // Static but unexported is reachable only for a library's private helpers.
-                if !program.exported.contains(&function) && target != self.owner {
+                if !program.exported.contains(&function) && Some(target) != self.owner {
                     return Err(LoadError::PrivateLibraryFunction { name: name.clone() });
                 }
             }
@@ -259,7 +265,7 @@ impl Scope<'_> {
                 if program.defs[target].kind == DefKind::Library {
                     return Err(LoadError::LibraryInstantiated { name: name.clone() });
                 }
-                if target == self.owner {
+                if Some(target) == self.owner {
                     return Err(LoadError::SelfInstantiation { name: name.clone() });
                 }
                 let parameters: Vec<_> = program.children(target, DefKind::Parameter).collect();

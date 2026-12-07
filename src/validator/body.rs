@@ -653,9 +653,19 @@ impl<'a> Checker<'a> {
         issues: &mut Vec<ValidationIssue>,
     ) {
         // Folding put a constant's value in its place.
-        if self.is_constant(place) {
-            return;
+        if !self.is_constant(place) {
+            self.bound(place, name, label, issues);
         }
+    }
+
+    /// Reports `name` when `place` reads no binding, or one not yet initialized.
+    fn bound(
+        &self,
+        place: &Place,
+        name: &str,
+        label: &'static str,
+        issues: &mut Vec<ValidationIssue>,
+    ) {
         let binding = if name == place.written.root {
             self.root(place)
         } else {
@@ -1106,7 +1116,14 @@ impl<'a> Checker<'a> {
             Expr::StructLiteral { ty: None, .. } if value_position => {
                 issues.push(ValidationError::UntypedStructLiteral.into());
             }
-            Expr::Path(place) if self.is_constant(place) => {}
+            // A constant is its value, and so is its `.length`; any other access finds no binding.
+            Expr::Path(place)
+                if self.is_constant(place)
+                    && match &place.segments[..] {
+                        [] => true,
+                        [Segment::Field(field)] => field == "length",
+                        _ => false,
+                    } => {}
             // `tx` and `this` are reserved, so no binding resolves a path under them.
             Expr::Path(place) | Expr::ArrayIndex { array: place, .. }
                 if matches!(place.written.root.as_str(), "tx" | "this") =>
@@ -1119,7 +1136,7 @@ impl<'a> Checker<'a> {
             Expr::Path(place) | Expr::ArrayIndex { array: place, .. }
                 if self.root(place).is_none() =>
             {
-                self.named(place, &place.written.root, "binding", issues);
+                self.bound(place, &place.written.root, "binding", issues);
             }
             // A root of unknown type was reported where its type was lost.
             _ if self
@@ -1170,7 +1187,14 @@ impl<'a> Checker<'a> {
             Expr::ContractInstance { args, .. } => {
                 for &argument in args {
                     match self.node(argument) {
-                        Expr::Path(place) if self.is_constant(place) => {}
+                        // A constant is its value, and so is its `.length`; any other access finds no binding.
+                        Expr::Path(place)
+                            if self.is_constant(place)
+                                && match &place.segments[..] {
+                                    [] => true,
+                                    [Segment::Field(field)] => field == "length",
+                                    _ => false,
+                                } => {}
                         Expr::Path(place) if place.segments.is_empty() => {
                             if let Some(binding) = self.root(place) {
                                 if binding.source != Source::Constructor {
