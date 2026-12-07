@@ -28,7 +28,15 @@ pub(crate) fn is_operator_level(rule: Rule) -> bool {
     )
 }
 
-pub(crate) fn parse_general_expression(pair: Pair<Rule>) -> Result<Expression> {
+pub(crate) fn parse_general_expression(mut pair: Pair<Rule>) -> Result<Expression> {
+    // Each level of precedence nests a rule, so a lone operand descends without recursing.
+    while is_operator_level(pair.as_rule()) {
+        let mut inner = pair.clone().into_inner();
+        match (inner.next(), inner.next()) {
+            (Some(only), None) => pair = only,
+            _ => break,
+        }
+    }
     match pair.as_rule() {
         rule if is_operator_level(rule) => {
             let mut inner = pair.into_inner();

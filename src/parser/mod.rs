@@ -4,9 +4,9 @@
 
 use std::ops::Range;
 use std::sync::Mutex;
-use std::{array, iter, mem};
+use std::{array, iter, mem, result};
 
-use pest::error::Error as PestError;
+use pest::error::{Error as PestError, ErrorVariant};
 use pest::iterators::{Pair, Pairs};
 use pest::Parser;
 use pest_derive::Parser;
@@ -174,6 +174,90 @@ fn satisfies(operator: &str, wanted: [u64; 3], version: [u64; 3]) -> bool {
 #[cfg(test)]
 pub(crate) fn parse_main(source: &str) -> Result<Pairs<'_, Rule>> {
     try_parse(source).map_err(|error| ParseError::Syntax(Box::new(error)))
+}
+
+/// How deep the AST may nest, as building it and every later pass recurse once per level. A
+/// bracket or block costs `BRACKET` and each operator of a chain one, the cost on the stack of
+/// a level of each: either at the limit takes under two thirds of a 1 MiB stack.
+const MAX_NESTING: usize = 512;
+const BRACKET: usize = 8;
+
+fn too_deep() -> ErrorVariant<Rule> {
+    let levels = MAX_NESTING / BRACKET;
+    let message = format!(
+        "nested too deeply: past {levels} brackets, or {BRACKET} chained operators to a bracket"
+    );
+    ErrorVariant::CustomError { message }
+}
+
+/// Rejects brackets nested past `MAX_NESTING` before pest, whose recursive descent would
+/// otherwise fail on them with a message naming no cause.
+fn check_brackets(source: &str) -> result::Result<(), PestError<Rule>> {
+    let (mut depth, mut rest) = (0usize, source);
+    while let Some(c) = rest.chars().next() {
+        let skip = match c {
+            '"' => {
+                let mut chars = rest.char_indices().skip(1);
+                let mut end = rest.len();
+                while let Some((at, c)) = chars.next() {
+                    match c {
+                        '\\' => _ = chars.next(),
+                        '"' => {
+                            end = at + 1;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                end
+            }
+            '/' if rest.starts_with("//") => rest.find('\n').unwrap_or(rest.len()),
+            '/' if rest.starts_with("/*") => rest.find("*/").map_or(rest.len(), |end| end + 2),
+            '(' | '[' | '{' => {
+                depth += BRACKET;
+                1
+            }
+            ')' | ']' | '}' => {
+                depth = depth.saturating_sub(BRACKET);
+                1
+            }
+            _ => c.len_utf8(),
+        };
+        if depth > MAX_NESTING {
+            let at =
+                pest::Position::new(source, source.len() - rest.len()).expect("a char boundary");
+            return Err(PestError::new_from_pos(too_deep(), at));
+        }
+        rest = &rest[skip.min(rest.len())..];
+    }
+    Ok(())
+}
+
+/// Rejects source whose AST would nest past `MAX_NESTING`, walking the parse without recursion
+/// so that any depth is reported rather than overflowing the stack.
+fn check_nesting(pairs: &Pairs<'_, Rule>) -> result::Result<(), PestError<Rule>> {
+    let mut pending: Vec<(Pair<Rule>, usize)> = pairs.clone().map(|pair| (pair, 0)).collect();
+    while let Some((pair, depth)) = pending.pop() {
+        let inner = pair.clone().into_inner();
+        let children = inner.clone().count();
+        let levels = match pair.as_rule() {
+            rule if expr::is_operator_level(rule) => children / 2,
+            Rule::unary_expr | Rule::primary_expr => children.saturating_sub(1),
+            // An `else if` nests without a bracket.
+            Rule::parenthesized_expr
+            | Rule::call_args
+            | Rule::array_literal
+            | Rule::if_stmt
+            | Rule::for_stmt => BRACKET,
+            _ => 0,
+        };
+        let depth = depth + levels;
+        if depth > MAX_NESTING {
+            return Err(PestError::new_from_span(too_deep(), pair.as_span()));
+        }
+        pending.extend(inner.map(|pair| (pair, depth)));
+    }
+    Ok(())
 }
 
 /// Rewrite a pest error in source-language terms: report the farthest position
@@ -397,6 +481,7 @@ pub(crate) fn try_parse(source: &str) -> Result<Pairs<'_, Rule>, PestError<Rule>
     // failed parse is repeated with it unless it was already on, which an error with attempts
     // shows. The flag is global: only the lock holder turns it on, and back off.
     static DETAILED: Mutex<()> = Mutex::new(());
+    check_brackets(source)?;
     ArkadeParser::parse(Rule::main, source)
         .or_else(|error| {
             if error.parse_attempts().is_some() {
@@ -411,6 +496,7 @@ pub(crate) fn try_parse(source: &str) -> Result<Pairs<'_, Rule>, PestError<Rule>
             detailed
         })
         .map_err(|e| readable_error(e, source))
+        .and_then(|pairs| check_nesting(&pairs).map(|()| pairs))
 }
 
 pub(crate) fn parse_error_diagnostic(
