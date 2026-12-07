@@ -8,8 +8,20 @@ use std::collections::HashMap;
 use super::rebuild::{Rebuild, Rewrite};
 use super::{InstId, InstKind, Module, RegionId, Ty, ValueId};
 use crate::opcodes::rewrites::COMMUTATIVE;
+use crate::opcodes::Opcode;
 
 type Key = (InstKind, Vec<ValueId>, Vec<Ty>);
+
+/// One-byte reads that cannot fail, cheaper to read again than to keep on the stack.
+const REREAD: [Opcode; 7] = [
+    Opcode::PushCurrentInputIndex,
+    Opcode::InspectVersion,
+    Opcode::InspectLockTime,
+    Opcode::InspectNumInputs,
+    Opcode::InspectNumOutputs,
+    Opcode::InspectNumAssetGroups,
+    Opcode::TxWeight,
+];
 
 impl Module {
     pub(crate) fn gvn(&self) -> Module {
@@ -30,7 +42,8 @@ impl Rewrite for Numbering {
     fn inst(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId) -> Vec<ValueId> {
         let inst = &ir.from.insts[id];
         let kind = &inst.kind;
-        if let InstKind::If { .. } = kind {
+        let reread = matches!(kind, InstKind::Op(opcode) if REREAD.contains(opcode));
+        if reread || matches!(kind, InstKind::If { .. }) {
             return ir.keep(self, id, into);
         }
         let args = ir.args(id);
