@@ -12,9 +12,9 @@ use crate::builtins;
 use crate::compiler::error::CompileError;
 use crate::diagnostics::Span;
 use crate::language::constants::ConstantError;
-use crate::models::constants;
-use crate::models::group_io_source;
-use crate::models::{AssetLookupSource, Constant, ExprKind, Expression, Path};
+use crate::models::{
+    constants, group_io_source, AssetLookupSource, Constant, ExprKind, Expression, Path,
+};
 use crate::operators::BinaryOperator;
 use crate::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,

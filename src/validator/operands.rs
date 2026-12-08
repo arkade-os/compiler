@@ -4,8 +4,7 @@
 
 use crate::builtins;
 use crate::language::constants::ConstantError;
-use crate::models::constants;
-use crate::models::{Expression, OperandDomainError, Path};
+use crate::models::{constants, Expression, OperandDomainError, Path};
 
 pub(crate) const BUILTIN_SIGNATURES: &[(&str, &[&str])] = &[
     ("tx.packet", &["int"]),

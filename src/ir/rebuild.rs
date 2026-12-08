@@ -3,8 +3,7 @@
 
 use std::collections::HashMap;
 
-use super::Origin;
-use super::{Function, InstId, InstKind, Module, RegionId, Ty, ValueId};
+use super::{Function, InstId, InstKind, Module, Origin, RegionId, Ty, ValueId};
 
 pub(super) trait Rewrite {
     /// The copy's values for `id`'s results.

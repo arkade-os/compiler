@@ -8,8 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{self, Component, Path, PathBuf};
 use std::{error, fmt, fs, mem};
 
-use crate::compiler::error::CompileError;
-use crate::compiler::error::InternalError;
+use crate::compiler::error::{CompileError, InternalError};
 use crate::diagnostics::{self, Diagnostic, Severity, Span};
 use crate::language::types::ArkType;
 use crate::lint::{Levels, Lints};

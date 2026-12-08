@@ -7,7 +7,6 @@ use std::result;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 
-use crate::compiler::error::CompileError;
 use crate::diagnostics::{self, Diagnostic, Span, Suggestion};
 use crate::language::types::ArkType;
 use crate::lint::{self, Lints};
@@ -16,10 +15,11 @@ use crate::models::{
     LocatedStatement, Parameter, Path, SourceBundle, SourceRange, Statement, StructDefinition,
     TypeName, ARTIFACT_FORMAT_VERSION, RESERVED_PLACEHOLDERS,
 };
+use crate::opcodes::assembly::{Op, Spanned};
 use crate::opcodes::Opcode;
 use crate::validator;
 use crate::{backend, hir, imports, ir, types};
-use error::{CompileErrorKind, InternalError};
+use error::{CompileError, CompileErrorKind, InternalError};
 
 pub mod tapscript;
 
@@ -27,7 +27,6 @@ type Result<T, E = CompileError> = result::Result<T, E>;
 
 pub(crate) mod constants;
 pub(crate) mod error;
-pub(crate) use crate::opcodes::assembly::{Op, Spanned};
 use crate::opcodes::limits::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
 pub(crate) use constants::{fold as fold_constants, resolve as resolve_constants};
 pub(crate) mod leaf;

@@ -6,8 +6,7 @@ use std::collections::HashMap;
 
 use super::eval::{eval, truth};
 use super::rebuild::{Rebuild, Rewrite};
-use super::Origin;
-use super::{Check, Def, InstId, InstKind, Literal, Module, RegionId, ValueId};
+use super::{Check, Def, InstId, InstKind, Literal, Module, Origin, RegionId, ValueId};
 use crate::opcodes::Opcode;
 
 impl Module {

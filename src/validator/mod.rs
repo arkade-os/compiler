@@ -7,8 +7,7 @@ use std::fmt;
 use crate::diagnostics::Span;
 use crate::hir;
 use crate::language::types::ArkType;
-use crate::models::group_io_source;
-use crate::models::RESERVED_PLACEHOLDERS;
+use crate::models::{group_io_source, RESERVED_PLACEHOLDERS};
 
 mod assets;
 mod attributes;

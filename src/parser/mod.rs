@@ -1072,8 +1072,7 @@ mod tests {
     use std::time::Duration;
 
     use super::{parse, ParseError};
-    use crate::compiler::error::CompileError;
-    use crate::compiler::error::CompileErrorKind;
+    use crate::compiler::error::{CompileError, CompileErrorKind};
     use crate::diagnostics::Span;
     use crate::models::{
         self, AssignmentTarget, Attribute, AttributeArg, ExprKind, Expression, Function, Statement,

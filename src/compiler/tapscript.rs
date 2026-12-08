@@ -5,14 +5,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::{error, fmt};
 
-use super::error::{CompileErrorKind, InternalError};
-use crate::compiler::error::CompileError;
+use super::error::{CompileError, CompileErrorKind, InternalError};
 use crate::language::types::{bytes_of_width, ArkType};
-use crate::models::digest_accepts;
 use crate::models::{
-    self, AbiFunctionGroup, AbiLeaf, ArkadeScript, Contract, Function, HashFn, KeyExpr,
-    NamedTapscript, Parameter, Path, TapItem, TapOperand, TimeUnit, WitnessElement, OPERATOR,
-    OPERATOR_EXIT_DELAY,
+    self, digest_accepts, AbiFunctionGroup, AbiLeaf, ArkadeScript, Contract, Function, HashFn,
+    KeyExpr, NamedTapscript, Parameter, Path, TapItem, TapOperand, TimeUnit, WitnessElement,
+    OPERATOR, OPERATOR_EXIT_DELAY,
 };
 use crate::opcodes::{
     OP_CHECKLOCKTIMEVERIFY, OP_CHECKSEQUENCEVERIFY, OP_CHECKSIG, OP_CHECKSIGVERIFY, OP_DROP,

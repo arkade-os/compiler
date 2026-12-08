@@ -16,8 +16,7 @@ use crate::hir::body::{access_root, Body, Expr, ExprId, LocalId, Res, Stmt, Stmt
 use crate::hir::ty::Ty;
 use crate::hir::{consts, DefId, DefKind, FileId, Program};
 use crate::language::limits::{MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS};
-use crate::language::types::resolved;
-use crate::language::types::ArkType;
+use crate::language::types::{resolved, ArkType};
 use crate::models::{builtin_struct_fields, TypeName};
 use crate::opcodes::limits::MAX_STACK_ITEMS;
 use crate::operators::OperatorClass;
