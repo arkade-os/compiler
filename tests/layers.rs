@@ -9,6 +9,7 @@ const LAYERS: &[(&str, usize)] = &[
     ("arena", 0),
     ("diagnostics", 0),
     ("errors", 0),
+    ("options", 0),
     ("opcodes", 1),
     ("builtins", 2),
     ("operators", 2),
@@ -32,13 +33,9 @@ const LAYERS: &[(&str, usize)] = &[
 /// Imports against the layering that the restructuring has yet to remove.
 const PENDING: &[(&str, &str)] = &[
     ("compiler", "imports"),
-    ("compiler", "lib"),
-    ("imports", "lib"),
-    ("ir", "lib"),
     ("lint", "compiler"),
     ("lint", "validator"),
     ("models", "compiler"),
-    ("models", "lib"),
     ("parser", "compiler"),
     ("parser", "validator"),
     ("types", "models"),
