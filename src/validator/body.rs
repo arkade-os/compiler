@@ -77,13 +77,13 @@ pub(crate) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
 }
 
 /// A checker for each function `file` declares, then, when its contract is an [`Instance`], for
-/// each function it inherits, with its statements.
+/// each function of another file it compiles, with its statements.
 pub(crate) fn checkers(program: &Program, file: FileId) -> Vec<(Checker<'_>, &[StmtId])> {
     let Some(owner) = program.files[file].contract else {
         return Vec::new();
     };
     let instance = program.instance(owner);
-    let inherited = instance.map(|_| program.inherited(owner, DefKind::Function));
+    let inherited = instance.map(|_| program.inherited_functions(owner));
     let functions = program.children(owner, DefKind::Function);
     (functions.chain(inherited.into_iter().flatten()))
         .filter_map(|function| Checker::of(program, instance, function))

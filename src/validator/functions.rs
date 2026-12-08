@@ -206,12 +206,25 @@ impl Checker<'_> {
                 }
                 _ => None,
             };
-            match callee {
+            // A helper that stays in the file of a contract this one extends is that file's.
+            let ancestry = match (callee, contract) {
+                (None, Some(contract)) => program.ancestry(contract),
+                _ => Vec::new(),
+            };
+            let hidden = (ancestry.into_iter())
+                .filter_map(|base| program.member(base, DefKind::Function, name))
+                .find(|helper| program.file_scoped.contains(helper));
+            match (callee, hidden) {
                 // `require(ok, 5);` parses as a call only because its message is not a string.
-                None if name == "require" && !value_position && args.len() == 2 => {
+                (None, _) if name == "require" && !value_position && args.len() == 2 => {
                     issues.push(ValidationError::RequireMessageNotString.into())
                 }
-                None => {
+                (None, Some(helper)) => {
+                    let owner = program.defs[program.owner(helper)].name.clone();
+                    let name = name.clone();
+                    issues.push(ValidationError::FileScopedHelper { name, owner }.into());
+                }
+                (None, None) => {
                     let issue = ValidationIssue::from(ValidationError::UnknownFunction {
                         name: name.clone(),
                     });
@@ -229,7 +242,7 @@ impl Checker<'_> {
                         None => issue,
                     });
                 }
-                Some(callee) => self.call(callee, name, args, value_position, issues),
+                (Some(callee), _) => self.call(callee, name, args, value_position, issues),
             }
         }
         // A named literal is checked against its own type; its position checks only the name.
@@ -349,13 +362,14 @@ struct Flows<'a> {
 }
 
 impl<'a> Flows<'a> {
-    /// The name the file calls `function` by, as the recursion cycle prints it.
+    /// The name the file calls `function` by, as the recursion cycle prints it; a helper that
+    /// stays in its file by the name its file calls it.
     fn name(&self, function: DefId) -> String {
         let def = &self.program.defs[function];
         let inherited = self
             .instance
             .is_some_and(|i| self.program.inherits(i.contract, function));
-        if def.file == self.file || inherited {
+        if def.file == self.file || inherited || self.program.file_scoped.contains(&function) {
             return def.name.clone();
         }
         let owner = self.program.files[def.file].contract;

@@ -27,10 +27,10 @@ pub(super) fn constants(program: &Program, owner: DefId, loaded: &Loaded) -> Vec
         .collect()
 }
 
-/// Put the functions, then the tapscripts, that `owner` inherits before `contract`'s own, each
-/// copied from the prepared AST of the file that wrote it: with the structs, contracts and
-/// libraries it names by this file's names in `locals`, and each base parameter replaced by what
-/// `owner` binds it to.
+/// Put the functions, then the tapscripts, that `owner` inherits before `contract`'s own, with the
+/// helpers that stay in their files which those functions call, each copied from the prepared
+/// AST of the file that wrote it: with the structs, contracts and libraries it names by this
+/// file's names in `locals`, and each base parameter replaced by what `owner` binds it to.
 pub(super) fn inherit(
     contract: &mut Contract,
     program: &Program,
@@ -42,10 +42,8 @@ pub(super) fn inherit(
         return Ok(());
     };
     let (mut functions, mut tapscripts) = (Vec::new(), Vec::new());
-    for member in [DefKind::Function, DefKind::Tapscript]
-        .into_iter()
-        .flat_map(|kind| program.inherited(owner, kind))
-    {
+    let members = program.inherited_functions(owner).into_iter();
+    for member in members.chain(program.inherited(owner, DefKind::Tapscript)) {
         let def = &program.defs[member];
         let file = &program.files[def.file];
         let module = &loaded.modules[&file.path];
@@ -84,12 +82,25 @@ pub(super) fn inherit(
             .iter()
             .find(|f| f.name == def.name);
         let mut function = function.expect(missing).clone();
-        rename_function(&mut function, &renames(module, locals))?;
+        let declarations = renames(module, locals);
+        rename_function(&mut function, &declarations)?;
         fold_statements(&mut function.statements, &literals)?;
-        // ponytail: a name the body binds that is also one of this contract's constructor
-        // parameters gets a `#` no source can spell, since the emitter's scopes go by name and
-        // the base's parameters are renamed to this contract's. An emission error naming it
-        // shows the `#`; the IR binds by id, so the rename goes once emission reads it.
+        // ponytail: the emitter goes by name, so two kinds of name get a `#` no source can spell.
+        // A name the body binds that is also one of this contract's constructor parameters, as
+        // the base's parameters are renamed to this contract's, becomes `k#`. A helper that stays
+        // in its file, which another file's helper may share a name with, becomes `valid#A`
+        // after this file's name for its contract, and so do the calls to it. An emission error
+        // naming one shows the `#`; the IR refers by id, so the renames go once emission reads it.
+        let contract_name = &module.contract.name;
+        let owner_name = declarations.get(contract_name).unwrap_or(contract_name);
+        let helpers: HashMap<_, _> = (program.children(program.owner(member), DefKind::Function))
+            .filter(|helper| program.file_scoped.contains(helper))
+            .map(|helper| {
+                let name = &program.defs[helper].name;
+                (name.clone(), format!("{name}#{owner_name}"))
+            })
+            .collect();
+        rename(&mut function.name, &helpers);
         let fresh = contract
             .parameters
             .iter()
@@ -102,10 +113,12 @@ pub(super) fn inherit(
         }
         rename_bindings(&mut function.statements, &renamed);
         visit_statements(&mut function.statements, &mut |expression| {
-            if let ExprKind::Name(path) | ExprKind::ArrayIndex { array: path, .. } =
-                &mut expression.kind
-            {
-                rename(&mut path.root, &renamed);
+            match &mut expression.kind {
+                ExprKind::Name(path) | ExprKind::ArrayIndex { array: path, .. } => {
+                    rename(&mut path.root, &renamed)
+                }
+                ExprKind::Call { name, .. } => rename(name, &helpers),
+                _ => {}
             }
             Ok(())
         })?;

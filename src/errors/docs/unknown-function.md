@@ -2,4 +2,4 @@ A call to a function that is neither a builtin nor a function of this contract o
 
 The message suggests the closest builtin or function name when there is one.
 
-Fix: use the suggested name, or declare the helper as a `private function`. A function of an imported library is called as `Library.name(...)`.
+Fix: use the suggested name, or declare the helper as a `private function`. A function of an imported library is called as `Library.name(...)`. A helper body that is not `virtual` and replaces nothing stays in the file of its abstract contract, so a contract extending that one cannot call it; mark it `virtual` to call it there.

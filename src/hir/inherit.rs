@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use super::body::{Body, BodySourceMap, Expr, Place, Res, Root};
 use super::{consts, lower, DefId, DefKind, FileId, Program, SourceFile};
 use crate::diagnostics::Span;
-use crate::models::Expression;
+use crate::models::{Expression, TapCheck, TapKey};
 
 /// An entry of a contract's `is` clause.
 pub(crate) struct Base {
@@ -38,8 +38,8 @@ pub(crate) struct Instance {
 }
 
 impl Program {
-    /// Resolve the `is` clause of `module`'s contract in `file`, and the members it inherits,
-    /// which its bodies name unqualified after its own.
+    /// Resolve the `is` clause of `module`'s contract in `file`, the members it inherits, which
+    /// its bodies name unqualified after its own, and its helpers that stay in its file.
     pub(super) fn extend(&mut self, file: FileId, module: &SourceFile) {
         let Some(owner) = self.files[file].contract else {
             return;
@@ -61,7 +61,8 @@ impl Program {
                 if !matches!(
                     def.kind,
                     DefKind::Function | DefKind::Tapscript | DefKind::Constant
-                ) {
+                ) || self.file_scoped.contains(&member)
+                {
                     continue;
                 }
                 let key = (def.kind, def.name.clone());
@@ -77,6 +78,34 @@ impl Program {
                 }
             }
         }
+        // A helper of an abstract contract stays in its file when it has a body that is not
+        // virtual, implements or overrides no function its contract inherits, and is no key a
+        // tapscript of its contract tweaks, which would make it a spend group: only that file's
+        // bodies call it, a call always runs it, and no contract extending this one inherits it.
+        let tweaked: Vec<&String> = (module.ast.tapscripts.iter())
+            .flat_map(|tapscript| &tapscript.requires)
+            .flat_map(|require| match &require.check {
+                TapCheck::Sig { keys, .. } => keys.as_slice(),
+                _ => &[],
+            })
+            .filter_map(|key| match key {
+                TapKey::Tweak { func, .. } => Some(func),
+                TapKey::Binding(_) => None,
+            })
+            .collect();
+        let file_scoped: Vec<_> = (self.children(owner, DefKind::Function))
+            .filter(|function| {
+                let name = &self.defs[*function].name;
+                self.abstracts.contains(&owner)
+                    && self.private.contains(function)
+                    && !self.bodiless.contains(function)
+                    && !self.virtuals.contains(function)
+                    && !self.overrides.contains(function)
+                    && !inherited.contains_key(&(DefKind::Function, name.clone()))
+                    && !tweaked.contains(&name)
+            })
+            .collect();
+        self.file_scoped.extend(file_scoped);
         let inherited = (inherited.into_iter())
             .filter(|((kind, name), _)| self.member(owner, *kind, name).is_none())
             .map(|((kind, name), member)| ((owner, kind, name), member));
@@ -153,7 +182,8 @@ impl Program {
     /// The `kind` named `name` that `contract` inherits: going through its ancestry, a body
     /// replaces a declaration and the body of a contract its own contract extends, which ends at
     /// the body whose contract extends every other's, when one does. Its own members come first,
-    /// and a base's parameters are the base's, so neither is here.
+    /// and neither a base's parameters nor a helper that stays in its file is inherited, so none
+    /// of them is here.
     pub(crate) fn inherited_member(
         &self,
         contract: DefId,
@@ -174,9 +204,35 @@ impl Program {
             .collect()
     }
 
+    /// The functions of other files that `contract` compiles: those it inherits, then the helpers
+    /// that stay in their files which those call, directly or through one another.
+    pub(crate) fn inherited_functions(&self, contract: DefId) -> Vec<DefId> {
+        let mut functions = self.inherited(contract, DefKind::Function);
+        let mut next = 0;
+        while let Some(&function) = functions.get(next) {
+            next += 1;
+            let Some((body, _)) = self.bodies.get(&function) else {
+                continue;
+            };
+            for (_, expr) in body.exprs.iter() {
+                if let Expr::Call {
+                    function: Res::Def(callee),
+                    ..
+                } = expr
+                {
+                    if self.file_scoped.contains(callee) && !functions.contains(callee) {
+                        functions.push(*callee);
+                    }
+                }
+            }
+        }
+        functions
+    }
+
     /// The function a call to `function`, written `name`, runs in `instance`: the member the
-    /// instance resolves its name to, when `function` is a member of an abstract contract it
-    /// extends; otherwise `function`, which a qualified call such as `A.s(x)` always runs.
+    /// instance resolves its name to, when `function` is a declaration or a virtual body of an
+    /// abstract contract it extends; otherwise `function`, which a qualified call such as
+    /// `A.s(x)` always runs.
     pub(crate) fn dispatch(
         &self,
         instance: Option<&Instance>,
@@ -186,7 +242,8 @@ impl Program {
         let Some(contract) = instance.map(|instance| instance.contract) else {
             return function;
         };
-        if name.contains('.') || !self.extends(contract, self.owner(function)) {
+        let replaceable = self.bodiless.contains(&function) || self.virtuals.contains(&function);
+        if !replaceable || name.contains('.') || !self.extends(contract, self.owner(function)) {
             return function;
         }
         let def = &self.defs[function];

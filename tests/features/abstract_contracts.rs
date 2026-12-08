@@ -727,7 +727,7 @@ contract M(pubkey k) is A {
     assert_eq!(compile(&sources).unwrap().code_hash, flat.code_hash);
     // An abstract contract between the body and the call sees only a declaration.
     let root = "abstract contract Root(pubkey k) {
-  private function check(signature s) { require(checkSig(s, k)); }
+  virtual private function check(signature s) { require(checkSig(s, k)); }
 }";
     let mid = "import \"root.ark\"; abstract contract Mid() is Root { function spend(signature s) { check(s); } }";
     let main = "import \"mid.ark\"; import \"root.ark\"; contract M(pubkey k) is Mid, Root(k) {}";
@@ -777,7 +777,7 @@ contract M(pubkey owner) is G {
 fn a_call_in_an_inherited_body_runs_the_body_the_extender_keeps() {
     let base = "abstract contract B(pubkey k) {
   private function g(int x) bool;
-  private function h(int x) bool { return g(x); }
+  virtual private function h(int x) bool { return g(x); }
   function f(signature s, int x) {
     require(checkSig(s, k));
     for (i) in 0..100 { require(h(x + i)); }
@@ -867,7 +867,7 @@ fn a_private_function_has_its_own_script_where_a_kept_tapscript_tweaks_it() {
     // Another contract's tapscript gives the body no script of its own here.
     let base = "abstract contract A(pubkey k) {
   private function check(signature s);
-  private function g(signature s) { check(s); }
+  virtual private function g(signature s) { check(s); }
   function f(signature s) { require(checkSig(s, k)); g(s); }
 }";
     let tweaking = "import \"a.ark\"; contract M1(pubkey x) is A(x) {
@@ -1249,4 +1249,128 @@ fn only_an_abstract_contract_marks_a_function_virtual() {
             "{source}: {error}"
         );
     }
+}
+
+const VALID_A: &str = "abstract contract A(pubkey ka) {
+  private function valid(int x) bool { return x > 0; }
+  function fa(signature s, int x) { require(checkSig(s, ka)); require(valid(x)); }
+}";
+const VALID_B: &str = "abstract contract B(pubkey kb, int cap) {
+  private function valid(int x) bool { return x < cap; }
+  function fb(signature s, int x) { require(checkSig(s, kb)); require(valid(x)); }
+}";
+
+#[test]
+fn a_helper_that_is_not_virtual_stays_in_its_file() {
+    let sources = |main: &str, mid: &str| {
+        compile(&[
+            ("main.ark", main),
+            ("a.ark", VALID_A),
+            ("b.ark", VALID_B),
+            ("mid.ark", mid),
+        ])
+    };
+    let main =
+        "import \"a.ark\"; import \"b.ark\"; contract M(pubkey p, pubkey q) is A(p), B(q, 10) {}";
+    let output = sources(main, "").unwrap();
+    let (fa, fb) = (arkade_asm(&output, "fa"), arkade_asm(&output, "fb"));
+    assert!(
+        fa.contains("0 OP_GREATERTHAN") && !fa.contains("OP_LESSTHAN"),
+        "{fa}"
+    );
+    assert!(
+        fb.contains("10 OP_LESSTHAN") && !fb.contains("OP_GREATERTHAN"),
+        "{fb}"
+    );
+    let flat = "contract M(pubkey p, pubkey q) {
+  private function validA(int x) bool { return x > 0; }
+  function fa(signature s, int x) { require(checkSig(s, p)); require(validA(x)); }
+  private function validB(int x) bool { return x < 10; }
+  function fb(signature s, int x) { require(checkSig(s, q)); require(validB(x)); }
+}";
+    let flat = compile(&[("main.ark", flat)]).unwrap();
+    assert_eq!(output.code_hash, flat.code_hash);
+    // It reads a base parameter as what the contract binds it to.
+    let bound = main
+        .replace("pubkey q)", "pubkey q, int c)")
+        .replace("B(q, 10)", "B(q, c)");
+    let bound_files = files(&[("main.ark", &bound), ("a.ark", VALID_A), ("b.ark", VALID_B)]);
+    assert_eq!(check("main.ark", &bound_files), vec![]);
+    let fb = arkade_asm(&sources(&bound, "").unwrap(), "fb");
+    assert!(fb.contains("<c> OP_LESSTHAN"), "{fb}");
+
+    // A contract extending one has a helper of that name of its own, as may an abstract one
+    // between them.
+    let mid = "import \"a.ark\"; abstract contract Mid(pubkey km) is A(km) {
+  private function valid(int x) bool { return x == 5; }
+  function fm(signature s, int x) { require(checkSig(s, km)); require(valid(x)); }
+}";
+    let main =
+        "import \"mid.ark\"; import \"b.ark\"; contract M(pubkey p, pubkey q) is Mid(p), B(q, 10) {
+  private function valid(int x) bool { return x != 7; }
+  function fo(signature s, int x) { require(checkSig(s, q)); require(valid(x)); }
+}";
+    let output = sources(main, mid).unwrap();
+    let checks = [
+        ("fa", "0 OP_GREATERTHAN"),
+        ("fm", "5 OP_NUMEQUAL"),
+        ("fb", "10 OP_LESSTHAN"),
+        ("fo", "7 OP_NUMNOTEQUAL"),
+    ];
+    for (group, check) in checks {
+        let asm = arkade_asm(&output, group);
+        let mut others = checks.iter().filter(|(other, _)| *other != group);
+        assert!(
+            asm.contains(check) && others.all(|(_, other)| !asm.contains(other)),
+            "{group}: {asm}"
+        );
+    }
+
+    // Its own body is the one checked, whatever the contract's helper of that name takes.
+    let checked = "abstract contract A(pubkey k) {
+  private function check(signature s) { require(checkSig(s, k)); }
+  function f(signature s) { check(s); }
+}";
+    let main = "import \"a.ark\"; contract M(pubkey o) is A(o) {
+  private function check(int x) { if (x > 0) { require(x < 9); } }
+  function g(signature s, int x) { require(checkSig(s, o)); check(x); }
+}";
+    compile(&[("main.ark", main), ("a.ark", checked)]).unwrap();
+
+    // No contract extending it calls or overrides it.
+    for (own, message) in [
+        (
+            "function fm(signature s, int x) { require(checkSig(s, p)); require(valid(x)); }",
+            "private function 'valid' in 'A' is not virtual, so no contract extending 'A' inherits it; mark it `virtual`",
+        ),
+        (
+            "override private function valid(int x) bool { return true; }",
+            "private function 'valid' in 'A' is not virtual, so it cannot be overridden; mark it `virtual`",
+        ),
+    ] {
+        let main = format!("import \"a.ark\"; contract M(pubkey p) is A(p) {{ {own} }}");
+        let error = sources(&main, "").unwrap_err();
+        assert!(error.contains(message), "{message}: {error}");
+    }
+}
+
+#[test]
+fn a_virtual_or_declared_helper_is_a_hook() {
+    let hooked = "abstract contract A(pubkey k) {
+  virtual private function above(int x) bool { return x > 0; }
+  private function below(int x) bool;
+  function f(signature s, int x) { require(checkSig(s, k)); require(above(x) && below(x)); }
+}";
+    let main = "import \"a.ark\"; contract M(pubkey o) is A(o) {
+  override private function above(int x) bool { return x > 3; }
+  private function below(int x) bool { return x < 9; }
+}";
+    let output = compile(&[("main.ark", main), ("a.ark", hooked)]).unwrap();
+    let f = arkade_asm(&output, "f");
+    assert!(
+        f.contains("3 OP_GREATERTHAN")
+            && f.contains("9 OP_LESSTHAN")
+            && !f.contains("0 OP_GREATERTHAN"),
+        "{f}"
+    );
 }

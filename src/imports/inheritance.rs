@@ -452,7 +452,8 @@ fn constants(
 /// Check the functions and tapscripts of `own` and the contracts it extends against each other:
 /// each name and kind declared once per contract with one signature, a body replacing another
 /// marked `override` and replacing only `virtual` bodies, and, in a deployable contract, one body
-/// for each; then the names they share with each other and with `constants`.
+/// for each; then the names they share with each other and with `constants`. A helper that stays
+/// in its file shares no name, and only an `override` of it is an error.
 fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result<(), LoadFailure> {
     let span = |def: DefId| program.defs[def].span;
     let name_of = |def: DefId| program.defs[def].name.clone();
@@ -462,6 +463,7 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
         false => span(own),
     };
     let has_body = |member: DefId| !program.bodiless.contains(&member);
+    let shared = |&(_, member): &(DefId, DefId)| !program.file_scoped.contains(&member);
     let extends = |(a, _): (DefId, DefId), (b, _): (DefId, DefId)| program.extends(a, b);
     let members: Vec<(DefId, DefId)> = (program.ancestry(own).into_iter())
         .flat_map(|section| callable(program, section).map(move |member| (section, member)))
@@ -477,11 +479,14 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
         groups[group].push((section, member));
     }
     for group in &groups {
-        let (first_section, first) = group[0];
+        let shared_group: Vec<_> = group.iter().copied().filter(shared).collect();
+        let Some(&(first_section, first)) = shared_group.first() else {
+            continue;
+        };
         let (kind, name) = (Kind::of(program, first).describe(), name_of(first));
         let (resolved, expected) = signature(program, first);
-        for (n, &(section, member)) in group.iter().enumerate() {
-            if group[..n].iter().any(|&(other, _)| other == section) {
+        for (n, &(section, member)) in shared_group.iter().enumerate() {
+            if shared_group[..n].iter().any(|&(other, _)| other == section) {
                 let kind = match Kind::of(program, member) {
                     Kind::Tapscript => "tapscript",
                     _ => "function",
@@ -506,16 +511,16 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
             let replaced: Vec<_> = (group.iter().copied())
                 .filter(|&(ancestor, other)| has_body(other) && program.extends(section, ancestor))
                 .collect();
-            let replaces = !replaced.is_empty();
+            let replaces = replaced.iter().any(shared);
             let fixed = (replaced.iter()).find(|&&(_, other)| !program.virtuals.contains(&other));
             let name = name.clone();
             let error = match (program.overrides.contains(&member), replaces, fixed) {
-                (true, false, _) => InheritanceError::OverrideWithoutBase { kind, name },
-                (true, true, Some(&(owner, _))) => InheritanceError::NotVirtual {
+                (true, _, Some(&(owner, _))) => InheritanceError::NotVirtual {
                     kind,
                     name,
                     owner: name_of(owner),
                 },
+                (true, false, _) => InheritanceError::OverrideWithoutBase { kind, name },
                 (false, true, _) if has_body(member) => {
                     InheritanceError::MissingOverride { kind, name }
                 }
@@ -528,9 +533,7 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
         if program.abstracts.contains(&own) {
             continue;
         }
-        let bodies: Vec<_> = group
-            .iter()
-            .copied()
+        let bodies: Vec<_> = (shared_group.iter().copied())
             .filter(|&(_, m)| has_body(m))
             .collect();
         let winner = (bodies.iter().copied())
@@ -551,7 +554,7 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
                 }
             }
         }
-        let declarations = group.iter().copied().filter(|&(_, m)| !has_body(m));
+        let declarations = shared_group.iter().copied().filter(|&(_, m)| !has_body(m));
         for declaration in declarations {
             if winner.is_some_and(|w| extends(w, declaration)) {
                 continue;
@@ -570,7 +573,7 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
 
     // Inherited constants and helpers share one namespace with this contract's own names.
     let mut functions: HashMap<&String, (DefId, DefId)> = HashMap::new();
-    for &(section, member) in &members {
+    for &(section, member) in members.iter().filter(|member| shared(member)) {
         let kind = Kind::of(program, member);
         if kind == Kind::Tapscript {
             continue;

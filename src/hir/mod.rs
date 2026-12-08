@@ -194,6 +194,8 @@ pub(crate) struct Program {
     pub(crate) overrides: HashSet<DefId>,
     /// The functions and tapscripts marked `virtual`.
     pub(crate) virtuals: HashSet<DefId>,
+    /// The helpers of abstract contracts that stay in their files; see [`Program::extend`].
+    pub(crate) file_scoped: HashSet<DefId>,
     /// Each contract's `is` clause.
     pub(crate) bases: HashMap<DefId, Vec<Base>>,
     /// See [`Program::inherited_member`].
