@@ -179,14 +179,16 @@ pub(crate) fn parse_main(source: &str) -> Result<Pairs<'_, Rule>> {
 
 /// How deep the AST may nest, as building it and every later pass recurse once per level. A
 /// bracket or block costs `BRACKET` and each operator of a chain one, the cost on the stack of
-/// a level of each: either at the limit takes under two thirds of a 1 MiB stack.
-const MAX_NESTING: usize = 512;
-const BRACKET: usize = 8;
+/// a level of each: either at the limit takes under 1.5 MiB in a release build, within a
+/// thread's default 2 MiB.
+const MAX_NESTING: usize = 1200;
+const BRACKET: usize = 6;
 
 fn too_deep() -> ErrorVariant<Rule> {
     let levels = MAX_NESTING / BRACKET;
     let message = format!(
-        "nested too deeply: past {levels} brackets, or {BRACKET} chained operators to a bracket"
+        "nested too deeply: past {levels} brackets and blocks, the enclosing ones included, \
+         or {BRACKET} chained operators to a bracket"
     );
     ErrorVariant::CustomError { message }
 }
