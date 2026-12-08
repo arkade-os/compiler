@@ -259,6 +259,8 @@ pub struct Function {
     /// Whether a contract extending this one may replace this body.
     pub is_virtual: bool,
     /// The file that wrote it, when the contract inherits it from an abstract contract there.
+    // TODO(ir): only `instance::inherit`'s copies set it, so it and the code locating and
+    // source-mapping by it go once emission reads the HIR.
     pub(crate) origin: Option<String>,
 }
 
@@ -647,6 +649,8 @@ pub struct NamedTapscript {
     /// Whether a contract extending this one may replace this body.
     pub is_virtual: bool,
     /// The file that wrote it, when the contract inherits it from an abstract contract there.
+    // TODO(ir): only `instance::inherit`'s copies set it, so it and the code locating and
+    // source-mapping by it go once emission reads the HIR.
     pub(crate) origin: Option<String>,
 }
 

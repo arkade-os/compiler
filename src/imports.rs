@@ -343,6 +343,7 @@ struct Module {
     contract: Contract,
     /// When the contract extends abstract contracts, `contract` with the members it inherits,
     /// which code generation compiles.
+    // TODO(ir): goes with `instance::inherit`, which builds it, once emission reads the HIR.
     merged: Option<Contract>,
     structs: HashSet<String>,
     /// The declaration each struct, contract and library name in `contract` stands for: the
