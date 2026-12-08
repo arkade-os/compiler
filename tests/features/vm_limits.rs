@@ -445,10 +445,12 @@ fn a_witness_past_the_vm_stack_limit_does_not_compile() {
 
 #[test]
 fn an_array_indexed_past_the_vm_stack_limit_fails_before_scheduling() {
-    let source =
-        "contract C(int[20000] ks) { function spend(int a, int i) { require(ks[i] == a); } }";
+    let elements = vec!["7"; 20000].join(", ");
+    let source = format!(
+        "contract C() {{ function spend(int a, int i) {{ int[20000] ks = [{elements}]; require(ks[i] == a); }} }}"
+    );
     let started = Instant::now();
-    let error = compile_error(source);
+    let error = compile_error(&source);
     assert!(error.contains("can hold 20001 stack items"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(5));
 }
@@ -462,4 +464,18 @@ fn a_constructor_parameter_past_the_vm_stack_limit_does_not_compile() {
         error.contains("'big' holds 10000 stack items, above the VM limit of 1000"),
         "{error}"
     );
+}
+
+#[test]
+fn a_struct_doubling_at_each_level_is_rejected_without_expanding_it() {
+    let mut source = String::from("struct S0 { int a; }\n");
+    for level in 1..40 {
+        let inner = level - 1;
+        source += &format!("struct S{level} {{ S{inner} a; S{inner} b; }}\n");
+    }
+    source += "contract C(pubkey owner) { function spend(S39 x, signature s) { require(checkSig(s, owner)); } }";
+    let started = Instant::now();
+    let error = compile_error(&source);
+    assert!(error.contains("witness of 549755813889 items"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(5));
 }
