@@ -1,5 +1,6 @@
 use crate::common;
-use arkade_compiler::compile;
+use arkade_compiler::{compile, Severity};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 fn compile_error(source: &str) -> String {
@@ -528,4 +529,20 @@ fn indexing_by_value_counts_the_whole_array_toward_the_expansion_limit() {
     let error = compile_error(&source("i"));
     assert!(!error.contains("once inlined and unrolled"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn many_functions_beside_many_constants_check_in_bounded_time() {
+    let constants: String = (0..6000)
+        .map(|i| format!("const int K{i} = {i};\n"))
+        .collect();
+    let functions: String = (0..6000)
+        .map(|i| format!("function f{i}(int a) {{ require(a > K{i}); }}\n"))
+        .collect();
+    let source = format!("contract C() {{\n{constants}{functions}}}");
+    let started = Instant::now();
+    let files = BTreeMap::from([("main.ark".to_string(), source)]);
+    let diagnostics = arkade_compiler::check("main.ark", &files);
+    assert!(diagnostics.iter().all(|d| d.severity == Severity::Warning));
+    assert!(started.elapsed() < Duration::from_secs(5));
 }
