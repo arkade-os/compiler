@@ -392,6 +392,26 @@ impl fmt::Display for LoopRangeError {
     }
 }
 
+/// Why a type has no stack layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LayoutError {
+    UnknownType { declared_type: TypeName },
+    RecursiveStruct { declared_type: TypeName },
+}
+
+impl fmt::Display for LayoutError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LayoutError::UnknownType { declared_type } => {
+                write!(f, "unknown type '{declared_type}'")
+            }
+            LayoutError::RecursiveStruct { declared_type } => {
+                write!(f, "recursive struct layout: {declared_type}")
+            }
+        }
+    }
+}
+
 /// Hash function used in a tapscript condition prefix (`hashFn(x) == h`).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]

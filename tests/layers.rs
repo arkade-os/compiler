@@ -35,7 +35,6 @@ const LAYERS: &[(&str, usize)] = &[
 const PENDING: &[(&str, &str)] = &[
     ("compiler", "imports"),
     ("lint", "compiler"),
-    ("models", "compiler"),
     ("parser", "compiler"),
     ("parser", "validator"),
     ("types", "models"),

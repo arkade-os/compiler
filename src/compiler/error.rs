@@ -5,7 +5,7 @@ use std::{error, fmt};
 use crate::diagnostics::{Diagnostic, Span};
 use crate::imports::LoadError;
 use crate::language::constants::ConstantError;
-use crate::models::{LoopRangeError, TypeName};
+use crate::models::{LayoutError, LoopRangeError};
 use crate::opcodes::limits::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
 use crate::parser::ParseError;
 use crate::validator::ValidationError;
@@ -19,8 +19,7 @@ pub(crate) enum CompileErrorKind {
     MultisigThresholdRange,
     LoopRange(LoopRangeError),
     IndexOutOfRange { index: String, array: String },
-    UnknownType { declared_type: TypeName },
-    RecursiveStruct { declared_type: TypeName },
+    Layout(LayoutError),
     StackLimit { function: String, peak: usize },
     StackOverflow { function: String },
     ScriptSizeLimit { function: String, size: usize },
@@ -52,12 +51,7 @@ impl fmt::Display for CompileErrorKind {
             CompileErrorKind::IndexOutOfRange { index, array } => {
                 write!(f, "array index '{index}' is out of range for '{array}'")
             }
-            CompileErrorKind::UnknownType { declared_type } => {
-                write!(f, "unknown type '{declared_type}'")
-            }
-            CompileErrorKind::RecursiveStruct { declared_type } => {
-                write!(f, "recursive struct layout: {declared_type}")
-            }
+            CompileErrorKind::Layout(error) => error.fmt(f),
             CompileErrorKind::StackOverflow { function } => write!(
                 f,
                 "function '{function}' holds more than {MAX_STACK_ITEMS} stack items at once, \
@@ -179,6 +173,18 @@ impl From<LoadError> for CompileError {
 impl From<ConstantError> for CompileError {
     fn from(error: ConstantError) -> Self {
         CompileErrorKind::Constant(error).into()
+    }
+}
+
+impl From<LayoutError> for CompileErrorKind {
+    fn from(error: LayoutError) -> Self {
+        CompileErrorKind::Layout(error)
+    }
+}
+
+impl From<LayoutError> for CompileError {
+    fn from(error: LayoutError) -> Self {
+        CompileErrorKind::Layout(error).into()
     }
 }
 
