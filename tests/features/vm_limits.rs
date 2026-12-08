@@ -514,14 +514,19 @@ fn helper_calls_nested_past_the_limit_do_not_compile() {
         let top = depth - 1;
         format!("contract C(pubkey owner) {{ {helpers} function spend(signature s, int a) {{ require(h{top}(a) > 0); require(checkSig(s, owner)); }} }}")
     };
-    compile(&chain(64)).expect("64 nested helpers compile");
-    for depth in [65, 5000] {
-        let error = compile_error(&chain(depth));
-        assert!(
-            error.contains("nests helper calls past the limit of 64"),
-            "{error}"
-        );
-    }
+    let stack = if cfg!(debug_assertions) { 16 } else { 2 } << 20;
+    let run = move || {
+        compile(&chain(256)).expect("256 nested helpers compile");
+        for depth in [257, 5000] {
+            let error = compile_error(&chain(depth));
+            assert!(
+                error.contains("nests helper calls past the limit of 256"),
+                "{error}"
+            );
+        }
+    };
+    let thread = thread::Builder::new().stack_size(stack).spawn(run);
+    thread.expect("a thread").join().expect("no panic");
 }
 
 #[test]
