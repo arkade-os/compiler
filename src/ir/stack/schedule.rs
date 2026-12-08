@@ -697,7 +697,8 @@ impl Scheduler<'_> {
                 let push = push.ok_or_else(|| format!("v{} is not on the stack", value.index()))?;
                 out.push(Item::Push(push));
                 self.stack.push(Slot::Value(value));
-                if !last && self.protected == 0 {
+                // A copy kept for later uses would land among the operands already taken.
+                if !last && self.protected == 0 && taken == 0 {
                     self.reach(0, true, out);
                 }
             }
