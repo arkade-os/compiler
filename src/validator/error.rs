@@ -3,10 +3,10 @@
 use std::{error, fmt};
 
 use crate::compiler::error::CompileError;
-use crate::compiler::{MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS};
 use crate::diagnostics::Span;
 use crate::errors::ErrorCode;
 use crate::language::constants::ConstantError;
+use crate::language::limits::{MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS};
 use crate::models::{LoopRangeError, OperandDomainError, Path, TypeName};
 use crate::opcodes::limits::MAX_STACK_ITEMS;
 use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
