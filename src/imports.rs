@@ -963,9 +963,10 @@ impl Loaded {
             .flat_map(|(path, warnings)| {
                 let path = bundled(path);
                 let source = bundle.files.get(&path).map(String::as_str).unwrap_or("");
+                let lines = diagnostics::Lines::new(source);
                 warnings.into_iter().map(move |warning| {
                     let tag = warning.code.as_deref().unwrap_or("general");
-                    let message = diagnostics::located(&warning.message, warning.span, source);
+                    let message = lines.located(&warning.message, warning.span);
                     format!("warning[{tag}]: {message} ({path})")
                 })
             })

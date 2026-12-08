@@ -110,6 +110,7 @@ pub(crate) fn emit(
 ) -> Result<ContractJson> {
     let parameters = contract.parameters.clone();
     let entry_source = source.files.get(&source.entry).cloned().unwrap_or_default();
+    let entry_lines = diagnostics::Lines::new(&entry_source);
     let mut messages = HashMap::new();
     for function in contract.functions.iter().filter(|f| !f.is_imported()) {
         require_messages(&function.statements, &mut messages);
@@ -217,7 +218,7 @@ pub(crate) fn emit(
             .map(|(inputs, ops, costs)| ArkadeScript {
                 inputs,
                 asm: ops.iter().map(|(op, _)| op.spell()).collect(),
-                source_map: source_map(&ops, &entry_source, &messages),
+                source_map: source_map(&ops, &entry_lines, &messages),
                 costs,
             })
             .map_err(|error| error.at(function.span))?,
@@ -547,7 +548,11 @@ fn literal_op(literal: &ir::Literal) -> Op {
 }
 
 /// Runs of `ops` from one statement, located in `source`.
-fn source_map(ops: &[Spanned], source: &str, messages: &HashMap<Span, String>) -> Vec<SourceRange> {
+fn source_map(
+    ops: &[Spanned],
+    lines: &diagnostics::Lines,
+    messages: &HashMap<Span, String>,
+) -> Vec<SourceRange> {
     let mut ranges: Vec<(Span, SourceRange)> = Vec::new();
     for (index, (_, span)) in ops.iter().enumerate() {
         let Some(span) = *span else {
@@ -559,7 +564,7 @@ fn source_map(ops: &[Spanned], source: &str, messages: &HashMap<Span, String>) -
                 continue;
             }
         }
-        let position = |offset| diagnostics::position(source, offset).map(<[usize; 2]>::from);
+        let position = |offset| lines.position(offset).map(<[usize; 2]>::from);
         let (Some(start), Some(end)) = (position(span.start), position(span.end)) else {
             continue;
         };

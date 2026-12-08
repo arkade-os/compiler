@@ -1,6 +1,8 @@
 //! Compiler errors and warnings as structured diagnostics: spans, line and column conversion,
 //! the JSON form tools read, and the joined string the `compile*` functions return.
 
+use std::iter;
+
 use crate::errors::ErrorCode;
 use lints::Lint;
 
@@ -16,12 +18,46 @@ pub struct Span {
 /// The 1-based line and column of byte `offset` in `source`, counting columns in UTF-16 code
 /// units as editors do; `None` past the end or inside a character.
 pub fn position(source: &str, offset: usize) -> Option<(usize, usize)> {
-    let before = source.get(..offset)?;
-    let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
-    Some((
-        before.matches('\n').count() + 1,
-        before[line_start..].encode_utf16().count() + 1,
-    ))
+    Lines::new(source).position(offset)
+}
+
+/// Where each line of a source starts, so that locating many offsets in it takes time linear
+/// in the source rather than in the offsets times the source.
+pub(crate) struct Lines<'a> {
+    source: &'a str,
+    starts: Vec<usize>,
+}
+
+impl<'a> Lines<'a> {
+    pub(crate) fn new(source: &'a str) -> Self {
+        let newlines = source.match_indices('\n').map(|(at, _)| at + 1);
+        let starts = iter::once(0).chain(newlines).collect();
+        Lines { source, starts }
+    }
+
+    /// The 1-based line of `offset` and the text of that line before it.
+    fn split(&self, offset: usize) -> Option<(usize, &'a str)> {
+        self.source.get(..offset)?;
+        let line = self.starts.partition_point(|&start| start <= offset);
+        Some((line, &self.source[self.starts[line - 1]..offset]))
+    }
+
+    /// As [`position`].
+    pub(crate) fn position(&self, offset: usize) -> Option<(usize, usize)> {
+        let (line, before) = self.split(offset)?;
+        Some((line, before.encode_utf16().count() + 1))
+    }
+
+    /// `message` prefixed with the line and column of `span`'s start, columns in characters.
+    pub(crate) fn located(&self, message: &str, span: Option<Span>) -> String {
+        match span.and_then(|span| self.split(span.start)) {
+            Some((line, before)) => {
+                let column = before.chars().count() + 1;
+                format!("line {line}, column {column}: {message}")
+            }
+            None => message.to_string(),
+        }
+    }
 }
 
 /// The byte offset of 1-based `line` and UTF-16 `column` in `source`; `None` past its end.
@@ -174,11 +210,12 @@ impl Diagnostic {
 /// prefixed by its kind (`validation error: `, `type error: `, `error[<lint>]: `) and, when
 /// located, its line and column. Every diagnostic must belong to the file `source` is.
 pub(crate) fn render_errors(diagnostics: &[Diagnostic], source: &str) -> String {
+    let lines = Lines::new(source);
     diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
         .map(|d| {
-            let message = located(&d.message, d.span, source);
+            let message = lines.located(&d.message, d.span);
             match d.code.as_deref() {
                 Some(code) if code == "validation" || code.parse::<ErrorCode>().is_ok() => {
                     format!("validation error: {message}")
@@ -194,18 +231,45 @@ pub(crate) fn render_errors(diagnostics: &[Diagnostic], source: &str) -> String 
 
 /// Prefixes `message` with the 1-based line and column of `span`'s start in `source`.
 pub(crate) fn located(message: &str, span: Option<Span>, source: &str) -> String {
-    match span.and_then(|s| pest::Position::new(source, s.start)) {
-        Some(pos) => {
-            let (line, column) = pos.line_col();
-            format!("line {line}, column {column}: {message}")
-        }
-        None => message.to_string(),
-    }
+    Lines::new(source).located(message, span)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lines_locate_as_pest_does() {
+        let source = "a\r\nbé\rc\n\nżx\r\n";
+        let lines = Lines::new(source);
+        for offset in 0..=source.len() + 1 {
+            let span = Some(Span {
+                start: offset,
+                end: offset,
+            });
+            let expected = pest::Position::new(source, offset).map(|at| {
+                let (line, column) = at.line_col();
+                format!("line {line}, column {column}: m")
+            });
+            assert_eq!(
+                lines.located("m", span),
+                expected.unwrap_or("m".into()),
+                "{offset}"
+            );
+            assert_eq!(
+                lines.position(offset),
+                position_by_scan(source, offset),
+                "{offset}"
+            );
+        }
+    }
+
+    fn position_by_scan(source: &str, offset: usize) -> Option<(usize, usize)> {
+        let before = source.get(..offset)?;
+        let start = before.rfind('\n').map_or(0, |newline| newline + 1);
+        let column = before[start..].encode_utf16().count() + 1;
+        Some((before.matches('\n').count() + 1, column))
+    }
 
     #[test]
     fn offsets_and_positions_round_trip_in_utf16_columns() {
