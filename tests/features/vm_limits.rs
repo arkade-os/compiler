@@ -1,6 +1,7 @@
 use crate::common;
 use arkade_compiler::{compile, Severity};
 use std::collections::BTreeMap;
+use std::thread;
 use std::time::{Duration, Instant};
 
 fn compile_error(source: &str) -> String {
@@ -415,17 +416,23 @@ fn source_nested_past_the_limit_is_rejected_before_its_ast_is_built() {
             format!("require({} == k);", vec!["a"; length + 1].join(" + ")),
         ]
     };
-    for body in brackets(20).into_iter().chain(chains(150)) {
-        compile(&source(body)).expect("within the limit");
-    }
-    for body in brackets(70).into_iter().chain(chains(600)) {
-        let error = compile_error(&source(body));
-        assert!(error.contains("nested too deeply"), "{error}");
-    }
-    // Pest may give up on these first, but they must fail rather than overflow the stack.
-    for body in brackets(100_000).into_iter().chain(chains(100_000)) {
-        compile_error(&source(body));
-    }
+    // The limit keeps a release build within a thread's default 2 MiB; debug frames are larger.
+    let stack = if cfg!(debug_assertions) { 16 } else { 2 } << 20;
+    let run = move || {
+        for body in brackets(190).into_iter().chain(chains(1000)) {
+            compile(&source(body)).expect("within the limit");
+        }
+        for body in brackets(205).into_iter().chain(chains(1300)) {
+            let error = compile_error(&source(body));
+            assert!(error.contains("nested too deeply"), "{error}");
+        }
+        // Pest may give up on these first, but they must fail rather than overflow the stack.
+        for body in brackets(100_000).into_iter().chain(chains(100_000)) {
+            compile_error(&source(body));
+        }
+    };
+    let thread = thread::Builder::new().stack_size(stack).spawn(run);
+    thread.expect("a thread").join().expect("no panic");
 }
 
 #[test]
