@@ -135,7 +135,7 @@ pub(crate) fn emit(
         warnings,
     };
 
-    let module = ir::lower::lower(program, entry)
+    let module = ir::lower::lower(program, entry, options)
         .map_err(|unsupported| InternalError::Ir {
             message: unsupported.0,
         })?

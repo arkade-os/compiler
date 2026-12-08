@@ -18,6 +18,7 @@ use crate::opcodes::Opcode;
 use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::properties::{GroupIoProperty, GroupProperty};
 use crate::types::group_io_source;
+use crate::CompileOptions;
 
 /// A value split into its leaves, or the types of one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,9 +81,10 @@ fn unsupported<T>(what: impl Into<String>) -> Result<T> {
 }
 
 /// Lowers every public function of `file`'s contract, and each helper they call.
-pub(crate) fn lower(program: &Program, file: FileId) -> Result<Module> {
+pub(crate) fn lower(program: &Program, file: FileId, options: CompileOptions) -> Result<Module> {
     let mut context = Context {
         program,
+        optimize: options.optimize,
         entry: file,
         module: Module::default(),
         functions: HashMap::new(),
@@ -100,6 +102,9 @@ pub(crate) fn lower(program: &Program, file: FileId) -> Result<Module> {
 
 struct Context<'a> {
     program: &'a Program,
+    /// Whether an unrolled loop's counter indexes statically; unoptimized builds check it at
+    /// runtime, as written.
+    optimize: bool,
     entry: FileId,
     module: Module,
     functions: HashMap<DefId, FuncId>,
@@ -624,7 +629,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         index: ExprId,
         value: Tree<ValueId>,
     ) -> Result<Tree<ValueId>> {
-        if let Some(index) = self.literal_index(index) {
+        if let Some(index) = self.static_index(index, elements.len()) {
             let mut elements = elements.to_vec();
             let Some(slot) = elements.get_mut(index) else {
                 return unsupported("a constant index past the end");
@@ -1043,7 +1048,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         let Tree::Elements(elements) = value else {
             return unsupported("indexing a value that is not an array");
         };
-        if let Some(index) = self.literal_index(index) {
+        if let Some(index) = self.static_index(index, elements.len()) {
             return match elements.get(index) {
                 Some(element) => Ok(element.clone()),
                 None => unsupported("a constant index past the end"),
@@ -1091,6 +1096,34 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         if let super::Def::Result(inst, _) = self.function.values[within].def {
             self.function.insts[inst].check = Some(check);
         }
+    }
+
+    /// The index `expr` names before any instruction is lowered: a number literal, or a local
+    /// that holds a constant below `len`, as an unrolled loop's counter does. Indexing by value
+    /// instead costs instructions in the array's length at every access.
+    fn static_index(&self, expr: ExprId, len: usize) -> Option<usize> {
+        if let Some(index) = self.literal_index(expr) {
+            return Some(index);
+        }
+        if !self.context.optimize {
+            return None;
+        }
+        let Expr::Path(place) = &self.body.exprs[expr] else {
+            return None;
+        };
+        let (Res::Local(local), true) = (place.res, place.segments.is_empty()) else {
+            return None;
+        };
+        let Some(Some(Tree::Leaf(value))) = self.vars.get(&Var::Local(local)) else {
+            return None;
+        };
+        let super::Def::Result(inst, _) = self.function.values[*value].def else {
+            return None;
+        };
+        let InstKind::Const(Literal::Int(text)) = &self.function.insts[inst].kind else {
+            return None;
+        };
+        text.parse().ok().filter(|&index| index < len)
     }
 
     /// Whether `expr` is a number literal, and which.
