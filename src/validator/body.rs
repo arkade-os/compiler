@@ -1502,10 +1502,21 @@ impl<'a> Checker<'a> {
     }
 
     fn width(&self, expr: ExprId) -> Option<usize> {
-        let typed = |expr| match self.ty(expr) {
-            ArkType::Bytes20 => Some(20),
-            ArkType::Bytes32 => Some(32),
-            _ => None,
+        let typed = |expr| {
+            // A parameter the instance binds to a value is as wide as that value.
+            let bound = self.is_literal(expr).then(|| self.constant(expr).ok());
+            if let Some(hex) = bound
+                .flatten()
+                .as_deref()
+                .and_then(|v| v.strip_prefix("0x"))
+            {
+                return Some(hex.len() / 2);
+            }
+            match self.ty(expr) {
+                ArkType::Bytes20 => Some(20),
+                ArkType::Bytes32 => Some(32),
+                _ => None,
+            }
         };
         typeck::width(self.program, self.body, expr, &typed)
     }

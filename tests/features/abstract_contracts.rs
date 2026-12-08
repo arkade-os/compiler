@@ -103,7 +103,13 @@ fn escrow_inherits_its_spend_paths_in_walk_order() {
     assert!(cancel.contains("<timeoutAt> OP_CHECKTIME"), "{cancel}");
     assert!(cancel.contains("<partyAScript.program>"), "{cancel}");
     // The override replaces the inherited body.
-    assert!(arkade_asm(&output, "settle").contains("<amount>"));
+    let settle = arkade_asm(&output, "settle");
+    assert!(
+        settle.contains("<partyAPk> OP_CHECKSIGVERIFY")
+            && settle.contains("<partyBPk> OP_CHECKSIGVERIFY")
+            && settle.contains("<amount>"),
+        "{settle}"
+    );
     let json = serde_json::to_string(&output.functions).unwrap();
     for base in ["keyA", "keyB", "refundScript"] {
         assert!(!json.contains(&format!("<{base}")), "{base}: {json}");
@@ -1456,4 +1462,43 @@ fn a_helper_a_kept_tapscript_tweaks_cannot_return() {
             .any(|e| e.file == "mid.ark" && e.message == message),
         "{errors:?}"
     );
+}
+
+#[test]
+fn an_abstract_contract_judges_a_final_body_it_inherits() {
+    let root = "abstract contract Root(pubkey k) {
+  virtual private function h(int x) { require(x > 0); }
+  function r(signature s) { require(checkSig(s, k)); }
+}";
+    let mid = "import \"root.ark\"; abstract contract Mid() is Root {
+  override private function h(int x) { if (x > 0) { require(x < 10); } }
+}";
+    let d = "import \"mid.ark\"; import \"root.ark\"; abstract contract D() is Mid, Root { function f(int x) { h(x); } }";
+    let errors = check(
+        "d.ark",
+        &files(&[("d.ark", d), ("mid.ark", mid), ("root.ark", root)]),
+    );
+    assert!(
+        errors.iter().any(|e| e.file == "d.ark"
+            && e.message
+                .contains("function 'f' has a spend path with no require()")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn a_value_bound_to_a_base_parameter_has_its_width() {
+    let b = "abstract contract B(pubkey k, bytes msg) { function f(signature s) { require(checkSigFromStack(s, k, msg)); } }";
+    let main = "import \"b.ark\"; contract M(pubkey o) is B(o, 0x01) {}";
+    let error = compile(&[("main.ark", main), ("b.ark", b)]).unwrap_err();
+    let message = "checkSigFromStack message must be 32 bytes, got 1";
+    assert!(
+        error.contains("b.ark") && error.contains(message),
+        "{error}"
+    );
+    // Two values of known lengths join unambiguously.
+    let h = "abstract contract H(pubkey k, bytes a, bytes c) { function f(signature s, bytes32 h) { require(checkSig(s, k)); require(sha256(a + c) == h); } }";
+    let main = "import \"h.ark\"; @deny(ambiguous-hash-concat, \"both parts are bound to values\")
+contract M(pubkey o) is H(o, 0x01, 0x02) {}";
+    compile(&[("main.ark", main), ("h.ark", h)]).unwrap();
 }

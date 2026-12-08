@@ -263,12 +263,13 @@ impl Program {
     }
 
     /// Whether a body of `contract` that calls `function`, written `name`, sees only its
-    /// declaration: it has no body, or `contract` is abstract and inherits it and the call is
-    /// unqualified, so a contract extending it may replace the body.
+    /// declaration: it has no body, or `contract` is abstract and inherits it as a virtual body
+    /// and the call is unqualified, so a contract extending it may replace the body.
     pub(crate) fn declared_only(&self, contract: DefId, function: DefId, name: &str) -> bool {
         self.bodiless.contains(&function)
             || !name.contains('.')
                 && self.abstracts.contains(&contract)
+                && self.virtuals.contains(&function)
                 && self.inherits(contract, function)
     }
 
