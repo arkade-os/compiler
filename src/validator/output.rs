@@ -4,8 +4,7 @@
 use std::collections::HashSet;
 
 use super::ValidationError;
-use crate::compiler;
-use crate::models::ContractJson;
+use crate::models::{self, ContractJson, Path};
 
 pub(crate) fn validate_output(output: &ContractJson) -> Vec<ValidationError> {
     let mut issues = Vec::new();
@@ -16,13 +15,18 @@ pub(crate) fn validate_output(output: &ContractJson) -> Vec<ValidationError> {
 
     // A constructor placeholder is pushed at most once: in the prologue, or inline
     // at its single read.
-    let placeholders = compiler::expanded_placeholder_params(&output.parameters, &output.structs)
-        .map(|parameters| {
-            parameters
+    let placeholders: Result<HashSet<_>, _> = output
+        .parameters
+        .iter()
+        .map(|p| models::flatten_value(&Path::new(&p.name), &p.param_type, &output.structs))
+        .flat_map(|leaves| match leaves {
+            Ok(leaves) => leaves
                 .into_iter()
-                .map(|parameter| format!("<{}>", parameter.name))
-                .collect::<HashSet<_>>()
-        });
+                .map(|l| Ok(format!("<{}>", l.emitted_name)))
+                .collect(),
+            Err(error) => vec![Err(error)],
+        })
+        .collect();
 
     for group in &output.functions {
         let name = || group.name.clone();

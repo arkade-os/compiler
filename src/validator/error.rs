@@ -2,12 +2,11 @@
 
 use std::{error, fmt};
 
-use crate::compiler::error::CompileError;
 use crate::diagnostics::Span;
 use crate::errors::ErrorCode;
 use crate::language::constants::ConstantError;
 use crate::language::limits::{MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS};
-use crate::models::{LoopRangeError, OperandDomainError, Path, TypeName};
+use crate::models::{LayoutError, LoopRangeError, OperandDomainError, Path, TypeName};
 use crate::opcodes::limits::MAX_STACK_ITEMS;
 use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 
@@ -430,7 +429,7 @@ pub(crate) enum ValidationError {
     },
     InvalidTypeLayout {
         group: String,
-        error: CompileError,
+        error: LayoutError,
     },
     InvalidPlaceholder {
         group: String,

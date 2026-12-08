@@ -38,7 +38,6 @@ const PENDING: &[(&str, &str)] = &[
     ("parser", "compiler"),
     ("parser", "validator"),
     ("types", "models"),
-    ("validator", "compiler"),
 ];
 
 fn layer(module: &str) -> usize {
