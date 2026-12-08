@@ -666,10 +666,17 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 Some((group, source)) => {
                     self.record(region, group, &source, (expr, *index), None)?
                 }
-                None => {
-                    let root = self.place(region, array)?;
-                    self.index(region, &root, *index, expr)?
-                }
+                None => match self.literal_index(*index) {
+                    Some(at) => {
+                        let mut element = array.clone();
+                        element.segments.push(Segment::Index(at));
+                        self.place(region, &element)?
+                    }
+                    None => {
+                        let root = self.place(region, array)?;
+                        self.index(region, &root, *index, expr)?
+                    }
+                },
             },
             Expr::IndexAccess { value, index } => {
                 let value = self.expr(region, *value)?;
@@ -810,6 +817,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     }
 
     fn place(&mut self, region: RegionId, place: &Place) -> Result<Tree<ValueId>> {
+        let mut projected = 0;
         let root = match place.res {
             Res::Local(local) if self.aliases.contains_key(&local) => {
                 let (iterable, i) = self.aliases[&local];
@@ -823,7 +831,11 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 None => return self.declared_length(region, place),
             },
             Res::Def(def) => match self.program.defs[def].kind {
-                DefKind::Parameter => self.constructor(region, def)?,
+                DefKind::Parameter => {
+                    let (leaves, used) = self.constructor(region, def, &place.segments)?;
+                    projected = used;
+                    leaves
+                }
                 DefKind::Constant => {
                     let ty = scalar(&self.program.def_ty(def))?;
                     let Some(Ok(value)) = self.program.constants.get(&def) else {
@@ -842,8 +854,14 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             ..place.clone()
         };
         let mut ty = self.program.place_ty(&self.types.locals, &bare);
+        for segment in &place.segments[..projected] {
+            ty = match segment {
+                Segment::Index(_) => ty.element(),
+                Segment::Field(field) => self.program.member_ty(&ty, field),
+            };
+        }
         let mut value = root;
-        let mut segments = place.segments.iter();
+        let mut segments = place.segments[projected..].iter();
         while let Some(segment) = segments.next() {
             (value, ty) = match segment {
                 Segment::Index(index) => match value.element(*index) {
@@ -982,16 +1000,37 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         Ok((member, member_ty))
     }
 
-    /// A constructor parameter's leaves, each named as the deployed contract fills it in.
-    fn constructor(&mut self, region: RegionId, def: DefId) -> Result<Tree<ValueId>> {
+    /// The leaves of a constructor parameter, each named as the deployed contract fills it in,
+    /// under the constant indexes and fields `segments` start with, and how many of those it
+    /// follows. Only the leaves read are made, so `n` reads of `n` leaves add `n` values.
+    fn constructor(
+        &mut self,
+        region: RegionId,
+        def: DefId,
+        segments: &[Segment],
+    ) -> Result<(Tree<ValueId>, usize)> {
         let layout = layout(self.program, &self.program.def_ty(def))?;
         let names = names(&self.program.defs[def].name, &layout);
-        let mut values = Vec::new();
-        for (name, ty) in names.into_iter().zip(layout.leaves()) {
-            let kind = InstKind::Constructor(name);
-            values.push(self.push_value(region, kind, Vec::new(), ty));
+        let types = layout.leaves();
+        let positions = layout.refill(&mut (0..));
+        let mut selected = &positions;
+        let mut used = 0;
+        for segment in segments {
+            let next = match segment {
+                Segment::Index(index) => selected.element(*index),
+                Segment::Field(field) => selected.field(field),
+            };
+            let Some(next) = next else {
+                break;
+            };
+            (selected, used) = (next, used + 1);
         }
-        Ok(layout.refill(&mut values.into_iter()))
+        let mut values = Vec::new();
+        for leaf in selected.leaves() {
+            let kind = InstKind::Constructor(names[leaf].clone());
+            values.push(self.push_value(region, kind, Vec::new(), types[leaf]));
+        }
+        Ok((selected.refill(&mut values.into_iter()), used))
     }
 
     fn index(
