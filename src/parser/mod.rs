@@ -651,7 +651,7 @@ fn check_declaration(
         return Ok(());
     } else if is_override {
         ParseError::OverrideWithoutBody
-    } else if is_static {
+    } else if is_static && contract.is_abstract {
         ParseError::StaticWithoutBody
     } else {
         ParseError::DeclarationOutsideAbstract
@@ -2425,6 +2425,10 @@ contract Demo(pubkey first, pubkey second) {{
             (
                 "abstract contract A() { static function f(); }",
                 "a static function needs a body",
+            ),
+            (
+                "library L { function f(int a) int; }",
+                "only an abstract contract can declare",
             ),
             (
                 "abstract contract A() { override function f(); }",

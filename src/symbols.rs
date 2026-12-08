@@ -71,8 +71,9 @@ pub struct Reference {
 }
 
 /// The definitions of every analyzed file and the references to them.
-// LIMITATION: references cover bindings, calls, `new` and constants; struct fields, type names
-// and tapscript operands have no spans in the AST, so they are skipped until they get them.
+// LIMITATION: references cover bindings, calls, `new`, constants and `is` clauses; struct
+// fields, type names and tapscript operands have no spans in the AST, so they are skipped until
+// they get them.
 #[derive(Debug, Clone, Default)]
 pub struct Symbols {
     definitions: Vec<Definition>,
@@ -273,19 +274,29 @@ impl Symbols {
         let definitions: HashMap<_, _> = (self.definitions.iter().enumerate())
             .map(|(id, definition)| ((definition.file.as_str(), definition.span), id))
             .collect();
-        for (def, map) in program.source_maps() {
+        let names = program.source_maps().flat_map(|(def, map)| {
             let file = program.defs[def].file;
-            for &(span, res) in &map.names {
-                let target = program.target(file, res, map);
-                if let Some(&definition) = target.and_then(|target| definitions.get(&target)) {
-                    let file = program.files[file].path.clone();
-                    let reference = Reference {
-                        file,
-                        span,
-                        definition,
-                    };
-                    self.references.push(reference);
-                }
+            let names = map.names.iter();
+            names.map(move |&(span, res)| (file, span, program.target(file, res, map)))
+        });
+        // Each base an `is` clause names.
+        let bases = program.bases.iter().flat_map(|(&owner, bases)| {
+            let file = program.defs[owner].file;
+            bases.iter().filter_map(move |base| {
+                let def = &program.defs[base.def?];
+                let target = (program.files[def.file].path.as_str(), def.span);
+                Some((file, base.span, Some(target)))
+            })
+        });
+        for (file, span, target) in names.chain(bases) {
+            if let Some(&definition) = target.and_then(|target| definitions.get(&target)) {
+                let file = program.files[file].path.clone();
+                let reference = Reference {
+                    file,
+                    span,
+                    definition,
+                };
+                self.references.push(reference);
             }
         }
         (self.references).sort_by(|a, b| (&a.file, a.span.start).cmp(&(&b.file, b.span.start)));

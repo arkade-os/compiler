@@ -210,7 +210,13 @@ impl Program {
     /// runs `function`.
     pub(crate) fn has_own_script(&self, instance: Option<&Instance>, function: DefId) -> bool {
         let contract = instance.map_or_else(|| self.owner(function), |i| i.contract);
-        let runs = |f: DefId| self.dispatch(instance, f, &self.defs[f].name) == function;
+        // Checked on its own, a contract tweaks to the body it keeps, as an instance would.
+        let own = Instance {
+            contract,
+            bindings: HashMap::new(),
+        };
+        let view = Some(instance.unwrap_or(&own));
+        let runs = |f: DefId| self.dispatch(view, f, &self.defs[f].name) == function;
         let tweaks =
             |key: &Key| matches!(key, Key::Tweak { function: Res::Def(f), .. } if runs(*f));
         let tapscripts = self.children(contract, DefKind::Tapscript);
@@ -411,13 +417,19 @@ impl Program {
         }
     }
 
-    /// The source map of each function, constant and tapscript body, in declaration order.
+    /// The source map of each function, constant and tapscript body, in declaration order, then
+    /// of each argument of an `is` clause, with the contract whose clause it is in.
     pub(crate) fn source_maps(&self) -> impl Iterator<Item = (DefId, &BodySourceMap)> {
-        self.defs.iter().filter_map(|(def, _)| {
+        let bodies = self.defs.iter().filter_map(|(def, _)| {
             let body = self.bodies.get(&def).map(|(_, map)| map);
             let map = body.or_else(|| self.tapscripts.get(&def).map(|(_, map)| map))?;
             Some((def, map))
-        })
+        });
+        let arguments = self.bases.iter().flat_map(|(&owner, bases)| {
+            let arguments = bases.iter().flat_map(|base| base.args.iter().flatten());
+            arguments.map(move |(_, map)| (owner, map))
+        });
+        bodies.chain(arguments)
     }
 
     /// `kind` named `name` in `owner`.

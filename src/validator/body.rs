@@ -216,10 +216,18 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether `a` and `b` are the same expression, a constant being the same as its value.
+    /// Whether `a` and `b` are the same expression, a constant being the same as its value and a
+    /// parameter the instance binds to one of its own being that one.
     pub(crate) fn same(&self, a: ExprId, b: ExprId) -> bool {
         let value = |expr| self.is_literal(expr).then(|| self.evaluate(expr)).flatten();
-        self.body.same(a, b, &value)
+        let bound = |res| match res {
+            Res::Def(def) => match self.instance.and_then(|i| i.bindings.get(&def)) {
+                Some(&hir::Binding::Parameter(own)) => Res::Def(own),
+                _ => res,
+            },
+            _ => res,
+        };
+        self.body.same(a, b, &value, &bound)
     }
 
     /// Whether `place` reads a constant, or a parameter the instance binds to a value: what the

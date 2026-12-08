@@ -587,3 +587,31 @@ fn kind_names_are_the_npm_symbol_kinds() {
         .collect();
     assert_eq!(names.join(" | ") + ";", union);
 }
+
+#[test]
+fn an_is_clause_references_its_bases_and_arguments() {
+    let files = BTreeMap::from([
+        (
+            "main.ark".to_string(),
+            "import \"base.ark\";\ncontract Main(pubkey owner) is Base(owner) {}".to_string(),
+        ),
+        (
+            "base.ark".to_string(),
+            "abstract contract Base(pubkey key) {\n  function spend(signature s) { require(checkSig(s, key)); }\n}"
+                .to_string(),
+        ),
+    ]);
+    let analysis = analyze("main.ark", &files);
+    let references = references(&files, analysis.symbols());
+    let clause: Vec<_> = (references.iter())
+        .filter(|r| r.starts_with("main.ark:2:"))
+        .collect();
+    assert_eq!(
+        clause,
+        [
+            "main.ark:2:32 Base -> Contract Base base.ark:1:19",
+            "main.ark:2:37 owner -> Parameter owner pubkey main.ark:2:22",
+        ],
+        "{references:?}"
+    );
+}

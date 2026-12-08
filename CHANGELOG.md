@@ -10,7 +10,7 @@ All notable changes to the Arkade Compiler are documented here. The format follo
 
 **Breaking**
 
-- `abstract`, `is`, `override`, `super` and `virtual` are reserved, so a parameter, local, loop variable or tapscript input can no longer take one of these names.
+- `abstract`, `is`, `override`, `super` and `virtual` are reserved, so a contract, struct, field, constant, function, tapscript, parameter, local, loop variable, tapscript input or import alias can no longer take one of these names.
 
 ## [0.2.0] - 2026-12-04
 

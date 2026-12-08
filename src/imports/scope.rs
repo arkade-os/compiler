@@ -232,6 +232,12 @@ impl Scope<'_> {
                 if !program.statics.contains(&function) {
                     return Err(LoadError::NotStaticFunction { name: name.clone() });
                 }
+                // Within its own contract, a qualified call would name a body that a contract
+                // extending it may replace.
+                if Some(target) == self.owner && program.virtuals.contains(&function) {
+                    let (name, member) = (name.clone(), member.to_string());
+                    return Err(LoadError::QualifiedVirtualCall { name, member });
+                }
                 // Static but unexported is reachable only for a library's private helpers.
                 if !program.exported.contains(&function) && Some(target) != self.owner {
                     return Err(LoadError::PrivateLibraryFunction { name: name.clone() });

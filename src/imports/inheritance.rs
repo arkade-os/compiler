@@ -512,7 +512,10 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
                 .filter(|&(ancestor, other)| has_body(other) && program.extends(section, ancestor))
                 .collect();
             let replaces = replaced.iter().any(shared);
-            let fixed = (replaced.iter()).find(|&&(_, other)| !program.virtuals.contains(&other));
+            // A body that stays in its file is replaced only when no shared one is.
+            let fixed = (replaced.iter())
+                .filter(|&replaced| !replaces || shared(replaced))
+                .find(|&&(_, other)| !program.virtuals.contains(&other));
             let name = name.clone();
             let error = match (program.overrides.contains(&member), replaces, fixed) {
                 (true, _, Some(&(owner, _))) => InheritanceError::NotVirtual {

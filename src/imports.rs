@@ -122,6 +122,10 @@ pub(crate) enum LoadError {
     NotStaticFunction {
         name: String,
     },
+    QualifiedVirtualCall {
+        name: String,
+        member: String,
+    },
     PrivateLibraryFunction {
         name: String,
     },
@@ -285,6 +289,11 @@ impl fmt::Display for LoadError {
             }
             LoadError::UnknownFunction { name } => write!(f, "unknown function '{name}'"),
             LoadError::NotStaticFunction { name } => write!(f, "'{name}' is not a static function"),
+            LoadError::QualifiedVirtualCall { name, member } => write!(
+                f,
+                "'{name}' names a virtual function of this contract, which a contract extending it \
+                 may replace; call it as '{member}(...)'"
+            ),
             LoadError::PrivateLibraryFunction { name } => {
                 write!(f, "library function '{name}' is private")
             }

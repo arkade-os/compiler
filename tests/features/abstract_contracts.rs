@@ -1019,6 +1019,18 @@ fn a_qualified_call_runs_the_body_it_names() {
         errors.iter().any(|e| e.message.contains(unenforced)),
         "{errors:?}"
     );
+    // Within its own contract, a qualified call would name a body an extending contract may
+    // replace.
+    let own = a.replace(
+        "function g(",
+        "function h(int x) { A.s(x); }\n  function g(",
+    );
+    let error = compile(&[("main.ark", &main("s(x);")), ("a.ark", &own)]).unwrap_err();
+    let message = "'A.s' names a virtual function of this contract, which a contract extending it may replace; call it as 's(...)'";
+    assert!(
+        error.contains("a.ark") && error.contains(message),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1372,5 +1384,76 @@ fn a_virtual_or_declared_helper_is_a_hook() {
             && f.contains("9 OP_LESSTHAN")
             && !f.contains("0 OP_GREATERTHAN"),
         "{f}"
+    );
+}
+
+#[test]
+fn a_virtual_helper_is_overridden_beside_one_that_stays_in_its_file() {
+    let x = "abstract contract X(pubkey ka) {
+  private function valid(int v) bool { return v > 0; }
+  function fx(signature s, int v) { require(checkSig(s, ka)); require(valid(v)); }
+}";
+    let y = "abstract contract Y(pubkey kb) {
+  virtual private function valid(int v) bool { return v < 10; }
+  function fy(signature s, int v) { require(checkSig(s, kb)); require(valid(v)); }
+}";
+    let main =
+        "import \"x.ark\"; import \"y.ark\"; contract Main(pubkey a, pubkey b) is X(a), Y(b) {
+  override private function valid(int v) bool { return v != 5; }
+}";
+    let output = compile(&[("main.ark", main), ("x.ark", x), ("y.ark", y)]).unwrap();
+    let (fx, fy) = (arkade_asm(&output, "fx"), arkade_asm(&output, "fy"));
+    assert!(
+        fx.contains("0 OP_GREATERTHAN") && fy.contains("5 OP_NUMNOTEQUAL"),
+        "{fx} | {fy}"
+    );
+}
+
+#[test]
+fn two_base_parameters_bound_to_one_key_are_one_key() {
+    let base = "abstract contract Base(pubkey keyA, pubkey keyB) {
+  function settle(signature aSig, signature bSig) { require(checkMultisig([keyA, keyB], [aSig, bSig])); }
+  function exit(signature aSig, signature bSig) tapscript { require(older(operatorExitDelay)); require(checkMultisig([keyA, keyB], [aSig, bSig])); }
+}";
+    let main = "import \"base.ark\"; contract Main(pubkey a) is Base(a, a) {}";
+    let lints = check(
+        "main.ark",
+        &files(&[("main.ark", main), ("base.ark", base)]),
+    );
+    let duplicate = |d: &&Diagnostic| d.code.as_deref() == Some("duplicate-multisig-key");
+    assert_eq!(lints.iter().filter(duplicate).count(), 2, "{lints:?}");
+}
+
+#[test]
+fn a_helper_a_kept_tapscript_tweaks_cannot_return() {
+    let message =
+        "return is only allowed in private functions that no tapscript tweaks a key to: 'pay'";
+    // An instance's tapscript gives a helper it inherits a spend group.
+    let base = "abstract contract Base(pubkey k) {
+  virtual private function pay(int amount) { require(tx.outputs[0].value >= 1); if (amount > 5) { return; } require(tx.outputs[1].value >= 1); }
+  function spend(signature s) { require(checkSig(s, k)); }
+}";
+    let main = "import \"base.ark\"; contract Main(pubkey a) is Base(a) {
+  function exit(signature s) tapscript { require(checkSig(s, tweak(operator, pay))); }
+}";
+    let error = compile(&[("main.ark", main), ("base.ark", base)]).unwrap_err();
+    assert!(
+        error.contains("base.ark") && error.contains(message),
+        "{error}"
+    );
+    // Checked on its own, an abstract contract tweaks to the body it keeps.
+    let root = "abstract contract Root(pubkey k) {
+  virtual private function pay(int amount) { require(tx.outputs[0].value >= amount); }
+  function t(signature s) tapscript { require(checkSig(s, tweak(operator, pay))); }
+}";
+    let mid = "import \"root.ark\"; abstract contract Mid() is Root {
+  override private function pay(int amount) { if (amount > 5) { return; } require(tx.outputs[0].value >= amount); }
+}";
+    let errors = check("mid.ark", &files(&[("mid.ark", mid), ("root.ark", root)]));
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.file == "mid.ark" && e.message == message),
+        "{errors:?}"
     );
 }

@@ -55,6 +55,17 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
         }
         locate(&mut issues[first..], program.defs[function].span);
     }
+    // An instance's tapscripts may give a helper it inherits a spend group of its own.
+    let checkers = body::checkers(program, file);
+    for (checker, statements) in checkers
+        .iter()
+        .filter(|(c, _)| !functions.contains(&c.function))
+    {
+        let first = issues.len();
+        checker.calls_in(statements, issues);
+        locate(&mut issues[first..], program.defs[checker.function].span);
+        checker.place(&mut issues[first..]);
+    }
 
     let mut flows = Flows {
         program,
@@ -64,7 +75,6 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
         unrolled: HashMap::new(),
     };
     // An instance checks the bodies it inherits along its own: their calls may reach its members.
-    let checkers = body::checkers(program, file);
     for (checker, _) in &checkers {
         if let Err(cycle) = flows.analyze(checker.function, &mut Vec::new()) {
             let span = program.defs[checker.function].span;
