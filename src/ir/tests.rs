@@ -911,3 +911,15 @@ fn an_unrolled_counter_indexes_arrays_without_selecting() {
     assert_eq!(lowered.matches("insert ").count(), 0, "{lowered}");
     assert_eq!(lowered.matches("select ").count(), 1, "{lowered}");
 }
+
+#[test]
+fn an_unrolled_counter_reads_a_constructor_array_one_leaf_at_a_time() {
+    let source = "contract C(int[50] ks) { function spend(int a) {
+        for (j) in 0..3 { for (i) in 0..50 { require(ks[i] > a); } } } }";
+    let lowered = lowered(source);
+    assert_eq!(
+        lowered.matches("= constructor ks.").count(),
+        150,
+        "{lowered}"
+    );
+}
