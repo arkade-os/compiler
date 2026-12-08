@@ -879,3 +879,19 @@ fn a_local_declared_in_an_arm_does_not_join_after_an_arm_that_returned() {
     let first_if = printed.lines().find(|line| line.contains("= if")).unwrap();
     assert!(first_if.matches(": int").count() <= 2, "{printed}");
 }
+
+#[test]
+fn a_constant_read_of_a_constructor_array_lowers_only_the_leaf_it_reads() {
+    let reads: String = (0..50).map(|i| format!("require(ks[{i}] > a);")).collect();
+    let source = format!(
+        "struct P {{ int x; int y; }} contract C(int[50] ks, P[50] ps) {{
+            function spend(int a) {{ {reads} require(ps[3].y > a); }} }}"
+    );
+    let lowered = lowered(&source);
+    assert_eq!(
+        lowered.matches("= constructor ks.").count(),
+        50,
+        "{lowered}"
+    );
+    assert_eq!(lowered.matches("= constructor ps.").count(), 1, "{lowered}");
+}
