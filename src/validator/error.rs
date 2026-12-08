@@ -6,7 +6,7 @@ use crate::compiler::error::CompileError;
 use crate::diagnostics::Span;
 use crate::errors::ErrorCode;
 use crate::language::constants::ConstantError;
-use crate::language::limits::{MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS};
+use crate::language::limits::{MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS};
 use crate::models::{LoopRangeError, OperandDomainError, Path, TypeName};
 use crate::opcodes::limits::MAX_STACK_ITEMS;
 use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
@@ -108,6 +108,9 @@ pub(crate) enum ValidationError {
     StaticReadsConstructorParameter {
         function: String,
         parameter: String,
+    },
+    CallDepthLimit {
+        function: String,
     },
     RecursiveCall {
         cycle: Vec<String>,
@@ -622,6 +625,10 @@ impl fmt::Display for ValidationError {
                 f,
                 "static function '{function}' cannot reference constructor parameter \
                  '{parameter}'"
+            ),
+            ValidationError::CallDepthLimit { function } => write!(
+                f,
+                "function '{function}' nests helper calls past the limit of {MAX_CALL_DEPTH}"
             ),
             ValidationError::RecursiveCall { cycle } => {
                 write!(f, "recursive function call: {}", cycle.join(" -> "))

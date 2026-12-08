@@ -14,7 +14,7 @@ use crate::errors;
 use crate::hir::body::{access_root, Body, Expr, ExprId, LocalId, Res, Stmt, StmtId};
 use crate::hir::ty::Ty;
 use crate::hir::{consts, DefId, DefKind, FileId, Program};
-use crate::language::limits::{MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS};
+use crate::language::limits::{MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS};
 use crate::models::{builtin_struct_fields, TypeName};
 use crate::opcodes::limits::MAX_STACK_ITEMS;
 use crate::operators::OperatorClass;
@@ -69,13 +69,13 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
         program,
         file,
         guarantees: HashMap::new(),
+        depths: HashMap::new(),
         unrolled: HashMap::new(),
         expanded: HashMap::new(),
     };
     for &function in &functions {
-        if let Err(cycle) = flows.analyze(function, &mut Vec::new()) {
-            let span = program.defs[function].span;
-            issues.push(ValidationError::RecursiveCall { cycle }.at(span));
+        if let Err(error) = flows.analyze(function, &mut Vec::new()) {
+            issues.push(error.at(program.defs[function].span));
             return;
         }
     }
@@ -405,6 +405,8 @@ struct Flows<'a> {
     file: FileId,
     /// Whether each function enforces a requirement on every path.
     guarantees: HashMap<DefId, bool>,
+    /// The longest chain of nested calls from each function, itself counted.
+    depths: HashMap<DefId, usize>,
     /// The iterations each function unrolls along its deepest nest of loops.
     unrolled: HashMap<DefId, usize>,
     /// The expressions each function has once its loops unroll and its helpers inline.
@@ -430,18 +432,30 @@ impl<'a> Flows<'a> {
         Some((body, statements))
     }
 
-    fn analyze(&mut self, function: DefId, visiting: &mut Vec<DefId>) -> Result<(), Vec<String>> {
+    fn analyze(
+        &mut self,
+        function: DefId,
+        visiting: &mut Vec<DefId>,
+    ) -> Result<(), ValidationError> {
         if self.guarantees.contains_key(&function) {
             return Ok(());
         }
         if visiting.contains(&function) {
             visiting.push(function);
-            return Err(visiting.iter().map(|&f| self.name(f)).collect());
+            let cycle = visiting.iter().map(|&f| self.name(f)).collect();
+            return Err(ValidationError::RecursiveCall { cycle });
+        }
+        // Inlining and lowering recurse once per nested call.
+        let too_deep = |depth: usize| depth > MAX_CALL_DEPTH;
+        if too_deep(visiting.len()) {
+            let function = self.name(visiting[0]);
+            return Err(ValidationError::CallDepthLimit { function });
         }
         let Some((body, statements)) = self.body(function) else {
             return Ok(());
         };
         visiting.push(function);
+        let mut depth = 1;
         for (_, expr) in body.exprs.iter() {
             if let Expr::Call {
                 function: Res::Def(callee),
@@ -450,9 +464,15 @@ impl<'a> Flows<'a> {
             {
                 if self.program.defs[*callee].kind == DefKind::Function {
                     self.analyze(*callee, visiting)?;
+                    depth = depth.max(1 + self.depths.get(callee).copied().unwrap_or(1));
                 }
             }
         }
+        if too_deep(depth - 1) {
+            let function = self.name(function);
+            return Err(ValidationError::CallDepthLimit { function });
+        }
+        self.depths.insert(function, depth);
         let flow = self.block(body, statements, Paths::UNENFORCED);
         self.guarantees.insert(function, !flow.has_unenforced());
         visiting.pop();
