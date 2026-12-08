@@ -607,7 +607,14 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
                 return Err(CompileError::from(ParseError::LibraryTapscript).at(span));
             }
             let ts = tapscript::parse_named_tapscript(func_pair).map_err(|error| error.at(span))?;
-            check_declaration(contract, ts.has_body, ts.is_override, false, ts.span)?;
+            check_declaration(
+                contract,
+                ts.has_body,
+                ts.is_override,
+                ts.is_virtual,
+                false,
+                ts.span,
+            )?;
             contract
                 .tapscripts
                 .push(NamedTapscript { attributes, ..ts });
@@ -617,6 +624,7 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
                 contract,
                 func.has_body,
                 func.is_override,
+                func.is_virtual,
                 func.is_static,
                 func.span,
             )?;
@@ -626,19 +634,22 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
     Ok(())
 }
 
-/// Reject a member without a body that is no valid declaration: only an abstract contract
-/// declares one, and never one that is static or an override.
+/// Reject `virtual` outside an abstract contract, and a member without a body that is no valid
+/// declaration: only an abstract contract declares one, and never one that is static or an
+/// override.
 fn check_declaration(
     contract: &Contract,
     has_body: bool,
     is_override: bool,
+    is_virtual: bool,
     is_static: bool,
     span: Span,
 ) -> Result<(), CompileError> {
-    if has_body || contract.is_abstract && !is_override && !is_static {
+    let error = if is_virtual && !contract.is_abstract {
+        ParseError::VirtualOutsideAbstract
+    } else if has_body || contract.is_abstract && !is_override && !is_static {
         return Ok(());
-    }
-    let error = if is_override {
+    } else if is_override {
         ParseError::OverrideWithoutBody
     } else if is_static {
         ParseError::StaticWithoutBody
@@ -667,6 +678,9 @@ fn parse_const_decl(pair: Pair<Rule>) -> Result<Constant> {
 fn parse_function(pair: Pair<Rule>, is_library: bool) -> Result<Function, CompileError> {
     let declaration = pair.as_span().into();
     let mut inner = pair.into_inner().peekable();
+    let is_virtual = inner
+        .next_if(|p| p.as_rule() == Rule::virtual_keyword)
+        .is_some();
     let is_override = inner
         .next_if(|p| p.as_rule() == Rule::override_keyword)
         .is_some();
@@ -713,6 +727,7 @@ fn parse_function(pair: Pair<Rule>, is_library: bool) -> Result<Function, Compil
         attributes: Vec::new(),
         has_body,
         is_override,
+        is_virtual,
         origin: None,
     })
 }
@@ -2422,6 +2437,58 @@ contract Demo(pubkey first, pubkey second) {{
         ] {
             let error = parse(source).unwrap_err();
             assert!(error.to_string().contains(message), "{source}: {error}");
+        }
+    }
+
+    #[test]
+    fn virtual_comes_before_override_private_and_static() {
+        let contract = parse(
+            "abstract contract A() {
+                virtual function f(int a);
+                virtual override function g() { require(true); }
+                virtual private function h(int a) bool { return a > 0; }
+                virtual override static function s(int a) int { return a; }
+                function u() { require(true); }
+                virtual function t(signature s) tapscript { require(checkSig(s, operator)); }
+                virtual override function v(signature s) tapscript { require(checkSig(s, operator)); }
+            }",
+        )
+        .unwrap();
+        let functions: Vec<_> = contract
+            .functions
+            .iter()
+            .map(|f| (f.name.as_str(), f.is_virtual, f.is_override, f.is_static))
+            .collect();
+        assert_eq!(
+            functions,
+            [
+                ("f", true, false, false),
+                ("g", true, true, false),
+                ("h", true, false, false),
+                ("s", true, true, true),
+                ("u", false, false, false),
+            ]
+        );
+        assert!(contract.functions[2].is_private);
+        let tapscripts: Vec<_> = contract
+            .tapscripts
+            .iter()
+            .map(|t| (t.name.as_str(), t.is_virtual, t.is_override))
+            .collect();
+        assert_eq!(tapscripts, [("t", true, false), ("v", true, true)]);
+
+        for source in [
+            "abstract contract A() { override virtual function f() { require(true); } }",
+            "abstract contract A() { private virtual function f() bool { return true; } }",
+            "abstract contract A() { static virtual function f() int { return 1; } }",
+            "abstract contract A() { virtual virtual function f() { require(true); } }",
+            "abstract contract A() { virtualfunction f() { require(true); } }",
+        ] {
+            let error = parse(source).unwrap_err();
+            assert!(
+                error.to_string().contains("Parse error"),
+                "{source}: {error}"
+            );
         }
     }
 }

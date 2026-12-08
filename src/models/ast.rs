@@ -256,6 +256,8 @@ pub struct Function {
     pub has_body: bool,
     /// Whether this body replaces one it inherits.
     pub is_override: bool,
+    /// Whether a contract extending this one may replace this body.
+    pub is_virtual: bool,
     /// The file that wrote it, when the contract inherits it from an abstract contract there.
     pub(crate) origin: Option<String>,
 }
@@ -642,6 +644,8 @@ pub struct NamedTapscript {
     pub has_body: bool,
     /// Whether this body replaces one it inherits.
     pub is_override: bool,
+    /// Whether a contract extending this one may replace this body.
+    pub is_virtual: bool,
     /// The file that wrote it, when the contract inherits it from an abstract contract there.
     pub(crate) origin: Option<String>,
 }

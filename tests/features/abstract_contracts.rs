@@ -9,7 +9,7 @@ use arkade_compiler::models::Statement;
 use arkade_compiler::{analyze, check, compile_sources, ArkType, ContractJson, Span};
 
 const MUTUAL_EXIT: &str = r#"abstract contract MutualExit(pubkey keyA, pubkey keyB) {
-  function settle(signature aSig, signature bSig) {
+  virtual function settle(signature aSig, signature bSig) {
     require(checkSig(aSig, keyA));
     require(checkSig(bSig, keyB));
   }
@@ -836,7 +836,7 @@ fn an_own_binding_cannot_shadow_an_inherited_constant() {
 #[test]
 fn a_private_function_has_its_own_script_where_a_kept_tapscript_tweaks_it() {
     let tweaked = "abstract contract A(pubkey k) {
-  private function g(signature s) { require(checkSig(s, k)); }
+  virtual private function g(signature s) { require(checkSig(s, k)); }
   function t(signature s) tapscript { require(checkSig(s, tweak(operator, g))); }
 }";
     let declared = "abstract contract A(pubkey k) {
@@ -990,7 +990,7 @@ abstract contract A(pubkey k) {
 #[test]
 fn a_qualified_call_runs_the_body_it_names() {
     let a = "abstract contract A(pubkey k) {
-  static function s(int x) { if (x > 0) { require(x < 10); } }
+  virtual static function s(int x) { if (x > 0) { require(x < 10); } }
   function g(signature sig) { require(checkSig(sig, k)); }
 }";
     let main = |f: &str| {
@@ -1023,10 +1023,8 @@ fn a_qualified_call_runs_the_body_it_names() {
 
 #[test]
 fn bodies_from_unrelated_bases_need_an_override() {
-    let a =
-        "abstract contract A(pubkey ka) { function f(signature s) { require(checkSig(s, ka)); } }";
-    let b =
-        "abstract contract B(pubkey kb) { function f(signature s) { require(checkSig(s, kb)); } }";
+    let a = "abstract contract A(pubkey ka) { virtual function f(signature s) { require(checkSig(s, ka)); } }";
+    let b = "abstract contract B(pubkey kb) { virtual function f(signature s) { require(checkSig(s, kb)); } }";
     let declared = "abstract contract A(pubkey ka) { function f(signature s); }";
     let main = "import \"a.ark\"; import \"b.ark\"; contract Main(pubkey x) is A(x), B(x) {}";
     let error = compile(&[("main.ark", main), ("a.ark", a), ("b.ark", b)]).unwrap_err();
@@ -1124,5 +1122,131 @@ fn only_an_abstract_contract_can_be_extended() {
         ])
         .unwrap_err();
         assert!(error.contains(message), "{message}: {error}");
+    }
+}
+
+#[test]
+fn only_a_virtual_body_can_be_overridden() {
+    let base = "abstract contract A(pubkey k) {
+  function f(signature s) { require(checkSig(s, k)); }
+  function t(signature s) tapscript { require(older(operatorExitDelay)); require(checkSig(s, k)); }
+  private function g(int x) bool { return x > 0; }
+  function h(signature s, int x) { require(checkSig(s, k)); require(g(x)); }
+}";
+    for (declared, name, own, message) in [
+        (
+            "function f(",
+            "f",
+            "override function f(signature s) { require(checkSig(s, o)); }",
+            "function 'f' in 'A' is not virtual, so it cannot be overridden; mark it `virtual`",
+        ),
+        // An extender cannot replace the key of an exit path.
+        (
+            "function t(",
+            "t",
+            "override function t(signature s) tapscript { require(older(operatorExitDelay)); require(checkSig(s, operator)); }",
+            "tapscript 't' in 'A' is not virtual, so it cannot be overridden; mark it `virtual`",
+        ),
+        (
+            "private function g(",
+            "g",
+            "override private function g(int x) bool { return x > 1; }",
+            "private function 'g' in 'A' is not virtual, so it cannot be overridden; mark it `virtual`",
+        ),
+    ] {
+        let main = format!("import \"a.ark\"; contract M(pubkey o) is A(o) {{ {own} }}");
+        let sources = files(&[("main.ark", &main), ("a.ark", base)]);
+        let [error]: [_; 1] = check("main.ark", &sources).try_into().unwrap();
+        assert_eq!((error.file.as_str(), error.message.as_str()), ("main.ark", message));
+        let span = error.span.unwrap();
+        assert_eq!(&main[span.start..span.end], name);
+        let open = base.replacen(declared, &format!("virtual {declared}"), 1);
+        compile(&[("main.ark", &main), ("a.ark", &open)]).unwrap();
+    }
+}
+
+#[test]
+fn a_virtual_default_is_kept_or_overridden_once_unless_the_override_is_virtual() {
+    let renewable = "abstract contract Renewable(pubkey owner) {
+  virtual function renew() { requireRenewal(); }
+  function spend(signature s) { require(checkSig(s, owner)); }
+}";
+    let keep = "import \"renewable.ark\"; contract Keep(pubkey o) is Renewable(o) {}";
+    let output = compile(&[("main.ark", keep), ("renewable.ark", renewable)]).unwrap();
+    let renew = arkade_asm(&output, "renew");
+    assert!(renew.contains("86400"), "{renew}");
+    let custom = "import \"renewable.ark\"; contract Custom(pubkey o, int window) is Renewable(o) {
+  override function renew() { requireRenewal(window); }
+}";
+    let output = compile(&[("main.ark", custom), ("renewable.ark", renewable)]).unwrap();
+    let renew = arkade_asm(&output, "renew");
+    assert!(
+        renew.contains("<window>") && !renew.contains("86400"),
+        "{renew}"
+    );
+
+    let third = "import \"middle.ark\"; contract Third(pubkey o, int window) is Middle(o) {
+  override function renew() { requireRenewal(window); }
+}";
+    let through = |modifiers: &str| {
+        let middle = format!(
+            "import \"renewable.ark\"; abstract contract Middle(pubkey k) is Renewable(k) {{
+  {modifiers} function renew() {{ requireRenewal(3600); }}
+}}"
+        );
+        let sources = [
+            ("main.ark", third),
+            ("middle.ark", &middle),
+            ("renewable.ark", renewable),
+        ];
+        compile(&sources)
+    };
+    let renew = arkade_asm(&through("virtual override").unwrap(), "renew");
+    assert!(
+        renew.contains("<window>") && !renew.contains("3600"),
+        "{renew}"
+    );
+    let error = through("override").unwrap_err();
+    assert!(
+        error.contains(
+            "function 'renew' in 'Middle' is not virtual, so it cannot be overridden; mark it `virtual`"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_implementation_of_a_declaration_is_final_unless_virtual() {
+    let declared = "abstract contract D() { function f(signature s); }";
+    let middle = |modifiers: &str| {
+        format!("import \"d.ark\"; abstract contract Mid(pubkey k) is D {{ {modifiers}function f(signature s) {{ require(checkSig(s, k)); }} }}")
+    };
+    let main = "import \"mid.ark\"; contract Main(pubkey o) is Mid(o) {
+  override function f(signature s) { require(checkSig(s, o)); }
+}";
+    let sources =
+        |middle: &str| compile(&[("main.ark", main), ("mid.ark", middle), ("d.ark", declared)]);
+    let error = sources(&middle("")).unwrap_err();
+    assert!(
+        error.contains(
+            "function 'f' in 'Mid' is not virtual, so it cannot be overridden; mark it `virtual`"
+        ),
+        "{error}"
+    );
+    sources(&middle("virtual ")).unwrap();
+}
+
+#[test]
+fn only_an_abstract_contract_marks_a_function_virtual() {
+    for source in [
+        "contract M(pubkey o) { virtual function f(signature s) { require(checkSig(s, o)); } }",
+        "contract M(pubkey o) { virtual function t(signature s) tapscript { require(checkSig(s, o)); } }",
+        "library L { virtual function f(int x) { require(x > 0); } }",
+    ] {
+        let error = compile(&[("main.ark", source)]).unwrap_err();
+        assert!(
+            error.contains("only an abstract contract can mark a function `virtual`"),
+            "{source}: {error}"
+        );
     }
 }

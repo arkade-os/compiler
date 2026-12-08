@@ -192,6 +192,8 @@ pub(crate) struct Program {
     pub(crate) bodiless: HashSet<DefId>,
     /// The functions and tapscripts marked `override`.
     pub(crate) overrides: HashSet<DefId>,
+    /// The functions and tapscripts marked `virtual`.
+    pub(crate) virtuals: HashSet<DefId>,
     /// Each contract's `is` clause.
     pub(crate) bases: HashMap<DefId, Vec<Base>>,
     /// See [`Program::inherited_member`].
@@ -473,14 +475,19 @@ impl Program {
             let tapscripts = contract
                 .tapscripts
                 .iter()
-                .map(|t| (t.has_body, t.is_override));
-            let declared = own.map(|f| (f.has_body, f.is_override)).chain(tapscripts);
-            for (&def, (has_body, is_override)) in callable.zip(declared) {
+                .map(|t| (t.has_body, t.is_override, t.is_virtual));
+            let declared = own
+                .map(|f| (f.has_body, f.is_override, f.is_virtual))
+                .chain(tapscripts);
+            for (&def, (has_body, is_override, is_virtual)) in callable.zip(declared) {
                 if !has_body {
                     self.bodiless.insert(def);
                 }
                 if is_override {
                     self.overrides.insert(def);
+                }
+                if is_virtual {
+                    self.virtuals.insert(def);
                 }
             }
             if contract.is_abstract {

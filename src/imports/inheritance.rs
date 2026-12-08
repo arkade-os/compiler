@@ -44,6 +44,11 @@ pub(crate) enum InheritanceError {
         kind: &'static str,
         name: String,
     },
+    NotVirtual {
+        kind: &'static str,
+        name: String,
+        owner: String,
+    },
     AmbiguousBody {
         kind: &'static str,
         name: String,
@@ -162,6 +167,11 @@ impl fmt::Display for InheritanceError {
                 f,
                 "{kind} '{name}' already has an inherited body, which a declaration cannot \
                  replace"
+            ),
+            InheritanceError::NotVirtual { kind, name, owner } => write!(
+                f,
+                "{kind} '{name}' in '{owner}' is not virtual, so it cannot be overridden; mark \
+                 it `virtual`"
             ),
             InheritanceError::AmbiguousBody {
                 kind,
@@ -441,8 +451,8 @@ fn constants(
 
 /// Check the functions and tapscripts of `own` and the contracts it extends against each other:
 /// each name and kind declared once per contract with one signature, a body replacing another
-/// marked `override`, and, in a deployable contract, one body for each; then the names they share
-/// with each other and with `constants`.
+/// marked `override` and replacing only `virtual` bodies, and, in a deployable contract, one body
+/// for each; then the names they share with each other and with `constants`.
 fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result<(), LoadFailure> {
     let span = |def: DefId| program.defs[def].span;
     let name_of = |def: DefId| program.defs[def].name.clone();
@@ -493,15 +503,23 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
                 let error = InheritanceError::SignatureMismatch(Box::new(mismatch));
                 return Err(fail(error, at(section, member)));
             }
-            let replaces = (group.iter())
-                .any(|&(ancestor, other)| has_body(other) && program.extends(section, ancestor));
+            let replaced: Vec<_> = (group.iter().copied())
+                .filter(|&(ancestor, other)| has_body(other) && program.extends(section, ancestor))
+                .collect();
+            let replaces = !replaced.is_empty();
+            let fixed = (replaced.iter()).find(|&&(_, other)| !program.virtuals.contains(&other));
             let name = name.clone();
-            let error = match (program.overrides.contains(&member), replaces) {
-                (true, false) => InheritanceError::OverrideWithoutBase { kind, name },
-                (false, true) if has_body(member) => {
+            let error = match (program.overrides.contains(&member), replaces, fixed) {
+                (true, false, _) => InheritanceError::OverrideWithoutBase { kind, name },
+                (true, true, Some(&(owner, _))) => InheritanceError::NotVirtual {
+                    kind,
+                    name,
+                    owner: name_of(owner),
+                },
+                (false, true, _) if has_body(member) => {
                     InheritanceError::MissingOverride { kind, name }
                 }
-                (false, true) => InheritanceError::DeclarationReplacesBody { kind, name },
+                (false, true, _) => InheritanceError::DeclarationReplacesBody { kind, name },
                 _ => continue,
             };
             return Err(fail(error, at(section, member)));

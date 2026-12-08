@@ -22,6 +22,9 @@ pub(crate) fn function_pair_is_tapscript(pair: &Pair<Rule>) -> bool {
 pub(crate) fn parse_named_tapscript(pair: Pair<Rule>) -> Result<NamedTapscript, CompileError> {
     let declaration = pair.as_span().into();
     let mut inner = pair.into_inner().peekable();
+    let is_virtual = inner
+        .next_if(|p| p.as_rule() == Rule::virtual_keyword)
+        .is_some();
     let is_override = inner
         .next_if(|p| p.as_rule() == Rule::override_keyword)
         .is_some();
@@ -86,6 +89,7 @@ pub(crate) fn parse_named_tapscript(pair: Pair<Rule>) -> Result<NamedTapscript, 
         items: Vec::new(),
         has_body,
         is_override,
+        is_virtual,
         origin: None,
     })
 }

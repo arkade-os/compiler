@@ -1184,6 +1184,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            is_virtual: false,
             origin: None,
             items,
         }
@@ -1356,6 +1357,7 @@ mod tests {
                     attributes: vec![],
                     has_body: true,
                     is_override: false,
+                    is_virtual: false,
                     origin: None,
                 })
                 .collect(),
@@ -1395,6 +1397,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            is_virtual: false,
             origin: None,
             items: vec![sig(keys)],
         }
@@ -1515,6 +1518,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            is_virtual: false,
             origin: None,
             items: vec![sig(vec![ident("owner")])],
         };
@@ -1551,6 +1555,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            is_virtual: false,
             origin: None,
             items: vec![sig(vec![ident("owner"), ident("backup")])],
         };
@@ -1585,6 +1590,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            is_virtual: false,
             origin: None,
             items: vec![
                 TapItem::Older {
@@ -1611,6 +1617,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            is_virtual: false,
             origin: None,
             items: vec![sig(vec![ident("operator"), ident("ghost")])],
         };
@@ -1734,6 +1741,7 @@ mod tests {
                 requires: vec![],
                 has_body: true,
                 is_override: false,
+                is_virtual: false,
                 origin: None,
                 items: vec![timelock, sig(vec![ident("operator"), ident("owner")])],
             };
@@ -1782,6 +1790,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            is_virtual: false,
             origin: None,
             items: vec![TapItem::Sig {
                 keys: vec![ident("operator"), tweak("operator", "x")],
@@ -1809,6 +1818,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            is_virtual: false,
             origin: None,
             items: vec![TapItem::Sig {
                 keys: vec![ident("operator")],
@@ -1836,6 +1846,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            is_virtual: false,
             origin: None,
             items: vec![
                 TapItem::After {
@@ -1877,6 +1888,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            is_virtual: false,
             origin: None,
             items: vec![
                 TapItem::Hash {
@@ -1928,6 +1940,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            is_virtual: false,
             origin: None,
             items: vec![
                 TapItem::Hash {
@@ -1974,6 +1987,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            is_virtual: false,
             origin: None,
             items: vec![
                 TapItem::After {
@@ -2011,6 +2025,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            is_virtual: false,
             origin: None,
             items: vec![
                 TapItem::Older {

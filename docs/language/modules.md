@@ -164,7 +164,7 @@ An `abstract contract` holds spend paths for other contracts to reuse. A contrac
 ```solidity
 // mutual_exit.ark
 abstract contract MutualExit(pubkey keyA, pubkey keyB) {
-  function settle(signature aSig, signature bSig) {
+  virtual function settle(signature aSig, signature bSig) {
     require(checkSig(aSig, keyA));
     require(checkSig(bSig, keyB));
   }
@@ -206,13 +206,17 @@ contract Escrow(pubkey partyAPk, pubkey partyBPk, ..., ScriptPubKey partyAScript
 A function is identified by its name and kind: an Arkade Script function, a tapscript function, or a helper. An Arkade Script function and a tapscript function of the same name are two members of one spend group, not an override.
 
 ```solidity
-function name(<params>);                    // declaration: no body, abstract contracts only
-function name(<params>) tapscript;          // tapscript declaration
-private function name(<params>) bool;       // helper declaration, return type optional
-override function name(<params>) { ... }    // replaces an inherited body
+function name(<params>);                            // declaration: no body, abstract contracts only
+function name(<params>) tapscript;                  // tapscript declaration
+private function name(<params>) bool;               // helper declaration, return type optional
+virtual function name(<params>) { ... }             // a body a contract extending this one may replace
+override function name(<params>) { ... }            // replaces an inherited virtual body, and is final
+virtual override function name(<params>) { ... }    // replaces one, and may be replaced in turn
 ```
 
-- A body implements a declaration without `override`, and replaces an inherited body only with it. `override` without an inherited body to replace is an error, as is a body that replaces one without `override` or a declaration that follows one. `override` comes before `private` or `static`.
+- A body implements a declaration without `override`, and replaces an inherited body only with it. `override` without an inherited body to replace is an error, as is a body that replaces one without `override` or a declaration that follows one. `virtual` comes before `override`, and both come before `private` or `static`.
+- Only a `virtual` body can be replaced, so the spend paths a base does not mark `virtual` stay as it wrote them. An `override` is an error when any body it replaces is not virtual, and the error names the contract that wrote that body. A declaration is virtual whether or not `virtual` is written, and a body implements it without either keyword. An override, like the body that implements a declaration, is final unless it is marked `virtual` too.
+- Only an abstract contract can mark a function `virtual`, since only an abstract contract can be extended; `virtual` in a contract that is not abstract or in a library is an error.
 - Signatures must match: the parameter types in order, and a helper's return type and staticness. Parameter names may differ; the artifact uses the names of the body that is kept.
 - A body replaces only the bodies and declarations of contracts its contract extends, directly or through others. Bodies of one function from two contracts where neither extends the other are an error, unless a contract extending both overrides it; an abstract contract may leave that to a contract extending it. A body does not implement a declaration of a contract its own contract does not extend.
 - A contract that is not abstract must implement every declaration it inherits; the error names the function and the contract that declared it. Static helpers cannot be declared.

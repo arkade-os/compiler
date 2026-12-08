@@ -521,6 +521,7 @@ contract Demo() {
                 attributes: vec![],
                 has_body: true,
                 is_override: false,
+                is_virtual: false,
                 origin: None,
             }],
             tapscripts: Vec::new(),
