@@ -3,8 +3,8 @@
 //! shares. Builtins with a non-positional check (`cast`, `tunnel`) are validated by hand.
 
 use crate::builtins;
-use crate::compiler::constants;
 use crate::language::constants::ConstantError;
+use crate::models::constants;
 use crate::models::{Expression, OperandDomainError, Path};
 
 pub(crate) const BUILTIN_SIGNATURES: &[(&str, &[&str])] = &[

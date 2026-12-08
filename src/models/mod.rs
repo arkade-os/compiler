@@ -8,6 +8,7 @@ use crate::diagnostics::Span;
 
 mod artifact;
 mod ast;
+pub(crate) mod constants;
 
 pub use crate::language::types::{
     builtin_struct_fields, is_builtin_struct, is_builtin_type, ArraySize, TypeName,
