@@ -7,6 +7,7 @@ use std::{error, fmt};
 
 use super::error::{CompileErrorKind, InternalError};
 use crate::diagnostics::{CompileError, Span};
+use crate::hir::{DefId, DefKind, Program};
 use crate::models::{
     self, AbiFunctionGroup, AbiLeaf, ArkadeScript, Contract, Function, HashFn, KeyExpr,
     NamedTapscript, Parameter, Path, TapItem, TapOperand, TimeUnit, WitnessElement, OPERATOR,
@@ -539,19 +540,36 @@ pub(crate) fn validate_closure_shape(c: &Closure, ts_name: &str) -> Result<(), T
     Ok(())
 }
 
-/// The function named `name`, if any; an error if it is one that no leaf can tweak a key to.
-fn tweak_target<'a>(
-    contract: &'a Contract,
+/// Whether the function named `name` is private, if there is one; an error if it is one that no
+/// leaf can tweak a key to. `inherited` is an abstract contract in the HIR, which also holds the
+/// functions it inherits that its AST leaves out.
+fn tweak_target(
+    contract: &Contract,
+    inherited: Option<(&Program, DefId)>,
     ts: &NamedTapscript,
     name: &str,
-) -> Result<Option<&'a Function>, TapscriptError> {
-    match contract.functions.iter().find(|f| f.name == name) {
-        Some(f) if f.is_static || f.return_type.is_some() => Err(TapscriptError::HelperBinding {
-            tapscript: ts.name.clone(),
-            func: name.to_string(),
-            is_static: f.is_static,
-        }),
-        function => Ok(function),
+) -> Result<Option<bool>, TapscriptError> {
+    // Whether it is private, static, and returns a value.
+    let own = (contract.functions.iter().find(|f| f.name == name))
+        .map(|f| (f.is_private, f.is_static, f.return_type.is_some()));
+    let inherited = || {
+        let (program, owner) = inherited?;
+        let f = program.inherited_member(owner, DefKind::Function, name)?;
+        Some((
+            program.private.contains(&f),
+            program.statics.contains(&f),
+            program.types.contains_key(&f),
+        ))
+    };
+    match own.or_else(inherited) {
+        Some((_, is_static, returns)) if is_static || returns => {
+            Err(TapscriptError::HelperBinding {
+                tapscript: ts.name.clone(),
+                func: name.to_string(),
+                is_static,
+            })
+        }
+        function => Ok(function.map(|(is_private, ..)| is_private)),
     }
 }
 
@@ -560,9 +578,10 @@ fn tweak_target<'a>(
 /// the function's default leaf, which carries that name.
 pub(crate) fn resolve_binding(
     contract: &Contract,
+    inherited: Option<(&Program, DefId)>,
     ts: &NamedTapscript,
 ) -> Result<(), TapscriptError> {
-    let Some(function) = tweak_target(contract, ts, &ts.name)? else {
+    let Some(is_private) = tweak_target(contract, inherited, ts, &ts.name)? else {
         return Ok(());
     };
     let keys = ts
@@ -579,7 +598,7 @@ pub(crate) fn resolve_binding(
             func,
         }),
         Some(_)
-            if !function.is_private
+            if !is_private
                 && ts
                     .items
                     .iter()
@@ -646,6 +665,7 @@ pub(crate) fn has_offchain_leaf(contract: &Contract, func: &str) -> bool {
 /// The operator's structural rules, and resolution of every operand the leaf script pushes.
 pub fn validate_arkd_rules(
     contract: &Contract,
+    inherited: Option<(&Program, DefId)>,
     ts: &NamedTapscript,
     c: &Closure,
 ) -> Result<LeafScript, TapscriptError> {
@@ -690,7 +710,7 @@ pub fn validate_arkd_rules(
                         func: func.clone(),
                     });
                 }
-                if tweak_target(contract, ts, func)?.is_none() {
+                if tweak_target(contract, inherited, ts, func)?.is_none() {
                     return Err(TapscriptError::UnknownTweakFunction {
                         tapscript: ts.name.clone(),
                         base: base.clone(),
@@ -1045,12 +1065,13 @@ pub(crate) fn key_width_error(ts: &NamedTapscript) -> Option<(TapscriptError, Sp
 
 pub(crate) fn check_tapscript(
     contract: &Contract,
+    inherited: Option<(&Program, DefId)>,
     ts: &NamedTapscript,
 ) -> Result<CheckedLeaf, TapscriptError> {
     let closure = assemble_closure(ts)?;
     validate_closure_shape(&closure, &ts.name)?;
-    resolve_binding(contract, ts)?;
-    let script = validate_arkd_rules(contract, ts, &closure)?;
+    resolve_binding(contract, inherited, ts)?;
+    let script = validate_arkd_rules(contract, inherited, ts, &closure)?;
     let group_key = shared_tweak_func(&ts.name, &closure.keys)?.unwrap_or_else(|| ts.name.clone());
     Ok(CheckedLeaf { script, group_key })
 }
@@ -1419,7 +1440,7 @@ mod tests {
             vec![tweak("operator", "claim")],
             vec![ident("operator"), tweak("owner", "claim")],
         ] {
-            resolve_binding(&c, &named("claim", keys)).unwrap();
+            resolve_binding(&c, None, &named("claim", keys)).unwrap();
         }
     }
 
@@ -1431,7 +1452,7 @@ mod tests {
             vec![ident("operator")],
             vec![ident("operator"), ident("owner")],
         ] {
-            let err = resolve_binding(&c, &named("claim", keys)).unwrap_err();
+            let err = resolve_binding(&c, None, &named("claim", keys)).unwrap_err();
             assert!(
                 matches!(err, TapscriptError::MissingFunctionTweak { .. }),
                 "got: {err}"
@@ -1442,8 +1463,8 @@ mod tests {
     #[test]
     fn name_matched_with_a_tweak_to_another_function_is_error() {
         let c = contract_with(&["claim", "refund"], vec![]);
-        let err =
-            resolve_binding(&c, &named("claim", vec![tweak("operator", "refund")])).unwrap_err();
+        let err = resolve_binding(&c, None, &named("claim", vec![tweak("operator", "refund")]))
+            .unwrap_err();
         assert!(
             matches!(&err, TapscriptError::TweakToOtherFunction { func, .. } if func == "refund"),
             "got: {err}"
@@ -1454,12 +1475,12 @@ mod tests {
     fn bare_operator_pushes_the_untweaked_key() {
         let leaf = named("weird", vec![ident("operator"), ident("owner")]);
         let c = contract_with(&["claim"], vec![leaf.clone()]);
-        resolve_binding(&c, &leaf).unwrap();
+        resolve_binding(&c, None, &leaf).unwrap();
         assert_eq!(
             shared_tweak_func(&leaf.name, &closure_of(&leaf).keys),
             Ok(None)
         );
-        let asm = emit_leaf_asm(&validate_arkd_rules(&c, &leaf, &closure_of(&leaf)).unwrap());
+        let asm = emit_leaf_asm(&validate_arkd_rules(&c, None, &leaf, &closure_of(&leaf)).unwrap());
         assert_eq!(
             asm,
             [
@@ -1475,12 +1496,12 @@ mod tests {
     fn standalone_tweak_groups_under_target() {
         let leaf = named("direct", vec![tweak("operator", "claim")]);
         let c = contract_with(&["claim"], vec![leaf.clone()]);
-        resolve_binding(&c, &leaf).unwrap();
+        resolve_binding(&c, None, &leaf).unwrap();
         assert_eq!(
             shared_tweak_func(&leaf.name, &closure_of(&leaf).keys).unwrap(),
             Some("claim".into())
         );
-        let asm = emit_leaf_asm(&validate_arkd_rules(&c, &leaf, &closure_of(&leaf)).unwrap());
+        let asm = emit_leaf_asm(&validate_arkd_rules(&c, None, &leaf, &closure_of(&leaf)).unwrap());
         assert_eq!(asm, ["<OPERATOR_KEY:claim>", "OP_CHECKSIG"]);
     }
 
@@ -1488,7 +1509,7 @@ mod tests {
     fn tweak_to_missing_function_is_error() {
         let leaf = named("direct", vec![tweak("operator", "nope")]);
         let c = contract_with(&["claim"], vec![leaf.clone()]);
-        let err = validate_arkd_rules(&c, &leaf, &closure_of(&leaf)).unwrap_err();
+        let err = validate_arkd_rules(&c, None, &leaf, &closure_of(&leaf)).unwrap_err();
         assert!(
             matches!(&err, TapscriptError::UnknownTweakFunction { func, .. } if func == "nope"),
             "got: {err}"
@@ -1502,7 +1523,7 @@ mod tests {
             vec![tweak("operator", "claim"), tweak("operator", "refund")],
         );
         let c = contract_with(&["claim", "refund"], vec![leaf.clone()]);
-        let err = validate_arkd_rules(&c, &leaf, &closure_of(&leaf)).unwrap_err();
+        let err = validate_arkd_rules(&c, None, &leaf, &closure_of(&leaf)).unwrap_err();
         assert!(
             matches!(err, TapscriptError::TweakTargetsDiffer { .. }),
             "got: {err}"
@@ -1525,7 +1546,7 @@ mod tests {
             items: vec![sig(vec![ident("owner")])],
         };
         let c = contract_with(&["claim"], vec![leaf.clone()]);
-        resolve_binding(&c, &leaf).unwrap();
+        resolve_binding(&c, None, &leaf).unwrap();
     }
 
     fn closure_of(leaf: &NamedTapscript) -> Closure {
@@ -1543,7 +1564,7 @@ mod tests {
                 param_type: (*param_type).into(),
             })
             .collect();
-        emit_leaf_asm(&validate_arkd_rules(&c, leaf, &closure_of(leaf)).unwrap())
+        emit_leaf_asm(&validate_arkd_rules(&c, None, leaf, &closure_of(leaf)).unwrap())
     }
 
     #[test]
@@ -1563,8 +1584,8 @@ mod tests {
         };
         let c = contract_with(&[], vec![leaf.clone()]);
         let cl = closure_of(&leaf);
-        resolve_binding(&c, &leaf).unwrap();
-        let err = validate_arkd_rules(&c, &leaf, &cl).unwrap_err();
+        resolve_binding(&c, None, &leaf).unwrap();
+        let err = validate_arkd_rules(&c, None, &leaf, &cl).unwrap_err();
         assert!(
             matches!(err, TapscriptError::ForfeitWithoutOperator { .. }),
             "got: {err}"
@@ -1578,7 +1599,7 @@ mod tests {
             vec![tweak("operator", "claim"), ident("owner")],
         );
         let c = contract_with(&["claim"], vec![leaf.clone()]);
-        assert!(validate_arkd_rules(&c, &leaf, &closure_of(&leaf)).is_ok());
+        assert!(validate_arkd_rules(&c, None, &leaf, &closure_of(&leaf)).is_ok());
     }
 
     #[test]
@@ -1604,8 +1625,8 @@ mod tests {
         };
         let c = contract_with(&[], vec![leaf.clone()]);
         let cl = closure_of(&leaf);
-        resolve_binding(&c, &leaf).unwrap();
-        assert!(validate_arkd_rules(&c, &leaf, &cl).is_ok());
+        resolve_binding(&c, None, &leaf).unwrap();
+        assert!(validate_arkd_rules(&c, None, &leaf, &cl).is_ok());
     }
 
     #[test]
@@ -1625,8 +1646,8 @@ mod tests {
         };
         let c = contract_with(&[], vec![leaf.clone()]);
         let cl = closure_of(&leaf);
-        resolve_binding(&c, &leaf).unwrap();
-        let err = validate_arkd_rules(&c, &leaf, &cl).unwrap_err();
+        resolve_binding(&c, None, &leaf).unwrap();
+        let err = validate_arkd_rules(&c, None, &leaf, &cl).unwrap_err();
         assert!(
             matches!(err, TapscriptError::UnknownKey { .. }),
             "got: {err}"
@@ -1748,7 +1769,10 @@ mod tests {
                 items: vec![timelock, sig(vec![ident("operator"), ident("owner")])],
             };
             let c = contract_with(&[], vec![leaf.clone()]);
-            match (validate_arkd_rules(&c, &leaf, &closure_of(&leaf)), expected) {
+            match (
+                validate_arkd_rules(&c, None, &leaf, &closure_of(&leaf)),
+                expected,
+            ) {
                 (Err(err), Some(expected)) => {
                     assert!(err.to_string().contains(expected), "{value}: {err}")
                 }
@@ -1801,8 +1825,8 @@ mod tests {
         };
         let c = contract_with(&["x"], vec![leaf.clone()]);
         let cl = closure_of(&leaf);
-        resolve_binding(&c, &leaf).unwrap();
-        let err = validate_arkd_rules(&c, &leaf, &cl).unwrap_err();
+        resolve_binding(&c, None, &leaf).unwrap();
+        let err = validate_arkd_rules(&c, None, &leaf, &cl).unwrap_err();
         assert!(
             matches!(err, TapscriptError::SignatureCountMismatch { .. }),
             "got: {err}"
@@ -1829,8 +1853,8 @@ mod tests {
         };
         let c = contract_with(&[], vec![leaf.clone()]);
         let cl = closure_of(&leaf);
-        resolve_binding(&c, &leaf).unwrap();
-        let err = validate_arkd_rules(&c, &leaf, &cl).unwrap_err();
+        resolve_binding(&c, None, &leaf).unwrap();
+        let err = validate_arkd_rules(&c, None, &leaf, &cl).unwrap_err();
         assert!(
             matches!(err, TapscriptError::UndeclaredSignature { .. }),
             "got: {err}"
@@ -1860,8 +1884,8 @@ mod tests {
         };
         let c = contract_with(&[], vec![leaf.clone()]);
         let cl = closure_of(&leaf);
-        resolve_binding(&c, &leaf).unwrap();
-        let err = validate_arkd_rules(&c, &leaf, &cl).unwrap_err();
+        resolve_binding(&c, None, &leaf).unwrap();
+        let err = validate_arkd_rules(&c, None, &leaf, &cl).unwrap_err();
         assert!(
             matches!(&err, TapscriptError::TimelockNotOperand { value, .. } if value == "typoDelay"),
             "got: {err}"
@@ -1906,8 +1930,8 @@ mod tests {
         };
         let c = contract_with(&[], vec![leaf.clone()]);
         let cl = closure_of(&leaf);
-        resolve_binding(&c, &leaf).unwrap();
-        let err = validate_arkd_rules(&c, &leaf, &cl).unwrap_err();
+        resolve_binding(&c, None, &leaf).unwrap();
+        let err = validate_arkd_rules(&c, None, &leaf, &cl).unwrap_err();
         assert!(
             matches!(&err, TapscriptError::HashValueNotParameter { hash, .. } if hash == "typoHash"),
             "got: {err}"

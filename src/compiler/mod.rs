@@ -473,11 +473,18 @@ pub(crate) fn prepare(
     }
     let mut leaves = Vec::new();
     let mut leaf_errors = Vec::new();
+    // An abstract contract never emits, so its leaves may tweak a key to a function it inherits,
+    // which only the HIR holds.
+    let (program, file_id) = checked;
+    let inherited = (program.files[file_id].contract)
+        .filter(|_| contract.is_abstract)
+        .map(|owner| (program, owner));
     // A declaration has no leaf of its own; each contract implementing it checks the body's.
     for ts in contract.tapscripts.iter().filter(|ts| ts.has_body) {
         let checked = match tapscript::key_width_error(ts) {
             Some(error) => Err(error),
-            None => tapscript::check_tapscript(contract, ts).map_err(|error| (error, ts.span)),
+            None => tapscript::check_tapscript(contract, inherited, ts)
+                .map_err(|error| (error, ts.span)),
         };
         match checked {
             Ok(leaf) => leaves.push(leaf),

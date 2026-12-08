@@ -1114,6 +1114,54 @@ fn sibling_bases_cannot_both_declare_a_constant() {
 }
 
 #[test]
+fn an_abstract_contract_tweaks_a_key_to_a_function_it_inherits() {
+    let base = "abstract contract Base(pubkey k) {
+  virtual private function g(signature s) { require(checkSig(s, k)); }
+  virtual private function r(int x) bool { return x > 0; }
+  private function kept(signature s) { require(checkSig(s, k)); }
+  function b(signature s) { kept(s); }
+}";
+    let mid = |target: &str| {
+        format!("import \"base.ark\"; abstract contract Mid() is Base {{\n  function t(signature s) tapscript {{ require(checkSig(s, tweak(operator, {target}))); }}\n}}")
+    };
+    let main =
+        "import \"mid.ark\"; import \"base.ark\"; contract Main(pubkey o) is Mid, Base(o) {}";
+    let output = compile(&[
+        ("main.ark", main),
+        ("mid.ark", &mid("g")),
+        ("base.ark", base),
+    ])
+    .unwrap();
+    let groups: Vec<_> = output.functions.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(groups, ["g", "b"]);
+    assert_eq!(leaf_asm(&output, "g", "t"), "<OPERATOR_KEY:g> OP_CHECKSIG");
+    assert_eq!(arkade_asm(&output, "g"), "<o> OP_CHECKSIG");
+    // Checked on its own, the abstract contract rejects what an instance would.
+    for (target, message) in [
+        ("g", None),
+        ("nope", Some("no function named `nope`")),
+        ("kept", Some("no function named `kept`")),
+        ("r", Some("cannot bind to `r`, which returns a value")),
+    ] {
+        let mid = mid(target);
+        let errors = check("mid.ark", &files(&[("mid.ark", &mid), ("base.ark", base)]));
+        let errors: Vec<_> = (errors.iter())
+            .filter(|d| d.severity == Severity::Error)
+            .map(|d| format!("{}: {}", d.file, d.message))
+            .collect();
+        match message {
+            None => assert!(errors.is_empty(), "{errors:?}"),
+            Some(message) => assert!(
+                errors
+                    .iter()
+                    .any(|e| e.starts_with("mid.ark") && e.contains(message)),
+                "{message}: {errors:?}"
+            ),
+        }
+    }
+}
+
+#[test]
 fn only_an_abstract_contract_can_be_extended() {
     let child = "contract Child(pubkey owner) { function spend(signature sig) { require(checkSig(sig, owner)); } }";
     let fees = "library Fees { function positive(int value) { require(value > 0); } }";
