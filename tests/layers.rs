@@ -32,7 +32,6 @@ const LAYERS: &[(&str, usize)] = &[
 const PENDING: &[(&str, &str)] = &[
     ("compiler", "imports"),
     ("compiler", "lib"),
-    ("diagnostics", "lint"),
     ("hir", "compiler"),
     ("imports", "lib"),
     ("ir", "compiler"),

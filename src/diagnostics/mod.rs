@@ -2,7 +2,9 @@
 //! the JSON form tools read, and the joined string the `compile*` functions return.
 
 use crate::errors::ErrorCode;
-use crate::lint::Lint;
+use lints::Lint;
+
+pub(crate) mod lints;
 
 /// A byte-offset range into one file's source text.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
