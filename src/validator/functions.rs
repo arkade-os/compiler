@@ -385,11 +385,15 @@ impl<'a> Flows<'a> {
         for (_, expr) in body.exprs.iter() {
             if let Expr::Call {
                 function: Res::Def(callee),
+                name,
                 ..
             } = expr
             {
                 if self.program.defs[*callee].kind == DefKind::Function {
-                    self.analyze(self.program.dispatch(self.instance, *callee), visiting)?;
+                    self.analyze(
+                        self.program.dispatch(self.instance, *callee, name),
+                        visiting,
+                    )?;
                 }
             }
         }
@@ -411,12 +415,13 @@ impl<'a> Flows<'a> {
         let call = match &body.exprs[expr] {
             Expr::Call {
                 function: Res::Def(f),
+                name,
                 ..
             } => {
-                let f = self.program.dispatch(self.instance, *f);
+                let f = self.program.dispatch(self.instance, *f, name);
                 let contract = self.program.files[self.file].contract;
                 self.guarantees.get(&f) == Some(&true)
-                    || contract.is_some_and(|c| self.program.declared_only(c, f))
+                    || contract.is_some_and(|c| self.program.declared_only(c, f, name))
             }
             _ => false,
         };
@@ -571,10 +576,11 @@ impl<'a> Flows<'a> {
         match &at.body.exprs[expr] {
             Expr::Call {
                 function: Res::Def(function),
+                name,
                 ..
             } if self.program.defs[*function].kind == DefKind::Function => {
-                most =
-                    self.unrolled_function(self.program.dispatch(self.instance, *function), issues);
+                let function = self.program.dispatch(self.instance, *function, name);
+                most = self.unrolled_function(function, issues);
             }
             Expr::Path(place) | Expr::ArrayIndex { array: place, .. } => {
                 if let Res::Local(local) = place.res {

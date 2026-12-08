@@ -206,7 +206,7 @@ impl Program {
     /// runs `function`.
     pub(crate) fn has_own_script(&self, instance: Option<&Instance>, function: DefId) -> bool {
         let contract = instance.map_or_else(|| self.owner(function), |i| i.contract);
-        let runs = |f: DefId| self.dispatch(instance, f) == function;
+        let runs = |f: DefId| self.dispatch(instance, f, &self.defs[f].name) == function;
         let tweaks =
             |key: &Key| matches!(key, Key::Tweak { function: Res::Def(f), .. } if runs(*f));
         let tapscripts = self.children(contract, DefKind::Tapscript);

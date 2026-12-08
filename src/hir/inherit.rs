@@ -174,14 +174,19 @@ impl Program {
             .collect()
     }
 
-    /// The function a call to `function` runs in `instance`: the member the instance resolves its
-    /// name to, when `function` is a member of an abstract contract it extends; otherwise
-    /// `function`.
-    pub(crate) fn dispatch(&self, instance: Option<&Instance>, function: DefId) -> DefId {
+    /// The function a call to `function`, written `name`, runs in `instance`: the member the
+    /// instance resolves its name to, when `function` is a member of an abstract contract it
+    /// extends; otherwise `function`, which a qualified call such as `A.s(x)` always runs.
+    pub(crate) fn dispatch(
+        &self,
+        instance: Option<&Instance>,
+        function: DefId,
+        name: &str,
+    ) -> DefId {
         let Some(contract) = instance.map(|instance| instance.contract) else {
             return function;
         };
-        if !self.extends(contract, self.owner(function)) {
+        if name.contains('.') || !self.extends(contract, self.owner(function)) {
             return function;
         }
         let def = &self.defs[function];
@@ -197,12 +202,14 @@ impl Program {
         self.inherited_member(contract, def.kind, &def.name) == Some(member)
     }
 
-    /// Whether a body of `contract` that calls `function` sees only its declaration: it has no
-    /// body, or `contract` is abstract and inherits it, so a contract extending it may replace
-    /// the body.
-    pub(crate) fn declared_only(&self, contract: DefId, function: DefId) -> bool {
+    /// Whether a body of `contract` that calls `function`, written `name`, sees only its
+    /// declaration: it has no body, or `contract` is abstract and inherits it and the call is
+    /// unqualified, so a contract extending it may replace the body.
+    pub(crate) fn declared_only(&self, contract: DefId, function: DefId, name: &str) -> bool {
         self.bodiless.contains(&function)
-            || self.abstracts.contains(&contract) && self.inherits(contract, function)
+            || !name.contains('.')
+                && self.abstracts.contains(&contract)
+                && self.inherits(contract, function)
     }
 
     /// What `contract` binds each parameter of the abstract contracts it extends to, following

@@ -256,8 +256,9 @@ pub struct Function {
     pub has_body: bool,
     /// Whether this body replaces one it inherits.
     pub is_override: bool,
-    /// The file that wrote it, when the contract inherits it from an abstract contract there.
-    pub(crate) origin: Option<String>,
+    /// The file that wrote it, when the contract inherits it from an abstract contract there;
+    /// its spans index that file.
+    pub origin: Option<String>,
 }
 
 impl Function {
@@ -642,8 +643,9 @@ pub struct NamedTapscript {
     pub has_body: bool,
     /// Whether this body replaces one it inherits.
     pub is_override: bool,
-    /// The file that wrote it, when the contract inherits it from an abstract contract there.
-    pub(crate) origin: Option<String>,
+    /// The file that wrote it, when the contract inherits it from an abstract contract there;
+    /// its spans index that file.
+    pub origin: Option<String>,
 }
 
 /// Source of an asset lookup (input or output)

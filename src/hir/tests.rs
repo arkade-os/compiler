@@ -292,7 +292,10 @@ fn a_contract_inherits_the_winning_bodies_and_binds_through_its_bases() {
     );
     let root_spend = member("Root", DefKind::Function, "spend").unwrap();
     let right_spend = member("Right", DefKind::Function, "spend");
-    assert_eq!(Some(program.dispatch(instance, root_spend)), right_spend);
+    assert_eq!(
+        Some(program.dispatch(instance, root_spend, "spend")),
+        right_spend
+    );
     // Main's own body names Left's `west` unqualified.
     let (body, _) = &program.bodies[&member("Main", DefKind::Function, "own").unwrap()];
     let calls = body.exprs.iter().filter_map(|(_, expr)| match expr {

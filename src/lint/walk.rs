@@ -73,12 +73,13 @@ impl Walk {
             true,
             Expr::Call {
                 function: Res::Def(function),
+                name,
                 ..
             },
         ) = (self.helpers, at.node(expr))
         {
-            let function = at.program.dispatch(at.instance, *function);
-            if at.program.declared_only(at.contract(), function) {
+            let function = at.program.dispatch(at.instance, *function, name);
+            if at.program.declared_only(at.contract(), function, name) {
                 visitor.bodiless_call();
             } else if let Some((helper, statements)) =
                 Checker::of(at.program, at.instance, function)

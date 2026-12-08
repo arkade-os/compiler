@@ -360,6 +360,8 @@ fn a_constructor_parameter_cannot_share_a_name_with_an_inherited_input() {
     let root = "abstract contract Root(pubkey owner) {
   function spend(signature sig, int amount) { require(checkSig(sig, owner)); require(amount > 0); }
   function exit(signature k) tapscript { require(older(operatorExitDelay)); require(checkSig(k, owner)); }
+  private function g(signature gs) { require(checkSig(gs, owner)); }
+  function t(signature ts) tapscript { require(checkSig(ts, tweak(operator, g))); }
 }";
     for (parameter, message) in [
         (
@@ -369,6 +371,11 @@ fn a_constructor_parameter_cannot_share_a_name_with_an_inherited_input() {
         (
             "k",
             "constructor parameter 'k' shadows input 'k' of tapscript 'exit', inherited from 'Root' (root.ark)",
+        ),
+        // A private function a kept tapscript tweaks to lists its inputs in the artifact.
+        (
+            "gs",
+            "constructor parameter 'gs' shadows input 'gs' of private function 'g', inherited from 'Root' (root.ark)",
         ),
     ] {
         let main = format!("import \"root.ark\"; contract M(pubkey {parameter}) is Root({parameter}) {{}}");
@@ -923,6 +930,72 @@ fn overrides_declarations_and_bindings_follow_the_rules() {
 }
 
 #[test]
+fn signatures_match_by_the_types_they_resolve_to() {
+    let base = "import \"cap_a.ark\";
+abstract contract A(pubkey k) {
+  const int N = 2;
+  private function ok(Cap c, int[N] xs) bool;
+  function f(signature s, int[2] xs) { require(checkSig(s, k)); require(ok(Cap { a: 1, b: 2 }, xs)); }
+}";
+    let main = |cap: &str| {
+        format!(
+            "import \"a.ark\"; import \"{cap}\"; contract M(pubkey o) is A(o) {{
+  private function ok(Cap c, int[2] xs) bool {{ return c.a == xs[0]; }}
+}}"
+        )
+    };
+    let cap_a = "struct Cap { int a; int b; }";
+    let same = main("cap_a.ark");
+    compile(&[("main.ark", &same), ("a.ark", base), ("cap_a.ark", cap_a)]).unwrap();
+    // Another file's struct of one name is another type.
+    let other = main("cap_b.ark");
+    let error = compile(&[
+        ("main.ark", &other),
+        ("a.ark", base),
+        ("cap_a.ark", cap_a),
+        ("cap_b.ark", "struct Cap { int b; int a; }"),
+    ])
+    .unwrap_err();
+    let message =
+        "private function 'ok' takes (Cap, int[2]) bool in 'M' but (Cap, int[N]) bool in 'A'";
+    assert!(error.contains(message), "{error}");
+}
+
+#[test]
+fn a_qualified_call_runs_the_body_it_names() {
+    let a = "abstract contract A(pubkey k) {
+  static function s(int x) { if (x > 0) { require(x < 10); } }
+  function g(signature sig) { require(checkSig(sig, k)); }
+}";
+    let main = |f: &str| {
+        format!(
+            "import \"a.ark\"; contract M(pubkey o) is A(o) {{
+  override static function s(int x) {{ require(x > 0); }}
+  function f(int x) {{ {f} }}
+}}"
+        )
+    };
+    let unenforced = "function 'f' has a spend path with no require()";
+    let error = compile(&[("main.ark", &main("A.s(x);")), ("a.ark", a)]).unwrap_err();
+    assert!(error.contains(unenforced), "{error}");
+    let output = compile(&[("main.ark", &main("s(x); A.s(x);")), ("a.ark", a)]).unwrap();
+    let f = arkade_asm(&output, "f");
+    assert!(
+        f.contains("0 OP_GREATERTHAN OP_VERIFY") && f.contains("10 OP_LESSTHAN"),
+        "{f}"
+    );
+    // No contract extending an abstract one replaces the body a qualified call names.
+    let d =
+        "import \"a.ark\"; abstract contract D(pubkey k) is A(k) { function f(int x) { A.s(x); } }";
+    let sources = files(&[("d.ark", d), ("a.ark", a)]);
+    let errors = check("d.ark", &sources);
+    assert!(
+        errors.iter().any(|e| e.message.contains(unenforced)),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn bodies_from_unrelated_bases_need_an_override() {
     let a =
         "abstract contract A(pubkey ka) { function f(signature s) { require(checkSig(s, ka)); } }";
@@ -1015,6 +1088,7 @@ fn only_an_abstract_contract_can_be_extended() {
             "Missing",
             "unknown contract 'Missing'; import its defining file",
         ),
+        ("Main", "contract 'Main' cannot extend itself"),
     ] {
         let main = format!("import \"child.ark\"; import \"fees.ark\"; contract Main(pubkey o) is {base} {{ function spend(signature s) {{ require(checkSig(s, o)); }} }}");
         let error = compile(&[

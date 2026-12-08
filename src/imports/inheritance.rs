@@ -9,6 +9,7 @@ use super::{LoadError, LoadFailure};
 use crate::compiler::constants::ConstantError;
 use crate::diagnostics::{CompileError, Diagnostic, Span};
 use crate::hir::body::{Key, Res, Root, TapCheck};
+use crate::hir::ty::Ty;
 use crate::hir::{typeck, Base, Binding, DefId, DefKind, FileId, Program};
 use crate::types::ArkType;
 
@@ -25,6 +26,9 @@ pub(crate) enum InheritanceError {
         name: String,
     },
     ExtendedTwice {
+        name: String,
+    },
+    ExtendsItself {
         name: String,
     },
     DuplicateMember {
@@ -128,6 +132,9 @@ impl fmt::Display for InheritanceError {
                 "contract '{name}' is not abstract; only an abstract contract can be extended"
             ),
             InheritanceError::ExtendedTwice { name } => write!(f, "'{name}' is extended twice"),
+            InheritanceError::ExtendsItself { name } => {
+                write!(f, "contract '{name}' cannot extend itself")
+            }
             InheritanceError::DuplicateMember { kind, name } => write!(
                 f,
                 "duplicate {kind} name '{name}'; each {kind} must have a unique name"
@@ -291,30 +298,36 @@ impl Kind {
     }
 }
 
-/// `member`'s parameter types and, for a function, whether it is static and its result type.
-fn signature(program: &Program, member: DefId) -> String {
-    let (inputs, map) = match program.tapscripts.get(&member) {
-        Some((body, map)) => (&body.inputs, map),
+/// `member`'s parameter types and, for a function, whether it is static and its result type: as
+/// they resolve, which two members of one signature share, and as written.
+fn signature(program: &Program, member: DefId) -> ((Vec<Ty>, bool, Ty), String) {
+    let (locals, map, inputs) = match program.tapscripts.get(&member) {
+        Some((body, map)) => (&body.locals, map, &body.inputs),
         None => {
             let (body, map) = &program.bodies[&member];
-            (&body.params, map)
+            (&body.locals, map, &body.params)
         }
     };
+    let resolved = inputs.iter().map(|&input| {
+        let ty = locals[input].ty.as_ref();
+        ty.map_or(Ty::Unknown, |ty| program.ty(ty))
+    });
     let types: Vec<_> = inputs
         .iter()
         .map(|input| map.types[input].to_string())
         .collect();
     let types = format!("({})", types.join(", "));
+    let is_static = program.statics.contains(&member);
+    let resolved = (resolved.collect(), is_static, program.def_ty(member));
     if program.defs[member].kind == DefKind::Tapscript {
-        return types;
+        return (resolved, types);
     }
-    let modifier = if program.statics.contains(&member) {
-        "static "
-    } else {
-        ""
-    };
+    let modifier = if is_static { "static " } else { "" };
     let result = program.written.get(&member).map(|ty| format!(" {ty}"));
-    format!("{modifier}{types}{}", result.unwrap_or_default())
+    (
+        resolved,
+        format!("{modifier}{types}{}", result.unwrap_or_default()),
+    )
 }
 
 /// The first error in `file`'s contract against the rules of its `is` clause, its overrides and
@@ -351,11 +364,10 @@ fn callable(program: &Program, contract: DefId) -> impl Iterator<Item = DefId> +
 /// The contract each of `own`'s bases names: an abstract contract, named once.
 fn resolve(program: &Program, own: DefId, bases: &[Base]) -> Result<Vec<DefId>, LoadFailure> {
     let contract = |def: &DefId| {
-        *def != own
-            && matches!(
-                program.defs[*def].kind,
-                DefKind::Contract | DefKind::Library
-            )
+        matches!(
+            program.defs[*def].kind,
+            DefKind::Contract | DefKind::Library
+        )
     };
     let mut direct = Vec::new();
     for base in bases {
@@ -364,7 +376,9 @@ fn resolve(program: &Program, own: DefId, bases: &[Base]) -> Result<Vec<DefId>, 
             let error = LoadError::UnknownContract { name, import: None };
             return Err(fail(error, base.span));
         };
-        let error = if program.defs[def].kind == DefKind::Library {
+        let error = if def == own {
+            InheritanceError::ExtendsItself { name }
+        } else if program.defs[def].kind == DefKind::Library {
             InheritanceError::LibraryExtended { name }
         } else if !program.abstracts.contains(&def) {
             InheritanceError::NotAbstractBase { name }
@@ -455,7 +469,7 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
     for group in &groups {
         let (first_section, first) = group[0];
         let (kind, name) = (Kind::of(program, first).describe(), name_of(first));
-        let expected = signature(program, first);
+        let (resolved, expected) = signature(program, first);
         for (n, &(section, member)) in group.iter().enumerate() {
             if group[..n].iter().any(|&(other, _)| other == section) {
                 let kind = match Kind::of(program, member) {
@@ -466,12 +480,12 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
                 let error = InheritanceError::DuplicateMember { kind, name };
                 return Err(fail(error, at(section, member)));
             }
-            let actual = signature(program, member);
-            if actual != expected {
+            let (actual, signature) = signature(program, member);
+            if actual != resolved {
                 let mismatch = SignatureMismatch {
                     kind,
                     name: name.clone(),
-                    signature: actual,
+                    signature,
                     owner: name_of(section),
                     expected,
                     expected_owner: name_of(first_section),
@@ -673,11 +687,12 @@ fn instance(program: &Program, own: DefId) -> Result<(), LoadFailure> {
         .into_iter()
         .flat_map(|kind| program.inherited(own, kind))
     {
-        // The inputs of a spend path reach the artifact beside the constructor's, which share no
-        // name, as shadowing ensures in one file.
+        // The inputs of a spend path, a private function a kept tapscript tweaks to included,
+        // reach the artifact beside the constructor's, which share no name, as shadowing ensures
+        // in one file.
         let kind = Kind::of(program, member);
         let inputs = match (kind, program.tapscripts.get(&member)) {
-            (Kind::Helper, _) => Vec::new(),
+            (Kind::Helper, _) if !program.has_own_script(Some(instance), member) => Vec::new(),
             (_, Some((body, _))) => body.inputs.iter().map(|&i| &body.locals[i].name).collect(),
             (_, None) => {
                 let (body, _) = &program.bodies[&member];
