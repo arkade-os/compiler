@@ -9,13 +9,14 @@ use super::declarations::Declarations;
 use super::error::{Declared, ValueContext};
 use super::{locate, ValidationError, ValidationIssue};
 use crate::builtins::BUILTINS;
-use crate::compiler::{MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS, MAX_STACK_ITEMS};
+use crate::compiler::{MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS};
 use crate::diagnostics::Span;
 use crate::errors;
 use crate::hir::body::{access_root, Body, Expr, ExprId, LocalId, Res, Stmt, StmtId};
 use crate::hir::ty::Ty;
 use crate::hir::{consts, DefId, DefKind, FileId, Program};
 use crate::models::{builtin_struct_fields, TypeName};
+use crate::opcodes::limits::MAX_STACK_ITEMS;
 use crate::operators::OperatorClass;
 use crate::types::{self, ArkType};
 

@@ -26,23 +26,17 @@ type Result<T, E = CompileError> = result::Result<T, E>;
 
 pub(crate) mod constants;
 pub(crate) mod error;
+pub(crate) use crate::opcodes::assembly::{Op, Spanned};
+use crate::opcodes::limits::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
 pub(crate) use constants::{fold as fold_constants, resolve as resolve_constants};
-mod asm;
-pub(crate) use asm::{Op, Spanned};
 pub(crate) mod leaf;
 
-/// Data and alt stack items the VM allows at once (`txscript.MaxStackSize`).
-pub(crate) const MAX_STACK_ITEMS: usize = 1000;
-/// Bytes the VM allows in a script (`txscript.MaxScriptSize`).
-const MAX_SCRIPT_SIZE: usize = 10_000;
 /// Iterations a loop and the loops nested in it may unroll, checked before unrolling. An
 /// iteration can emit no bytes, so `MAX_SCRIPT_SIZE` alone does not bound the work.
 pub(crate) const MAX_LOOP_ITERATIONS: usize = 10_000;
 /// Bounds the work and memory of compiling one function: ten expressions per iteration at the
 /// loop limit, and about nine times the largest function in the corpus.
 pub(crate) const MAX_EXPANDED_EXPRESSIONS: usize = 100_000;
-/// Bytes the VM allows in one stack element (`txscript.MaxScriptElementSize`).
-const MAX_ELEMENT_SIZE: usize = 520;
 
 pub fn compile(source_code: &str) -> Result<ContractJson, String> {
     imports::compile_sources(

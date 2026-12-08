@@ -8,9 +8,10 @@ mod simulate;
 mod tests;
 
 use super::{Function, Literal};
-use crate::compiler::{Op, MAX_STACK_ITEMS};
 use crate::diagnostics::Span;
 use crate::hir::FileId;
+use crate::opcodes::assembly::Op;
+use crate::opcodes::limits::MAX_STACK_ITEMS;
 use crate::opcodes::Opcode;
 use crate::properties::GroupIoProperty;
 use crate::CompileOptions;

@@ -1,6 +1,8 @@
 //! Script opcodes. Each one is listed once, with the items it pops and pushes; the
 //! Arkade Script generator models the stack from these.
 
+pub(crate) mod assembly;
+pub(crate) mod limits;
 pub mod rewrites;
 
 macro_rules! opcodes {

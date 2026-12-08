@@ -5,11 +5,11 @@
 use std::collections::HashMap;
 
 use crate::builtins;
-use crate::compiler::MAX_STACK_ITEMS;
 use crate::models::{
     self, AssignmentTarget, Contract, ExprKind, Expression, GroupIOSource, HashFn,
     LocatedStatement, Parameter, Path, Statement, StructDefinition, TypeName,
 };
+use crate::opcodes::limits::MAX_STACK_ITEMS;
 use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::properties::{GroupIoProperty, GroupProperty};
 

@@ -1,7 +1,8 @@
 //! Assembly instructions, as the stack backend spells an Arkade Script.
 
+use super::limits::MAX_ELEMENT_SIZE;
+use super::Opcode;
 use crate::diagnostics::Span;
-use crate::opcodes::Opcode;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Op {
@@ -72,7 +73,7 @@ impl Op {
                     Ok(-1..=16) => 1,
                     Ok(number) => 1 + scriptnum_len(number),
                     // The element limit rejects a longer push, so counting stops just past it.
-                    Err(_) => push_size(decimal_len(value, super::MAX_ELEMENT_SIZE)),
+                    Err(_) => push_size(decimal_len(value, MAX_ELEMENT_SIZE)),
                 },
             },
             Op::Param(name) => push_size(param_width(name)),

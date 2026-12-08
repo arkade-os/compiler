@@ -12,7 +12,6 @@ use std::mem;
 use super::error::ValueContext;
 use super::{locate, operands, ValidationError, ValidationIssue};
 use crate::builtins;
-use crate::compiler::Op;
 use crate::diagnostics::Span;
 use crate::errors;
 use crate::hir::body::{
@@ -23,6 +22,7 @@ use crate::hir::ty::Ty;
 use crate::hir::typeck::{self, Types};
 use crate::hir::{DefId, DefKind, FileId, Program};
 use crate::models::{self, GroupIOSource, Path, Segment, TypeName};
+use crate::opcodes::assembly::Op;
 use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::properties::{GroupIoProperty, GroupProperty};
 use crate::types::{self, ArkType};
