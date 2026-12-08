@@ -178,6 +178,10 @@ pub(crate) enum ValidationError {
     WitnessLimit {
         items: usize,
     },
+    ParameterLimit {
+        name: String,
+        items: usize,
+    },
     RequireConditionNotBool {
         actual: TypeName,
     },
@@ -694,6 +698,10 @@ impl fmt::Display for ValidationError {
             ValidationError::WitnessLimit { items } => write!(
                 f,
                 "function takes a witness of {items} items, above the VM limit of {MAX_STACK_ITEMS}"
+            ),
+            ValidationError::ParameterLimit { name, items } => write!(
+                f,
+                "'{name}' holds {items} stack items, above the VM limit of {MAX_STACK_ITEMS}"
             ),
             ValidationError::ExpansionLimit { total } => write!(
                 f,

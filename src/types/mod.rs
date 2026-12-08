@@ -139,6 +139,43 @@ pub fn build_scope_with_structs(params: &[Parameter], structs: &[StructDefinitio
     scope
 }
 
+/// No value with more items fits the VM stack, and validation rejects it; binding each would
+/// take memory exponential in the type's depth.
+fn exceeds_stack(declared_type: &TypeName, structs: &[StructDefinition], depth: usize) -> bool {
+    items(declared_type, structs, depth) > MAX_STACK_ITEMS
+}
+
+/// The type's stack items, counted no further than past `MAX_STACK_ITEMS`.
+fn items(declared_type: &TypeName, structs: &[StructDefinition], depth: usize) -> usize {
+    if depth > 64 {
+        return 1;
+    }
+    if let Some((base, length)) = declared_type.array_parts() {
+        return length.saturating_mul(items(base, structs, depth + 1));
+    }
+    let type_name = declared_type.name().unwrap_or_default();
+    let fields: Vec<TypeName> = match models::builtin_struct_fields(type_name) {
+        Some(fields) => fields.iter().map(|(_, ty)| TypeName::parse(ty)).collect(),
+        None => match structs.iter().find(|s| s.name == type_name) {
+            Some(definition) => definition
+                .fields
+                .iter()
+                .map(|f| f.param_type.clone())
+                .collect(),
+            None => return 1,
+        },
+    };
+    let mut total: usize = 0;
+    for field in &fields {
+        total = total.saturating_add(items(field, structs, depth + 1));
+        if total > MAX_STACK_ITEMS {
+            break;
+        }
+    }
+    // An empty struct still takes a binding, so counting it keeps the work bounded.
+    total.max(1)
+}
+
 fn insert_type_bindings(
     scope: &mut Scope,
     name: &str,
@@ -151,14 +188,7 @@ fn insert_type_bindings(
             name.to_string(),
             ArkType::Array(Box::new(base.ark_type()), length),
         );
-        // No value with more elements fits the VM stack, and validation rejects it; binding
-        // each would take memory exponential in the type's dimensions.
-        let mut elements = length;
-        let mut inner = base;
-        while let Some((element, length)) = inner.array_parts() {
-            (elements, inner) = (elements.saturating_mul(length), element);
-        }
-        if elements > MAX_STACK_ITEMS {
+        if exceeds_stack(declared_type, structs, 0) {
             return;
         }
         for index in 0..length {
@@ -185,7 +215,7 @@ fn insert_type_bindings(
         .find(|definition| definition.name == type_name)
     {
         scope.insert(name.to_string(), ArkType::Struct(type_name.to_string()));
-        if stack.iter().any(|name| name == type_name) {
+        if stack.iter().any(|name| name == type_name) || exceeds_stack(declared_type, structs, 0) {
             return;
         }
         stack.push(type_name.to_string());

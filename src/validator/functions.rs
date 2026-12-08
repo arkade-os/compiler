@@ -26,6 +26,15 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
     };
     let functions: Vec<_> = program.children(owner, DefKind::Function).collect();
     let declarations = Declarations::new(program, file);
+    let mut sizes = HashMap::new();
+    for parameter in program.children(owner, DefKind::Parameter) {
+        let items = witness_items(program, &program.def_ty(parameter), 0, &mut sizes);
+        if items > MAX_STACK_ITEMS {
+            let name = program.defs[parameter].name.clone();
+            let error = ValidationError::ParameterLimit { name, items };
+            issues.push(error.at(program.defs[parameter].span));
+        }
+    }
     for &function in &functions {
         let first = issues.len();
         let name = &program.defs[function].name;
@@ -85,7 +94,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
             .iter()
             .filter_map(|&p| body.locals[p].ty.as_ref());
         let items = params.fold(0, |all: usize, ty| {
-            all.saturating_add(witness_items(program, &program.ty(ty), 0))
+            all.saturating_add(witness_items(program, &program.ty(ty), 0, &mut sizes))
         });
         if program.has_own_script(function) && items > MAX_STACK_ITEMS {
             issues.push(ValidationError::WitnessLimit { items }.at(span));
@@ -112,21 +121,41 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
 
 /// The stack items a witness value of type `ty` takes, counted without listing them so that
 /// a type no witness could hold is still measured at once.
-fn witness_items(program: &Program, ty: &Ty, depth: usize) -> usize {
+fn witness_items(
+    program: &Program,
+    ty: &Ty,
+    depth: usize,
+    structs: &mut HashMap<DefId, usize>,
+) -> usize {
     // A struct that contains itself is reported elsewhere; this only has to end.
     if depth > 64 {
         return 1;
     }
     match ty {
-        Ty::Array(element, len) => len.saturating_mul(witness_items(program, element, depth + 1)),
-        Ty::Struct(def) => program
-            .children(*def, DefKind::Field)
-            .fold(0, |all: usize, field| {
-                all.saturating_add(witness_items(program, &program.def_ty(field), depth + 1))
-            }),
+        Ty::Array(element, len) => {
+            len.saturating_mul(witness_items(program, element, depth + 1, structs))
+        }
+        Ty::Struct(def) => {
+            if let Some(&items) = structs.get(def) {
+                return items;
+            }
+            let items = program
+                .children(*def, DefKind::Field)
+                .fold(0, |all: usize, field| {
+                    let field = witness_items(program, &program.def_ty(field), depth + 1, structs);
+                    all.saturating_add(field)
+                });
+            structs.insert(*def, items);
+            items
+        }
         Ty::Builtin(name) => match builtin_struct_fields(name) {
             Some(fields) => fields.iter().fold(0, |all: usize, (_, field)| {
-                all.saturating_add(witness_items(program, &Ty::parse(field), depth + 1))
+                all.saturating_add(witness_items(
+                    program,
+                    &Ty::parse(field),
+                    depth + 1,
+                    structs,
+                ))
             }),
             None => 1,
         },
