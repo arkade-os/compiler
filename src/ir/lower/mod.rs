@@ -671,7 +671,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 Some((group, source)) => {
                     self.record(region, group, &source, (expr, *index), None)?
                 }
-                None => match self.literal_index(*index) {
+                None => match self.fixed_index(array, *index) {
                     Some(at) => {
                         let mut element = array.clone();
                         element.segments.push(Segment::Index(at));
@@ -1124,6 +1124,18 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             return None;
         };
         text.parse().ok().filter(|&index| index < len)
+    }
+
+    /// The element `index` names in `array` when lowering knows it: a literal, or an unrolled
+    /// counter within bounds.
+    fn fixed_index(&self, array: &Place, index: ExprId) -> Option<usize> {
+        if let Some(at) = self.literal_index(index) {
+            return Some(at);
+        }
+        match self.program.place_ty(&self.types.locals, array) {
+            HirTy::Array(_, len) => self.static_index(index, len),
+            _ => None,
+        }
     }
 
     /// Whether `expr` is a number literal, and which.
