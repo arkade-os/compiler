@@ -2,13 +2,13 @@
 //! in-memory projects passed as JSON.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ptr;
 use std::rc::Rc;
 
 use wasm_bindgen::prelude::*;
 
-use crate::diagnostics::{self, Span};
+use crate::diagnostics::{self, Lines, Span};
 use crate::symbols::{Definition, SymbolKind};
 use crate::{compiler, imports};
 
@@ -108,9 +108,14 @@ pub fn compile_sources_with_diagnostics(
             Err(errors) => diagnostics.extend(errors),
         }
     }
+    let mut index = HashMap::new();
     let diagnostics: Vec<_> = diagnostics
         .iter()
-        .map(|d| diagnostics::to_json(d, analysis.source(&d.file)))
+        .map(|d| {
+            let source = analysis.source(&d.file);
+            let lines = source.map(|s| &*index.entry(&d.file).or_insert_with(|| Lines::new(s)));
+            diagnostics::to_json_in(d, lines)
+        })
         .collect();
     serde_json::to_string(&serde_json::json!({
         "artifact": artifact,
@@ -133,10 +138,15 @@ pub fn check_sources(entry: &str, files: &str, optimize: Option<bool>) -> Result
         optimize: optimize.unwrap_or(true),
     };
     let analysis = imports::analyze(entry, &files, false);
+    let mut index = HashMap::new();
     let diagnostics: Vec<_> = analysis
         .check(options)
         .iter()
-        .map(|d| diagnostics::to_json(d, analysis.source(&d.file)))
+        .map(|d| {
+            let source = analysis.source(&d.file);
+            let lines = source.map(|s| &*index.entry(&d.file).or_insert_with(|| Lines::new(s)));
+            diagnostics::to_json_in(d, lines)
+        })
         .collect();
     serde_json::to_string(&diagnostics).map_err(|e| format!("Serialization error: {e}"))
 }
@@ -188,34 +198,44 @@ pub fn symbol_at(entry: &str, files: &str, line: usize, column: usize) -> Result
     let Some(definition) = offset.and_then(|offset| symbols.definition_at(&entry, offset)) else {
         return Ok("null".to_string());
     };
-    let location = |file: &str, span: Span| {
-        let [start, end] = diagnostics::range_json(analysis.source(file), Some(span));
+    let mut index = HashMap::new();
+    let mut location = |file: &str, span: Span| {
+        let source = analysis.source(file);
+        let lines = source.map(|s| {
+            &*index
+                .entry(file.to_string())
+                .or_insert_with(|| Lines::new(s))
+        });
+        let [start, end] = diagnostics::range_json(lines, Some(span));
         serde_json::json!({ "file": file, "start": start, "end": end })
     };
-    let index = symbols
+    let found = symbols
         .definitions()
         .iter()
         .position(|candidate| ptr::eq(candidate, definition));
     let references: Vec<_> = symbols
         .references()
         .iter()
-        .filter(|reference| Some(reference.definition) == index)
+        .filter(|reference| Some(reference.definition) == found)
         .collect();
     let offset = offset.expect("a definition was found at it");
     let at = references
         .iter()
         .find(|r| r.file == entry && r.span.start <= offset && offset <= r.span.end)
         .map_or(definition.span, |reference| reference.span);
+    let at = location(&entry, at);
+    let defined = location(&definition.file, definition.span);
+    let references: Vec<_> = references
+        .iter()
+        .map(|reference| location(&reference.file, reference.span))
+        .collect();
     Ok(serde_json::json!({
         "name": definition.name,
         "kind": definition.kind.name(),
         "type": definition.ty.as_ref().map(ToString::to_string),
-        "at": location(&entry, at),
-        "definition": location(&definition.file, definition.span),
-        "references": references
-            .iter()
-            .map(|reference| location(&reference.file, reference.span))
-            .collect::<Vec<_>>(),
+        "at": at,
+        "definition": defined,
+        "references": references,
     })
     .to_string())
 }

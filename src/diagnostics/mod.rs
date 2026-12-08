@@ -23,13 +23,13 @@ pub fn position(source: &str, offset: usize) -> Option<(usize, usize)> {
 
 /// Where each line of a source starts, so that locating many offsets in it takes time linear
 /// in the source rather than in the offsets times the source.
-pub(crate) struct Lines<'a> {
+pub struct Lines<'a> {
     source: &'a str,
     starts: Vec<usize>,
 }
 
 impl<'a> Lines<'a> {
-    pub(crate) fn new(source: &'a str) -> Self {
+    pub fn new(source: &'a str) -> Self {
         let newlines = source.match_indices('\n').map(|(at, _)| at + 1);
         let starts = iter::once(0).chain(newlines).collect();
         Lines { source, starts }
@@ -43,7 +43,7 @@ impl<'a> Lines<'a> {
     }
 
     /// As [`position`].
-    pub(crate) fn position(&self, offset: usize) -> Option<(usize, usize)> {
+    pub fn position(&self, offset: usize) -> Option<(usize, usize)> {
         let (line, before) = self.split(offset)?;
         Some((line, before.encode_utf16().count() + 1))
     }
@@ -83,7 +83,12 @@ pub fn offset(source: &str, line: usize, column: usize) -> Option<usize> {
 /// `{ line, column }` when it is located and `source` is its file's text, and `suggestions`, each
 /// with `message`, `start`, `end` and `replacement`.
 pub fn to_json(diagnostic: &Diagnostic, source: Option<&str>) -> serde_json::Value {
-    let [start, end] = range_json(source, diagnostic.span);
+    to_json_in(diagnostic, source.map(Lines::new).as_ref())
+}
+
+/// As [`to_json`], locating in `lines`, which callers reuse across one file's diagnostics.
+pub fn to_json_in(diagnostic: &Diagnostic, lines: Option<&Lines>) -> serde_json::Value {
+    let [start, end] = range_json(lines, diagnostic.span);
     serde_json::json!({
         "severity": match diagnostic.severity {
             Severity::Error => "error",
@@ -95,7 +100,7 @@ pub fn to_json(diagnostic: &Diagnostic, source: Option<&str>) -> serde_json::Val
         "start": start,
         "end": end,
         "suggestions": diagnostic.suggestions.iter().map(|suggestion| {
-            let [start, end] = range_json(source, Some(suggestion.span));
+            let [start, end] = range_json(lines, Some(suggestion.span));
             serde_json::json!({
                 "message": suggestion.message,
                 "start": start,
@@ -106,10 +111,10 @@ pub fn to_json(diagnostic: &Diagnostic, source: Option<&str>) -> serde_json::Val
     })
 }
 
-/// `span`'s start and end in `source` as `{ line, column }`, both `null` unless both resolve.
-pub(crate) fn range_json(source: Option<&str>, span: Option<Span>) -> [serde_json::Value; 2] {
+/// `span`'s start and end in `lines` as `{ line, column }`, both `null` unless both resolve.
+pub(crate) fn range_json(lines: Option<&Lines>, span: Option<Span>) -> [serde_json::Value; 2] {
     let at = |offset| {
-        let (line, column) = position(source?, offset)?;
+        let (line, column) = lines?.position(offset)?;
         Some(serde_json::json!({ "line": line, "column": column }))
     };
     span.and_then(|span| Some([at(span.start)?, at(span.end)?]))
