@@ -493,3 +493,25 @@ fn a_thousand_sequential_ifs_compile_in_bounded_time() {
     assert!(error.contains("assembles to at least"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(5));
 }
+
+#[test]
+fn helper_calls_nested_past_the_limit_do_not_compile() {
+    let chain = |depth: usize| {
+        let mut helpers = String::from("private function h0(int x) int { return x + 1; }\n");
+        for i in 1..depth {
+            let callee = i - 1;
+            helpers +=
+                &format!("private function h{i}(int x) int {{ return h{callee}(x) + 1; }}\n");
+        }
+        let top = depth - 1;
+        format!("contract C(pubkey owner) {{ {helpers} function spend(signature s, int a) {{ require(h{top}(a) > 0); require(checkSig(s, owner)); }} }}")
+    };
+    compile(&chain(64)).expect("64 nested helpers compile");
+    for depth in [65, 5000] {
+        let error = compile_error(&chain(depth));
+        assert!(
+            error.contains("nests helper calls past the limit of 64"),
+            "{error}"
+        );
+    }
+}
