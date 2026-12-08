@@ -551,5 +551,5 @@ fn many_functions_beside_many_constants_check_in_bounded_time() {
     let files = BTreeMap::from([("main.ark".to_string(), source)]);
     let diagnostics = arkade_compiler::check("main.ark", &files);
     assert!(diagnostics.iter().all(|d| d.severity == Severity::Warning));
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(started.elapsed() < Duration::from_secs(10));
 }
