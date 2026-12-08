@@ -895,3 +895,16 @@ fn a_constant_read_of_a_constructor_array_lowers_only_the_leaf_it_reads() {
     );
     assert_eq!(lowered.matches("= constructor ps.").count(), 2, "{lowered}");
 }
+
+#[test]
+fn an_unrolled_counter_indexes_arrays_without_selecting() {
+    let source = "contract C() { function spend(int a, int k) {
+        int[50] v = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        for (i) in 0..50 { v[i] = a + v[i]; }
+        require(v[k] > 0);
+    } }";
+    let lowered = lowered(source);
+    assert_eq!(lowered.matches("insert ").count(), 0, "{lowered}");
+    assert_eq!(lowered.matches("select ").count(), 1, "{lowered}");
+}
