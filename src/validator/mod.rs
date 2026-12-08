@@ -6,11 +6,11 @@ use std::fmt;
 
 use crate::diagnostics::Span;
 use crate::hir;
-use crate::lint::attributes;
 use crate::models::RESERVED_PLACEHOLDERS;
 use crate::types::{self, ArkType};
 
 mod assets;
+mod attributes;
 pub(crate) mod body;
 mod declarations;
 pub(crate) mod error;

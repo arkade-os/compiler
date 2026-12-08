@@ -176,3 +176,25 @@ impl Levels {
         self.warnings
     }
 }
+
+/// A lint attribute: `@allow`, `@warn`, `@deny` or `@expect`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AttributeKind {
+    Allow,
+    Warn,
+    Deny,
+    /// Allows the lint, and reports when it does not fire.
+    Expect,
+}
+
+impl AttributeKind {
+    pub(crate) fn named(name: &str) -> Option<AttributeKind> {
+        Some(match name {
+            "allow" => AttributeKind::Allow,
+            "warn" => AttributeKind::Warn,
+            "deny" => AttributeKind::Deny,
+            "expect" => AttributeKind::Expect,
+            _ => return None,
+        })
+    }
+}
