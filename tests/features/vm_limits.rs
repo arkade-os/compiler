@@ -479,3 +479,17 @@ fn a_struct_doubling_at_each_level_is_rejected_without_expanding_it() {
     assert!(error.contains("witness of 549755813889 items"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(5));
 }
+
+#[test]
+fn a_thousand_sequential_ifs_compile_in_bounded_time() {
+    let ifs: String = (0..1000)
+        .map(|i| format!("if (x == {i}) {{ y = y + {i}; }} else {{ y = y - 1; }} "))
+        .collect();
+    let source = format!(
+        "contract C(pubkey owner) {{ function f(int x, signature s) {{ int y = 0; {ifs}require(y > 0); require(checkSig(s, owner)); }} }}"
+    );
+    let started = Instant::now();
+    let error = compile_error(&source);
+    assert!(error.contains("assembles to at least"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
