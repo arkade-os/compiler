@@ -198,6 +198,8 @@ pub(crate) fn is_reserved_word(name: &str) -> bool {
         "abstract",
         "is",
         "override",
+        "super",
+        "virtual",
         "new",
         "tx",
         "this",
