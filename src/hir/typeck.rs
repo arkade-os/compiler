@@ -6,10 +6,10 @@ use std::collections::HashMap;
 use super::body::{Body, Expr, ExprId, LocalId, Place, Res, Root, Stmt, StmtId, Target};
 use super::ty::Ty;
 use super::{DefId, Program};
+use crate::models::group_io_source;
 use crate::models::{GroupIOSource, Segment};
 use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::properties::GroupIoProperty;
-use crate::types;
 
 #[derive(Default)]
 pub(crate) struct Types {
@@ -172,7 +172,7 @@ impl Typeck<'_> {
                 Expr::FieldAccess {
                     value: group,
                     field,
-                } if self.ty(*group) == Ty::AssetGroup => types::group_io_source(field),
+                } if self.ty(*group) == Ty::AssetGroup => group_io_source(field),
                 _ => None,
             },
             Expr::ArrayIndex { array, .. } => {
@@ -183,7 +183,7 @@ impl Typeck<'_> {
                     segments: base.to_vec(),
                     ..array.clone()
                 };
-                (self.place(&base) == Ty::AssetGroup).then(|| types::group_io_source(io))?
+                (self.place(&base) == Ty::AssetGroup).then(|| group_io_source(io))?
             }
             _ => None,
         }
@@ -343,7 +343,7 @@ impl Typeck<'_> {
                     field: io,
                 } if field == "length"
                     && self.ty(*group) == Ty::AssetGroup
-                    && types::group_io_source(io).is_some() =>
+                    && group_io_source(io).is_some() =>
                 {
                     Ty::Int
                 }
@@ -360,8 +360,9 @@ impl Typeck<'_> {
                 Expr::FieldAccess {
                     value: group,
                     field,
-                } if self.ty(*group) == Ty::AssetGroup => types::group_io_source(field)
-                    .map_or(Ty::Unknown, |io| Ty::parse(io.record_type())),
+                } if self.ty(*group) == Ty::AssetGroup => {
+                    group_io_source(field).map_or(Ty::Unknown, |io| Ty::parse(io.record_type()))
+                }
                 _ => self.ty(*value).element(),
             },
             Expr::ArrayIndex { array, .. } => {
@@ -374,11 +375,9 @@ impl Typeck<'_> {
                 });
                 match (last, base) {
                     (Some(Segment::Field(io)), Some(base))
-                        if types::group_io_source(io).is_some()
-                            && self.place(&base) == Ty::AssetGroup =>
+                        if group_io_source(io).is_some() && self.place(&base) == Ty::AssetGroup =>
                     {
-                        types::group_io_source(io)
-                            .map_or(Ty::Unknown, |io| Ty::parse(io.record_type()))
+                        group_io_source(io).map_or(Ty::Unknown, |io| Ty::parse(io.record_type()))
                     }
                     _ => self.place(array).element(),
                 }

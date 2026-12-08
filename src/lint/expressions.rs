@@ -4,9 +4,9 @@ use super::walk::{Visitor, Walk};
 use super::{Finding, FindingKind};
 use crate::hir::body::{Expr, ExprId, Res};
 use crate::hir::{DefKind, FileId, Program};
+use crate::language::types::ArkType;
 use crate::models::{Contract, HashFn, KeyExpr, TapItem, TypeName};
 use crate::operators::BinaryOperator;
-use crate::types::ArkType;
 use crate::validator::body::{checkers, Checker};
 
 pub(super) fn check(

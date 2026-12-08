@@ -13,13 +13,14 @@ use crate::compiler::error::CompileError;
 use crate::diagnostics::Span;
 use crate::language::constants::ConstantError;
 use crate::models::constants;
+use crate::models::group_io_source;
 use crate::models::{AssetLookupSource, Constant, ExprKind, Expression, Path};
 use crate::operators::BinaryOperator;
 use crate::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
     TxProperty,
 };
-use crate::{types, validator};
+use crate::validator;
 
 use Suffix::{Call, Field, Index};
 
@@ -283,7 +284,7 @@ fn group_member<'s, 'a>(
             let kind = ExprKind::GroupIOAccess {
                 group: Box::new(group),
                 io_index: operand(index)?,
-                source: types::group_io_source(source).ok_or(ParseError::InvalidGroupIoSource)?,
+                source: group_io_source(source).ok_or(ParseError::InvalidGroupIoSource)?,
                 property,
             };
             (kind, end, rest)

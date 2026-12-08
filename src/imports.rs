@@ -11,13 +11,14 @@ use std::{error, fmt, fs, mem};
 use crate::compiler::error::CompileError;
 use crate::compiler::error::InternalError;
 use crate::diagnostics::{self, Diagnostic, Severity, Span};
+use crate::language::types::ArkType;
 use crate::lint::{Levels, Lints};
 use crate::models::{
     self, Contract, ContractJson, ExprKind, Expression, LocatedStatement, SourceBundle, Statement,
 };
 use crate::parser::ParseError;
 use crate::symbols::Symbols;
-use crate::{compiler, errors, hir, parser, types, validator};
+use crate::{compiler, errors, hir, parser, validator};
 
 mod oracle;
 mod scope;
@@ -1702,14 +1703,14 @@ fn rename_type(ty: &mut models::TypeName, names: &HashMap<String, String>) {
 }
 
 /// Rename the struct in `ty` by `names`.
-fn rename_ark_type(ty: &mut types::ArkType, names: &HashMap<String, String>) {
+fn rename_ark_type(ty: &mut ArkType, names: &HashMap<String, String>) {
     match ty {
-        types::ArkType::Struct(name) => {
+        ArkType::Struct(name) => {
             if let Some(local) = names.get(name) {
                 *name = local.clone();
             }
         }
-        types::ArkType::Array(element, _) => rename_ark_type(element, names),
+        ArkType::Array(element, _) => rename_ark_type(element, names),
         _ => {}
     }
 }

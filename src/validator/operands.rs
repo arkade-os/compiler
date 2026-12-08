@@ -97,8 +97,8 @@ pub(crate) fn find(name: &str) -> Option<Vec<&'static str>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::language::types::ArkType;
     use crate::models;
-    use crate::types::ArkType;
 
     #[test]
     fn every_signature_is_unique_with_known_types() {

@@ -6,8 +6,9 @@ use std::fmt::{self, Write as _};
 
 use super::Loaded;
 use crate::diagnostics::Span;
+use crate::hir;
+use crate::language::types::ArkType;
 use crate::models::{self, ExprKind, Expression, LocatedStatement, Statement};
-use crate::{hir, types};
 
 impl Loaded {
     /// Panics unless `program` names what the loader does and resolves every name.
@@ -55,7 +56,7 @@ impl Loaded {
             // Each typed AST node by its span, with the name of its kind, but a node typing
             // built in place of another under its span, such as the group in `g.delta`.
             // `requireRenewal` expands into nodes that share its span, so a key has several types.
-            let mut typed: HashMap<(Span, String), Vec<types::ArkType>> = HashMap::new();
+            let mut typed: HashMap<(Span, String), Vec<ArkType>> = HashMap::new();
             visit_ast(&function.statements, &mut |root| {
                 let mut stack = vec![(root, None)];
                 while let Some((e, parent)) = stack.pop() {

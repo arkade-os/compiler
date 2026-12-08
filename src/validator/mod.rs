@@ -6,8 +6,9 @@ use std::fmt;
 
 use crate::diagnostics::Span;
 use crate::hir;
+use crate::language::types::ArkType;
+use crate::models::group_io_source;
 use crate::models::RESERVED_PLACEHOLDERS;
-use crate::types::{self, ArkType};
 
 mod assets;
 mod attributes;
@@ -128,8 +129,7 @@ impl body::Checker<'_> {
             // `g.inputs` is no value; typing types the `.length` or element read of it.
             let io = |expr| match checker.node(expr) {
                 hir::body::Expr::FieldAccess { value, field } => {
-                    checker.ty(*value) == ArkType::AssetGroup
-                        && types::group_io_source(field).is_some()
+                    checker.ty(*value) == ArkType::AssetGroup && group_io_source(field).is_some()
                 }
                 _ => false,
             };

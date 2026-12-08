@@ -782,8 +782,8 @@ fn documented() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::language::types::ArkType;
     use crate::models;
-    use crate::types::ArkType;
 
     fn known(ty: &str) -> bool {
         match ArkType::parse(ty) {

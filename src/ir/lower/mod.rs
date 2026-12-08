@@ -13,11 +13,11 @@ use crate::hir::body::{StmtId, Target};
 use crate::hir::ty::Ty as HirTy;
 use crate::hir::typeck::Types;
 use crate::hir::{consts, DefId, DefKind, FileId, Program};
+use crate::models::group_io_source;
 use crate::models::{self, GroupIOSource, Segment};
 use crate::opcodes::Opcode;
 use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::properties::{GroupIoProperty, GroupProperty};
-use crate::types::group_io_source;
 use crate::CompileOptions;
 
 /// A value split into its leaves, or the types of one.

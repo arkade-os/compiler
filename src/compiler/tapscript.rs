@@ -7,6 +7,8 @@ use std::{error, fmt};
 
 use super::error::{CompileErrorKind, InternalError};
 use crate::compiler::error::CompileError;
+use crate::language::types::{bytes_of_width, ArkType};
+use crate::models::digest_accepts;
 use crate::models::{
     self, AbiFunctionGroup, AbiLeaf, ArkadeScript, Contract, Function, HashFn, KeyExpr,
     NamedTapscript, Parameter, Path, TapItem, TapOperand, TimeUnit, WitnessElement, OPERATOR,
@@ -16,7 +18,7 @@ use crate::opcodes::{
     OP_CHECKLOCKTIMEVERIFY, OP_CHECKSEQUENCEVERIFY, OP_CHECKSIG, OP_CHECKSIGVERIFY, OP_DROP,
     OP_EQUAL, OP_EQUALVERIFY, OP_SIZE, OP_VERIFY,
 };
-use crate::types::{self, bytes_of_width, digest_accepts, ArkType};
+use crate::types;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TapscriptError {

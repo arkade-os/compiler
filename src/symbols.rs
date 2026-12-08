@@ -7,8 +7,8 @@ use crate::arena::Arena;
 use crate::diagnostics::Span;
 use crate::hir::body::{Body, BodySourceMap, ExprId, Local, LocalId, Stmt, StmtId};
 use crate::hir::typeck::Types;
+use crate::language::types::ArkType;
 use crate::models::TypeName;
-use crate::types::ArkType;
 use crate::{hir, parser};
 
 /// What a [`Definition`] declares.

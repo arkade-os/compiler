@@ -16,10 +16,11 @@ use crate::hir::body::{access_root, Body, Expr, ExprId, LocalId, Res, Stmt, Stmt
 use crate::hir::ty::Ty;
 use crate::hir::{consts, DefId, DefKind, FileId, Program};
 use crate::language::limits::{MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS};
+use crate::language::types::resolved;
+use crate::language::types::ArkType;
 use crate::models::{builtin_struct_fields, TypeName};
 use crate::opcodes::limits::MAX_STACK_ITEMS;
 use crate::operators::OperatorClass;
-use crate::types::{self, ArkType};
 
 pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<ValidationIssue>) {
     let Some(owner) = program.files[file].contract else {
@@ -397,7 +398,7 @@ impl Checker<'_> {
             );
             let other = self.ty(other);
             let composite = matches!(other, ArkType::Array(..) | ArkType::Struct(_));
-            if literal && composite && types::resolved(&other) {
+            if literal && composite && resolved(&other) {
                 let function = self.function_name();
                 let context = ValueContext::Comparison { function };
                 self.literal(&TypeName::from(&other), value, context, issues);

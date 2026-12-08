@@ -21,11 +21,13 @@ use crate::hir::consts;
 use crate::hir::ty::Ty;
 use crate::hir::typeck::{self, Types};
 use crate::hir::{DefId, DefKind, FileId, Program};
+use crate::language::types::resolved;
+use crate::language::types::ArkType;
+use crate::models::group_io_source;
 use crate::models::{self, GroupIOSource, Path, Segment, TypeName};
 use crate::opcodes::assembly::Op;
 use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::properties::{GroupIoProperty, GroupProperty};
-use crate::types::{self, ArkType};
 
 /// Where a binding comes from, which decides whether an assignment may change it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -601,7 +603,7 @@ impl<'a> Checker<'a> {
             // so `[{ x: 1 }, p]` is rejected; join all element types if such literals need to
             // iterate.
             ArkType::Array(element, _) if matches!(self.node(iterable), Expr::ArrayLiteral(_)) => {
-                if types::resolved(&element) {
+                if resolved(&element) {
                     let function = self.function_name();
                     let context = ValueContext::LoopIterable { function };
                     let ty = TypeName::from(&self.ty(iterable));
@@ -744,7 +746,7 @@ impl<'a> Checker<'a> {
                 }
                 if let Some((Segment::Field(io), outer)) = base.split_last() {
                     let outer = prefix(place, outer.len());
-                    if is_group(&outer) && types::group_io_source(io).is_some() {
+                    if is_group(&outer) && group_io_source(io).is_some() {
                         return Some(Access::GroupCount { group: outer });
                     }
                 }
@@ -759,7 +761,7 @@ impl<'a> Checker<'a> {
                 let (Segment::Field(io), base) = array.segments.split_last()? else {
                     return None;
                 };
-                let source = types::group_io_source(io)?;
+                let source = group_io_source(io)?;
                 let group = prefix(array, base.len());
                 let index = *index;
                 is_group(&group).then_some(Access::GroupIo {
@@ -774,7 +776,7 @@ impl<'a> Checker<'a> {
                     value: group,
                     field,
                 } => {
-                    let source = types::group_io_source(field)?;
+                    let source = group_io_source(field)?;
                     let group = Group::Expr(*group);
                     let index = *index;
                     is_group(&group).then_some(Access::GroupIo {
@@ -812,7 +814,7 @@ impl<'a> Checker<'a> {
                 } = self.node(*value)
                 {
                     let group = Group::Expr(*group);
-                    let count = field == "length" && types::group_io_source(io).is_some();
+                    let count = field == "length" && group_io_source(io).is_some();
                     if count && is_group(&group) {
                         return Some(Access::GroupCount { group });
                     }
@@ -1467,7 +1469,7 @@ impl<'a> Checker<'a> {
             class if composite && class != OperatorClass::Equality => false,
             _ if issues.len() != before => return,
             _ if matches!((left, right), (ArkType::Array(..), ArkType::Array(..)))
-                && !(types::resolved(left) && types::resolved(right)) =>
+                && !(resolved(left) && resolved(right)) =>
             {
                 issues.push(ValidationError::UntypedComparedLiterals.at(span));
                 return;

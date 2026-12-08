@@ -33,6 +33,7 @@ pub mod wasm;
 
 pub use diagnostics::{Diagnostic, Severity, Span};
 pub use imports::Analysis;
+pub use language::types::ArkType;
 pub use models::{
     Contract, ContractJson, Expression, Function, Parameter, StructDefinition, WitnessElement,
 };
@@ -40,7 +41,6 @@ pub use models::{
 #[doc(hidden)]
 pub use opcodes::rewrites::{BOOLEAN_RESULTS, REWRITES};
 pub use options::CompileOptions;
-pub use types::ArkType;
 
 /// A failed `compile*` call, which displays the error located in its file.
 #[derive(Clone)]

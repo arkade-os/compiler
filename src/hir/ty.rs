@@ -5,9 +5,10 @@ use std::collections::HashMap;
 
 use super::body::{ArrayLen, LocalId, Operator, Place, Res, Type};
 use super::{DefId, DefKind, FileId, Program};
+use crate::language::types::ArkType;
+use crate::models::group_io_source;
 use crate::models::{self, ArraySize, Segment, TypeName};
 use crate::properties::GroupProperty;
-use crate::types::{self, ArkType};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ty {
@@ -153,7 +154,7 @@ impl Program {
             ty = match (segment, &ty) {
                 (Segment::Index(_), _) => ty.element(),
                 // `g.inputs.length`
-                (Segment::Field(io), Ty::AssetGroup) if types::group_io_source(io).is_some() => {
+                (Segment::Field(io), Ty::AssetGroup) if group_io_source(io).is_some() => {
                     match segments.next() {
                         Some(Segment::Field(length)) if length == "length" => Ty::Int,
                         _ => Ty::Unknown,

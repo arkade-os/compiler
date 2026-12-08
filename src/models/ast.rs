@@ -7,13 +7,13 @@ use std::vec;
 use super::{Parameter, StructDefinition, TypeName};
 use crate::builtins::Builtin;
 use crate::diagnostics::Span;
+use crate::language::types::ArkType;
 use crate::opcodes::Opcode;
 use crate::operators::{BinaryOperator, UnaryOperator};
 use crate::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
     TxProperty,
 };
-use crate::types::ArkType;
 
 /// A binding and the struct fields and constant array elements read through it,
 /// as in `s.inner.x` or `ps[0].x`.
@@ -1097,6 +1097,18 @@ impl Expression {
             _ => None,
         }
     }
+}
+
+pub(crate) fn group_io_source(name: &str) -> Option<GroupIOSource> {
+    match name {
+        "inputs" => Some(GroupIOSource::Inputs),
+        "outputs" => Some(GroupIOSource::Outputs),
+        _ => None,
+    }
+}
+
+pub(crate) fn digest_accepts(hash_fn: &HashFn, t: &ArkType) -> bool {
+    *t == ArkType::Bytes || *t == ArkType::parse(hash_fn.digest_type())
 }
 
 #[cfg(test)]

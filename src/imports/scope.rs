@@ -10,8 +10,8 @@ use crate::diagnostics::Span;
 use crate::hir::body::{Body, BodySourceMap, Expr, ExprId, Res, Stmt, StmtId};
 use crate::hir::typeck::Types;
 use crate::hir::{DefId, DefKind, FileId, Program};
+use crate::language::types::ArkType;
 use crate::models::{self, TypeName};
-use crate::types::ArkType;
 
 type Result<T = (), E = CompileError> = result::Result<T, E>;
 

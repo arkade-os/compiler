@@ -14,11 +14,11 @@ const LAYERS: &[(&str, usize)] = &[
     ("builtins", 2),
     ("operators", 2),
     ("properties", 2),
-    ("types", 2),
     ("language", 2),
     ("models", 3),
     ("parser", 3),
     ("hir", 4),
+    ("types", 4),
     ("lint", 5),
     ("validator", 5),
     ("ir", 6),
@@ -37,7 +37,6 @@ const PENDING: &[(&str, &str)] = &[
     ("lint", "compiler"),
     ("parser", "compiler"),
     ("parser", "validator"),
-    ("types", "models"),
 ];
 
 fn layer(module: &str) -> usize {

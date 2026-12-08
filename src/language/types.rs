@@ -152,3 +152,147 @@ pub fn builtin_struct_fields(
 pub fn is_builtin_struct(declared_type: &str) -> bool {
     builtin_struct_fields(declared_type).is_some()
 }
+
+/// The type of an Arkade value. `Void` and `Unknown` come only from typing; every other
+/// variant can be declared in source.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum ArkType {
+    /// 64-byte Schnorr signature
+    Signature,
+    /// Arbitrary-length byte array; `pubkey` is an alias
+    Bytes,
+    /// 20-byte array (e.g., HASH160 output)
+    Bytes20,
+    /// 32-byte array (e.g., SHA256 output, txid)
+    Bytes32,
+    /// Standard Bitcoin script integer (CScriptNum, variable-length LE)
+    Int,
+    /// Boolean: empty is false and 0x01 is true, the only encodings a witness may use
+    Bool,
+    /// Position of an asset group in the transaction's asset packet
+    AssetGroup,
+
+    /// Homogeneous fixed-size array (e.g., `pubkey[3]`)
+    Array(Box<ArkType>, usize),
+    /// A struct by name, user-defined or built in such as `AssetId`.
+    Struct(String),
+
+    /// No stack value: a call to a function without a result.
+    Void,
+
+    /// Not resolved; the validator reports the expression.
+    Unknown,
+}
+
+impl ArkType {
+    /// Whether the type widens to `bytes`: it can be concatenated with `+` and compared or
+    /// bound to `bytes`, but never to another sized type.
+    pub(crate) fn is_bytes_like(&self) -> bool {
+        matches!(
+            self,
+            ArkType::Bytes | ArkType::Bytes20 | ArkType::Bytes32 | ArkType::Signature
+        )
+    }
+
+    pub(crate) fn accepts(&self, actual: &ArkType) -> bool {
+        self == actual
+            || *self == ArkType::Bytes && actual.is_bytes_like()
+            || matches!(
+                (self, actual),
+                (ArkType::Array(expected, expected_len), ArkType::Array(actual, actual_len))
+                    if expected_len == actual_len && expected.accepts(actual)
+            )
+    }
+
+    /// Parse from a grammar `data_type` string (e.g., `"pubkey"`, `"bytes32[4]"`).
+    pub fn parse(s: &str) -> ArkType {
+        TypeName::parse(s).ark_type()
+    }
+
+    pub(crate) fn named(s: &str) -> ArkType {
+        match s {
+            "signature" => ArkType::Signature,
+            "bytes" | "pubkey" => ArkType::Bytes,
+            "bytes20" => ArkType::Bytes20,
+            "bytes32" => ArkType::Bytes32,
+            "int" => ArkType::Int,
+            "bool" => ArkType::Bool,
+            "AssetGroup" => ArkType::AssetGroup,
+            _ if !s.is_empty() => ArkType::Struct(s.to_string()),
+            _ => ArkType::Unknown,
+        }
+    }
+
+    /// Wire encoding in leaf `witness` output. A stable identifier: client generators switch on
+    /// it to pick a serializer.
+    pub fn encoding(&self) -> &'static str {
+        match self {
+            ArkType::Signature => "schnorr-64",
+            ArkType::Bytes => "raw",
+            ArkType::Bytes20 => "raw-20",
+            ArkType::Bytes32 => "raw-32",
+            ArkType::Int => "scriptnum",
+            ArkType::Bool => "scriptnum",
+            ArkType::AssetGroup => "scriptnum",
+            ArkType::Array(..) => "array",
+            ArkType::Struct(..) => "struct",
+            ArkType::Void => "void",
+            ArkType::Unknown => "unknown",
+        }
+    }
+
+    /// Canonical string form matching Arkade Language syntax.
+    pub fn as_str(&self) -> String {
+        match self {
+            ArkType::Signature => "signature".to_string(),
+            ArkType::Bytes => "bytes".to_string(),
+            ArkType::Bytes20 => "bytes20".to_string(),
+            ArkType::Bytes32 => "bytes32".to_string(),
+            ArkType::Int => "int".to_string(),
+            ArkType::Bool => "bool".to_string(),
+            ArkType::AssetGroup => "AssetGroup".to_string(),
+            ArkType::Array(..) => TypeName::from(self).to_string(),
+            ArkType::Struct(name) => name.clone(),
+            ArkType::Void => "void".to_string(),
+            ArkType::Unknown => "unknown".to_string(),
+        }
+    }
+}
+
+impl From<&ArkType> for TypeName {
+    fn from(ty: &ArkType) -> Self {
+        match ty {
+            ArkType::Array(element, length) => TypeName::array((&**element).into(), *length),
+            _ => TypeName::Named(ty.as_str()),
+        }
+    }
+}
+
+impl TypeName {
+    pub fn ark_type(&self) -> ArkType {
+        match self {
+            TypeName::Named(name) => ArkType::named(name),
+            TypeName::Array(element, ArraySize::Fixed(length)) => {
+                ArkType::Array(Box::new(element.ark_type()), *length)
+            }
+            TypeName::Array(_, ArraySize::Const(_)) => ArkType::Unknown,
+        }
+    }
+}
+
+/// Whether the type is known down to its array elements.
+pub(crate) fn resolved(ty: &ArkType) -> bool {
+    match ty {
+        ArkType::Array(element, _) => resolved(element),
+        ty => *ty != ArkType::Unknown,
+    }
+}
+
+pub(crate) fn bytes_of_width(width: Option<usize>) -> ArkType {
+    match width {
+        Some(20) => ArkType::Bytes20,
+        Some(32) => ArkType::Bytes32,
+        _ => ArkType::Bytes,
+    }
+}

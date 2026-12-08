@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 
 use crate::compiler::error::CompileError;
 use crate::diagnostics::{self, Diagnostic, Span, Suggestion};
+use crate::language::types::ArkType;
 use crate::lint::{self, Lints};
 use crate::models::{
     self, ArkadeScript, CompilerInfo, Contract, ContractJson, Cost, Function, FunctionInput,
@@ -481,9 +482,9 @@ fn arkade_script_for(
             models::flatten_value(&Path::new(&parameter.name), &parameter.param_type, structs)?
         {
             let width = match leaf.leaf_type.ark_type() {
-                types::ArkType::Signature => 64,
-                types::ArkType::Bytes32 => 32,
-                types::ArkType::Bytes20 => 20,
+                ArkType::Signature => 64,
+                ArkType::Bytes32 => 32,
+                ArkType::Bytes20 => 20,
                 _ => 0,
             };
             widths.insert(leaf.emitted_name, width);
