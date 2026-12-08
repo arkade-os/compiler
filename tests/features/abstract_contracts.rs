@@ -1162,6 +1162,32 @@ fn an_abstract_contract_tweaks_a_key_to_a_function_it_inherits() {
 }
 
 #[test]
+fn a_constant_initializer_reads_an_inherited_constant() {
+    let a = "abstract contract A(pubkey k) {
+  const int N = 2;
+  function f(signature s) { require(checkSig(s, k)); }
+}";
+    let mid = "import \"a.ark\"; abstract contract Mid() is A { const int M1 = N + 1; }";
+    let main = |constant: &str, value: &str| {
+        format!("import \"mid.ark\"; import \"a.ark\"; contract M(pubkey o) is Mid, A(o) {{\n  {constant}\n  function g(signature s) {{ require(checkSig(s, o)); require(tx.outputs[0].value >= {value}); }}\n}}")
+    };
+    let build = |main: &str| compile(&[("main.ark", main), ("mid.ark", mid), ("a.ark", a)]);
+    let folded = build(&main("const int M2 = M1 + N;", "M2")).unwrap();
+    let literal = build(&main("", "5")).unwrap();
+    assert_eq!(arkade_asm(&folded, "g"), arkade_asm(&literal, "g"));
+    for (constant, message) in [
+        (
+            "const int M2 = NOPE + 1;",
+            "constant 'M2': unknown constant 'NOPE'",
+        ),
+        ("const int N = 3;", "duplicate constant 'N'"),
+    ] {
+        let error = build(&main(constant, "1")).unwrap_err();
+        assert!(error.contains(message), "{message}: {error}");
+    }
+}
+
+#[test]
 fn only_an_abstract_contract_can_be_extended() {
     let child = "contract Child(pubkey owner) { function spend(signature sig) { require(checkSig(sig, owner)); } }";
     let fees = "library Fees { function positive(int value) { require(value > 0); } }";

@@ -13,6 +13,8 @@ use pest_derive::Parser;
 
 use crate::builtins;
 use crate::compiler;
+use crate::compiler::constants::ConstantError;
+use crate::compiler::error::CompileErrorKind;
 use crate::diagnostics::{CompileError, Diagnostic, Span};
 use crate::models::{
     ArraySize, AssignmentTarget, Attribute, AttributeArg, Base, Constant, Contract, ExprKind,
@@ -587,8 +589,22 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
         .collect::<Result<Vec<_>, _>>()?;
     contract.constants.extend(constants);
     // An invalid constant is reported before the bodies that read it; the HIR takes the
-    // constants unfolded, so only a copy is resolved here.
-    compiler::resolve_constants(&mut contract.clone())?;
+    // constants unfolded, so only a copy is resolved here. In a contract that extends others, a
+    // name it does not declare may be a constant it inherits, which the loader resolves.
+    // ponytail: the values of the constants after the first that reads such a name are then
+    // checked only after the bases; resolve each on its own if a base argument reading one needs
+    // its error first.
+    if let Err(error) = compiler::resolve_constants(&mut contract.clone()) {
+        let unknown = match &error.kind {
+            CompileErrorKind::Constant(ConstantError::InConstant { error, .. }) => {
+                matches!(**error, ConstantError::UnknownConstant { .. })
+            }
+            _ => false,
+        };
+        if contract.bases.is_empty() || !unknown {
+            return Err(error);
+        }
+    }
 
     let mut attributes = Vec::new();
     for func_pair in inner_pairs {
