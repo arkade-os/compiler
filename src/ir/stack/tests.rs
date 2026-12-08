@@ -1091,3 +1091,13 @@ fn a_long_chain_of_single_uses_schedules_in_bounded_stack_and_time() {
     compile(spend(&module), CompileOptions::default()).unwrap();
     assert!(started.elapsed() < Duration::from_secs(20));
 }
+
+#[test]
+fn a_large_constant_repeated_after_another_operand_schedules() {
+    for call in ["within(x, 128, 128)", "within(x, 4294967295, 4294967295)"] {
+        let source = format!("contract C() {{ function spend(int x) {{ require({call}); }} }}");
+        let module = module(&source);
+        let script = compile(spend(&module), CompileOptions::default());
+        assert!(script.is_ok(), "{call}: {:?}", script.err());
+    }
+}
