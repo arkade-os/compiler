@@ -21,14 +21,24 @@ pub(crate) use simulate::equivalent;
 
 /// The Arkade Script for `function`, checked against it: the shortest order after peephole, or
 /// without `optimize` the one order that follows the source.
+/// The error of a function whose every schedule holds more than `MAX_STACK_ITEMS` at once.
+pub(crate) const OVERFLOW: &str = "every schedule overflows the stack";
+
 pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Script, String> {
     let block = match options.optimize {
-        true => peephole::peephole(schedule::schedule(function, false)?),
+        true => match schedule::schedule(function, false) {
+            Err(error) if error == OVERFLOW => schedule::schedule(function, true),
+            block => block,
+        }
+        .map(peephole::peephole)?,
         false => schedule::schedule_in(function, schedule::Order::SOURCE)?,
     };
     let peak = simulate::checked_peak(function, &block)?;
     if options.optimize && peak > MAX_STACK_ITEMS {
-        let block = peephole::peephole(schedule::schedule(function, true)?);
+        let block = match schedule::schedule(function, true) {
+            Err(error) if error == OVERFLOW => return Ok(Script { block, peak }),
+            repushed => peephole::peephole(repushed?),
+        };
         let repushed = simulate::checked_peak(function, &block)?;
         if repushed < peak {
             return Ok(Script {

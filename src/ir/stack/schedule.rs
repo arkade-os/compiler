@@ -6,15 +6,16 @@ use std::rc::Rc;
 use std::{mem, result};
 
 use super::peephole::peephole;
-use super::{Block, Item, Push};
+use super::{Block, Item, Push, OVERFLOW};
 use crate::ir::{Def, Function, InstId, InstKind, Literal, RegionId, ValueId};
+use crate::opcodes::limits::MAX_STACK_ITEMS;
 use crate::opcodes::rewrites::COMMUTATIVE;
 use crate::opcodes::Opcode;
 use crate::properties::GroupIoProperty;
 
 type Result<T = ()> = result::Result<T, String>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Slot {
     Value(ValueId),
     Junk,
@@ -62,17 +63,20 @@ pub(super) fn orders(repush: bool) -> impl Iterator<Item = Order> {
     })
 }
 
-/// The shortest schedule after peephole.
+/// The shortest schedule after peephole, or [`OVERFLOW`] if every order overflows.
 pub(super) fn schedule(function: &Function, repush: bool) -> Result<Block> {
     let cost = |block: &Block| bytes(&peephole(block.clone()));
     let mut best: Option<Block> = None;
     for order in orders(repush) {
-        let block = schedule_in(function, order)?;
+        let block = match schedule_in(function, order) {
+            Err(error) if error == OVERFLOW => continue,
+            block => block?,
+        };
         if best.as_ref().is_none_or(|best| cost(&block) < cost(best)) {
             best = Some(block);
         }
     }
-    Ok(best.expect("an order"))
+    best.ok_or_else(|| OVERFLOW.to_string())
 }
 
 pub(super) fn schedule_in(function: &Function, order: Order) -> Result<Block> {
@@ -370,6 +374,10 @@ impl Scheduler<'_> {
     }
 
     fn inst(&mut self, id: InstId, out: &mut Block) -> Result {
+        // Past the limit the schedule is invalid, and each `if` costs time linear in the stack.
+        if self.stack.len() > MAX_STACK_ITEMS {
+            return Err(OVERFLOW.to_string());
+        }
         let inst = &self.function.insts[id];
         out.push(Item::Loc(inst.origin));
         match &inst.kind {
@@ -763,9 +771,24 @@ impl Scheduler<'_> {
             }
             remaining
         };
-        let before = self.remaining.clone();
+        // Only the values the arms use change in them; saving every count would cost each `if`
+        // time linear in the function.
+        let touched: HashSet<ValueId> = then_uses.keys().chain(else_uses.keys()).copied().collect();
+        let before: HashMap<ValueId, usize> = touched
+            .iter()
+            .filter_map(|&v| Some((v, *self.remaining.get(&v)?)))
+            .collect();
         let after = without(&without(&before, &then_uses), &else_uses);
+        let restore = |remaining: &mut HashMap<ValueId, usize>, from: &HashMap<ValueId, usize>| {
+            for value in &touched {
+                match from.get(value) {
+                    Some(&count) => remaining.insert(*value, count),
+                    None => remaining.remove(value),
+                };
+            }
+        };
         let entry = self.stack.clone();
+        let on_entry: HashSet<Slot> = entry.iter().copied().collect();
         let mut arms = Vec::new();
         // Opposite an arm that only yields, the other keeps what dies in it and writes its
         // results in place, as a variable updated in one arm.
@@ -773,20 +796,20 @@ impl Scheduler<'_> {
         let keeps = empty(then) != empty(otherwise);
         for (arm, other) in [(then, &else_uses), (otherwise, &then_uses)] {
             self.stack = entry.clone();
-            self.remaining = without(&before, other);
+            restore(&mut self.remaining, &without(&before, other));
             if self.keep {
                 let count = |map: &HashMap<ValueId, usize>, v| map.get(&v).copied().unwrap_or(0);
                 let dying = before
                     .keys()
                     .filter(|&&v| count(&before, v) > 0 && count(&after, v) == 0);
-                for &v in dying.filter(|&&v| entry.contains(&Slot::Value(v))) {
+                for &v in dying.filter(|&&v| on_entry.contains(&Slot::Value(v))) {
                     *self.remaining.get_mut(&v).expect("counted") += 1;
                 }
             }
             if keeps && !empty(arm) {
                 let other = if arm == then { otherwise } else { then };
                 for &value in &self.function.regions[other].yields {
-                    if entry.contains(&Slot::Value(value)) {
+                    if on_entry.contains(&Slot::Value(value)) {
                         *self.remaining.entry(value).or_default() += 1;
                     }
                 }
@@ -796,7 +819,7 @@ impl Scheduler<'_> {
             let yields = self.function.regions[arm].yields.clone();
             arms.push((block, mem::take(&mut self.stack), yields));
         }
-        self.remaining = after;
+        restore(&mut self.remaining, &after);
         let live = |v: ValueId| self.remaining.get(&v).copied().unwrap_or(0) > 0;
         let mut candidates: Vec<Vec<Joined>> = Vec::new();
         for (_, stack, yields) in &arms {
@@ -868,7 +891,8 @@ impl Scheduler<'_> {
                 Joined::Junk => None,
             })
             .collect();
-        let needed = |v: ValueId| wanted.contains(&Some(v));
+        let wanted_values: HashSet<ValueId> = wanted.iter().flatten().copied().collect();
+        let needed = |v: ValueId| wanted_values.contains(&v);
         let dead = |slot: Slot| match slot {
             Slot::Value(v) => !needed(v),
             Slot::Junk => true,
@@ -951,18 +975,20 @@ impl Scheduler<'_> {
     fn put_in_place(&self, stack: &[Slot], wanted: &[Option<ValueId>]) -> Option<Block> {
         let mut stack = stack.to_vec();
         let mut out = Block::new();
+        let mut present: HashSet<Slot> = stack.iter().copied().collect();
         for &v in wanted.iter().flatten() {
-            if !stack.contains(&Slot::Value(v)) {
+            if present.insert(Slot::Value(v)) {
                 out.push(Item::Push(self.push_of(v)?));
                 stack.push(Slot::Value(v));
             }
         }
+        let wanted_values: HashSet<ValueId> = wanted.iter().flatten().copied().collect();
         let fits = |stack: &[Slot], at: usize| match wanted[at] {
             Some(v) => stack[at] == Slot::Value(v),
             None => true,
         };
         let unwanted = |slot: Slot| match slot {
-            Slot::Value(v) => !wanted.contains(&Some(v)),
+            Slot::Value(v) => !wanted_values.contains(&v),
             Slot::Junk => true,
         };
         while stack.len() > wanted.len() {
@@ -1016,12 +1042,12 @@ fn wanted(yields: &[ValueId], target: &[Joined]) -> Vec<Option<ValueId>> {
 /// junk elsewhere; yields not on the stack go on top.
 fn natural(stack: &[Slot], yields: &[ValueId], live: &dyn Fn(ValueId) -> bool) -> Vec<Joined> {
     let mut layout = Vec::new();
-    let mut kept = Vec::new();
+    let mut kept = HashSet::new();
     let mut placed = vec![false; yields.len()];
     for &slot in stack {
         let joined = match slot {
             Slot::Value(v) if live(v) && !kept.contains(&v) => {
-                kept.push(v);
+                kept.insert(v);
                 Joined::Keep(v)
             }
             Slot::Value(v) => match (0..yields.len()).find(|&i| yields[i] == v && !placed[i]) {

@@ -22,6 +22,7 @@ pub(crate) enum CompileErrorKind {
     UnknownType { declared_type: TypeName },
     RecursiveStruct { declared_type: TypeName },
     StackLimit { function: String, peak: usize },
+    StackOverflow { function: String },
     ScriptSizeLimit { function: String, size: usize },
     ElementSizeLimit { function: String },
     OutputValidation { errors: Vec<ValidationError> },
@@ -57,6 +58,11 @@ impl fmt::Display for CompileErrorKind {
             CompileErrorKind::RecursiveStruct { declared_type } => {
                 write!(f, "recursive struct layout: {declared_type}")
             }
+            CompileErrorKind::StackOverflow { function } => write!(
+                f,
+                "function '{function}' holds more than {MAX_STACK_ITEMS} stack items at once, \
+                 the VM limit"
+            ),
             CompileErrorKind::StackLimit { function, peak } => write!(
                 f,
                 "function '{function}' can hold {peak} stack items, above the VM limit of \

@@ -461,8 +461,12 @@ fn arkade_script_for(
         let function = function.name.clone();
         return Err(CompileErrorKind::StackLimit { function, peak }.into());
     }
-    let script =
-        ir::stack::compile(ir, options).map_err(|message| InternalError::Ir { message })?;
+    let script = ir::stack::compile(ir, options).map_err(|message| match message.as_str() {
+        ir::stack::OVERFLOW => CompileErrorKind::StackOverflow {
+            function: function.name.clone(),
+        },
+        _ => CompileErrorKind::Internal(InternalError::Ir { message }),
+    })?;
     let ops: Vec<Spanned> = ir::stack::ops(&script.block)
         .into_iter()
         .map(|(op, origin)| {
