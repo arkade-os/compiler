@@ -1691,7 +1691,7 @@ mod tests {
 
     type Law = (Vec<Token>, Vec<Token>, Domain, Option<Domain>);
 
-    /// The laws `src/ir/stack/simulate.rs` normalizes terms by: each holds in its domain and,
+    /// The laws `src/backend/arkade_script/simulate.rs` normalizes terms by: each holds in its domain and,
     /// when it has a side condition, the VM breaks it in the weaker domain given.
     fn validator_laws() -> Vec<Law> {
         let ops = |ops: &[Opcode]| script(ops);

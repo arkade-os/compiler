@@ -17,7 +17,7 @@ use crate::models::{
 };
 use crate::opcodes::Opcode;
 use crate::validator;
-use crate::{hir, imports, ir, types};
+use crate::{backend, hir, imports, ir, types};
 use error::{CompileErrorKind, InternalError};
 
 pub mod tapscript;
@@ -455,13 +455,14 @@ fn arkade_script_for(
         let function = function.name.clone();
         return Err(CompileErrorKind::StackLimit { function, peak }.into());
     }
-    let script = ir::stack::compile(ir, options).map_err(|message| match message.as_str() {
-        ir::stack::OVERFLOW => CompileErrorKind::StackOverflow {
-            function: function.name.clone(),
-        },
-        _ => CompileErrorKind::Internal(InternalError::Ir { message }),
-    })?;
-    let ops: Vec<Spanned> = ir::stack::ops(&script.block)
+    let script =
+        backend::arkade_script::compile(ir, options).map_err(|message| match message.as_str() {
+            backend::arkade_script::OVERFLOW => CompileErrorKind::StackOverflow {
+                function: function.name.clone(),
+            },
+            _ => CompileErrorKind::Internal(InternalError::Ir { message }),
+        })?;
+    let ops: Vec<Spanned> = backend::arkade_script::ops(&script.block)
         .into_iter()
         .map(|(op, origin)| {
             (

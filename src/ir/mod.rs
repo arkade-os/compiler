@@ -10,7 +10,6 @@ mod inline;
 pub(crate) mod lower;
 mod print;
 mod rebuild;
-pub(crate) mod stack;
 #[cfg(test)]
 mod tests;
 mod verify;
@@ -21,6 +20,9 @@ use crate::hir::FileId;
 use crate::opcodes::Opcode;
 use crate::properties::GroupIoProperty;
 use crate::CompileOptions;
+
+/// The file and span of the statement an instruction or asm token comes from.
+pub(crate) type Origin = Option<(FileId, Span)>;
 
 pub(crate) type FuncId = Idx<Function>;
 pub(crate) type ValueId = Idx<Value>;
@@ -79,7 +81,7 @@ pub(crate) struct Inst {
     pub(crate) args: Vec<ValueId>,
     pub(crate) results: Vec<ValueId>,
     pub(crate) region: RegionId,
-    pub(crate) origin: Option<(FileId, Span)>,
+    pub(crate) origin: Origin,
     /// The source check a `WITHIN` makes, which is an error where it fails on constants.
     pub(crate) check: Option<Check>,
 }

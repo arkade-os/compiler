@@ -22,6 +22,7 @@ const LAYERS: &[(&str, usize)] = &[
     ("lint", 5),
     ("validator", 5),
     ("ir", 6),
+    ("backend", 7),
     ("compiler", 7),
     ("imports", 9),
     ("symbols", 9),

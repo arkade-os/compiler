@@ -2,6 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use super::*;
+use crate::backend::arkade_script;
 use crate::hir::{Program, SourceFile};
 use crate::{imports, parser};
 
@@ -259,7 +260,7 @@ fn lowered_examples_verify() {
                 assert_eq!(numbered.verify(true), Ok(()), "{}", path.display());
                 let pairs = inlined.functions.iter().zip(numbered.functions.iter());
                 for ((_, before), (_, after)) in pairs {
-                    let result = stack::equivalent(before, after);
+                    let result = arkade_script::equivalent(before, after);
                     let untraced = result.as_ref().is_err_and(|e| e.contains("not supported"));
                     assert!(result.is_ok() || untraced, "{}: {result:?}", path.display());
                 }
@@ -520,7 +521,7 @@ fn value_numbering_reuses_what_is_computed_on_every_way_here() {
     assert_eq!(after.verify(true), Ok(()));
     let (_, function) = after.functions.iter().next().expect("spend");
     let (_, original) = before.functions.iter().next().expect("spend");
-    assert_eq!(stack::equivalent(original, function), Ok(()));
+    assert_eq!(arkade_script::equivalent(original, function), Ok(()));
     let expected = "fn spend(v0: signature, v1: int, v2: int, v3: bool) -> () {
   v4: bool = OP_0NOTEQUAL v3
   OP_EQUALVERIFY v3, v4
@@ -555,7 +556,7 @@ fn functions_that_yield_different_values_are_not_equivalent() {
         f.regions[body].yields = vec![value];
         f
     };
-    let equivalent = stack::equivalent;
+    let equivalent = arkade_script::equivalent;
     assert_eq!(equivalent(&yielding("1"), &yielding("1")), Ok(()));
     assert!(equivalent(&yielding("1"), &yielding("2")).is_err());
 }
@@ -582,7 +583,7 @@ fn checking_a_conjunction_of_comparisons_checks_each() {
         }
         f
     };
-    let equivalent = stack::equivalent;
+    let equivalent = arkade_script::equivalent;
     assert_eq!(
         equivalent(&checks(true, false), &checks(true, true)),
         Ok(())
@@ -605,7 +606,7 @@ fn a_check_of_an_equality_of_arrays_checks_each_element() {
     assert_eq!(after.verify(true), Ok(()));
     let (_, function) = after.functions.iter().next().expect("spend");
     let (_, original) = before.functions.iter().next().expect("spend");
-    assert_eq!(stack::equivalent(original, function), Ok(()));
+    assert_eq!(arkade_script::equivalent(original, function), Ok(()));
     let expected =
         "fn spend(v0: int, v1: int, v2: int, v3: int, v4: int, v5: int, v6: bool) -> () {
   v7: bool = OP_0NOTEQUAL v6
@@ -762,7 +763,7 @@ fn constants_fold_and_a_branch_on_a_constant_keeps_its_arm() {
     assert_eq!(after.verify(true), Ok(()));
     let (_, function) = after.functions.iter().next().expect("spend");
     let (_, original) = before.functions.iter().next().expect("spend");
-    assert_eq!(stack::equivalent(original, function), Ok(()));
+    assert_eq!(arkade_script::equivalent(original, function), Ok(()));
     let expected = "fn spend(v0: int) -> () {
   v1: int = const 3
   v2: int = const 3

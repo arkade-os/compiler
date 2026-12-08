@@ -490,6 +490,7 @@ const SHOWN: usize = 8;
 
 /// Checks that `script`, run on `function`'s witness, does what the function does: the same
 /// applications on each path, in any order, and only a true result left.
+#[cfg(test)]
 pub(super) fn validate(function: &Function, script: &[Item]) -> Result {
     checked_peak(function, script).map(|_| ())
 }

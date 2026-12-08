@@ -7,9 +7,9 @@ mod simulate;
 #[cfg(test)]
 mod tests;
 
-use super::{Function, Literal};
 use crate::diagnostics::Span;
 use crate::hir::FileId;
+use crate::ir::{Function, Literal, Origin};
 use crate::opcodes::assembly::Op;
 use crate::opcodes::limits::MAX_STACK_ITEMS;
 use crate::opcodes::Opcode;
@@ -75,8 +75,6 @@ pub(crate) enum Item {
     /// assembler's `.loc`; it emits no bytes.
     Loc(Origin),
 }
-
-pub(crate) type Origin = Option<(FileId, Span)>;
 
 /// A run of asm tokens, `[first, past last]`, and the statement they come from.
 pub(crate) type Run = ([usize; 2], (FileId, Span));
