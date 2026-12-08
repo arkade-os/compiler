@@ -6,5 +6,6 @@ pub(crate) const MAX_LOOP_ITERATIONS: usize = 10_000;
 /// Bounds the work and memory of compiling one function: ten expressions per iteration at the
 /// loop limit, and about nine times the largest function in the corpus.
 pub(crate) const MAX_EXPANDED_EXPRESSIONS: usize = 100_000;
-/// Helpers a call may nest, as rustc's `recursion_limit` bounds the compiler's own recursion.
-pub(crate) const MAX_CALL_DEPTH: usize = 64;
+/// Helpers a call may nest, as rustc's `recursion_limit` bounds the compiler's own recursion. A
+/// release build compiles this depth within a thread's default 2 MiB and overflows it near 1000.
+pub(crate) const MAX_CALL_DEPTH: usize = 256;
