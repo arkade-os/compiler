@@ -3,6 +3,7 @@
 //! entrypoint path enforces a requirement.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::mem;
 
 use super::body::Checker;
 use super::declarations::Declarations;
@@ -11,7 +12,7 @@ use super::{locate, ValidationError, ValidationIssue};
 use crate::builtins::BUILTINS;
 use crate::diagnostics::Span;
 use crate::errors;
-use crate::hir::body::{access_root, Body, Expr, ExprId, LocalId, Res, Stmt, StmtId};
+use crate::hir::body::{access_root, Body, Expr, ExprId, LocalId, Res, Stmt, StmtId, Target};
 use crate::hir::ty::Ty;
 use crate::hir::{consts, DefId, DefKind, FileId, Program};
 use crate::language::limits::{MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS};
@@ -72,6 +73,8 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
         depths: HashMap::new(),
         unrolled: HashMap::new(),
         expanded: HashMap::new(),
+        counters: HashSet::new(),
+        sizes: HashMap::new(),
     };
     for &function in &functions {
         if let Err(error) = flows.analyze(function, &mut Vec::new()) {
@@ -121,6 +124,10 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
 
 /// The stack items a witness value of type `ty` takes, counted without listing them so that
 /// a type no witness could hold is still measured at once.
+fn locals<'a>(at: &'a Checker) -> &'a HashMap<LocalId, Ty> {
+    &at.program.typeck[&at.function].locals
+}
+
 fn witness_items(
     program: &Program,
     ty: &Ty,
@@ -411,6 +418,10 @@ struct Flows<'a> {
     unrolled: HashMap<DefId, usize>,
     /// The expressions each function has once its loops unroll and its helpers inline.
     expanded: HashMap<DefId, usize>,
+    /// The counters of the loops around the statement being expanded, constant once unrolled.
+    counters: HashSet<LocalId>,
+    /// The stack items each struct holds.
+    sizes: HashMap<DefId, usize>,
 }
 
 impl<'a> Flows<'a> {
@@ -638,10 +649,12 @@ impl<'a> Flows<'a> {
         if let Some(&total) = self.expanded.get(&function) {
             return total;
         }
+        let counters = mem::take(&mut self.counters);
         let total = match Checker::of(self.program, function) {
             Some((at, statements)) => self.expanded_body(&at, statements),
             None => 1,
         };
+        self.counters = counters;
         self.expanded.insert(function, total);
         total
     }
@@ -654,6 +667,10 @@ impl<'a> Flows<'a> {
                 size = size.saturating_add(self.expanded_expr(at, expr));
             }
             size = size.saturating_add(match &at.body.stmts[statement] {
+                Stmt::Assign {
+                    target: Target::ArrayIndex { array, index },
+                    ..
+                } => self.by_value(at, *index, || at.program.place_ty(locals(at), array)),
                 Stmt::If {
                     then, otherwise, ..
                 } => {
@@ -661,9 +678,16 @@ impl<'a> Flows<'a> {
                     let then = self.expanded_body(at, then);
                     then.saturating_add(self.expanded_body(at, otherwise))
                 }
-                Stmt::ForIn { body, .. }
-                | Stmt::ForCount { body, .. }
-                | Stmt::ForRange { body, .. } => {
+                Stmt::ForIn { body, index, .. } | Stmt::ForRange { body, index, .. } => {
+                    let count = self.loop_count(at, statement).unwrap_or(1);
+                    let fresh = self.counters.insert(*index);
+                    let size = count.saturating_mul(self.expanded_body(at, body));
+                    if fresh {
+                        self.counters.remove(index);
+                    }
+                    size
+                }
+                Stmt::ForCount { body, .. } => {
                     let count = self.loop_count(at, statement).unwrap_or(1);
                     count.saturating_mul(self.expanded_body(at, body))
                 }
@@ -682,12 +706,37 @@ impl<'a> Flows<'a> {
             } if self.program.defs[*function].kind == DefKind::Function => {
                 1 + self.expanded_function(*function)
             }
+            Expr::ArrayIndex { array, index } => {
+                1 + self.by_value(at, *index, || at.program.place_ty(locals(at), array))
+            }
+            Expr::IndexAccess { value, index } => {
+                let types = &at.program.typeck[&at.function];
+                let ty = || types.exprs.get(value).cloned().unwrap_or(Ty::Unknown);
+                1 + self.by_value(at, *index, ty)
+            }
             _ => 1,
         };
         for child in at.body.exprs[expr].children() {
             total = total.saturating_add(self.expanded_expr(at, child));
         }
         total
+    }
+
+    /// The stack items of the array `index` selects from or writes into, which lowering takes
+    /// in full unless the index is a literal or an unrolled loop's counter.
+    fn by_value(&mut self, at: &Checker, index: ExprId, array: impl FnOnce() -> Ty) -> usize {
+        let fixed = match &at.body.exprs[index] {
+            Expr::Literal(_) => true,
+            Expr::Path(place) => match place.res {
+                Res::Local(local) => place.segments.is_empty() && self.counters.contains(&local),
+                _ => false,
+            },
+            _ => false,
+        };
+        match fixed {
+            true => 0,
+            false => witness_items(self.program, &array(), 0, &mut self.sizes),
+        }
     }
 
     fn unrolled_calls(
