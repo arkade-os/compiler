@@ -202,14 +202,13 @@ impl Symbols {
             let id = collector.def(constant, SymbolKind::Constant);
             names.member(owner, &program.defs[constant].name, id, true);
         }
-        let functions: Vec<_> = children(hir::DefKind::Function).collect();
-        for &function in &functions {
+        let mut seen = HashSet::new();
+        for function in children(hir::DefKind::Function) {
             let id = collector.def(function, SymbolKind::Function);
             // An entrypoint cannot be called, so only a helper is a name in scope: the first
             // declaration of its name, which is the one a call resolves to.
-            let name = &program.defs[function].name;
-            let first = functions.iter().find(|&&f| &program.defs[f].name == name);
-            if program.private.contains(&function) && first == Some(&function) {
+            let first = seen.insert(program.defs[function].name.as_str());
+            if program.private.contains(&function) && first {
                 let exported = program.exported.contains(&function);
                 names.member(owner, &program.defs[function].name, id, exported);
             }
@@ -256,7 +255,7 @@ impl Symbols {
                 }
             }
         }
-        for function in functions {
+        for function in children(hir::DefKind::Function) {
             let Some((body, map, statements)) = program.function_body(function) else {
                 continue;
             };

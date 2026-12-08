@@ -189,17 +189,18 @@ pub(crate) fn emit(
         }
     }
     let module = module.optimize(options);
+    let irs: HashMap<&str, &ir::Function> = module
+        .functions
+        .iter()
+        .map(|(_, ir)| (ir.name.as_str(), ir))
+        .collect();
     let mut scripts: HashMap<String, ArkadeScript> = HashMap::new();
     for function in contract
         .functions
         .iter()
         .filter(|f| contract.has_own_script(f))
     {
-        let Some((_, ir)) = module
-            .functions
-            .iter()
-            .find(|(_, ir)| ir.name == function.name)
-        else {
+        let Some(&ir) = irs.get(function.name.as_str()) else {
             return Err(InternalError::Ir {
                 message: format!("no IR for '{}'", function.name),
             }

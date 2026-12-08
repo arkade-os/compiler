@@ -6,7 +6,7 @@ use std::{fmt, mem};
 
 use super::walk::{Visitor, Walk};
 use super::{Finding, FindingKind};
-use crate::compiler::tapscript::{has_offchain_leaf, keeps_default_leaf, shared_tweak_func};
+use crate::compiler::tapscript::{default_leaves, offchain_leaves, shared_tweak_func};
 use crate::diagnostics::Span;
 use crate::hir::body::{Expr, ExprId, Stmt, StmtId};
 use crate::hir::{consts, FileId, Program};
@@ -126,6 +126,7 @@ pub(super) fn check(
     findings: &mut Vec<Finding>,
 ) {
     let mut functions = Vec::new();
+    let offchain = offchain_leaves(contract);
     for (at, statements) in checkers(program, file) {
         if !program.has_own_script(at.function) {
             continue;
@@ -141,7 +142,7 @@ pub(super) fn check(
         Walk::into_helpers().statements(&at, statements, &mut facts);
         let (name, span) = (at.function_name(), program.defs[at.function].span);
         // A private function has no default leaf, so with only CSV leaves it has no offchain path.
-        if program.private.contains(&at.function) && !has_offchain_leaf(contract, &name) {
+        if program.private.contains(&at.function) && !offchain.contains(&name) {
             facts.locktime.clear();
         }
         report(&name, span, &facts, findings);
@@ -178,10 +179,11 @@ fn spending_paths<'a>(contract: &Contract, functions: &'a [Walked]) -> Vec<Spend
         let function = bound.and_then(|name| functions.iter().find(|(f, ..)| *f == name));
         paths.push((signed, function));
     }
+    let default_leaves = default_leaves(contract);
     paths.extend(
         functions
             .iter()
-            .filter(|(f, ..)| keeps_default_leaf(contract, f))
+            .filter(|(f, ..)| default_leaves.contains(f.as_str()))
             .map(|function| (false, Some(function))),
     );
     paths
@@ -191,11 +193,13 @@ fn spending_paths<'a>(contract: &Contract, functions: &'a [Walked]) -> Vec<Spend
 /// needs no constructor key's signature either. Introspection does not count: such a path may
 /// still be sound, as a hash lock or a stateful covenant is.
 fn unsigned_spend_path(functions: &[Walked], paths: &[SpendingPath], findings: &mut Vec<Finding>) {
+    let unsigned: HashSet<&str> = paths
+        .iter()
+        .filter(|(signed, _)| !signed)
+        .filter_map(|(_, function)| Some(function.as_ref()?.0.as_str()))
+        .collect();
     for (function, span, path) in functions {
-        let unsigned_leaf = paths
-            .iter()
-            .any(|&(signed, c)| !signed && c.is_some_and(|(f, ..)| f == function));
-        if path.never_passes || path.signed || !unsigned_leaf {
+        if path.never_passes || path.signed || !unsigned.contains(function.as_str()) {
             continue;
         }
         let kind = FindingKind::UnsignedSpendPath {

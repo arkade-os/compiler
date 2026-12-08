@@ -1,7 +1,7 @@
 //! Constant folding: evaluates `const` declarations and replaces every reference to one with a
 //! literal. Runs before validation, so no later stage sees a constant name.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::result;
 
 use crate::compiler::error::CompileError;
@@ -62,6 +62,15 @@ fn at_constant(constant: &Constant) -> impl Fn(ConstantError) -> CompileError + 
 
 fn collect(contract: &Contract) -> Result<HashMap<String, String>, CompileError> {
     let mut declarations = HashMap::new();
+    let parameters: HashSet<&str> = contract
+        .parameters
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
+    let functions = contract.functions.iter().map(|f| f.name.as_str());
+    let functions: HashSet<&str> = functions
+        .chain(contract.tapscripts.iter().map(|t| t.name.as_str()))
+        .collect();
     for constant in &contract.constants {
         let Constant {
             name, const_type, ..
@@ -77,12 +86,10 @@ fn collect(contract: &Contract) -> Result<HashMap<String, String>, CompileError>
         if declarations.contains_key(&name) {
             return Err(error(ConstantError::Duplicate { name }));
         }
-        if contract.parameters.iter().any(|p| p.name == name) {
+        if parameters.contains(name.as_str()) {
             return Err(error(ConstantError::CollidesWithParameter { name }));
         }
-        if contract.functions.iter().any(|f| f.name == name)
-            || contract.tapscripts.iter().any(|t| t.name == name)
-        {
+        if functions.contains(name.as_str()) {
             return Err(error(ConstantError::CollidesWithFunction { name }));
         }
         if !matches!(

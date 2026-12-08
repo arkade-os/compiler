@@ -52,11 +52,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
             parameters: &parameters,
             constants: &constants,
         };
-        let mut seed: HashSet<String> = parameters
-            .iter()
-            .chain(&constants)
-            .map(|s| s.to_string())
-            .collect();
+        let mut seed = HashSet::new();
         for &parameter in &body.params {
             let name = &body.locals[parameter].name;
             let (parameter, function) = (name.clone(), walk.function.clone());
@@ -153,8 +149,11 @@ impl Walk<'_> {
         stack: &mut Vec<HashSet<String>>,
         issues: &mut Vec<ValidationIssue>,
     ) {
-        let in_scope =
-            |stack: &[HashSet<String>], name: &str| stack.iter().any(|frame| frame.contains(name));
+        let in_scope = |stack: &[HashSet<String>], name: &str| {
+            self.parameters.contains(name)
+                || self.constants.contains(name)
+                || stack.iter().any(|frame| frame.contains(name))
+        };
         let function = || self.function.clone();
         for &statement in statements {
             let first = issues.len();

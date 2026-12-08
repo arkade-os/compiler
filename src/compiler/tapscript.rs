@@ -606,27 +606,32 @@ pub(crate) fn shared_tweak_func(
     Ok(target)
 }
 
-/// Whether `func` keeps its synthesized default leaf: it is not private, and no author-written
-/// non-CSV leaf joins its spend group. The default stays beside a CSV leaf and keeps the Arkade
+/// The functions that keep their synthesized default leaf: not private, and no author-written
+/// non-CSV leaf joins their spend group. The default stays beside a CSV leaf and keeps the Arkade
 /// Script reachable offchain.
-pub(crate) fn keeps_default_leaf(contract: &Contract, func: &str) -> bool {
-    let private = |f: &Function| f.is_private && f.name == func;
-    !contract.functions.iter().any(private) && !has_offchain_leaf(contract, func)
+pub(crate) fn default_leaves(contract: &Contract) -> HashSet<&str> {
+    let private: HashSet<&str> = contract
+        .functions
+        .iter()
+        .filter(|f| f.is_private)
+        .map(|f| f.name.as_str())
+        .collect();
+    let offchain = offchain_leaves(contract);
+    let names = contract.functions.iter().map(|f| f.name.as_str());
+    names
+        .filter(|name| !private.contains(name) && !offchain.contains(*name))
+        .collect()
 }
 
-/// Whether an author-written non-CSV leaf joins `func`'s spend group. An offchain spend sets
+/// The functions an author-written non-CSV leaf joins the spend group of. An offchain spend sets
 /// nSequence final, so a CSV leaf is never an offchain path.
-pub(crate) fn has_offchain_leaf(contract: &Contract, func: &str) -> bool {
-    contract.tapscripts.iter().any(|ts| {
-        assemble_closure(ts).is_ok_and(|c| {
-            c.class.is_forfeit()
-                && shared_tweak_func(&ts.name, &c.keys)
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    == Some(func)
-        })
-    })
+pub(crate) fn offchain_leaves(contract: &Contract) -> HashSet<String> {
+    let forfeit = contract.tapscripts.iter().filter_map(|ts| {
+        let c = assemble_closure(ts).ok()?;
+        c.class.is_forfeit().then_some(())?;
+        shared_tweak_func(&ts.name, &c.keys).ok().flatten()
+    });
+    forfeit.collect()
 }
 
 /// The operator's structural rules, and resolution of every operand the leaf script pushes.
@@ -1041,7 +1046,7 @@ pub(crate) fn build_function_groups(
     }
 
     let mut groups = Vec::new();
-
+    let default_leaves = default_leaves(contract);
     for f in contract
         .functions
         .iter()
@@ -1049,7 +1054,7 @@ pub(crate) fn build_function_groups(
     {
         let arkade = scripts.remove(&f.name);
         let mut leaves = grouped.remove(&f.name).unwrap_or_default();
-        if keeps_default_leaf(contract, &f.name) {
+        if default_leaves.contains(f.name.as_str()) {
             leaves.insert(0, synthesize_default_leaf(&f.name));
         }
         groups.push(AbiFunctionGroup {
