@@ -5,7 +5,7 @@ use std::{error, fmt, result};
 use pest::error::Error as PestError;
 
 use super::Rule;
-use crate::models::{OperandDomainError, Path};
+use crate::models::Path;
 use crate::properties::InputProperty;
 
 pub(crate) type Result<T, E = ParseError> = result::Result<T, E>;
@@ -56,7 +56,6 @@ pub(crate) enum ParseError {
         name: String,
     },
     MisplacedEmptyList,
-    OperandDomain(OperandDomainError),
     UncallableSuffix {
         name: String,
     },
@@ -87,6 +86,9 @@ pub(crate) enum ParseError {
     },
     LibraryTapscript,
     StaticLibraryFunction,
+    OverrideWithoutBody,
+    StaticWithoutBody,
+    DeclarationOutsideAbstract,
     RangeLoopVariables,
     RangeLoopNotRange,
     CallStatement {
@@ -144,10 +146,6 @@ pub(crate) enum ParseError {
     IndexNotConstant {
         binding: String,
     },
-    TapscriptKeyWidth {
-        key: Path,
-        width: usize,
-    },
     DuplicateImport {
         name: String,
     },
@@ -194,7 +192,6 @@ impl fmt::Display for ParseError {
                 "`[]` is an empty list, which only `this.tunnel` and `requireRenewal` take, for \
                  their exceptions",
             ),
-            ParseError::OperandDomain(error) => error.fmt(f),
             ParseError::UncallableSuffix { name } => write!(
                 f,
                 "cannot call `.{name}(...)` here; only library functions, `tx` and `this` \
@@ -245,6 +242,11 @@ impl fmt::Display for ParseError {
             ParseError::StaticLibraryFunction => f.write_str(
                 "`static` marks a contract's stateless helper; library functions need no modifier",
             ),
+            ParseError::OverrideWithoutBody => f.write_str("an override needs a body"),
+            ParseError::StaticWithoutBody => f.write_str("a static function needs a body"),
+            ParseError::DeclarationOutsideAbstract => {
+                f.write_str("only an abstract contract can declare a function without a body")
+            }
             ParseError::RangeLoopVariables => {
                 f.write_str("a range binds one loop variable, as in `for (i) in 0..N`")
             }
@@ -330,11 +332,6 @@ impl fmt::Display for ParseError {
                     "`{binding}` must be indexed by an integer literal or constant"
                 )
             }
-            ParseError::TapscriptKeyWidth { key, width } => write!(
-                f,
-                "tapscript key '{key}' is {width} bytes; tapscript keys are 32-byte x-only public \
-                 keys"
-            ),
             ParseError::DuplicateImport { name } => write!(f, "duplicate import '{name}'"),
         }
     }

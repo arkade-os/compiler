@@ -123,8 +123,8 @@ pub fn compile_sources_with_diagnostics(
 }
 
 /// The diagnostics of a virtual project, in the form `compile_sources_with_diagnostics` gives
-/// them, without an artifact; a library entry gets its own diagnostics, not the error compiling
-/// it as an entry would give. For diagnosing sources while they are edited.
+/// them, without an artifact; a library or abstract contract entry gets its own diagnostics, not
+/// the error compiling it as an entry would give. For diagnosing sources while they are edited.
 #[wasm_bindgen]
 pub fn check_sources(entry: &str, files: &str, optimize: Option<bool>) -> Result<String, String> {
     let files: BTreeMap<String, String> =

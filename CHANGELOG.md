@@ -4,7 +4,13 @@ All notable changes to the Arkade Compiler are documented here. The format follo
 
 ## [Unreleased]
 
+- Abstract contracts: an `abstract contract` can declare functions without a body, and a contract extends abstract contracts with `is Base(args)`, implementing their declarations and replacing their bodies with `override`. The contract inherits their spend paths in a depth-first walk over its `is` clauses, binds each base's parameters to its arguments, and keeps its own parameters as the artifact's `constructorInputs`. An abstract contract is checked on its own, a diagnostic in an inherited body names the file that wrote it, and a lint there is reported once, at the compiled contract's level. A constant or literal base argument meets the operand checks of the builtins it reaches, such as `requireRenewal`'s window and a tapscript key's width. See [docs/language/modules.md](docs/language/modules.md#abstract-contracts).
+- A tapscript key of the wrong width is reported by its value, at the `require` that uses it.
 - A tapscript can tweak a key to a `private function` that returns no value, as in `tweak(operator, pay)`. The function then gets its own spend group with the same Arkade Script and inputs as without `private`, but never a synthesized default leaf, so the leaves that tweak to it are the only ones that spend it, and it can still be called. It must `require` on every path and cannot `return`, and the function lints cover it. A leaf named after it must tweak a key to it and may have a CSV delay.
+
+**Breaking**
+
+- `abstract`, `is` and `override` are reserved, so a parameter, local, loop variable or tapscript input can no longer take one of these names.
 
 ## [0.2.0] - 2026-12-04
 

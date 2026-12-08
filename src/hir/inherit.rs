@@ -1,0 +1,256 @@
+//! Abstract contracts: what each contract extends, the members it inherits, and what it binds
+//! each inherited parameter to. A contract refers to an inherited member by its definition, in
+//! the file that wrote it.
+
+use std::collections::HashMap;
+
+use super::body::{Body, BodySourceMap, Expr, Place, Res, Root};
+use super::{consts, lower, DefId, DefKind, FileId, Program, SourceFile};
+use crate::diagnostics::Span;
+use crate::models::Expression;
+
+/// An entry of a contract's `is` clause.
+pub(crate) struct Base {
+    pub(crate) name: String,
+    /// Byte range of the name.
+    pub(crate) span: Span,
+    /// What the name resolves to in the file's scope.
+    pub(crate) def: Option<DefId>,
+    /// The arguments binding the base's parameters, each a value read in the extending contract.
+    pub(crate) args: Option<Vec<(Body, BodySourceMap)>>,
+}
+
+/// What a contract binds an inherited parameter to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Binding {
+    /// One of its own constructor parameters.
+    Parameter(DefId),
+    /// A literal, as the constant evaluator prints it.
+    Value(String),
+}
+
+/// A deployable contract that extends abstract contracts, which checks the bodies it inherits as
+/// its own: a call in them runs the member the contract resolves its name to, and a parameter of
+/// theirs is what the contract binds it to.
+pub(crate) struct Instance {
+    pub(crate) contract: DefId,
+    pub(crate) bindings: HashMap<DefId, Binding>,
+}
+
+impl Program {
+    /// Resolve the `is` clause of `module`'s contract in `file`, and the members it inherits,
+    /// which its bodies name unqualified after its own.
+    pub(super) fn extend(&mut self, file: FileId, module: &SourceFile) {
+        let Some(owner) = self.files[file].contract else {
+            return;
+        };
+        let scope = &self.files[file].scope;
+        let bases = module.ast.bases.iter().map(|base| Base {
+            name: base.name.clone(),
+            span: base.span,
+            def: scope.get(&base.name).copied(),
+            args: None,
+        });
+        let bases = bases.collect();
+        self.bases.insert(owner, bases);
+        let ancestry = self.ancestry(owner);
+        let mut inherited: HashMap<(DefKind, String), DefId> = HashMap::new();
+        for &ancestor in &ancestry[..ancestry.len() - 1] {
+            for &member in self.children.get(&ancestor).into_iter().flatten() {
+                let def = &self.defs[member];
+                if !matches!(
+                    def.kind,
+                    DefKind::Function | DefKind::Tapscript | DefKind::Constant
+                ) {
+                    continue;
+                }
+                let key = (def.kind, def.name.clone());
+                // A body replaces a declaration, and the body of a contract its contract extends.
+                let replaces = inherited.get(&key).is_none_or(|&current| {
+                    def.kind != DefKind::Constant
+                        && !self.bodiless.contains(&member)
+                        && (self.bodiless.contains(&current)
+                            || self.extends(ancestor, self.owner(current)))
+                });
+                if replaces {
+                    inherited.insert(key, member);
+                }
+            }
+        }
+        let inherited = (inherited.into_iter())
+            .filter(|((kind, name), _)| self.member(owner, *kind, name).is_none())
+            .map(|((kind, name), member)| ((owner, kind, name), member));
+        let inherited: Vec<_> = inherited.collect();
+        self.inherited_members.extend(inherited);
+        // The arguments are lowered once the members are inherited, since one may read an
+        // inherited constant.
+        let lower = |args: &Vec<Expression>| {
+            let args = args.iter();
+            args.map(|arg| lower::value(self, file, owner, arg, true))
+                .collect()
+        };
+        let args: Vec<_> = (module.ast.bases.iter())
+            .map(|base| base.args.as_ref().map(lower))
+            .collect();
+        let bases = self.bases.get_mut(&owner).expect("bases were resolved");
+        for (base, args) in bases.iter_mut().zip(args) {
+            base.args = args;
+        }
+    }
+
+    /// Record `file`'s contract as an [`Instance`] when it is deployable and extends abstract
+    /// contracts.
+    pub(super) fn instantiate(&mut self, file: FileId) {
+        let Some(contract) = self.files[file].contract else {
+            return;
+        };
+        if self.abstracts.contains(&contract) || self.ancestry(contract).len() < 2 {
+            return;
+        }
+        let bindings = self.bindings(contract);
+        self.instances
+            .insert(contract, Instance { contract, bindings });
+    }
+
+    /// `contract` as an [`Instance`], when it is one.
+    pub(crate) fn instance(&self, contract: DefId) -> Option<&Instance> {
+        self.instances.get(&contract)
+    }
+
+    /// The contract or library that declares `member`.
+    pub(crate) fn owner(&self, member: DefId) -> DefId {
+        let file = &self.files[self.defs[member].file];
+        file.contract.expect("a member's file declares its owner")
+    }
+
+    /// `contract` after each abstract contract its `is` clauses reach, each once: a depth-first
+    /// walk, left to right, that puts every contract after the contracts it extends.
+    pub(crate) fn ancestry(&self, contract: DefId) -> Vec<DefId> {
+        fn walk(program: &Program, contract: DefId, order: &mut Vec<DefId>) {
+            if order.contains(&contract) {
+                return;
+            }
+            for base in program.bases.get(&contract).into_iter().flatten() {
+                let base = base
+                    .def
+                    .filter(|def| *def != contract && program.abstracts.contains(def));
+                if let Some(base) = base {
+                    walk(program, base, order);
+                }
+            }
+            order.push(contract);
+        }
+        let mut order = Vec::new();
+        walk(self, contract, &mut order);
+        order
+    }
+
+    /// Whether `contract` extends `ancestor`, directly or through others.
+    pub(crate) fn extends(&self, contract: DefId, ancestor: DefId) -> bool {
+        contract != ancestor && self.ancestry(contract).contains(&ancestor)
+    }
+
+    /// The `kind` named `name` that `contract` inherits: going through its ancestry, a body
+    /// replaces a declaration and the body of a contract its own contract extends, which ends at
+    /// the body whose contract extends every other's, when one does. Its own members come first,
+    /// and a base's parameters are the base's, so neither is here.
+    pub(crate) fn inherited_member(
+        &self,
+        contract: DefId,
+        kind: DefKind,
+        name: &str,
+    ) -> Option<DefId> {
+        let key = (contract, kind, name.to_string());
+        self.inherited_members.get(&key).copied()
+    }
+
+    /// The `kind` members that `contract` inherits, in the order of their contracts in its
+    /// ancestry and then of their declarations.
+    pub(crate) fn inherited(&self, contract: DefId, kind: DefKind) -> Vec<DefId> {
+        let ancestry = self.ancestry(contract);
+        let members = ancestry.iter().flat_map(|&a| self.children(a, kind));
+        members
+            .filter(|&member| self.inherits(contract, member))
+            .collect()
+    }
+
+    /// The function a call to `function` runs in `instance`: the member the instance resolves its
+    /// name to, when `function` is a member of an abstract contract it extends; otherwise
+    /// `function`.
+    pub(crate) fn dispatch(&self, instance: Option<&Instance>, function: DefId) -> DefId {
+        let Some(contract) = instance.map(|instance| instance.contract) else {
+            return function;
+        };
+        if !self.extends(contract, self.owner(function)) {
+            return function;
+        }
+        let def = &self.defs[function];
+        let own = self.member(contract, def.kind, &def.name);
+        let resolved = own.or_else(|| self.inherited_member(contract, def.kind, &def.name));
+        resolved.unwrap_or(function)
+    }
+
+    /// Whether `contract` inherits `member`, which its own bodies then name unqualified; never
+    /// when it declares the name itself.
+    pub(crate) fn inherits(&self, contract: DefId, member: DefId) -> bool {
+        let def = &self.defs[member];
+        self.inherited_member(contract, def.kind, &def.name) == Some(member)
+    }
+
+    /// Whether a body of `contract` that calls `function` sees only its declaration: it has no
+    /// body, or `contract` is abstract and inherits it, so a contract extending it may replace
+    /// the body.
+    pub(crate) fn declared_only(&self, contract: DefId, function: DefId) -> bool {
+        self.bodiless.contains(&function)
+            || self.abstracts.contains(&contract) && self.inherits(contract, function)
+    }
+
+    /// What `contract` binds each parameter of the abstract contracts it extends to, following
+    /// an argument that is a parameter of an abstract contract between them to what binds that.
+    /// A parameter no `is` clause binds, or binds to something else, is left out; the first
+    /// binder from `contract` back wins.
+    fn bindings(&self, contract: DefId) -> HashMap<DefId, Binding> {
+        let mut bindings = HashMap::new();
+        // A binder extends what it binds, so it comes later in the ancestry and binds first.
+        for &binder in self.ancestry(contract).iter().rev() {
+            for base in self.bases.get(&binder).into_iter().flatten() {
+                let (Some(target), Some(args)) = (base.def, &base.args) else {
+                    continue;
+                };
+                for (parameter, (body, _)) in self.children(target, DefKind::Parameter).zip(args) {
+                    let binding = match self.argument(body) {
+                        Some(Binding::Parameter(own)) if binder != contract => {
+                            bindings.get(&own).cloned()
+                        }
+                        binding => binding,
+                    };
+                    if let Some(binding) = binding {
+                        bindings.entry(parameter).or_insert(binding);
+                    }
+                }
+            }
+        }
+        bindings
+    }
+
+    /// What `body`, an argument of a contract's `is` clause, binds a parameter to: a value, or
+    /// one of that contract's constructor parameters; `None` when it is neither.
+    pub(crate) fn argument(&self, body: &Body) -> Option<Binding> {
+        let Root::Value(value) = body.root else {
+            return None;
+        };
+        if let Ok(value) = consts::evaluate_expr(self, body, value) {
+            return Some(Binding::Value(value));
+        }
+        match &body.exprs[value] {
+            Expr::Path(Place {
+                res: Res::Def(parameter),
+                segments,
+                ..
+            }) if segments.is_empty() && self.defs[*parameter].kind == DefKind::Parameter => {
+                Some(Binding::Parameter(*parameter))
+            }
+            _ => None,
+        }
+    }
+}

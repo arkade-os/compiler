@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::{error, fmt};
 
 use super::error::{CompileErrorKind, InternalError};
-use crate::diagnostics::CompileError;
+use crate::diagnostics::{CompileError, Span};
 use crate::models::{
     self, AbiFunctionGroup, AbiLeaf, ArkadeScript, Contract, Function, HashFn, KeyExpr,
     NamedTapscript, Parameter, Path, TapItem, TapOperand, TimeUnit, WitnessElement, OPERATOR,
@@ -140,6 +140,11 @@ pub(crate) enum TapscriptError {
     },
     ForfeitWithoutOperator {
         tapscript: String,
+    },
+    KeyWidth {
+        tapscript: String,
+        key: String,
+        bytes: usize,
     },
 }
 
@@ -342,6 +347,15 @@ impl fmt::Display for TapscriptError {
                 f,
                 "forfeit tapscript `{tapscript}` must include `operator` or `tweak(operator, fn)` \
                  (the operator co-signs every offchain spend)"
+            ),
+            TapscriptError::KeyWidth {
+                tapscript,
+                key,
+                bytes,
+            } => write!(
+                f,
+                "tapscript `{tapscript}`: key {key} is {bytes} bytes; tapscript keys are 32-byte \
+                 x-only public keys"
             ),
         }
     }
@@ -1001,6 +1015,34 @@ pub(crate) struct CheckedLeaf {
     group_key: String,
 }
 
+/// The first literal key of `ts` that is not 32 bytes wide, with the span of the `require` using
+/// it. BIP-342 checks accept any signature for a key of another non-zero length.
+pub(crate) fn key_width_error(ts: &NamedTapscript) -> Option<(TapscriptError, Span)> {
+    ts.items
+        .iter()
+        .zip(&ts.requires)
+        .find_map(|(item, require)| {
+            let TapItem::Sig { keys, .. } = item else {
+                return None;
+            };
+            keys.iter().find_map(|key| {
+                let KeyExpr::Literal(key) = key else {
+                    return None;
+                };
+                let bytes = key.len().saturating_sub(2) / 2;
+                if bytes == 32 {
+                    return None;
+                }
+                let error = TapscriptError::KeyWidth {
+                    tapscript: ts.name.clone(),
+                    key: key.clone(),
+                    bytes,
+                };
+                Some((error, require.span))
+            })
+        })
+}
+
 pub(crate) fn check_tapscript(
     contract: &Contract,
     ts: &NamedTapscript,
@@ -1140,6 +1182,9 @@ mod tests {
             name: "t".into(),
             inputs: vec![],
             requires: vec![],
+            has_body: true,
+            is_override: false,
+            origin: None,
             items,
         }
     }
@@ -1279,6 +1324,8 @@ mod tests {
             span: Default::default(),
             name: "C".into(),
             is_library: false,
+            is_abstract: false,
+            bases: vec![],
             declaration: Default::default(),
             attributes: vec![],
             structs: vec![],
@@ -1307,6 +1354,9 @@ mod tests {
                     is_exported: false,
                     return_type: None,
                     attributes: vec![],
+                    has_body: true,
+                    is_override: false,
+                    origin: None,
                 })
                 .collect(),
             tapscripts,
@@ -1343,6 +1393,9 @@ mod tests {
             name: name.into(),
             inputs: sig_params(keys.len()),
             requires: vec![],
+            has_body: true,
+            is_override: false,
+            origin: None,
             items: vec![sig(keys)],
         }
     }
@@ -1460,6 +1513,9 @@ mod tests {
             name: "unilateral".into(),
             inputs: vec![],
             requires: vec![],
+            has_body: true,
+            is_override: false,
+            origin: None,
             items: vec![sig(vec![ident("owner")])],
         };
         let c = contract_with(&["claim"], vec![leaf.clone()]);
@@ -1493,6 +1549,9 @@ mod tests {
             name: "liquidate".into(),
             inputs: sig_params(2),
             requires: vec![],
+            has_body: true,
+            is_override: false,
+            origin: None,
             items: vec![sig(vec![ident("owner"), ident("backup")])],
         };
         let c = contract_with(&[], vec![leaf.clone()]);
@@ -1524,6 +1583,9 @@ mod tests {
             name: "unilateral".into(),
             inputs: sig_params(1),
             requires: vec![],
+            has_body: true,
+            is_override: false,
+            origin: None,
             items: vec![
                 TapItem::Older {
                     value: TapOperand::Literal("512".into()),
@@ -1547,6 +1609,9 @@ mod tests {
             name: "x".into(),
             inputs: vec![],
             requires: vec![],
+            has_body: true,
+            is_override: false,
+            origin: None,
             items: vec![sig(vec![ident("operator"), ident("ghost")])],
         };
         let c = contract_with(&[], vec![leaf.clone()]);
@@ -1667,6 +1732,9 @@ mod tests {
                 name: "exit".into(),
                 inputs: sig_params(2),
                 requires: vec![],
+                has_body: true,
+                is_override: false,
+                origin: None,
                 items: vec![timelock, sig(vec![ident("operator"), ident("owner")])],
             };
             let c = contract_with(&[], vec![leaf.clone()]);
@@ -1712,6 +1780,9 @@ mod tests {
                 param_type: "signature".into(),
             }],
             requires: vec![],
+            has_body: true,
+            is_override: false,
+            origin: None,
             items: vec![TapItem::Sig {
                 keys: vec![ident("operator"), tweak("operator", "x")],
                 sigs: vec!["operatorSig".into()],
@@ -1736,6 +1807,9 @@ mod tests {
             name: "x".into(),
             inputs: vec![],
             requires: vec![],
+            has_body: true,
+            is_override: false,
+            origin: None,
             items: vec![TapItem::Sig {
                 keys: vec![ident("operator")],
                 sigs: vec!["ghostSig".into()],
@@ -1760,6 +1834,9 @@ mod tests {
             name: "exit".into(),
             inputs: sig_params(1),
             requires: vec![],
+            has_body: true,
+            is_override: false,
+            origin: None,
             items: vec![
                 TapItem::After {
                     value: TapOperand::Name("typoDelay".into()),
@@ -1798,6 +1875,9 @@ mod tests {
                 },
             ],
             requires: vec![],
+            has_body: true,
+            is_override: false,
+            origin: None,
             items: vec![
                 TapItem::Hash {
                     hash_fn: HashFn::Hash160,
@@ -1846,6 +1926,9 @@ mod tests {
                 },
             ],
             requires: vec![],
+            has_body: true,
+            is_override: false,
+            origin: None,
             items: vec![
                 TapItem::Hash {
                     hash_fn: HashFn::Hash160,
@@ -1889,6 +1972,9 @@ mod tests {
             name: "refund".into(),
             inputs: sig_params(1),
             requires: vec![],
+            has_body: true,
+            is_override: false,
+            origin: None,
             items: vec![
                 TapItem::After {
                     value: TapOperand::Name("refundTime".into()),
@@ -1923,6 +2009,9 @@ mod tests {
                 param_type: "signature".into(),
             }],
             requires: vec![],
+            has_body: true,
+            is_override: false,
+            origin: None,
             items: vec![
                 TapItem::Older {
                     value: TapOperand::Literal("512".into()),

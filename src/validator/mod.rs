@@ -23,7 +23,6 @@ mod shadowing;
 use error::Declared;
 pub(crate) use error::ValidationError;
 
-pub(crate) use operands::constant_domain_error;
 pub(crate) use output::validate_output;
 
 #[derive(Debug, Clone)]
@@ -32,6 +31,8 @@ pub struct ValidationIssue {
     /// Byte range of the expression, statement or function that caused it.
     pub span: Option<Span>,
     pub suggestion: Option<IssueSuggestion>,
+    /// The file `span` is in; `None` for the file being checked.
+    pub(crate) file: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +59,7 @@ impl From<ValidationError> for ValidationIssue {
             kind,
             span: None,
             suggestion: None,
+            file: None,
         }
     }
 }
@@ -193,6 +195,9 @@ pub(crate) fn is_reserved_word(name: &str) -> bool {
         "tapscript",
         "private",
         "static",
+        "abstract",
+        "is",
+        "override",
         "new",
         "tx",
         "this",
@@ -209,7 +214,12 @@ fn check_unused(program: &hir::Program, file: hir::FileId, issues: &mut Vec<Vali
     let Some(owner) = program.files[file].contract else {
         return;
     };
-    for tapscript in program.children(owner, hir::DefKind::Tapscript) {
+    // A declaration has no body to read its inputs.
+    let has_body = |def: &hir::DefId| !program.bodiless.contains(def);
+    for tapscript in program
+        .children(owner, hir::DefKind::Tapscript)
+        .filter(has_body)
+    {
         let Some((body, map)) = program.tapscripts.get(&tapscript) else {
             continue;
         };
@@ -225,7 +235,8 @@ fn check_unused(program: &hir::Program, file: hir::FileId, issues: &mut Vec<Vali
             }
         }
     }
-    for (checker, statements) in body::checkers(program, file) {
+    let checkers = body::checkers(program, file).into_iter();
+    for (checker, statements) in checkers.filter(|(checker, _)| has_body(&checker.function)) {
         let (used, _) = liveness::live_reads(program, checker.body, statements);
         for &parameter in &checker.body.params {
             let name = &checker.body.locals[parameter].name;
@@ -465,6 +476,8 @@ contract Demo() {
             span: Default::default(),
             name: name.to_string(),
             is_library: false,
+            is_abstract: false,
+            bases: vec![],
             declaration: Default::default(),
             attributes: vec![],
             structs: vec![],
@@ -504,6 +517,9 @@ contract Demo() {
                 is_exported: false,
                 return_type: None,
                 attributes: vec![],
+                has_body: true,
+                is_override: false,
+                origin: None,
             }],
             tapscripts: Vec::new(),
             imports: vec![],

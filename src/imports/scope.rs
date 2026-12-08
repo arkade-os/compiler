@@ -262,6 +262,9 @@ impl Scope<'_> {
                 if program.defs[target].kind == DefKind::Library {
                     return Err(LoadError::LibraryInstantiated { name: name.clone() });
                 }
+                if program.abstracts.contains(&target) {
+                    return Err(LoadError::AbstractInstantiated { name: name.clone() });
+                }
                 if Some(target) == self.owner {
                     return Err(LoadError::SelfInstantiation { name: name.clone() });
                 }

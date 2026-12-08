@@ -15,10 +15,12 @@ pub(super) fn check(
     findings: &mut Vec<Finding>,
 ) {
     for (at, statements) in checkers(program, file) {
+        let first = findings.len();
         let mut lints = Expressions {
             findings: &mut *findings,
         };
         Walk::default().statements(&at, statements, &mut lints);
+        super::place(&mut findings[first..], &at);
     }
     // TODO(ir): reads the leaf syntax code generation builds leaves from.
     for tapscript in &contract.tapscripts {
@@ -36,8 +38,8 @@ pub(super) fn check(
                     KeyExpr::Literal(key) => key.clone(),
                     KeyExpr::Tweak { base, func } => format!("tweak({base}, {func})"),
                 };
-                findings.push(Finding::new(
-                    tapscript.span,
+                findings.push(Finding::at_tapscript(
+                    tapscript,
                     FindingKind::DuplicateMultisigKey { key },
                 ));
             }

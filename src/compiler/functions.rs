@@ -112,6 +112,12 @@ pub(super) fn literal_argument<'a>(
     }
 }
 
+/// Whether `helper`'s spans index another file than `origin`, the file of the function being
+/// compiled: an imported helper's do, and an inherited one's from another file.
+pub(super) fn foreign(helper: &Function, origin: Option<&str>) -> bool {
+    helper.is_imported() || helper.origin.as_deref() != origin
+}
+
 pub(super) fn substitute_arguments(
     function: &Function,
     args: &[Expression],
@@ -393,18 +399,19 @@ impl Generator {
         if self.optimize {
             function.statements = substitute_arguments(&function, args);
         }
-        if function.is_imported() {
+        let foreign = foreign(&function, self.origin.as_deref());
+        if foreign {
             self.asm.pin();
         }
         let emitted = self
             .lower(&function.statements)
             .and_then(|body| statements::emit_body(&body, self));
-        if function.is_imported() {
+        if foreign {
             self.asm.unpin();
         }
         emitted.map_err(|mut error| {
-            // An imported helper's spans index its own file; the call locates the error instead.
-            if function.is_imported() {
+            // A foreign helper's spans index its own file; the call locates the error instead.
+            if foreign {
                 error.span = None;
             }
             error

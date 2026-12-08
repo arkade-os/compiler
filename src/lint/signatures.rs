@@ -21,6 +21,7 @@ pub(super) fn check(program: &Program, file: FileId, findings: &mut Vec<Finding>
             findings: Vec::new(),
         };
         Walk::default().statements(&at, statements, &mut results);
+        super::place(&mut results.findings, &at);
         findings.append(&mut results.findings);
     }
 }

@@ -3,7 +3,6 @@
 
 use crate::diagnostics::Span;
 use crate::hir::body::{Expr, ExprId, Res, StmtId};
-use crate::hir::DefKind;
 use crate::validator::body::Checker;
 
 /// What a lint sees during a [`Walk`]; `at` is the body being walked, a helper's inside one.
@@ -20,6 +19,8 @@ pub(super) trait Visitor {
     /// the call at `call` in the walked file.
     fn enter_import(&mut self, _call: Span) {}
     fn exit_import(&mut self) {}
+    /// At a call to a helper the walked body sees only declared, which may check anything.
+    fn bodiless_call(&mut self) {}
 }
 
 #[derive(Default)]
@@ -68,36 +69,33 @@ impl Walk {
 
     fn expression(&mut self, at: &Checker, expr: ExprId, visitor: &mut impl Visitor) {
         visitor.expression(at, expr);
-        if let Some(helper) = self.helper(at, expr) {
-            let (helper, statements) = helper;
-            let imported = helper.file != at.file;
-            if imported {
-                visitor.enter_import(at.span(expr));
-            }
-            self.statements(&helper, statements, visitor);
-            if imported {
-                visitor.exit_import();
+        if let (
+            true,
+            Expr::Call {
+                function: Res::Def(function),
+                ..
+            },
+        ) = (self.helpers, at.node(expr))
+        {
+            let function = at.program.dispatch(at.instance, *function);
+            if at.program.declared_only(at.contract(), function) {
+                visitor.bodiless_call();
+            } else if let Some((helper, statements)) =
+                Checker::of(at.program, at.instance, function)
+            {
+                let imported = helper.file != at.file;
+                if imported {
+                    visitor.enter_import(at.span(expr));
+                }
+                self.statements(&helper, statements, visitor);
+                if imported {
+                    visitor.exit_import();
+                }
             }
         }
         for child in at.node(expr).children() {
             self.expression(at, child, visitor);
         }
         visitor.leave_expression(at, expr);
-    }
-
-    /// The helper `expr` calls, when the walk follows calls.
-    fn helper<'a>(&self, at: &Checker<'a>, expr: ExprId) -> Option<(Checker<'a>, &'a [StmtId])> {
-        let program = at.program;
-        let Expr::Call {
-            function: Res::Def(function),
-            ..
-        } = at.node(expr)
-        else {
-            return None;
-        };
-        if !self.helpers || program.defs[*function].kind != DefKind::Function {
-            return None;
-        }
-        Checker::of(program, *function)
     }
 }

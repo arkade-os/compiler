@@ -430,6 +430,7 @@ pub(super) fn check_folded(
     constructor_scope: &types::Scope,
     structs: &[StructDefinition],
     functions: &[Function],
+    origin: Option<&str>,
     checked: &mut HashSet<(String, Vec<Option<String>>)>,
 ) -> Result<()> {
     let body = lower(statements, &mut scope.clone(), structs, true)?;
@@ -474,11 +475,12 @@ pub(super) fn check_folded(
             constructor_scope,
             structs,
             functions,
+            origin,
             checked,
         )
         .map_err(|mut error| {
-            // An imported helper's spans index its own file; the call locates the error instead.
-            if helper.is_imported() {
+            // A foreign helper's spans index its own file; the call locates the error instead.
+            if super::functions::foreign(helper, origin) {
                 error.span = None;
             }
             error.at(span)

@@ -225,3 +225,89 @@ fn expressions_are_the_same_by_meaning_not_spelling() {
         [true, false, false, false, false, false, false, false]
     );
 }
+
+#[test]
+fn a_contract_inherits_the_winning_bodies_and_binds_through_its_bases() {
+    let root = "abstract contract Root(pubkey owner, int delay) {
+        function spend(signature sig) { require(checkSig(sig, owner)); }
+        function west(signature sig);
+        function exit(signature sig) tapscript { require(older(delay)); require(checkSig(sig, owner)); }
+    }";
+    let left = "abstract contract Left(pubkey l) is Root(l, 144) {
+        function west(signature sig) { require(checkSig(sig, l)); }
+    }";
+    let right = "abstract contract Right() is Root {
+        override function spend(signature sig) { require(checkSig(sig, operator)); }
+    }";
+    let main = "contract Main(pubkey a) is Left(a), Right {
+        function own(signature sig) { require(checkSig(sig, a)); west(sig); }
+    }";
+    let import = |path: &str| (path.to_string(), None);
+    let program = program(&[
+        ("root.ark", root, Vec::new()),
+        ("left.ark", left, vec![import("root.ark")]),
+        ("right.ark", right, vec![import("root.ark")]),
+        (
+            "main.ark",
+            main,
+            vec![import("left.ark"), import("right.ark")],
+        ),
+    ]);
+    let contract = |name: &str| {
+        let found = program.defs.iter().find(|(_, d)| d.name == name);
+        found.expect("contract is declared").0
+    };
+    let member = |owner: &str, kind, name: &str| program.member(contract(owner), kind, name);
+    let names = |defs: Vec<DefId>| {
+        let file = |def: DefId| program.files[program.defs[def].file].path.as_str();
+        let defs = defs
+            .into_iter()
+            .map(|def| (file(def), program.defs[def].name.as_str()));
+        defs.collect::<Vec<_>>()
+    };
+    let main = contract("Main");
+    let instance = program.instance(main);
+    assert_eq!(
+        names(program.ancestry(main)),
+        [
+            ("root.ark", "Root"),
+            ("left.ark", "Left"),
+            ("right.ark", "Right"),
+            ("main.ark", "Main"),
+        ]
+    );
+    // Right's override extends Root, Left's body implements Root's declaration.
+    assert_eq!(
+        names(
+            [DefKind::Function, DefKind::Tapscript]
+                .into_iter()
+                .flat_map(|kind| program.inherited(main, kind))
+                .collect()
+        ),
+        [
+            ("left.ark", "west"),
+            ("right.ark", "spend"),
+            ("root.ark", "exit"),
+        ]
+    );
+    let root_spend = member("Root", DefKind::Function, "spend").unwrap();
+    let right_spend = member("Right", DefKind::Function, "spend");
+    assert_eq!(Some(program.dispatch(instance, root_spend)), right_spend);
+    // Main's own body names Left's `west` unqualified.
+    let (body, _) = &program.bodies[&member("Main", DefKind::Function, "own").unwrap()];
+    let calls = body.exprs.iter().filter_map(|(_, expr)| match expr {
+        Expr::Call { function, .. } => Some(*function),
+        _ => None,
+    });
+    let west = member("Left", DefKind::Function, "west").map(Res::Def);
+    assert_eq!(calls.collect::<Vec<_>>(), [west.unwrap()]);
+    let bindings = &instance.expect("Main is an instance").bindings;
+    let parameter = |owner: &str, name: &str| member(owner, DefKind::Parameter, name).unwrap();
+    let a = parameter("Main", "a");
+    assert_eq!(bindings[&parameter("Left", "l")], Binding::Parameter(a));
+    assert_eq!(bindings[&parameter("Root", "owner")], Binding::Parameter(a));
+    assert_eq!(
+        bindings[&parameter("Root", "delay")],
+        Binding::Value("144".to_string())
+    );
+}
