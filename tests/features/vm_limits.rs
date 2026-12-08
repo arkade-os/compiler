@@ -515,3 +515,17 @@ fn helper_calls_nested_past_the_limit_do_not_compile() {
         );
     }
 }
+
+#[test]
+fn indexing_by_value_counts_the_whole_array_toward_the_expansion_limit() {
+    let zeros = vec!["0"; 990].join(", ");
+    let source = |index: &str| {
+        format!("contract C(pubkey owner) {{ function spend(signature s, int a, int b) {{ int[990] v = [{zeros}]; for (j) in 0..10 {{ for (i) in 0..990 {{ v[{index}] = a + i; }} }} require(v[b] > 0); require(checkSig(s, owner)); }} }}")
+    };
+    let started = Instant::now();
+    let error = compile_error(&source("b"));
+    assert!(error.contains("once inlined and unrolled"), "{error}");
+    let error = compile_error(&source("i"));
+    assert!(!error.contains("once inlined and unrolled"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
