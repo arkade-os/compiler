@@ -525,8 +525,8 @@ impl Program {
 /// The members `contract` declares itself, with their kinds and name spans.
 pub(crate) fn members(contract: &Contract) -> impl Iterator<Item = (DefKind, &String, Span)> {
     let parameters = contract.parameters.iter();
-    let functions = (contract.functions.iter()).filter(|f| !f.is_imported() && f.origin.is_none());
-    let tapscripts = contract.tapscripts.iter().filter(|t| t.origin.is_none());
+    let functions = contract.functions.iter().filter(|f| !f.is_imported());
+    let tapscripts = contract.tapscripts.iter();
     let constants = contract.constants.iter().filter(|c| !c.name.contains('.'));
     parameters
         .map(|p| (DefKind::Parameter, &p.name, p.span))

@@ -339,7 +339,11 @@ fn declaration((path, name): &Declaration) -> String {
 
 // Dependency definitions are copied per module; use a shared symbol table if quadratic copying becomes costly.
 struct Module {
+    /// The file's own declarations, typed, with the structs and helpers its imports reach.
     contract: Contract,
+    /// When the contract extends abstract contracts, `contract` with the members it inherits,
+    /// which code generation compiles.
+    merged: Option<Contract>,
     structs: HashSet<String>,
     /// The declaration each struct, contract and library name in `contract` stands for: the
     /// file's own, those its imports make visible, and those it reaches only through them.
@@ -460,7 +464,8 @@ impl Analysis {
         }
     }
 
-    /// The entry file's typed AST, when it analyzed without errors.
+    /// The entry file's typed AST, when it analyzed without errors. A contract that extends
+    /// abstract contracts lists only its own members.
     pub fn contract(&self) -> Option<&Contract> {
         let loaded = self.loaded.as_ref().ok()?;
         Some(&loaded.modules[&self.entry].contract)
@@ -968,6 +973,7 @@ impl Loaded {
         contracts: &mut BTreeMap<String, ContractJson>,
     ) -> Result<ContractJson, EmitError> {
         let root = &self.modules[entry];
+        let contract = root.merged.as_ref().unwrap_or(&root.contract);
         if root.contract.is_library {
             return Err(EmitError::Entry(LoadError::LibraryEntry));
         }
@@ -1002,7 +1008,7 @@ impl Loaded {
             })
             .collect();
         compiler::emit(
-            &root.contract,
+            contract,
             &root.leaves,
             bundle,
             warnings,
@@ -1017,7 +1023,7 @@ impl Loaded {
                     }
                     .into()),
                 };
-                hash.map_err(|error| match instantiation(&root.contract, name) {
+                hash.map_err(|error| match instantiation(contract, name) {
                     Some((span, file)) if error.span.is_none() => CompileError {
                         file,
                         ..error.at(span)
@@ -1479,10 +1485,7 @@ fn load(
                 }
             }
             let owner = renames.get(&imported.name).unwrap_or(&imported.name);
-            // An inherited helper is called through the contract that wrote it.
-            for function in
-                (imported.functions.iter()).filter(|f| f.is_static && f.origin.is_none())
-            {
+            for function in imported.functions.iter().filter(|f| f.is_static) {
                 let mut function = function.clone();
                 rename_function(&mut function, renames)?;
                 if !function.is_imported() {
@@ -1527,10 +1530,15 @@ fn load(
         // The inherited constants, first in the list, are folded into this file's code, and an
         // importer reaches them through the file that declares them.
         contract.constants.drain(..inherited_constants);
+        let instance = extending.and_then(|owner| collected.program.instance(owner));
+        let merged = instance.map(|_| contract.clone());
+        contract.functions.retain(|f| f.origin.is_none());
+        contract.tapscripts.retain(|t| t.origin.is_none());
         loaded.modules.insert(
             path.to_string(),
             Module {
                 contract,
+                merged,
                 structs: own_structs,
                 names,
                 renamed,

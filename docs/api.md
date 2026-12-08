@@ -38,7 +38,7 @@ The returned `Analysis` gives:
 | Method | Returns |
 |---|---|
 | `diagnostics()` | Every error and warning |
-| `contract()` | The typed AST, with each expression's `ty()` |
+| `contract()` | The typed AST, with each expression's `ty()`; a contract that extends abstract contracts lists only its own members |
 | `compile(options)` | The artifact; its errors are `Diagnostic`s with spans |
 | `compile_with_contracts(options, &levels)` | The artifact, and the artifact of every contract it instantiates, directly or through another one, once per `codeHash`; each is what its own file compiles to as the entry, with the same include paths, so its `source` holds only the files it reaches |
 | `check(options)` | The diagnostics plus, for a contract that is not abstract, code generation's first error |

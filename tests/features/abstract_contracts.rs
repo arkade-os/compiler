@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use crate::common::{arkade_asm, leaf_asm, project, witness_names};
 use arkade_compiler::diagnostics::{Diagnostic, Severity};
 use arkade_compiler::lint::{Level, Levels};
-use arkade_compiler::{analyze, check, compile_sources, ContractJson};
+use arkade_compiler::models::Statement;
+use arkade_compiler::{analyze, check, compile_sources, ArkType, ContractJson, Span};
 
 const MUTUAL_EXIT: &str = r#"abstract contract MutualExit(pubkey keyA, pubkey keyB) {
   function settle(signature aSig, signature bSig) {
@@ -148,6 +149,31 @@ fn escrow_inherited_members_stay_in_their_files() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("not an abstract contract"), "{error}");
+}
+
+#[test]
+fn the_analyzed_contract_lists_only_its_own_members() {
+    let files = files(&[
+        ("escrow.ark", ESCROW),
+        ("mutual_exit.ark", MUTUAL_EXIT),
+        ("timeout_refund.ark", TIMEOUT_REFUND),
+    ]);
+    let analysis = analyze("escrow.ark", &files);
+    let contract = analysis.contract().expect("analyzed");
+    let names: Vec<_> = contract.functions.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["complete", "settle"]);
+    assert!(contract.tapscripts.is_empty());
+    let text = |span: Span| &ESCROW[span.start..span.end];
+    for function in &contract.functions {
+        assert_eq!(text(function.span), function.name);
+        let declaration = text(function.declaration);
+        let header = format!("function {}(", function.name);
+        assert!(declaration.contains(&header) && declaration.ends_with('}'));
+    }
+    let Statement::Require(condition) = &contract.functions[1].statements[0].statement else {
+        panic!("expected a requirement");
+    };
+    assert_eq!(condition.ty(), &ArkType::Bool);
 }
 
 const ROOT: &str = "abstract contract Root(pubkey owner) {
