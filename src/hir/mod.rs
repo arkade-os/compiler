@@ -15,8 +15,8 @@ pub(crate) mod typeck;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::arena::{Arena, Idx};
-use crate::compiler::constants::ConstantError;
 use crate::diagnostics::Span;
+use crate::language::constants::ConstantError;
 use crate::models::{Attribute, Contract, Function, TypeName};
 use crate::parser::Selection;
 use body::{Body, BodySourceMap, Key, Res, Root, StmtId, TapBody, TapCheck, Type};

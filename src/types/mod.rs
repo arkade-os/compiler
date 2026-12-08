@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use crate::builtins;
 use crate::models::{
-    self, AssignmentTarget, Contract, ExprKind, Expression, GroupIOSource, HashFn,
+    self, ArraySize, AssignmentTarget, Contract, ExprKind, Expression, GroupIOSource, HashFn,
     LocatedStatement, Parameter, Path, Statement, StructDefinition, TypeName,
 };
 use crate::opcodes::limits::MAX_STACK_ITEMS;
@@ -837,6 +837,18 @@ pub(crate) fn resolved(ty: &ArkType) -> bool {
     match ty {
         ArkType::Array(element, _) => resolved(element),
         ty => *ty != ArkType::Unknown,
+    }
+}
+
+impl TypeName {
+    pub fn ark_type(&self) -> ArkType {
+        match self {
+            TypeName::Named(name) => ArkType::named(name),
+            TypeName::Array(element, ArraySize::Fixed(length)) => {
+                ArkType::Array(Box::new(element.ark_type()), *length)
+            }
+            TypeName::Array(_, ArraySize::Const(_)) => ArkType::Unknown,
+        }
     }
 }
 

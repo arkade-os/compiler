@@ -15,6 +15,7 @@ mod imports;
     expect(dead_code, reason = "emission reads the IR in the next commits")
 )]
 mod ir;
+mod language;
 pub mod lint;
 pub mod models;
 pub mod opcodes;

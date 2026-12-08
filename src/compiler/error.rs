@@ -2,9 +2,9 @@
 
 use std::{error, fmt};
 
-use super::constants::ConstantError;
 use crate::diagnostics::{Diagnostic, Span};
 use crate::imports::LoadError;
+use crate::language::constants::ConstantError;
 use crate::models::{LoopRangeError, TypeName};
 use crate::opcodes::limits::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
 use crate::parser::ParseError;

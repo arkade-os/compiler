@@ -9,9 +9,10 @@ use super::error::{ParseError, Result};
 use super::expr::{self, Suffix};
 use super::Rule;
 use crate::builtins;
-use crate::compiler::constants::{self, ConstantError};
+use crate::compiler::constants;
 use crate::compiler::error::CompileError;
 use crate::diagnostics::Span;
+use crate::language::constants::ConstantError;
 use crate::models::{AssetLookupSource, Constant, ExprKind, Expression, Path};
 use crate::operators::BinaryOperator;
 use crate::properties::{

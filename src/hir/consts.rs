@@ -7,7 +7,7 @@ use std::result;
 
 use super::body::{Body, Expr, ExprId, Res, Root, Type};
 use super::{DefId, DefKind, Program};
-use crate::compiler::constants::{self, ConstantError};
+use crate::language::constants::{self, ConstantError};
 use crate::models::TypeName;
 
 type Result<T> = result::Result<T, ConstantError>;
