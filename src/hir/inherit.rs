@@ -155,6 +155,9 @@ impl Program {
     /// `contract` after each abstract contract its `is` clauses reach, each once: a depth-first
     /// walk, left to right, that puts every contract after the contracts it extends.
     pub(crate) fn ancestry(&self, contract: DefId) -> Vec<DefId> {
+        // ponytail: rebuilt on every call, `extends` and `inherited` included, with a linear
+        // `contains`, so quadratic in a hierarchy's size, which is a handful of contracts. Cache
+        // it per contract in `extend` if hierarchies grow.
         fn walk(program: &Program, contract: DefId, order: &mut Vec<DefId>) {
             if order.contains(&contract) {
                 return;
