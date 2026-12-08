@@ -452,3 +452,14 @@ fn an_array_indexed_past_the_vm_stack_limit_fails_before_scheduling() {
     assert!(error.contains("can hold 20001 stack items"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(5));
 }
+
+#[test]
+fn a_constructor_parameter_past_the_vm_stack_limit_does_not_compile() {
+    let source = "struct A { int[100] a; } struct B { A[100] b; }
+        contract C(B big, pubkey owner) { function spend(signature s) { require(checkSig(s, owner)); } }";
+    let error = compile_error(source);
+    assert!(
+        error.contains("'big' holds 10000 stack items, above the VM limit of 1000"),
+        "{error}"
+    );
+}
