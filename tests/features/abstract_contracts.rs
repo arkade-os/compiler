@@ -1257,6 +1257,41 @@ fn an_override_lists_each_base_an_is_path_reaches_first() {
         let kept = arkade_asm(&diamond(a, over, "", &own("override(B, A)")).unwrap(), "f");
         assert!(!kept.contains("OP_INSPECTNUMINPUTS"), "{kept}");
     }
+    // A base the list must name is imported where the list is written.
+    let main = format!(
+        "import \"b.ark\"; import \"c.ark\"; contract D(pubkey x) is B(x), C(x) {{ {} }}",
+        own("override(A, B)")
+    );
+    let (b, c) = (side("B", "A(k)", over), side("C", "A", ""));
+    let sources = [
+        ("main.ark", &*main),
+        ("b.ark", &b),
+        ("c.ark", &c),
+        ("a.ark", body),
+    ];
+    let error = compile(&sources).unwrap_err();
+    assert!(
+        error.contains("main.ark")
+            && error.contains("unknown contract 'A'; import its defining file"),
+        "{error}"
+    );
+    // Imported under another name, it is listed by that name.
+    let main = main.replace(
+        "import \"b.ark\";",
+        "import \"a.ark\"; import { B as Bee } from \"b.ark\";",
+    );
+    let main = main.replace("is B(x)", "is Bee(x)");
+    let error = compile(&[
+        ("main.ark", &*main),
+        ("b.ark", &b),
+        ("c.ark", &c),
+        ("a.ark", body),
+    ])
+    .unwrap_err();
+    assert!(
+        error.contains("'B' is not one of the bases `override` names for function 'f'"),
+        "{error}"
+    );
     // Both override it, and every path reaches `A` through one of them.
     let error = diamond(body, over, over, "").unwrap_err();
     assert!(

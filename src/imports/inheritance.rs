@@ -657,10 +657,26 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
                     owner: name_of(owner),
                 },
                 (true, false, _) => InheritanceError::OverrideWithoutBase { kind, name },
-                (true, true, _) => match override_list(program, member, &bases, kind, name) {
-                    Some(error) => error,
-                    None => continue,
-                },
+                (true, true, _) => {
+                    // A base the list must name is unknown in a file that does not import it.
+                    let scope = &program.files[program.defs[member].file].scope;
+                    let listed = program.override_lists.get(&member).into_iter().flatten();
+                    let unimported = listed.filter(|base| base.def.is_none()).find(|base| {
+                        bases.iter().any(|&def| {
+                            program.defs[def].name == base.name
+                                && !scope.values().any(|&d| d == def)
+                        })
+                    });
+                    if let Some(base) = unimported {
+                        let name = base.name.clone();
+                        let error = LoadError::UnknownContract { name, import: None };
+                        return Err(fail(error, base.span));
+                    }
+                    match override_list(program, member, &bases, kind, name) {
+                        Some(error) => error,
+                        None => continue,
+                    }
+                }
                 (false, true, _) if has_body(member) && bases.len() > 1 => {
                     let bases = names(program, program.defs[member].file, &bases);
                     InheritanceError::OverrideListMissing { kind, name, bases }
