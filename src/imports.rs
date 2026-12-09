@@ -1484,6 +1484,8 @@ fn load(
             })?;
         }
         let hir_file = hir_file.expect("a file that parsed is in the HIR");
+        // `scope::check` sees only this file's own members: an inherited body was checked when its
+        // own file loaded, since every base is a direct import.
         let checked = compiler::fold_constants(&mut contract)
             .and_then(|()| scope::check(&collected.program, hir_file, &unlisted));
         if let Err(error) = checked {
