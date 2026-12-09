@@ -451,9 +451,10 @@ fn constants(
 
 /// Check the functions and tapscripts of `own` and the contracts it extends against each other:
 /// each name and kind declared once per contract with one signature, a body replacing another
-/// marked `override` and replacing only `virtual` bodies, and, in a deployable contract, one body
-/// for each; then the names they share with each other and with `constants`. A helper that stays
-/// in its file shares no name, and only an `override` of it is an error.
+/// marked `override` and replacing only `virtual` bodies, an inherited spend group joined only
+/// where it is `virtual` or declared, and, in a deployable contract, one body for each; then the
+/// names they share with each other and with `constants`. A helper that stays in its file shares
+/// no name, and only an `override` of it is an error.
 fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result<(), LoadFailure> {
     let span = |def: DefId| program.defs[def].span;
     let name_of = |def: DefId| program.defs[def].name.clone();
@@ -468,6 +469,22 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
     let members: Vec<(DefId, DefId)> = (program.ancestry(own).into_iter())
         .flat_map(|section| callable(program, section).map(move |member| (section, member)))
         .collect();
+    // The functions a tapscript tweaks a key to, whose spend group it joins.
+    let tweaks = |tapscript: DefId| {
+        let bodies = program.tapscripts.get(&tapscript).into_iter();
+        (bodies.flat_map(|(body, _)| &body.requires))
+            .flat_map(|require| match &require.check {
+                TapCheck::Sig { keys, .. } => keys.as_slice(),
+                _ => &[],
+            })
+            .filter_map(|key| match key {
+                Key::Tweak {
+                    function: Res::Def(function),
+                    ..
+                } => Some(*function),
+                _ => None,
+            })
+    };
     let mut groups: Vec<Vec<(DefId, DefId)>> = Vec::new();
     let mut identities = HashMap::new();
     for &(section, member) in &members {
@@ -511,7 +528,40 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
             let replaced: Vec<_> = (group.iter().copied())
                 .filter(|&(ancestor, other)| has_body(other) && program.extends(section, ancestor))
                 .collect();
-            let replaces = replaced.iter().any(shared);
+            // A member that inherits none of its kind joins the spend group of the member of the
+            // other kind it inherits, and so overrides it; a tapscript joins the group of an
+            // inherited function it tweaks a key to. Either needs that member virtual or a
+            // declaration, unless the tapscript it replaces or implements was in that group.
+            let inherits = group
+                .iter()
+                .any(|&(ancestor, _)| program.extends(section, ancestor));
+            let other = match program.defs[member].kind {
+                DefKind::Tapscript => DefKind::Function,
+                _ => DefKind::Tapscript,
+            };
+            let joined = (!inherits)
+                .then(|| program.inherited_member(section, other, &name))
+                .flatten();
+            let kept = |function: DefId| {
+                inherits
+                    && (program.defs[function].name == name
+                        || (group.iter()).any(|&(ancestor, tapscript)| {
+                            program.extends(section, ancestor)
+                                && tweaks(tapscript).any(|other| other == function)
+                        }))
+            };
+            let tweaked = tweaks(member).filter(|&f| program.inherits(section, f) && !kept(f));
+            let fixed_group = (joined.into_iter().chain(tweaked))
+                .find(|&other| has_body(other) && !program.virtuals.contains(&other));
+            if let Some(fixed) = fixed_group {
+                let error = InheritanceError::NotVirtual {
+                    kind: Kind::of(program, fixed).describe(),
+                    name: name_of(fixed),
+                    owner: name_of(program.owner(fixed)),
+                };
+                return Err(fail(error, at(section, member)));
+            }
+            let replaces = replaced.iter().any(shared) || joined.is_some();
             // A body that stays in its file is replaced only when no shared one is.
             let fixed = (replaced.iter())
                 .filter(|&replaced| !replaces || shared(replaced))

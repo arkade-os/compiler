@@ -1257,6 +1257,84 @@ fn only_a_virtual_body_can_be_overridden() {
     }
 }
 
+const SPEND_GROUPS: &str = "abstract contract R(pubkey k) {
+  virtual function pay(signature s) { require(checkSig(s, k)); }
+  function spend(signature s) { require(checkSig(s, k)); }
+  function claim(signature s) { require(checkSig(s, k)); }
+  function exit(signature s) tapscript { require(older(operatorExitDelay)); require(checkSig(s, k)); }
+  virtual function out(signature s) tapscript { require(older(operatorExitDelay)); require(checkSig(s, tweak(k, spend))); }
+}";
+
+#[test]
+fn only_a_virtual_spend_group_can_be_joined() {
+    let not_virtual = |kind: &str, name: &str| {
+        format!(
+            "{kind} '{name}' in 'R' is not virtual, so it cannot be overridden; mark it `virtual`"
+        )
+    };
+    for (own, name, message) in [
+        // A leaf named after a function replaces its default leaf.
+        (
+            "function spend(signature s, signature op) tapscript { require(checkMultisig([o, tweak(operator, spend)], [s, op])); }",
+            "spend",
+            not_virtual("function", "spend"),
+        ),
+        (
+            "function drain(signature s) tapscript { require(older(operatorExitDelay)); require(checkSig(s, tweak(o, spend))); }",
+            "drain",
+            not_virtual("function", "spend"),
+        ),
+        // An override of a leaf keeps it in the group it was in.
+        (
+            "override function out(signature s) tapscript { require(older(operatorExitDelay)); require(checkSig(s, tweak(o, claim))); }",
+            "out",
+            not_virtual("function", "claim"),
+        ),
+        (
+            "function exit(signature s) { require(checkSig(s, o)); }",
+            "exit",
+            not_virtual("tapscript", "exit"),
+        ),
+        (
+            "function pay(signature s, signature op) tapscript { require(checkMultisig([o, tweak(operator, pay)], [s, op])); }",
+            "pay",
+            "tapscript 'pay' replaces an inherited body; mark it `override`".into(),
+        ),
+    ] {
+        for modifier in ["", "abstract "] {
+            let main = format!("import \"r.ark\"; {modifier}contract M(pubkey o) is R(o) {{ {own} }}");
+            let sources = files(&[("main.ark", &main), ("r.ark", SPEND_GROUPS)]);
+            let errors: Vec<_> = (check("main.ark", &sources).into_iter())
+                .filter(|d| d.severity == Severity::Error)
+                .collect();
+            let [error]: [_; 1] = errors.try_into().unwrap();
+            assert_eq!((error.file.as_str(), error.message.as_str()), ("main.ark", message.as_str()));
+            let span = error.span.unwrap();
+            assert_eq!(&main[span.start..span.end], name);
+        }
+    }
+    let main = "import \"r.ark\"; contract M(pubkey o) is R(o) {
+  override function pay(signature s, signature op) tapscript { require(checkMultisig([o, tweak(operator, pay)], [s, op])); }
+  function drain(signature s) tapscript { require(older(operatorExitDelay)); require(checkSig(s, tweak(o, pay))); }
+  override function out(signature s) tapscript { require(older(operatorExitDelay)); require(checkSig(s, tweak(o, spend))); }
+}";
+    let output = compile(&[("main.ark", main), ("r.ark", SPEND_GROUPS)]).unwrap();
+    let leaves = |group: &str| {
+        let group = output.functions.iter().find(|g| g.name == group).unwrap();
+        group
+            .leaves
+            .iter()
+            .map(|leaf| leaf.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(leaves("pay"), ["pay", "drain"]);
+    assert_eq!(leaves("spend"), ["spend", "out"]);
+    assert_eq!(
+        leaf_asm(&output, "pay", "pay"),
+        "<o> OP_CHECKSIGVERIFY <OPERATOR_KEY:pay> OP_CHECKSIG"
+    );
+}
+
 #[test]
 fn a_virtual_default_is_kept_or_overridden_once_unless_the_override_is_virtual() {
     let renewable = "abstract contract Renewable(pubkey owner) {
