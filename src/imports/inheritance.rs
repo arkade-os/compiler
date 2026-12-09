@@ -608,7 +608,8 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
             // A member that inherits none of its kind joins the spend group of the member of the
             // other kind it inherits, and so overrides it; a tapscript joins the group of an
             // inherited function it tweaks a key to. Either needs that member virtual or a
-            // declaration, unless the tapscript it replaces or implements was in that group.
+            // declaration, unless the tapscript it replaces or implements was in that group: a
+            // group is named after its function, which is the one `section` runs by that name.
             let inherits = group
                 .iter()
                 .any(|&(ancestor, _)| program.extends(section, ancestor));
@@ -619,12 +620,14 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
             let joined = (!inherits)
                 .then(|| program.inherited_member(section, other, &name))
                 .flatten();
+            let bases = overridden(section);
             let kept = |function: DefId| {
+                let group_name = &program.defs[function].name;
                 inherits
-                    && (program.defs[function].name == name
+                    && (*group_name == name
                         || (group.iter()).any(|&(ancestor, tapscript)| {
-                            program.extends(section, ancestor)
-                                && tweaks(tapscript).any(|other| other == function)
+                            bases.contains(&ancestor)
+                                && tweaks(tapscript).any(|f| program.defs[f].name == *group_name)
                         }))
             };
             let tweaked = tweaks(member).filter(|&f| program.inherits(section, f) && !kept(f));
@@ -647,7 +650,6 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
                 .filter(|&replaced| !replaces || shared(replaced))
                 .find(|&&(_, other)| !program.virtuals.contains(&other));
             let name = name.clone();
-            let bases = overridden(section);
             let error = match (program.overrides.contains(&member), replaces, fixed) {
                 (true, _, Some(&(owner, _))) => InheritanceError::NotVirtual {
                     kind,

@@ -1507,6 +1507,45 @@ fn only_a_virtual_spend_group_can_be_joined() {
 }
 
 #[test]
+fn a_tapscript_override_stays_in_the_group_of_the_tapscript_it_replaces() {
+    let root = |f: &str| {
+        format!("abstract contract Root(pubkey k) {{
+  {f}function f(signature s) {{ require(checkSig(s, k)); }}
+  virtual function t(signature s) tapscript {{ require(older(operatorExitDelay)); require(checkSig(s, tweak(k, f))); }}
+}}")
+    };
+    let child = "import \"mid.ark\"; contract Child(pubkey o) is Mid(o) {
+  override function t(signature s) tapscript { require(older(operatorExitDelay)); require(checkSig(s, tweak(o, f))); }
+}";
+    // Mid moves `t` to its own group, so Child cannot move it back to Root's final `f`.
+    let mid = "import \"root.ark\"; abstract contract Mid(pubkey m) is Root(m) {
+  function g(signature s) { require(checkSig(s, m)); }
+  virtual override function t(signature s) tapscript { require(older(operatorExitDelay)); require(checkSig(s, tweak(m, g))); }
+}";
+    let error = compile(&[
+        ("child.ark", child),
+        ("mid.ark", mid),
+        ("root.ark", &root("")),
+    ]);
+    let message =
+        "function 'f' in 'Root' is not virtual, so it cannot be overridden; mark it `virtual`";
+    assert!(error.unwrap_err().contains(message));
+    // Root's `f` is Mid's final override in Child, so Child keeps `t` in the group it was in.
+    let mid = "import \"root.ark\"; abstract contract Mid(pubkey m) is Root(m) {
+  override function f(signature s) { require(checkSig(s, m)); require(tx.numInputs == 1); }
+}";
+    let output = compile(&[
+        ("child.ark", child),
+        ("mid.ark", mid),
+        ("root.ark", &root("virtual ")),
+    ]);
+    assert_eq!(
+        leaf_asm(&output.unwrap(), "f", "t"),
+        "<OPERATOR_EXIT_DELAY> OP_CHECKSEQUENCEVERIFY OP_DROP <TWEAK:o:f> OP_CHECKSIG"
+    );
+}
+
+#[test]
 fn a_virtual_default_is_kept_or_overridden_once_unless_the_override_is_virtual() {
     let renewable = "abstract contract Renewable(pubkey owner) {
   virtual function renew() { requireRenewal(); }
