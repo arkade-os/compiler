@@ -1810,6 +1810,23 @@ fn an_abstract_contract_judges_a_final_body_it_inherits() {
 }
 
 #[test]
+fn a_parameter_bound_to_a_base_parameter_has_its_width() {
+    let b = "abstract contract B(pubkey k, bytes msg) { function f(signature s) { require(checkSigFromStack(s, k, msg)); } }";
+    let main = "import \"b.ark\"; contract M(pubkey o, bytes20 m) is B(o, m) {}";
+    let error = compile(&[("main.ark", main), ("b.ark", b)]).unwrap_err();
+    let message = "checkSigFromStack message must be 32 bytes, got 20";
+    assert!(
+        error.contains("b.ark") && error.contains(message),
+        "{error}"
+    );
+    // Two parameters of fixed widths join unambiguously.
+    let h = "abstract contract H(pubkey k, bytes a, bytes c) { function f(signature s, bytes32 h) { require(checkSig(s, k)); require(sha256(a + c) == h); } }";
+    let main = "import \"h.ark\"; @deny(ambiguous-hash-concat, \"both parts are bytes32\")
+contract M(pubkey o, bytes32 x, bytes32 y) is H(o, x, y) {}";
+    compile(&[("main.ark", main), ("h.ark", h)]).unwrap();
+}
+
+#[test]
 fn a_value_bound_to_a_base_parameter_has_its_width() {
     let b = "abstract contract B(pubkey k, bytes msg) { function f(signature s) { require(checkSigFromStack(s, k, msg)); } }";
     let main = "import \"b.ark\"; contract M(pubkey o) is B(o, 0x01) {}";

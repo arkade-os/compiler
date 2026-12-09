@@ -116,7 +116,8 @@ impl Visitor for Expressions<'_> {
 }
 
 /// A `bytes`, `pubkey` or `signature` parameter of the contract or the function, whose
-/// length the witness or the instantiation chooses, and not one an instance binds to a value.
+/// length the witness or the instantiation chooses, and not one an instance binds to a value;
+/// one it binds to its own parameter has that one's type.
 fn variable_length(at: &Checker, expr: ExprId) -> bool {
     let Expr::Path(place) = at.node(expr) else {
         return false;
@@ -130,7 +131,7 @@ fn variable_length(at: &Checker, expr: ExprId) -> bool {
         && match place.res {
             Res::Def(def) => {
                 at.program.defs[def].kind == DefKind::Parameter
-                    && variable(at.program.written.get(&def))
+                    && variable(at.program.written.get(&at.bound_def(def)))
             }
             Res::Local(local) => {
                 at.body.params.contains(&local) && variable(at.map.types.get(&local))

@@ -221,13 +221,18 @@ impl<'a> Checker<'a> {
     pub(crate) fn same(&self, a: ExprId, b: ExprId) -> bool {
         let value = |expr| self.is_literal(expr).then(|| self.evaluate(expr)).flatten();
         let bound = |res| match res {
-            Res::Def(def) => match self.instance.and_then(|i| i.bindings.get(&def)) {
-                Some(&hir::Binding::Parameter(own)) => Res::Def(own),
-                _ => res,
-            },
+            Res::Def(def) => Res::Def(self.bound_def(def)),
             _ => res,
         };
         self.body.same(a, b, &value, &bound)
+    }
+
+    /// The instance's own constructor parameter it binds `def` to, else `def`.
+    pub(crate) fn bound_def(&self, def: DefId) -> DefId {
+        match self.instance.and_then(|i| i.bindings.get(&def)) {
+            Some(&hir::Binding::Parameter(own)) => own,
+            _ => def,
+        }
     }
 
     /// Whether `place` reads a constant, or a parameter the instance binds to a value: what the
@@ -1512,7 +1517,16 @@ impl<'a> Checker<'a> {
             {
                 return Some(hex.len() / 2);
             }
-            match self.ty(expr) {
+            // A parameter the instance binds to one of its own is as wide as that one.
+            let ty = match self.node(expr) {
+                Expr::Path(Place {
+                    res: Res::Def(def),
+                    segments,
+                    ..
+                }) if segments.is_empty() => self.ark(&self.program.def_ty(self.bound_def(*def))),
+                _ => self.ty(expr),
+            };
+            match ty {
                 ArkType::Bytes20 => Some(20),
                 ArkType::Bytes32 => Some(32),
                 _ => None,
