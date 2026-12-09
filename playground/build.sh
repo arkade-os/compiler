@@ -30,7 +30,9 @@ COMPILER_VERSION="$(node -p "require('./package.json').version")"
 echo "[3/3] Installing packed browser assets..."
 rm -rf "$SCRIPT_DIR/pkg"
 mkdir -p "$SCRIPT_DIR/pkg"
-tar -xzf "arkade-os-compiler-$COMPILER_VERSION.tgz" -C "$SCRIPT_DIR/pkg" --strip-components=2 package/dist/browser package/dist/wasm
+# -m stamps the extraction time: npm packs every file as modified in 1985, so a local server would
+# keep answering an older cached build as unchanged.
+tar -xzmf "arkade-os-compiler-$COMPILER_VERSION.tgz" -C "$SCRIPT_DIR/pkg" --strip-components=2 package/dist/browser package/dist/wasm
 echo ""
 echo "To serve the playground locally:"
 echo "  cd playground && python3 -m http.server 8080"
