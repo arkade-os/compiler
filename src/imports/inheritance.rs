@@ -205,18 +205,18 @@ impl fmt::Display for InheritanceError {
                 contract,
             } => write!(
                 f,
-                "{kind} '{name}' is inherited from bases where neither extends the other; \
+                "{kind} '{name}' is inherited along `is` paths from more than one base; \
                  override it in '{contract}' with `override({bases})`"
             ),
             InheritanceError::OverrideListMissing { kind, name, bases } => write!(
                 f,
-                "{kind} '{name}' is inherited from bases where neither extends the other; mark \
-                 it `override({bases})`"
+                "{kind} '{name}' is inherited along `is` paths from more than one base; mark it \
+                 `override({bases})`"
             ),
             InheritanceError::OverrideListUnneeded { kind, name } => write!(
                 f,
-                "{kind} '{name}' is not inherited from bases where neither extends the other, \
-                 so its `override` takes no list"
+                "{kind} '{name}' is not inherited along `is` paths from more than one base, so \
+                 its `override` takes no list"
             ),
             InheritanceError::OverrideListExtra {
                 kind,
@@ -225,7 +225,7 @@ impl fmt::Display for InheritanceError {
                 bases,
             } => write!(
                 f,
-                "'{base}' is no most derived base that defines {kind} '{name}'; mark it \
+                "'{base}' is not one of the bases `override` names for {kind} '{name}'; mark it \
                  `override({bases})`"
             ),
             InheritanceError::OverrideListDuplicate { kind, name, base } => write!(
@@ -502,7 +502,7 @@ fn constants(
 /// Check the functions and tapscripts of `own` and the contracts it extends against each other:
 /// each name and kind declared once per contract with one signature, a body implementing or
 /// replacing another marked `override` and replacing only `virtual` bodies, one inherited from
-/// bases where neither extends the other overridden with `override(A, B)` naming them, an
+/// more than one base along `is` paths overridden with `override(A, B)` naming them, an
 /// inherited spend group joined only where it is `virtual` or declared, and, in a deployable
 /// contract, one body for each; then the names they share with each other and with `constants`.
 /// A helper that stays in its file shares no name, and only an `override` of it is an error.
@@ -552,15 +552,32 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
         };
         let (kind, name) = (Kind::of(program, first).describe(), name_of(first));
         let (resolved, expected) = signature(program, first);
-        // The most derived contracts `section` extends that define this member: those no other of
-        // them extends.
-        let most_derived = |section: DefId| -> Vec<DefId> {
-            let ancestors: Vec<_> = (shared_group.iter())
-                .map(|&(ancestor, _)| ancestor)
-                .filter(|&ancestor| program.extends(section, ancestor))
+        // The contracts that define this member and that `section` reaches along an `is` path
+        // passing no other that does, in ancestry order: those a member of `section` overrides.
+        let overridden = |section: DefId| -> Vec<DefId> {
+            let defines = |contract: DefId| shared_group.iter().any(|&(s, _)| s == contract);
+            let (mut reached, mut walk) = (Vec::new(), vec![section]);
+            while let Some(contract) = walk.pop() {
+                let bases = program.bases.get(&contract).into_iter().flatten();
+                for base in bases.filter_map(|base| base.def) {
+                    if base == section
+                        || reached.contains(&base)
+                        || !program.abstracts.contains(&base)
+                    {
+                        continue;
+                    }
+                    reached.push(base);
+                    if !defines(base) {
+                        walk.push(base);
+                    }
+                }
+            }
+            let mut bases: Vec<_> = (shared_group.iter())
+                .map(|&(contract, _)| contract)
+                .filter(|contract| reached.contains(contract))
                 .collect();
-            let derived = |&a: &DefId| !ancestors.iter().any(|&b| program.extends(b, a));
-            ancestors.iter().copied().filter(derived).collect()
+            bases.dedup();
+            bases
         };
         for (n, &(section, member)) in shared_group.iter().enumerate() {
             if shared_group[..n].iter().any(|&(other, _)| other == section) {
@@ -632,7 +649,7 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
                 .filter(|&replaced| !replaces || shared(replaced))
                 .find(|&&(_, other)| !program.virtuals.contains(&other));
             let name = name.clone();
-            let bases = most_derived(section);
+            let bases = overridden(section);
             let error = match (program.overrides.contains(&member), replaces, fixed) {
                 (true, _, Some(&(owner, _))) => InheritanceError::NotVirtual {
                     kind,
@@ -656,9 +673,9 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
             };
             return Err(fail(error, at(section, member)));
         }
-        // A contract that inherits this member from bases where neither extends the other
-        // overrides it itself.
-        let bases = most_derived(own);
+        // A contract that inherits this member along `is` paths from more than one base overrides
+        // it itself.
+        let bases = overridden(own);
         if bases.len() > 1 && !shared_group.iter().any(|&(section, _)| section == own) {
             let error = InheritanceError::AmbiguousBody {
                 kind,
@@ -668,9 +685,9 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
             };
             return Err(fail(error, span(own)));
         }
-        // A deployable contract keeps the body of the one most derived contract that defines this
-        // member, which only declares it where no contract writes a body, since no declaration
-        // follows a body.
+        // Otherwise this contract or the one base it reaches the member in extends every other
+        // that defines it, so a deployable contract keeps a body unless every contract only
+        // declares the member, since no declaration follows a body.
         if program.abstracts.contains(&own) || shared_group.iter().any(|&(_, m)| has_body(m)) {
             continue;
         }
@@ -760,8 +777,8 @@ fn names(program: &Program, file: FileId, bases: &[DefId]) -> String {
     names.join(", ")
 }
 
-/// The error in the bases `member`'s `override` names, given `bases`, the most derived contracts
-/// that define it: where there is more than one, it lists them all, each once, and else none.
+/// The error in the bases `member`'s `override` names, given `bases`, the contracts it overrides
+/// a member of: where there is more than one, it lists them all, each once, and else none.
 fn override_list(
     program: &Program,
     member: DefId,
