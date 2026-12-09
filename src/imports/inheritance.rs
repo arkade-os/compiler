@@ -40,9 +40,9 @@ pub(crate) enum InheritanceError {
         kind: &'static str,
         name: String,
     },
-    DeclarationReplacesBody {
-        kind: &'static str,
+    DeclarationRepeated {
         name: String,
+        owner: String,
     },
     NotVirtual {
         kind: &'static str,
@@ -188,10 +188,9 @@ impl fmt::Display for InheritanceError {
                 f,
                 "{kind} '{name}' overrides an inherited body or declaration; mark it `override`"
             ),
-            InheritanceError::DeclarationReplacesBody { kind, name } => write!(
+            InheritanceError::DeclarationRepeated { name, owner } => write!(
                 f,
-                "{kind} '{name}' already has an inherited body, which a declaration cannot \
-                 replace"
+                "declaration '{name}' repeats the one inherited from '{owner}'"
             ),
             InheritanceError::NotVirtual { kind, name, owner } => write!(
                 f,
@@ -500,12 +499,13 @@ fn constants(
 }
 
 /// Check the functions and tapscripts of `own` and the contracts it extends against each other:
-/// each name and kind declared once per contract with one signature, a body implementing or
-/// replacing another marked `override` and replacing only `virtual` bodies, one inherited from
-/// more than one base along `is` paths overridden with `override(A, B)` naming them, an
-/// inherited spend group joined only where it is `virtual` or declared, and, in a deployable
-/// contract, one body for each; then the names they share with each other and with `constants`.
-/// A helper that stays in its file shares no name, and only an `override` of it is an error.
+/// each name and kind declared once per contract with one signature, no declaration of a member
+/// a contract inherits, a body implementing or replacing another marked `override` and replacing
+/// only `virtual` bodies, one inherited from more than one base along `is` paths overridden with
+/// `override(A, B)` naming them, an inherited spend group joined only where it is `virtual` or
+/// declared, and, in a deployable contract, one body for each; then the names they share with
+/// each other and with `constants`. A helper that stays in its file shares no name, and only an
+/// `override` of it is an error.
 fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result<(), LoadFailure> {
     let span = |def: DefId| program.defs[def].span;
     let name_of = |def: DefId| program.defs[def].name.clone();
@@ -638,11 +638,9 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
                 };
                 return Err(fail(error, at(section, member)));
             }
-            // A body overrides the declarations it inherits too.
-            let implements = has_body(member)
-                && (group.iter()).any(|&(ancestor, other)| {
-                    !has_body(other) && program.extends(section, ancestor)
-                });
+            // A body overrides the declarations it inherits too, and a declaration repeats them.
+            let implements = (group.iter())
+                .any(|&(ancestor, other)| !has_body(other) && program.extends(section, ancestor));
             let replaces = replaced.iter().any(shared) || joined.is_some() || implements;
             // A body that stays in its file is replaced only when no shared one is.
             let fixed = (replaced.iter())
@@ -668,7 +666,11 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
                 (false, true, _) if has_body(member) => {
                     InheritanceError::MissingOverride { kind, name }
                 }
-                (false, true, _) => InheritanceError::DeclarationReplacesBody { kind, name },
+                (false, true, _) => {
+                    let owner = joined.map_or_else(|| bases[0], |joined| program.owner(joined));
+                    let owner = name_of(owner);
+                    InheritanceError::DeclarationRepeated { name, owner }
+                }
                 _ => continue,
             };
             return Err(fail(error, at(section, member)));
@@ -686,8 +688,8 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
             return Err(fail(error, span(own)));
         }
         // Otherwise this contract or the one base it reaches the member in extends every other
-        // that defines it, so a deployable contract keeps a body unless every contract only
-        // declares the member, since no declaration follows a body.
+        // that defines it, so a deployable contract keeps a body unless one contract only
+        // declares the member, since no declaration follows a member its contract inherits.
         if program.abstracts.contains(&own) || shared_group.iter().any(|&(_, m)| has_body(m)) {
             continue;
         }

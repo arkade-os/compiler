@@ -1205,6 +1205,50 @@ fn an_override_lists_each_base_an_is_path_reaches_first() {
 }
 
 #[test]
+fn a_declaration_cannot_repeat_an_inherited_member() {
+    let a = "abstract contract A(pubkey ka) {
+  virtual function f(signature s);
+  virtual function g(signature s) { require(checkSig(s, ka)); }
+}";
+    let b = "abstract contract B() { virtual function f(signature s); }";
+    let mid = |own: &str| {
+        format!("import \"a.ark\"; import \"b.ark\"; abstract contract Mid(pubkey k) is A(k), B {{ {own} }}")
+    };
+    let f = "virtual override(A, B) function f(signature s) { require(checkSig(s, k)); }";
+    for (own, name) in [
+        ("virtual function f(signature s);".to_string(), "f"),
+        (format!("{f} virtual function g(signature s);"), "g"),
+        (
+            format!("{f} virtual function g(signature s) tapscript;"),
+            "g",
+        ),
+    ] {
+        let mid = mid(&own);
+        let sources = files(&[("mid.ark", &mid), ("a.ark", a), ("b.ark", b)]);
+        let [error]: [_; 1] = check("mid.ark", &sources).try_into().unwrap();
+        let message = format!("declaration '{name}' repeats the one inherited from 'A'");
+        assert_eq!(
+            (error.file.as_str(), error.message.as_str()),
+            ("mid.ark", message.as_str())
+        );
+        let span = error.span.unwrap();
+        assert_eq!(&mid[span.start..span.end], name);
+    }
+    // Two unrelated declarations are implemented where they meet.
+    let errors = check(
+        "mid.ark",
+        &files(&[("mid.ark", &mid("")), ("a.ark", a), ("b.ark", b)]),
+    );
+    assert_eq!(
+        errors[0].message,
+        "function 'f' is inherited along `is` paths from more than one base; override it in 'Mid' with `override(A, B)`"
+    );
+    let implemented = mid(f);
+    let sources = files(&[("mid.ark", &implemented), ("a.ark", a), ("b.ark", b)]);
+    assert_eq!(check("mid.ark", &sources), vec![]);
+}
+
+#[test]
 fn a_function_and_a_tapscript_from_unrelated_bases_are_no_spend_group() {
     let a =
         "abstract contract A(pubkey ka) { function f(signature s) { require(checkSig(s, ka)); } }";
