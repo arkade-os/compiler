@@ -185,7 +185,7 @@ import "mutual_exit.ark";
 import "timeout_refund.ark";
 contract Escrow(pubkey partyAPk, pubkey partyBPk, ..., ScriptPubKey partyAScript, int timeoutAt)
     is MutualExit(partyAPk, partyBPk), TimeoutRefund(partyAScript, timeoutAt) {
-  function complete(bytes32 oracleMsg, signature oracleSig) { ... }
+  override function complete(bytes32 oracleMsg, signature oracleSig) { ... }
   override function settle(signature aSig, signature bSig) { ... }
 }
 ```
@@ -210,12 +210,12 @@ virtual function name(<params>);                    // declaration: no body, abs
 virtual function name(<params>) tapscript;          // tapscript declaration
 virtual private function name(<params>) bool;       // helper declaration, return type optional
 virtual function name(<params>) { ... }             // a body a contract extending this one may replace
-override function name(<params>) { ... }            // replaces an inherited virtual body, and is final
-virtual override function name(<params>) { ... }    // replaces one, and may be replaced in turn
+override function name(<params>) { ... }            // implements a declaration or replaces a virtual body, and is final
+virtual override function name(<params>) { ... }    // implements or replaces one, and may be replaced in turn
 ```
 
-- A body implements a declaration without `override`, and replaces an inherited body only with it. `override` without an inherited body to replace is an error, as is a body that replaces one without `override` or a declaration that follows one. `virtual` comes before `override`, and both come before `private` or `static`.
-- Only a `virtual` body can be replaced, so the spend paths a base does not mark `virtual` stay as it wrote them. An `override` is an error when any body it replaces is not virtual, or when the only bodies of its name are helpers that [stay in their files](#order-and-scope), and the error names the contract that wrote that body. A declaration must be marked `virtual`, and a body implements it without either keyword. An override, like the body that implements a declaration, is final unless it is marked `virtual` too.
+- A body that implements an inherited declaration or replaces an inherited body is marked `override`. `override` with neither to implement or replace is an error, as is a body that implements or replaces one without `override`, or a declaration that follows an inherited body. `virtual` comes before `override`, and both come before `private` or `static`.
+- Only a `virtual` body can be replaced, so the spend paths a base does not mark `virtual` stay as it wrote them. An `override` is an error when any body it replaces is not virtual, or when the only bodies of its name are helpers that [stay in their files](#order-and-scope), and the error names the contract that wrote that body. A declaration must be marked `virtual`. An override, the body that implements a declaration included, is final unless it is marked `virtual` too.
 - A spend group counts as one member. Where a contract does not implement or override an inherited function itself, its tapscript named after that function replaces the function's default leaf, and its function named after an inherited tapscript takes that leaf into its group: each overrides the member whose group it joins and is marked `override`. Its tapscript that tweaks a key to an inherited function, as `tweak(k, fn)`, adds a leaf to that function's group and needs no keyword. Either way the inherited member must be virtual or a declaration, and the error names the contract that wrote it. A tapscript that replaces or implements an inherited one may stay in the group that one was in.
 - Only an abstract contract can mark a function `virtual`, since only an abstract contract can be extended; `virtual` in a contract that is not abstract or in a library is an error. Within its own contract, a virtual static helper is called unqualified, as `s(x)`: `A.s(x)` there is an error, since a contract extending `A` may replace the body.
 - Signatures must match: the parameter types in order, and a helper's return type and staticness. Parameter names may differ; the artifact uses the names of the body that is kept.

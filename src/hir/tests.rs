@@ -234,7 +234,7 @@ fn a_contract_inherits_the_winning_bodies_and_binds_through_its_bases() {
         function exit(signature sig) tapscript { require(older(delay)); require(checkSig(sig, owner)); }
     }";
     let left = "abstract contract Left(pubkey l) is Root(l, 144) {
-        function west(signature sig) { require(checkSig(sig, l)); }
+        override function west(signature sig) { require(checkSig(sig, l)); }
     }";
     let right = "abstract contract Right() is Root {
         override function spend(signature sig) { require(checkSig(sig, operator)); }

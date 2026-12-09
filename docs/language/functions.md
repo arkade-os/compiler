@@ -10,7 +10,7 @@ static function name(<params>) int { ... }     // Helper without access to const
 function name(<params>) tapscript { ... }      // L1 tapleaf, plain Bitcoin Script
 virtual function name(<params>);               // Declaration without a body, in an abstract contract
 virtual function name(<params>) { ... }        // A body a contract extending this abstract one may replace
-override function name(<params>) { ... }       // Replaces an inherited virtual body
+override function name(<params>) { ... }       // Implements a declaration or replaces an inherited virtual body
 ```
 
 [Abstract contracts](modules.md#abstract-contracts) covers declarations, `virtual`, `override` and how a contract inherits functions.

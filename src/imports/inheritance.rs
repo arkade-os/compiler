@@ -126,7 +126,8 @@ impl fmt::Display for InheritanceError {
         match self {
             InheritanceError::OverrideWithoutBase { kind, name } => write!(
                 f,
-                "{kind} '{name}' is marked `override` but inherits no body to replace"
+                "{kind} '{name}' is marked `override` but inherits no body or declaration to \
+                 override"
             ),
             InheritanceError::LibraryExtended { name } => write!(
                 f,
@@ -161,7 +162,7 @@ impl fmt::Display for InheritanceError {
             }
             InheritanceError::MissingOverride { kind, name } => write!(
                 f,
-                "{kind} '{name}' replaces an inherited body; mark it `override`"
+                "{kind} '{name}' overrides an inherited body or declaration; mark it `override`"
             ),
             InheritanceError::DeclarationReplacesBody { kind, name } => write!(
                 f,
@@ -450,11 +451,11 @@ fn constants(
 }
 
 /// Check the functions and tapscripts of `own` and the contracts it extends against each other:
-/// each name and kind declared once per contract with one signature, a body replacing another
-/// marked `override` and replacing only `virtual` bodies, an inherited spend group joined only
-/// where it is `virtual` or declared, and, in a deployable contract, one body for each; then the
-/// names they share with each other and with `constants`. A helper that stays in its file shares
-/// no name, and only an `override` of it is an error.
+/// each name and kind declared once per contract with one signature, a body implementing or
+/// replacing another marked `override` and replacing only `virtual` bodies, an inherited spend
+/// group joined only where it is `virtual` or declared, and, in a deployable contract, one body
+/// for each; then the names they share with each other and with `constants`. A helper that stays
+/// in its file shares no name, and only an `override` of it is an error.
 fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result<(), LoadFailure> {
     let span = |def: DefId| program.defs[def].span;
     let name_of = |def: DefId| program.defs[def].name.clone();
@@ -561,7 +562,12 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
                 };
                 return Err(fail(error, at(section, member)));
             }
-            let replaces = replaced.iter().any(shared) || joined.is_some();
+            // A body overrides the declarations it inherits too.
+            let implements = has_body(member)
+                && (group.iter()).any(|&(ancestor, other)| {
+                    !has_body(other) && program.extends(section, ancestor)
+                });
+            let replaces = replaced.iter().any(shared) || joined.is_some() || implements;
             // A body that stays in its file is replaced only when no shared one is.
             let fixed = (replaced.iter())
                 .filter(|&replaced| !replaces || shared(replaced))

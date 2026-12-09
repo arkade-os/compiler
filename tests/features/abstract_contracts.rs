@@ -39,7 +39,7 @@ contract Escrow(
   ScriptPubKey partyAScript, ScriptPubKey partyBScript, int amount, int timeoutAt
 ) is MutualExit(partyAPk, partyBPk), TimeoutRefund(partyAScript, timeoutAt) {
   @allow(unsigned-spend-path, "the oracle attestation authorizes the release, and output 0 pays party B")
-  function complete(bytes32 oracleMsg, signature oracleSig) {
+  override function complete(bytes32 oracleMsg, signature oracleSig) {
     require(sha256(oracleMsg) == oracleMessageHash, "unexpected attestation");
     require(checkSigFromStack(oracleSig, oraclePk, oracleMsg), "invalid oracle signature");
     require(tx.outputs[0].value >= amount, "party B underpaid");
@@ -565,8 +565,8 @@ abstract contract Mid(pubkey owner, int amount) is Base {
 }";
     let main = "import \"mid.ark\";
 contract Main(pubkey o, int a) is Mid(o, a) {
-  function pay(signature s, int value) { require(checkSig(s, o)); require(value >= a); }
-  function exit(signature sig) tapscript { require(older(operatorExitDelay)); require(checkSig(sig, o)); }
+  override function pay(signature s, int value) { require(checkSig(s, o)); require(value >= a); }
+  override function exit(signature sig) tapscript { require(older(operatorExitDelay)); require(checkSig(sig, o)); }
 }";
     let sources = [("main.ark", main), ("mid.ark", mid), ("base.ark", base)];
     assert_eq!(check("mid.ark", &files(&sources)), vec![]);
@@ -693,7 +693,7 @@ fn a_base_body_calls_a_helper_its_extender_implements() {
 }";
     let main = "import \"guarded.ark\";
 contract Main(pubkey owner, int limit) is Guarded(owner) {
-  private function allowed(int value) bool { return value <= limit; }
+  override private function allowed(int value) bool { return value <= limit; }
 }";
     let output = compile(&[("main.ark", main), ("guarded.ark", guarded)]).unwrap();
     assert!(arkade_asm(&output, "spend").contains("<limit>"));
@@ -702,8 +702,8 @@ contract Main(pubkey owner, int limit) is Guarded(owner) {
     // The extender names inherited constants and helpers unqualified.
     let constant = guarded.replace("{\n  virtual", "{\n  const int CAP = 9;\n  virtual");
     let uses = main.replace(
-        "{\n  private",
-        "{\n  function check(int value) { require(allowed(value) && value < CAP); }\n  private",
+        "{\n  override",
+        "{\n  function check(int value) { require(allowed(value) && value < CAP); }\n  override",
     );
     let output = compile(&[("main.ark", &uses), ("guarded.ark", &constant)]).unwrap();
     let check = arkade_asm(&output, "check");
@@ -721,7 +721,7 @@ fn a_path_may_require_through_a_helper_without_a_body() {
 }";
     let main = "import \"a.ark\";
 contract M(pubkey k) is A {
-  private function check(signature s) { require(checkSig(s, k)); }
+  override private function check(signature s) { require(checkSig(s, k)); }
 }";
     let sources = [("main.ark", main), ("a.ark", delegating)];
     assert_eq!(check("a.ark", &files(&sources)), vec![]);
@@ -764,7 +764,7 @@ fn a_lint_does_not_judge_a_helper_without_a_body() {
 }";
     let main = "import \"g.ark\";
 contract M(pubkey owner) is G {
-  private function authorized(signature s) bool { return checkSig(s, owner); }
+  override private function authorized(signature s) bool { return checkSig(s, owner); }
 }";
     let mid = "import \"g.ark\"; abstract contract Mid() is G {}";
     let sources = files(&[("main.ark", main), ("g.ark", guarded), ("mid.ark", mid)]);
@@ -795,7 +795,7 @@ fn a_call_in_an_inherited_body_runs_the_body_the_extender_keeps() {
         let [error]: [_; 1] = check("main.ark", &sources).try_into().unwrap();
         (error.file, error.message)
     };
-    let recursive = error("private function g(int x) bool { return h(x); }");
+    let recursive = error("override private function g(int x) bool { return h(x); }");
     assert_eq!(
         recursive,
         (
@@ -804,7 +804,7 @@ fn a_call_in_an_inherited_body_runs_the_body_the_extender_keeps() {
         )
     );
     let looping =
-        "private function g(int x) bool { for (i) in 0..101 { require(x != i); } return true; }";
+        "override private function g(int x) bool { for (i) in 0..101 { require(x != i); } return true; }";
     let (file, message) = error(looping);
     assert!(
         file == "b.ark" && message.contains("loop unrolls 10100 iterations"),
@@ -857,7 +857,7 @@ fn a_private_function_has_its_own_script_where_a_kept_tapscript_tweaks_it() {
         ),
         (
             declared,
-            "private function g(signature s) { if (tx.numInputs == 1) { require(checkSig(s, o)); } }",
+            "override private function g(signature s) { if (tx.numInputs == 1) { require(checkSig(s, o)); } }",
             "function 'g' has a spend path with no require()",
         ),
         (
@@ -877,11 +877,11 @@ fn a_private_function_has_its_own_script_where_a_kept_tapscript_tweaks_it() {
   function f(signature s) { require(checkSig(s, k)); g(s); }
 }";
     let tweaking = "import \"a.ark\"; contract M1(pubkey x) is A(x) {
-  private function check(signature s) { require(checkSig(s, x)); }
+  override private function check(signature s) { require(checkSig(s, x)); }
   function t(signature s) tapscript { require(checkSig(s, tweak(operator, g))); }
 }";
     let plain = "import \"a.ark\"; contract M2(pubkey x) is A(x) {
-  private function check(signature s) { if (tx.numInputs == 1) { require(checkSig(s, x)); } }
+  override private function check(signature s) { if (tx.numInputs == 1) { require(checkSig(s, x)); } }
 }";
     let both = "import \"m1.ark\"; import \"m2.ark\"; contract E(pubkey x) {
   function spend(signature s) { require(checkSig(s, x)); require(tx.outputs[0].script == new M1(x)); require(tx.outputs[1].script == new M2(x)); }
@@ -900,24 +900,24 @@ fn overrides_declarations_and_bindings_follow_the_rules() {
     let allow = "  @allow(unsigned-spend-path, \"the oracle attestation authorizes the release, and output 0 pays party B\")\n";
     for (from, to, message) in [
         (
-            "function complete(",
+            "override function complete(",
             "function completed(",
             "function 'complete' declared in 'TimeoutRefund' (timeout_refund.ark) has no body",
         ),
         (
             "override function settle",
             "function settle",
-            "function 'settle' replaces an inherited body; mark it `override`",
+            "function 'settle' overrides an inherited body or declaration; mark it `override`",
         ),
         (
-            "  function complete(",
-            "  override function complete(",
-            "function 'complete' is marked `override` but inherits no body to replace",
+            "override function complete",
+            "function complete",
+            "function 'complete' overrides an inherited body or declaration; mark it `override`",
         ),
         (
             "override function settle",
             "override function settles",
-            "function 'settles' is marked `override` but inherits no body to replace",
+            "function 'settles' is marked `override` but inherits no body or declaration to override",
         ),
         (
             "function complete(bytes32 oracleMsg",
@@ -950,8 +950,8 @@ fn overrides_declarations_and_bindings_follow_the_rules() {
             "'cancel' is both a function in 'TimeoutRefund' and a private function in 'Escrow'",
         ),
         (
-            "function complete(",
-            "function placeholder() { require(tx.outputs[0].script == new MutualExit(partyAPk, partyBPk)); }\n  function complete(",
+            "override function complete(",
+            "function placeholder() { require(tx.outputs[0].script == new MutualExit(partyAPk, partyBPk)); }\n  override function complete(",
             "abstract contract 'MutualExit' cannot be instantiated",
         ),
     ] {
@@ -972,7 +972,7 @@ abstract contract A(pubkey k) {
     let main = |cap: &str| {
         format!(
             "import \"a.ark\"; import \"{cap}\"; contract M(pubkey o) is A(o) {{
-  private function ok(Cap c, int[2] xs) bool {{ return c.a == xs[0]; }}
+  override private function ok(Cap c, int[2] xs) bool {{ return c.a == xs[0]; }}
 }}"
         )
     };
@@ -1298,7 +1298,7 @@ fn only_a_virtual_spend_group_can_be_joined() {
         (
             "function pay(signature s, signature op) tapscript { require(checkMultisig([o, tweak(operator, pay)], [s, op])); }",
             "pay",
-            "tapscript 'pay' replaces an inherited body; mark it `override`".into(),
+            "tapscript 'pay' overrides an inherited body or declaration; mark it `override`".into(),
         ),
     ] {
         for modifier in ["", "abstract "] {
@@ -1396,14 +1396,14 @@ fn the_implementation_of_a_declaration_is_final_unless_virtual() {
 }";
     let sources =
         |middle: &str| compile(&[("main.ark", main), ("mid.ark", middle), ("d.ark", declared)]);
-    let error = sources(&middle("")).unwrap_err();
+    let error = sources(&middle("override ")).unwrap_err();
     assert!(
         error.contains(
             "function 'f' in 'Mid' is not virtual, so it cannot be overridden; mark it `virtual`"
         ),
         "{error}"
     );
-    sources(&middle("virtual ")).unwrap();
+    sources(&middle("virtual override ")).unwrap();
 }
 
 #[test]
@@ -1533,7 +1533,7 @@ fn a_virtual_or_declared_helper_is_a_hook() {
 }";
     let main = "import \"a.ark\"; contract M(pubkey o) is A(o) {
   override private function above(int x) bool { return x > 3; }
-  private function below(int x) bool { return x < 9; }
+  override private function below(int x) bool { return x < 9; }
 }";
     let output = compile(&[("main.ark", main), ("a.ark", hooked)]).unwrap();
     let f = arkade_asm(&output, "f");
