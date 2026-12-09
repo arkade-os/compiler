@@ -198,6 +198,8 @@ pub(crate) struct Program {
     pub(crate) file_scoped: HashSet<DefId>,
     /// Each contract's `is` clause.
     pub(crate) bases: HashMap<DefId, Vec<Base>>,
+    /// See [`Program::ancestry`].
+    ancestries: HashMap<DefId, Vec<DefId>>,
     /// The bases each `override(A, B)` names, by the function or tapscript it marks.
     pub(crate) override_lists: HashMap<DefId, Vec<Base>>,
     /// See [`Program::inherited_member`].

@@ -67,6 +67,7 @@ impl Program {
         self.override_lists.extend(lists);
         self.bases.insert(owner, resolve(&module.ast.bases));
         let ancestry = self.ancestry(owner);
+        self.ancestries.insert(owner, ancestry.clone());
         let mut inherited: HashMap<(DefKind, String), DefId> = HashMap::new();
         for &ancestor in &ancestry[..ancestry.len() - 1] {
             for &member in self.children.get(&ancestor).into_iter().flatten() {
@@ -166,11 +167,14 @@ impl Program {
     }
 
     /// `contract` after each abstract contract its `is` clauses reach, each once: a depth-first
-    /// walk, left to right, that puts every contract after the contracts it extends.
+    /// walk, left to right, that puts every contract after the contracts it extends, kept once
+    /// `extend` has resolved the contract's `is` clause.
     pub(crate) fn ancestry(&self, contract: DefId) -> Vec<DefId> {
-        // ponytail: rebuilt on every call, `extends` and `inherited` included, with a linear
-        // `contains`, so quadratic in a hierarchy's size, which is a handful of contracts. Cache
-        // it per contract in `extend` if hierarchies grow.
+        if let Some(ancestry) = self.ancestries.get(&contract) {
+            return ancestry.clone();
+        }
+        // ponytail: `extends` scans the copy, linear in a hierarchy's size, which is a handful
+        // of contracts; index each ancestry in a set if hierarchies grow to hundreds.
         fn walk(program: &Program, contract: DefId, order: &mut Vec<DefId>) {
             if order.contains(&contract) {
                 return;
