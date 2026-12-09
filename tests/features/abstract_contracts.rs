@@ -730,6 +730,43 @@ fn a_dependency_error_is_located_at_an_instantiation_the_contract_compiles() {
 }
 
 #[test]
+fn an_importer_calls_a_static_helper_as_the_contract_resolves_its_callees() {
+    let base = "abstract contract Base(pubkey k) {
+  virtual static function h(int x) int { return x + 1; }
+  virtual static function f(int x) int { return h(x) * 2; }
+  static function p(int x) int { return x - 3; }
+  virtual static function q(int x) int { return p(x); }
+  function spendB(signature s) { require(checkSig(s, k)); }
+}";
+    let extending = |modifier: &str, name: &str| {
+        format!(
+            "import \"base.ark\"; {modifier}contract {name}(pubkey o) is Base(o) {{
+  override static function h(int x) int {{ return x + 9; }}
+  static function g(int x) int {{ return f(x) + q(x); }}
+  function spend(signature s) {{ require(checkSig(s, o)); }}
+}}"
+        )
+    };
+    let user = "import \"child.ark\"; import \"mid.ark\"; contract User(pubkey u) {
+  function a(signature s, int x) { require(checkSig(s, u)); require(Child.g(x) > 5); }
+  function b(signature s, int x) { require(checkSig(s, u)); require(Mid.g(x) > 5); }
+}";
+    let output = compile(&[
+        ("user.ark", user),
+        ("child.ark", &extending("", "Child")),
+        ("mid.ark", &extending("abstract ", "Mid")),
+        ("base.ark", base),
+    ])
+    .unwrap();
+    // `f` runs the override of `h`, and `q` the helper that stays in Base's file.
+    let calls = "OP_DUP 9 OP_ADD 2 OP_MUL OP_OVER 3 OP_SUB OP_ADD 5 OP_GREATERTHAN";
+    for function in ["a", "b"] {
+        let asm = arkade_asm(&output, function);
+        assert!(asm.contains(calls), "{function}: {asm}");
+    }
+}
+
+#[test]
 fn a_base_body_calls_a_helper_its_extender_implements() {
     let guarded = "abstract contract Guarded(pubkey owner) {
   virtual private function allowed(int value) bool;

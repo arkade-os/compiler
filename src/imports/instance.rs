@@ -30,7 +30,8 @@ pub(super) fn constants(program: &Program, owner: DefId, loaded: &Loaded) -> Vec
 /// Put the functions, then the tapscripts, that `owner` inherits before `contract`'s own, with the
 /// helpers that stay in their files which those functions call, each copied from the prepared
 /// AST of the file that wrote it: with the structs, contracts and libraries it names by this
-/// file's names in `locals`, and each base parameter replaced by what `owner` binds it to.
+/// file's names in `locals`, and each base parameter replaced by what `owner`, when it is
+/// deployable, binds it to.
 pub(super) fn inherit(
     contract: &mut Contract,
     program: &Program,
@@ -38,9 +39,7 @@ pub(super) fn inherit(
     loaded: &Loaded,
     locals: &HashMap<Declaration, String>,
 ) -> Result<(), CompileError> {
-    let Some(instance) = program.instance(owner) else {
-        return Ok(());
-    };
+    let bindings = program.instance(owner).map(|instance| &instance.bindings);
     let (mut functions, mut tapscripts) = (Vec::new(), Vec::new());
     let members = program.inherited_functions(owner).into_iter();
     for member in members.chain(program.inherited(owner, DefKind::Tapscript)) {
@@ -51,7 +50,7 @@ pub(super) fn inherit(
         let mut names = HashMap::new();
         for parameter in program.children(program.owner(member), DefKind::Parameter) {
             let name = program.defs[parameter].name.clone();
-            match instance.bindings.get(&parameter) {
+            match bindings.and_then(|bindings| bindings.get(&parameter)) {
                 Some(Binding::Value(value)) => {
                     literals.insert(name, value.clone());
                 }

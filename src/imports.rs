@@ -350,8 +350,8 @@ fn declaration((path, name): &Declaration) -> String {
 struct Module {
     /// The file's own declarations, typed, with the structs and helpers its imports reach.
     contract: Contract,
-    /// When the contract extends abstract contracts, `contract` with the members it inherits,
-    /// which code generation compiles.
+    /// When the contract extends abstract contracts, `contract` with the members it inherits:
+    /// what code generation compiles, and the static helpers an importer copies.
     // TODO(ir): goes with `instance::inherit`, which builds it, once emission reads the HIR.
     merged: Option<Contract>,
     structs: HashSet<String>,
@@ -1509,8 +1509,12 @@ fn load(
                 }
             }
             let owner = renames.get(&imported.name).unwrap_or(&imported.name);
-            for function in imported.functions.iter().filter(|f| f.is_static) {
+            // The helpers it inherits are its own to an importer, and run what it resolves the
+            // names they call to.
+            let merged = loaded.modules[dependency].merged.as_ref();
+            for function in (merged.unwrap_or(imported).functions.iter()).filter(|f| f.is_static) {
                 let mut function = function.clone();
+                function.origin = None;
                 rename_function(&mut function, renames)?;
                 if !function.is_imported() {
                     function.name = format!("{owner}.{}", function.name);
@@ -1554,8 +1558,15 @@ fn load(
         // The inherited constants, first in the list, are folded into this file's code, and an
         // importer reaches them through the file that declares them.
         contract.constants.drain(..inherited_constants);
-        let instance = extending.and_then(|owner| collected.program.instance(owner));
-        let merged = instance.map(|_| contract.clone());
+        let merged = match extending {
+            Some(owner) if contract.is_abstract && collected.program.ancestry(owner).len() > 1 => {
+                let mut merged = contract.clone();
+                instance::inherit(&mut merged, &collected.program, owner, loaded, &locals)?;
+                Some(merged)
+            }
+            owner => (owner.and_then(|owner| collected.program.instance(owner)))
+                .map(|_| contract.clone()),
+        };
         contract.functions.retain(|f| f.origin.is_none());
         contract.tapscripts.retain(|t| t.origin.is_none());
         loaded.modules.insert(
