@@ -20,7 +20,8 @@ use crate::hir::body::{
 use crate::hir::consts;
 use crate::hir::ty::Ty;
 use crate::hir::typeck::{self, Types};
-use crate::hir::{DefId, DefKind, FileId, Program};
+use crate::hir::{self, DefId, DefKind, FileId, Instance, Program};
+use crate::language::constants::ConstantError;
 use crate::language::types::{resolved, ArkType};
 use crate::models::{self, group_io_source, GroupIOSource, Path, Segment, TypeName};
 use crate::opcodes::assembly::Op;
@@ -69,18 +70,23 @@ enum Group {
 
 pub(crate) fn check(program: &Program, file: FileId, issues: &mut Vec<ValidationIssue>) {
     for (mut checker, statements) in checkers(program, file) {
+        let first = issues.len();
         checker.statements(statements, issues);
+        checker.place(&mut issues[first..]);
     }
 }
 
-/// A checker for each function `file` declares, with its statements.
+/// A checker for each function `file` declares, then, when its contract is an [`Instance`], for
+/// each function of another file it compiles, with its statements.
 pub(crate) fn checkers(program: &Program, file: FileId) -> Vec<(Checker<'_>, &[StmtId])> {
-    let owner = program.files[file].contract;
-    let functions = owner
-        .into_iter()
-        .flat_map(|owner| program.children(owner, DefKind::Function));
-    functions
-        .filter_map(|function| Checker::of(program, function))
+    let Some(owner) = program.files[file].contract else {
+        return Vec::new();
+    };
+    let instance = program.instance(owner);
+    let inherited = instance.map(|_| program.inherited_functions(owner));
+    let functions = program.children(owner, DefKind::Function);
+    (functions.chain(inherited.into_iter().flatten()))
+        .filter_map(|function| Checker::of(program, instance, function))
         .collect()
 }
 
@@ -91,6 +97,8 @@ pub(crate) struct Checker<'a> {
     pub(crate) function: DefId,
     pub(crate) body: &'a Body,
     pub(crate) map: &'a BodySourceMap,
+    /// The instance whose body this is, its own or inherited.
+    pub(crate) instance: Option<&'a Instance>,
     types: &'a Types,
     /// Whether each local is initialized on every path to the statement being checked.
     initialized: HashMap<LocalId, bool>,
@@ -101,13 +109,17 @@ pub(crate) struct Checker<'a> {
 }
 
 impl<'a> Checker<'a> {
-    /// A checker for `function`, wherever it is declared, with its statements.
-    pub(crate) fn of(program: &'a Program, function: DefId) -> Option<(Self, &'a [StmtId])> {
+    /// A checker for `function`, wherever it is declared, in `instance`, with its statements.
+    pub(crate) fn of(
+        program: &'a Program,
+        instance: Option<&'a Instance>,
+        function: DefId,
+    ) -> Option<(Self, &'a [StmtId])> {
         let file = program.defs[function].file;
         let owner = program.files[file].contract?;
         let (body, map, statements) = program.function_body(function)?;
         let types = program.typeck.get(&function)?;
-        let checker = Checker::new(program, file, owner, function, (body, map), types);
+        let checker = Checker::new(program, file, owner, function, (body, map), types, instance);
         Some((checker, statements))
     }
 
@@ -118,6 +130,7 @@ impl<'a> Checker<'a> {
         function: DefId,
         (body, map): (&'a Body, &'a BodySourceMap),
         types: &'a Types,
+        instance: Option<&'a Instance>,
     ) -> Self {
         Checker {
             program,
@@ -126,6 +139,7 @@ impl<'a> Checker<'a> {
             function,
             body,
             map,
+            instance,
             types,
             initialized: HashMap::new(),
             loops: HashSet::new(),
@@ -154,6 +168,40 @@ impl<'a> Checker<'a> {
         self.program.defs[self.function].name.clone()
     }
 
+    /// The value of `expr`, built from literals, constants, operators and the parameters the
+    /// instance binds to values.
+    pub(crate) fn constant(&self, expr: ExprId) -> Result<String, ConstantError> {
+        consts::evaluate_in(self.program, self.instance, self.body, expr)
+    }
+
+    /// The contract whose members this body's calls reach: the instance, else its own.
+    pub(crate) fn contract(&self) -> DefId {
+        self.instance
+            .map_or(self.owner, |instance| instance.contract)
+    }
+
+    /// The file this body is in, when it is not the instance's.
+    pub(crate) fn origin(&self) -> Option<String> {
+        let checked = self.program.defs[self.contract()].file;
+        (checked != self.file).then(|| self.program.files[self.file].path.clone())
+    }
+
+    /// `error` at `span` in this body's file.
+    pub(crate) fn issue(&self, error: ValidationError, span: Span) -> ValidationIssue {
+        ValidationIssue {
+            file: self.origin(),
+            ..error.at(span)
+        }
+    }
+
+    /// Puts `issues`, found in this body, in its file.
+    pub(crate) fn place(&self, issues: &mut [ValidationIssue]) {
+        let file = self.origin();
+        for issue in issues {
+            issue.file.clone_from(&file);
+        }
+    }
+
     /// Whether `expr` is a literal, a negated one, or reads a whole constant, which the AST
     /// folds to one.
     pub(crate) fn is_literal(&self, expr: ExprId) -> bool {
@@ -168,14 +216,36 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether `a` and `b` are the same expression, a constant being the same as its value.
+    /// Whether `a` and `b` are the same expression, a constant being the same as its value and a
+    /// parameter the instance binds to one of its own being that one.
     pub(crate) fn same(&self, a: ExprId, b: ExprId) -> bool {
         let value = |expr| self.is_literal(expr).then(|| self.evaluate(expr)).flatten();
-        self.body.same(a, b, &value)
+        let bound = |res| match res {
+            Res::Def(def) => Res::Def(self.bound_def(def)),
+            _ => res,
+        };
+        self.body.same(a, b, &value, &bound)
     }
 
+    /// The instance's own constructor parameter it binds `def` to, else `def`.
+    pub(crate) fn bound_def(&self, def: DefId) -> DefId {
+        match self.instance.and_then(|i| i.bindings.get(&def)) {
+            Some(&hir::Binding::Parameter(own)) => own,
+            _ => def,
+        }
+    }
+
+    /// Whether `place` reads a constant, or a parameter the instance binds to a value: what the
+    /// AST folds to a value.
     fn is_constant(&self, place: &Place) -> bool {
-        matches!(place.res, Res::Def(def) if self.program.defs[def].kind == DefKind::Constant)
+        let Res::Def(def) = place.res else {
+            return false;
+        };
+        let bound = self
+            .instance
+            .and_then(|instance| instance.bindings.get(&def));
+        self.program.defs[def].kind == DefKind::Constant
+            || matches!(bound, Some(hir::Binding::Value(_)))
     }
 
     /// The binding `place`'s root names.
@@ -338,7 +408,7 @@ impl<'a> Checker<'a> {
                 self.frames.pop();
             }
             Stmt::ForCount { count, body } => {
-                let count = consts::evaluate_expr(self.program, self.body, *count);
+                let count = self.constant(*count);
                 if count
                     .ok()
                     .and_then(|count| count.parse::<usize>().ok())
@@ -354,7 +424,7 @@ impl<'a> Checker<'a> {
                 end,
                 body,
             } => {
-                let bound = |bound| consts::evaluate_expr(self.program, self.body, bound).ok();
+                let bound = |bound| self.constant(bound).ok();
                 let range = match (bound(*start), bound(*end)) {
                     (Some(start), Some(end)) => (start.parse().ok()).zip(end.parse().ok()),
                     _ => None,
@@ -1265,7 +1335,7 @@ impl<'a> Checker<'a> {
     pub(crate) fn access_path(&self, expr: ExprId) -> Option<Place> {
         let index = |index: ExprId| {
             let literal = matches!(self.node(index), Expr::Literal(_));
-            let value = consts::evaluate_expr(self.program, self.body, index).ok();
+            let value = self.constant(index).ok();
             literal.then(|| value?.parse().ok()).flatten().unwrap_or(0)
         };
         let (mut place, segment) = match self.node(expr) {
@@ -1409,7 +1479,7 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        consts::evaluate_expr(self.program, self.body, expr).ok()
+        self.constant(expr).ok()
     }
 
     /// `-…-literal`'s sign and digits.
@@ -1437,10 +1507,30 @@ impl<'a> Checker<'a> {
     }
 
     fn width(&self, expr: ExprId) -> Option<usize> {
-        let typed = |expr| match self.ty(expr) {
-            ArkType::Bytes20 => Some(20),
-            ArkType::Bytes32 => Some(32),
-            _ => None,
+        let typed = |expr| {
+            // A parameter the instance binds to a value is as wide as that value.
+            let bound = self.is_literal(expr).then(|| self.constant(expr).ok());
+            if let Some(hex) = bound
+                .flatten()
+                .as_deref()
+                .and_then(|v| v.strip_prefix("0x"))
+            {
+                return Some(hex.len() / 2);
+            }
+            // A parameter the instance binds to one of its own is as wide as that one.
+            let ty = match self.node(expr) {
+                Expr::Path(Place {
+                    res: Res::Def(def),
+                    segments,
+                    ..
+                }) if segments.is_empty() => self.ark(&self.program.def_ty(self.bound_def(*def))),
+                _ => self.ty(expr),
+            };
+            match ty {
+                ArkType::Bytes20 => Some(20),
+                ArkType::Bytes32 => Some(32),
+                _ => None,
+            }
         };
         typeck::width(self.program, self.body, expr, &typed)
     }
@@ -1594,7 +1684,7 @@ impl<'a> Checker<'a> {
             }
         }
         for (index, &operand) in operands.iter().enumerate() {
-            let value = consts::evaluate_expr(self.program, self.body, operand).ok();
+            let value = self.constant(operand).ok();
             if let Some(error) = value.and_then(|value| operands::domain_error(name, index, value))
             {
                 issues.push(ValidationError::OperandDomain(error).at(self.span(operand)));
@@ -1605,7 +1695,7 @@ impl<'a> Checker<'a> {
                 if self.ty(operand) != ArkType::Int {
                     continue;
                 }
-                if let Ok(value) = consts::evaluate_expr(self.program, self.body, operand) {
+                if let Ok(value) = self.constant(operand) {
                     if Op::Push(value).pushes_more_than(64) {
                         let error = ValidationError::ModExpOperandSize { operand: label };
                         issues.push(error.at(self.span(operand)));
@@ -1618,7 +1708,7 @@ impl<'a> Checker<'a> {
         if let ("checkMultisig", Some(ArkType::Array(_, count)), Some(&threshold)) =
             (name, keys, operands.get(2))
         {
-            if let Ok(value) = consts::evaluate_expr(self.program, self.body, threshold) {
+            if let Ok(value) = self.constant(threshold) {
                 if value.parse::<usize>().map_or(true, |t| t == 0 || t > count) {
                     let error = ValidationError::MultisigThreshold { value };
                     issues.push(error.at(self.span(threshold)));
@@ -1770,7 +1860,7 @@ impl<'a> Checker<'a> {
         if self.ty(gidx) != ArkType::Int || !self.is_literal_expression(gidx) {
             return;
         }
-        match consts::evaluate_expr(self.program, self.body, gidx) {
+        match self.constant(gidx) {
             Ok(v) if v.parse::<u16>().is_ok() => {}
             Ok(value) => issues.push(ValidationError::GidxOutOfRange { value }.at(self.span(gidx))),
             Err(error) => {

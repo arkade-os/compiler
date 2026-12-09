@@ -23,6 +23,13 @@ pub(crate) fn function_pair_is_tapscript(pair: &Pair<Rule>) -> bool {
 pub(crate) fn parse_named_tapscript(pair: Pair<Rule>) -> Result<NamedTapscript, CompileError> {
     let declaration = pair.as_span().into();
     let mut inner = pair.into_inner().peekable();
+    let is_virtual = inner
+        .next_if(|p| p.as_rule() == Rule::virtual_keyword)
+        .is_some();
+    let is_override = inner
+        .next_if(|p| p.as_rule() == Rule::override_keyword)
+        .is_some();
+    let override_list = super::parse_override_list(&mut inner);
     if let Some(visibility) = inner.next_if(|p| p.as_rule() == Rule::function_visibility) {
         let visibility = visibility.as_str().to_string();
         return Err(ParseError::TapscriptVisibility { visibility }.into());
@@ -39,8 +46,12 @@ pub(crate) fn parse_named_tapscript(pair: Pair<Rule>) -> Result<NamedTapscript, 
     let block = inner.next().ok_or(ParseError::Missing {
         part: "tapscript body",
     })?;
+    let mut statements = block.into_inner().peekable();
+    let has_body = statements
+        .next_if(|p| p.as_rule() == Rule::no_body)
+        .is_none();
     let mut requires = Vec::new();
-    for stmt in block.into_inner() {
+    for stmt in statements {
         if stmt.as_rule() == Rule::tap_require_stmt {
             let mut inner = stmt.into_inner();
             let expr = inner.next().ok_or(ParseError::Empty {
@@ -78,6 +89,11 @@ pub(crate) fn parse_named_tapscript(pair: Pair<Rule>) -> Result<NamedTapscript, 
         inputs,
         requires,
         items: Vec::new(),
+        has_body,
+        is_override,
+        override_list,
+        is_virtual,
+        origin: None,
     })
 }
 

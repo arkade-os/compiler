@@ -359,18 +359,20 @@ impl Body {
         }
     }
     /// Whether `a` and `b` are the same expression: the same names, operators and literals. Two
-    /// expressions `value` gives a constant for are the same when their constants are.
+    /// expressions `value` gives a constant for are the same when their constants are, and two
+    /// names are the same when `res` resolves them to one.
     pub(crate) fn same(
         &self,
         a: ExprId,
         b: ExprId,
         value: &dyn Fn(ExprId) -> Option<String>,
+        res: &dyn Fn(Res) -> Res,
     ) -> bool {
         use Expr as E;
         if let (Some(a), Some(b)) = (value(a), value(b)) {
             return a == b;
         }
-        let place = |p: &Place, q: &Place| p.res == q.res && p.segments == q.segments;
+        let place = |p: &Place, q: &Place| res(p.res) == res(q.res) && p.segments == q.segments;
         let node = match (&self.exprs[a], &self.exprs[b]) {
             (E::Path(p), E::Path(q))
             | (E::ArrayIndex { array: p, .. }, E::ArrayIndex { array: q, .. }) => place(p, q),
@@ -470,7 +472,7 @@ impl Body {
             && left
                 .iter()
                 .zip(&right)
-                .all(|(&a, &b)| self.same(a, b, value))
+                .all(|(&a, &b)| self.same(a, b, value, res))
     }
 }
 

@@ -36,7 +36,6 @@ const PENDING: &[(&str, &str)] = &[
     ("compiler", "imports"),
     ("lint", "compiler"),
     ("parser", "compiler"),
-    ("parser", "validator"),
 ];
 
 fn layer(module: &str) -> usize {

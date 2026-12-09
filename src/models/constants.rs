@@ -1,6 +1,5 @@
 //! Constant evaluation over the AST, for the stages that still read it.
 
-use std::collections::HashMap;
 use std::result;
 
 use super::{Constant, ExprKind, Expression, Path};
@@ -31,31 +30,6 @@ pub(crate) fn evaluate(
         }
         _ => Err(ConstantError::NotConstantExpression),
     }
-}
-
-/// The value of the constant `path` names among `constants`, evaluating its initializer and the
-/// constants that reads, or `None` when it does not evaluate.
-// TODO(ir): for `requireRenewal`'s window, which the parser checks until lowering expands it.
-pub(crate) fn value_of(path: &Path, constants: &[Constant]) -> Option<String> {
-    type Known = HashMap<String, String>;
-    fn value(key: &str, constants: &[Constant], depth: usize, known: &mut Known) -> Result<String> {
-        if let Some(value) = known.get(key) {
-            return Ok(value.clone());
-        }
-        let constant = constants.iter().find(|c| c.name == key);
-        let constant = constant.ok_or_else(|| ConstantError::UnknownConstant {
-            name: key.to_string(),
-        })?;
-        if depth >= 128 {
-            return Err(ConstantError::TooDeep);
-        }
-        let value = evaluate(&constant.value, &mut |path| {
-            value(&path.key(), constants, depth + 1, known)
-        })?;
-        known.insert(key.to_string(), value.clone());
-        Ok(value)
-    }
-    value(&path.key(), constants, 0, &mut HashMap::new()).ok()
 }
 
 /// The literal value of the constant `path` names among `constants`.

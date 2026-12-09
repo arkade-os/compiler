@@ -207,7 +207,8 @@ fn fold_type(declared_type: &mut TypeName, values: &HashMap<String, String>) -> 
     fold_type(element, values)
 }
 
-fn fold_statements(
+/// Replace each name in `values` that `statements` read by its value.
+pub(crate) fn fold_statements(
     statements: &mut [LocatedStatement],
     values: &HashMap<String, String>,
 ) -> Result<(), CompileError> {

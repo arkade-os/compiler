@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::result;
 
 use super::body::{Body, Expr, ExprId, Res, Root, Type};
-use super::{DefId, DefKind, Program};
+use super::{Binding, DefId, DefKind, Instance, Program};
 use crate::language::constants::{self, ConstantError};
 use crate::models::TypeName;
 
@@ -20,6 +20,7 @@ pub(crate) fn evaluate(
 ) -> HashMap<DefId, Result<String>> {
     let mut evaluator = Evaluator {
         program,
+        instance: None,
         values: HashMap::new(),
         active: Vec::new(),
     };
@@ -32,8 +33,19 @@ pub(crate) fn evaluate(
 
 /// The value of `expr`, an expression of `body` built from literals, constants and operators.
 pub(crate) fn evaluate_expr(program: &Program, body: &Body, expr: ExprId) -> Result<String> {
+    evaluate_in(program, None, body, expr)
+}
+
+/// [`evaluate_expr`] in `instance`, where a parameter it binds to a value reads as that value.
+pub(crate) fn evaluate_in(
+    program: &Program,
+    instance: Option<&Instance>,
+    body: &Body,
+    expr: ExprId,
+) -> Result<String> {
     let mut evaluator = Evaluator {
         program,
+        instance,
         values: HashMap::new(),
         active: Vec::new(),
     };
@@ -62,6 +74,7 @@ pub(crate) fn operands(program: &Program, body: &Body, expr: ExprId) -> Vec<Expr
 
 struct Evaluator<'a> {
     program: &'a Program,
+    instance: Option<&'a Instance>,
     values: HashMap<DefId, Result<String>>,
     /// The constants being evaluated, outermost first.
     active: Vec<DefId>,
@@ -115,6 +128,22 @@ impl Evaluator<'_> {
         result
     }
 
+    /// The value of the constant, or of the parameter the instance binds to one, `expr` reads.
+    fn read(&mut self, body: &Body, expr: ExprId) -> Result<String> {
+        let bound = match &body.exprs[expr] {
+            Expr::Path(place) if place.segments.is_empty() => match place.res {
+                Res::Def(def) => self.instance.and_then(|i| i.bindings.get(&def)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(Binding::Value(value)) = bound {
+            return Ok(value.clone());
+        }
+        let constant = self.constant(body, expr)?;
+        self.value(constant)
+    }
+
     /// The constant `place` reads, or the error naming what it reads instead.
     fn constant(&self, body: &Body, expr: ExprId) -> Result<DefId> {
         let Expr::Path(place) = &body.exprs[expr] else {
@@ -138,10 +167,7 @@ impl Evaluator<'_> {
     fn kind(&mut self, body: &Body, expr: ExprId) -> Result<&'static str> {
         match &body.exprs[expr] {
             Expr::Literal(text) => Ok(constants::kind(text)),
-            Expr::Path(_) => {
-                let constant = self.constant(body, expr)?;
-                Ok(constants::kind(&self.value(constant)?))
-            }
+            Expr::Path(_) => Ok(constants::kind(&self.read(body, expr)?)),
             Expr::Unary { op, value } => constants::unary_kind(*op, self.kind(body, *value)?),
             Expr::BinaryOp { left, op, right } => {
                 let left = self.kind(body, *left)?;
@@ -154,10 +180,7 @@ impl Evaluator<'_> {
     fn evaluate(&mut self, body: &Body, expr: ExprId) -> Result<String> {
         match &body.exprs[expr] {
             Expr::Literal(text) => Ok(text.clone()),
-            Expr::Path(_) => {
-                let constant = self.constant(body, expr)?;
-                self.value(constant)
-            }
+            Expr::Path(_) => self.read(body, expr),
             Expr::Unary { op, value } => constants::unary(*op, self.evaluate(body, *value)?),
             Expr::BinaryOp { left, op, right } => {
                 let left = self.evaluate(body, *left)?;

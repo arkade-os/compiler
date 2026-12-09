@@ -30,14 +30,16 @@ pub(super) fn function(
     lowerer.finish(params, Root::Statements(statements))
 }
 
-/// The body of a constant of `owner` in `file` whose value is `value`.
-pub(super) fn constant(
+/// The body of `value`, a constant's value or a base argument in `owner` of `file`, which reads
+/// constructor parameters when `stateful`.
+pub(super) fn value(
     program: &Program,
     file: FileId,
     owner: DefId,
     value: &Expression,
+    stateful: bool,
 ) -> (Body, BodySourceMap) {
-    let mut lowerer = Lowerer::new(program, file, Some(owner), false);
+    let mut lowerer = Lowerer::new(program, file, Some(owner), stateful);
     let value = lowerer.expr(value);
     lowerer.finish(Vec::new(), Root::Value(value))
 }
@@ -566,8 +568,11 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// `kind` named `name` in the owner: its own member, else one it inherits.
     fn member(&self, kind: DefKind, name: &str) -> Option<DefId> {
-        self.program.member(self.owner?, kind, name)
+        let owner = self.owner?;
+        let own = self.program.member(owner, kind, name);
+        own.or_else(|| self.program.inherited_member(owner, kind, name))
     }
 
     fn global(&self, name: &str) -> Res {
@@ -596,18 +601,18 @@ impl<'a> Lowerer<'a> {
     /// The function `name`, as `f` or `Owner.f` with identifiers at `names`, recording what
     /// each names.
     fn callee(&mut self, name: &str, names: &[Span]) -> Res {
-        let (owner, member) = match name.split_once('.') {
+        let function = match name.split_once('.') {
             Some((owner, member)) => {
                 let res = self.global(owner);
                 self.record(names.first(), res);
-                (res, member)
+                match res {
+                    Res::Def(owner) => self.program.member(owner, DefKind::Function, member),
+                    _ => None,
+                }
             }
-            None => (self.owner.into(), name),
+            None => self.member(DefKind::Function, name),
         };
-        let function = match owner {
-            Res::Def(owner) => self.program.member(owner, DefKind::Function, member).into(),
-            _ => Res::Err,
-        };
+        let function = function.into();
         self.record(names.last(), function);
         function
     }

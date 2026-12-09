@@ -162,7 +162,9 @@ impl Lowerer<'_, '_> {
                 let mut args = vec![self.scalar(region, *output_index)?];
                 let mut flags = 0;
                 for (bit, &flag) in policy.iter().enumerate() {
-                    match consts::evaluate_expr(self.program, self.body, flag).as_deref() {
+                    match consts::evaluate_in(self.program, self.instance(), self.body, flag)
+                        .as_deref()
+                    {
                         Ok("true" | "1") => flags |= 1 << bit,
                         Ok("false" | "0") => {}
                         _ => return unsupported("a tunnel policy flag that is not constant"),

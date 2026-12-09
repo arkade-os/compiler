@@ -11,16 +11,12 @@ use super::Rule;
 use crate::builtins;
 use crate::compiler::error::CompileError;
 use crate::diagnostics::Span;
-use crate::language::constants::ConstantError;
-use crate::models::{
-    constants, group_io_source, AssetLookupSource, Constant, ExprKind, Expression, Path,
-};
+use crate::models::{group_io_source, AssetLookupSource, ExprKind, Expression, Path};
 use crate::operators::BinaryOperator;
 use crate::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
     TxProperty,
 };
-use crate::validator;
 
 use Suffix::{Call, Field, Index};
 
@@ -434,7 +430,6 @@ const DEFAULT_RENEWAL_WINDOW: &str = "86400";
 pub(crate) fn parse_renewal(
     args: &[Pair<Rule>],
     span: Span,
-    constants: &[Constant],
 ) -> Result<[Expression; 4], CompileError> {
     // A struct or list literal is the tunnel's, so only another first argument is the window.
     let tunnel_rules = [Rule::struct_literal, Rule::array_literal, Rule::empty_list];
@@ -456,13 +451,14 @@ pub(crate) fn parse_renewal(
         Some(window) => expr::parse_general_expression(window.clone())?,
         None => at(ExprKind::Literal(DEFAULT_RENEWAL_WINDOW.to_string())),
     };
-    let mut constant = |path: &Path| {
-        constants::value_of(path, constants).ok_or_else(|| ConstantError::unknown(path))
-    };
-    let range = validator::constant_domain_error("requireRenewal", 0, &window, &mut constant);
-    if let Some(error) = range {
-        return Err(CompileError::from(ParseError::OperandDomain(error)).at(window.span));
-    }
+    let (builtin, written) = (&builtins::RENEWAL_WINDOW, window.span);
+    let window = Expression::new(
+        ExprKind::Builtin {
+            builtin,
+            args: vec![window],
+        },
+        written,
+    );
     let binary = |left, op, right: Expression| {
         let (left, right) = (Box::new(at(left)), Box::new(right));
         at(ExprKind::BinaryOp { left, op, right })

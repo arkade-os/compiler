@@ -12,7 +12,7 @@ use crate::hir::body::{Body, BodySourceMap, Expr, ExprId, LocalId, Place, Res, R
 use crate::hir::body::{StmtId, Target};
 use crate::hir::ty::Ty as HirTy;
 use crate::hir::typeck::Types;
-use crate::hir::{consts, DefId, DefKind, FileId, Program};
+use crate::hir::{consts, Binding, DefId, DefKind, FileId, Instance, Program};
 use crate::models::{self, group_io_source, GroupIOSource, Segment};
 use crate::opcodes::Opcode;
 use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
@@ -91,9 +91,12 @@ pub(crate) fn lower(program: &Program, file: FileId, options: CompileOptions) ->
     let Some(contract) = program.files[file].contract else {
         return Ok(context.module);
     };
-    for function in program.children(contract, DefKind::Function) {
-        if program.has_own_script(function) {
-            Lowerer::function(&mut context, function, true)?;
+    let instance = program.instance(contract);
+    let inherited = instance.map(|_| program.inherited_functions(contract));
+    let functions = program.children(contract, DefKind::Function);
+    for function in functions.chain(inherited.into_iter().flatten()) {
+        if program.has_own_script(instance, function) {
+            Lowerer::function(&mut context, function, contract, true)?;
         }
     }
     Ok(context.module)
@@ -106,7 +109,8 @@ struct Context<'a> {
     optimize: bool,
     entry: FileId,
     module: Module,
-    functions: HashMap<DefId, FuncId>,
+    /// Each function lowered, by its definition and the contract its calls dispatch in.
+    functions: HashMap<(DefId, DefId), FuncId>,
 }
 
 /// What lowering tracks the current value of: each local, and whether and with what the
@@ -135,6 +139,9 @@ struct Lowerer<'a, 'c> {
     map: &'a BodySourceMap,
     types: &'a Types,
     file: FileId,
+    /// The contract whose overrides the body's calls run and whose bindings its inherited
+    /// parameters read: the entry's, or that of another contract whose helper the entry calls.
+    contract: DefId,
     function: Function,
     /// Each variable's current value; `None` until a declared local is assigned. `Returned` is
     /// absent until a path may have returned.
@@ -148,8 +155,13 @@ struct Lowerer<'a, 'c> {
 impl<'a, 'c> Lowerer<'a, 'c> {
     /// The IR function `def` lowers to, lowering it on first use. An entry checks its witness
     /// and is never shared with calls, which a private function with its own script may have.
-    fn function(context: &mut Context<'a>, def: DefId, entry: bool) -> Result<FuncId> {
-        if let Some(&function) = context.functions.get(&def).filter(|_| !entry) {
+    fn function(
+        context: &mut Context<'a>,
+        def: DefId,
+        contract: DefId,
+        entry: bool,
+    ) -> Result<FuncId> {
+        if let Some(&function) = context.functions.get(&(def, contract)).filter(|_| !entry) {
             return Ok(function);
         }
         let program = context.program;
@@ -174,6 +186,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             map,
             types,
             file: program.defs[def].file,
+            contract,
             function: Function::new(&program.defs[def].name, &params, results),
             vars: HashMap::new(),
             origin: None,
@@ -203,9 +216,13 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         } = lowerer;
         let id = context.module.functions.alloc(function);
         if !entry {
-            context.functions.insert(def, id);
+            context.functions.insert((def, contract), id);
         }
         Ok(id)
+    }
+
+    fn instance(&self) -> Option<&'a Instance> {
+        self.program.instance(self.contract)
     }
 
     /// Witness inputs carry any bytes: each fixed-width one must have its width and each `bool`
@@ -736,14 +753,24 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             }
             Expr::Call {
                 function: Res::Def(def),
+                name,
                 args,
-                ..
             } => {
                 let mut operands = Vec::new();
                 for &arg in args {
                     operands.extend(self.expr(region, arg)?.leaves());
                 }
-                let callee = Lowerer::function(self.context, *def, false)?;
+                let view = Instance {
+                    contract: self.contract,
+                    bindings: HashMap::new(),
+                };
+                let def = &self.program.dispatch(Some(&view), *def, name);
+                let owner = self.program.owner(*def);
+                let contract = match self.program.extends(self.contract, owner) {
+                    true => self.contract,
+                    false => owner,
+                };
+                let callee = Lowerer::function(self.context, *def, contract, false)?;
                 let results = self.context.module.functions[callee].results.clone();
                 let inst = self.push(region, InstKind::Call(callee), operands, &results);
                 let values = self.function.insts[inst].results.clone();
@@ -836,6 +863,15 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             },
             Res::Def(def) => match self.program.defs[def].kind {
                 DefKind::Parameter => {
+                    let bound = self.instance().and_then(|i| i.bindings.get(&def));
+                    let def = match bound {
+                        Some(Binding::Parameter(own)) => *own,
+                        Some(Binding::Value(value)) => {
+                            let ty = scalar(&self.program.def_ty(def))?;
+                            return Ok(Tree::Leaf(self.constant(region, value, ty)?));
+                        }
+                        None => def,
+                    };
                     let (leaves, used) = self.constructor(region, def, &place.segments)?;
                     projected = used;
                     leaves
@@ -1146,7 +1182,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     }
 
     fn constant_index(&self, expr: ExprId) -> Result<usize> {
-        let value = consts::evaluate_expr(self.program, self.body, expr);
+        let value = consts::evaluate_in(self.program, self.instance(), self.body, expr);
         match value.ok().and_then(|value| value.parse().ok()) {
             Some(index) => Ok(index),
             None => unsupported("a bound or index that is not constant"),

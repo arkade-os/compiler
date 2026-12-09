@@ -35,6 +35,20 @@ pub(crate) fn function(program: &Program, function: DefId, body: &Body) -> Types
     typeck.types
 }
 
+/// The types in `body`, a value such as a base argument.
+pub(crate) fn value(program: &Program, body: &Body) -> Types {
+    let mut typeck = Typeck {
+        program,
+        body,
+        result: None,
+        types: Types::default(),
+    };
+    if let Root::Value(value) = body.root {
+        typeck.expr(value);
+    }
+    typeck.types
+}
+
 struct Typeck<'a> {
     program: &'a Program,
     body: &'a Body,

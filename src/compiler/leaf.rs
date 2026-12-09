@@ -1,5 +1,5 @@
 //! The closure items each tapscript leaf's `require`s state, built once the constants a file can
-//! read are known: constants folded into literals, bindings into paths, and keys checked.
+//! read are known: constants folded into literals and bindings into paths.
 
 use std::collections::HashSet;
 use std::result;
@@ -172,7 +172,7 @@ fn binding(binding: &Expression, constants: &[Constant]) -> Result<Path> {
     })
 }
 
-/// A key: a pubkey binding, a 32-byte pubkey constant or `tweak(base, func)`.
+/// A key: a pubkey binding, a pubkey constant or `tweak(base, func)`.
 fn key_expr(key: &TapKey, constants: &[Constant]) -> Result<KeyExpr> {
     match key {
         TapKey::Binding(written) => {
@@ -183,14 +183,10 @@ fn key_expr(key: &TapKey, constants: &[Constant]) -> Result<KeyExpr> {
             if !pubkey {
                 return Ok(KeyExpr::Ident(path));
             }
-            // BIP-342 checks accept any signature for a key of another non-zero length.
             let Some(value) = constant_value(&path, constants) else {
                 return Err(ParseError::UnknownConstant { path });
             };
-            match (value.len() - 2) / 2 {
-                32 => Ok(KeyExpr::Literal(value)),
-                width => Err(ParseError::TapscriptKeyWidth { key: path, width }),
-            }
+            Ok(KeyExpr::Literal(value))
         }
         TapKey::Tweak { base, func, .. } => Ok(KeyExpr::Tweak {
             base: base.clone(),

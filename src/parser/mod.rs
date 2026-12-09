@@ -13,11 +13,13 @@ use pest_derive::Parser;
 
 use crate::builtins;
 use crate::compiler;
-use crate::compiler::error::CompileError;
+use crate::compiler::error::{CompileError, CompileErrorKind};
 use crate::diagnostics::{Diagnostic, Span};
+use crate::language::constants::ConstantError;
 use crate::models::{
-    ArraySize, AssignmentTarget, Attribute, AttributeArg, Constant, Contract, ExprKind, Expression,
-    Function, LocatedStatement, NamedTapscript, Parameter, Statement, StructDefinition, TypeName,
+    ArraySize, AssignmentTarget, Attribute, AttributeArg, Base, Constant, Contract, ExprKind,
+    Expression, Function, LocatedStatement, NamedTapscript, Parameter, Statement, StructDefinition,
+    TypeName,
 };
 
 #[derive(Parser)]
@@ -455,6 +457,8 @@ fn rule_term(rule: &Rule) -> Option<String> {
         Rule::function_visibility | Rule::function => "a function",
         Rule::data_type => "a type",
         Rule::block => "a block",
+        // Expected where `;` declares a function instead, which the `';'` token names.
+        Rule::no_body => "a body",
         Rule::attribute => "an attribute",
         Rule::attribute_name => "a name",
         Rule::unary_expr
@@ -532,6 +536,8 @@ pub(crate) fn build_ast(
         name: String::new(),
         span: Default::default(),
         is_library: false,
+        is_abstract: false,
+        bases: Vec::new(),
         structs: Vec::new(),
         parameters: Vec::new(),
         functions: Vec::new(),
@@ -634,6 +640,9 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
     contract.is_library = pair.as_rule() == Rule::library;
     contract.declaration = pair.as_span().into();
     let mut inner_pairs = pair.into_inner().peekable();
+    contract.is_abstract = inner_pairs
+        .next_if(|p| p.as_rule() == Rule::abstract_keyword)
+        .is_some();
 
     let name = inner_pairs.next().ok_or(ParseError::Missing {
         part: "contract name",
@@ -646,6 +655,17 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
             contract.parameters = parse_parameters(param_list)?;
         }
     }
+    while let Some(base) = inner_pairs.next_if(|p| p.as_rule() == Rule::base) {
+        let mut inner = base.into_inner();
+        let name = inner
+            .next()
+            .ok_or(ParseError::Missing { part: "base name" })?;
+        contract.bases.push(Base {
+            name: name.as_str().to_string(),
+            span: name.as_span().into(),
+            args: inner.next().map(expr::parse_constructor_args).transpose()?,
+        });
+    }
 
     let constants = inner_pairs
         .clone()
@@ -657,20 +677,22 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
         .collect::<Result<Vec<_>, _>>()?;
     contract.constants.extend(constants);
     // An invalid constant is reported before the bodies that read it; the HIR takes the
-    // constants unfolded, so only a copy is resolved here.
-    compiler::resolve_constants(&mut contract.clone())?;
-    let mut parsing_constants = contract.constants.clone();
-    parsing_constants.extend(
-        contract
-            .constants
-            .iter()
-            .filter(|c| !c.name.contains('.'))
-            .cloned()
-            .map(|mut constant| {
-                constant.name = format!("{}.{}", contract.name, constant.name);
-                constant
-            }),
-    );
+    // constants unfolded, so only a copy is resolved here. In a contract that extends others, a
+    // name it does not declare may be a constant it inherits, which the loader resolves.
+    // ponytail: the values of the constants after the first that reads such a name are then
+    // checked only after the bases; resolve each on its own if a base argument reading one needs
+    // its error first.
+    if let Err(error) = compiler::resolve_constants(&mut contract.clone()) {
+        let unknown = match &error.kind {
+            CompileErrorKind::Constant(ConstantError::InConstant { error, .. }) => {
+                matches!(**error, ConstantError::UnknownConstant { .. })
+            }
+            _ => false,
+        };
+        if contract.bases.is_empty() || !unknown {
+            return Err(error);
+        }
+    }
 
     let mut attributes = Vec::new();
     for func_pair in inner_pairs {
@@ -689,15 +711,63 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
                 return Err(CompileError::from(ParseError::LibraryTapscript).at(span));
             }
             let ts = tapscript::parse_named_tapscript(func_pair).map_err(|error| error.at(span))?;
+            check_declaration(
+                contract,
+                &ts.name,
+                ts.has_body,
+                ts.is_override,
+                ts.is_virtual,
+                false,
+                ts.span,
+            )?;
             contract
                 .tapscripts
                 .push(NamedTapscript { attributes, ..ts });
         } else {
-            let func = parse_function(func_pair, &parsing_constants, contract.is_library)?;
+            let func = parse_function(func_pair, contract.is_library)?;
+            check_declaration(
+                contract,
+                &func.name,
+                func.has_body,
+                func.is_override,
+                func.is_virtual,
+                func.is_static,
+                func.span,
+            )?;
             contract.functions.push(Function { attributes, ..func });
         }
     }
     Ok(())
+}
+
+/// Reject `virtual` outside an abstract contract, and a member without a body that is no valid
+/// declaration: only an abstract contract declares one, always `virtual`, and never one that is
+/// static or an override.
+fn check_declaration(
+    contract: &Contract,
+    name: &str,
+    has_body: bool,
+    is_override: bool,
+    is_virtual: bool,
+    is_static: bool,
+    span: Span,
+) -> Result<(), CompileError> {
+    let error = if is_virtual && !contract.is_abstract {
+        ParseError::VirtualOutsideAbstract
+    } else if has_body || contract.is_abstract && is_virtual && !is_override && !is_static {
+        return Ok(());
+    } else if is_override {
+        ParseError::OverrideWithoutBody
+    } else if !contract.is_abstract {
+        ParseError::DeclarationOutsideAbstract
+    } else if is_static {
+        ParseError::StaticWithoutBody
+    } else {
+        ParseError::DeclarationNotVirtual {
+            name: name.to_string(),
+        }
+    };
+    Err(CompileError::from(error).at(span))
 }
 
 fn parse_const_decl(pair: Pair<Rule>) -> Result<Constant> {
@@ -716,13 +786,16 @@ fn parse_const_decl(pair: Pair<Rule>) -> Result<Constant> {
     })
 }
 
-fn parse_function(
-    pair: Pair<Rule>,
-    constants: &[Constant],
-    is_library: bool,
-) -> Result<Function, CompileError> {
+fn parse_function(pair: Pair<Rule>, is_library: bool) -> Result<Function, CompileError> {
     let declaration = pair.as_span().into();
     let mut inner = pair.into_inner().peekable();
+    let is_virtual = inner
+        .next_if(|p| p.as_rule() == Rule::virtual_keyword)
+        .is_some();
+    let is_override = inner
+        .next_if(|p| p.as_rule() == Rule::override_keyword)
+        .is_some();
+    let override_list = parse_override_list(&mut inner);
     let modifier = inner.next_if(|p| p.as_rule() == Rule::function_visibility);
     let visibility = modifier.as_ref().map_or("", |p| p.as_str());
     if is_library && visibility == "static" {
@@ -748,7 +821,11 @@ fn parse_function(
     } else {
         None
     };
-    let statements = parse_statements(&name, inner, constants)?;
+    let has_body = inner.peek().is_none_or(|p| p.as_rule() != Rule::no_body);
+    let statements = match has_body {
+        true => parse_statements(&name, inner)?,
+        false => Vec::new(),
+    };
     Ok(Function {
         name,
         span,
@@ -760,14 +837,30 @@ fn parse_function(
         is_exported,
         return_type,
         attributes: Vec::new(),
+        has_body,
+        is_override,
+        override_list,
+        is_virtual,
+        origin: None,
     })
+}
+
+/// The bases an `override(A, B)` list names, the next of `inner` when it is one.
+fn parse_override_list(inner: &mut iter::Peekable<Pairs<Rule>>) -> Vec<Base> {
+    let list = inner.next_if(|p| p.as_rule() == Rule::override_list);
+    (list.into_iter().flat_map(Pair::into_inner))
+        .map(|name| Base {
+            name: name.as_str().to_string(),
+            span: name.as_span().into(),
+            args: None,
+        })
+        .collect()
 }
 
 /// A function body or block's statements, each after its own attributes.
 fn parse_statements<'a>(
     function_name: &str,
     pairs: impl Iterator<Item = Pair<'a, Rule>>,
-    constants: &[Constant],
 ) -> Result<Vec<LocatedStatement>, CompileError> {
     let mut statements = Vec::new();
     let mut attributes = Vec::new();
@@ -777,7 +870,7 @@ fn parse_statements<'a>(
             attributes.push(parse_attribute(pair).map_err(|e| CompileError::from(e).at(span))?);
             continue;
         }
-        let parsed = parse_statement(function_name, pair, constants).map_err(|e| e.at(span))?;
+        let parsed = parse_statement(function_name, pair).map_err(|e| e.at(span))?;
         // The attributes are in force over the span every statement of a pair shares.
         statements.extend(parsed.into_iter().map(|statement| LocatedStatement {
             attributes: mem::take(&mut attributes),
@@ -790,7 +883,6 @@ fn parse_statements<'a>(
 fn parse_statement(
     function_name: &str,
     pair: Pair<Rule>,
-    constants: &[Constant],
 ) -> Result<Vec<LocatedStatement>, CompileError> {
     let mut span: Span = pair.as_span().into();
     let mut names = Vec::new();
@@ -849,16 +941,14 @@ fn parse_statement(
 
             let then_block = inner.next().ok_or(missing("then block in if statement"))?;
             branches.push(then_block.as_span().into());
-            let then_body = parse_block(function_name, then_block, constants)?;
+            let then_body = parse_block(function_name, then_block)?;
 
             let else_body =
                 if let Some(else_block) = inner.find(|p| p.as_rule() != Rule::else_keyword) {
                     branches.push(else_block.as_span().into());
                     Some(match else_block.as_rule() {
-                        Rule::if_stmt => {
-                            parse_statements(function_name, iter::once(else_block), constants)?
-                        }
-                        _ => parse_block(function_name, else_block, constants)?,
+                        Rule::if_stmt => parse_statements(function_name, iter::once(else_block))?,
+                        _ => parse_block(function_name, else_block)?,
                     })
                 } else {
                     // The pair also takes the whitespace and comments before where an `else` would be.
@@ -889,7 +979,7 @@ fn parse_statement(
                         inner.next().ok_or(missing("iterable in for loop"))?,
                     )?;
                     let body = inner.next().ok_or(missing("body in for loop"))?;
-                    let body = parse_block(function_name, body, constants)?;
+                    let body = parse_block(function_name, body)?;
                     Statement::ForIn {
                         index_var,
                         value_var,
@@ -902,7 +992,7 @@ fn parse_statement(
                         inner.next().ok_or(missing("count in for loop"))?,
                     )?;
                     let body = inner.next().ok_or(missing("body in for loop"))?;
-                    let body = parse_block(function_name, body, constants)?;
+                    let body = parse_block(function_name, body)?;
                     Statement::ForCount { count, body }
                 }
                 Rule::for_range_stmt => {
@@ -920,7 +1010,7 @@ fn parse_statement(
                         index_var: index_var.as_str().to_string(),
                         start: Box::new(expr::parse_general_expression(start)?),
                         end: Box::new(expr::parse_general_expression(end)?),
-                        body: parse_block(function_name, body, constants)?,
+                        body: parse_block(function_name, body)?,
                     }
                 }
                 _ => return Err(invalid("for loop").into()),
@@ -958,7 +1048,7 @@ fn parse_statement(
                     statement: Statement::Require(condition),
                     attributes: Vec::new(),
                 };
-                return Ok(introspection::parse_renewal(&args, call, constants)?
+                return Ok(introspection::parse_renewal(&args, call)?
                     .map(require)
                     .into());
             }
@@ -1025,9 +1115,8 @@ fn parse_assignment_target(pair: Pair<Rule>) -> Result<(AssignmentTarget, Vec<Sp
 fn parse_block(
     function_name: &str,
     pair: Pair<Rule>,
-    constants: &[Constant],
 ) -> Result<Vec<LocatedStatement>, CompileError> {
-    parse_statements(function_name, pair.into_inner(), constants)
+    parse_statements(function_name, pair.into_inner())
 }
 
 pub(crate) fn parse_data_type(type_pair: Pair<Rule>) -> TypeName {
@@ -1106,12 +1195,6 @@ mod tests {
         for statement in ["require(requireRenewal());", "let x = requireRenewal();"] {
             assert!(
                 matches!(error(statement), ParseError::StatementOnlyCall { name } if name == "requireRenewal"),
-                "{statement}"
-            );
-        }
-        for statement in ["requireRenewal(ZERO);", "requireRenewal(0);"] {
-            assert!(
-                matches!(error(statement), ParseError::OperandDomain(error) if error.value == "0"),
                 "{statement}"
             );
         }
@@ -2390,6 +2473,197 @@ contract Demo(pubkey first, pubkey second) {{
             "pragma arkade ^0.1_0.0; contract C() {}",
         ] {
             assert!(parse(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn abstract_contracts_parse_bases_declarations_and_overrides() {
+        let contract = parse(
+            "abstract contract A(int x) is B, C(x, 1,), {
+                virtual function f(int a);
+                virtual function t(signature s) tapscript;
+                virtual private function h(int a) bool;
+                override function g() { require(true); }
+                override private function k(int a) bool { return a > 0; }
+                override function u(signature s) tapscript { require(checkSig(s, operator)); }
+            }",
+        )
+        .unwrap();
+        assert!(contract.is_abstract);
+        let bases: Vec<_> = contract
+            .bases
+            .iter()
+            .map(|b| (b.name.as_str(), b.args.as_ref().map(Vec::len)))
+            .collect();
+        assert_eq!(bases, [("B", None), ("C", Some(2))]);
+        let functions: Vec<_> = contract
+            .functions
+            .iter()
+            .map(|f| (f.name.as_str(), f.has_body, f.is_override, f.is_private))
+            .collect();
+        assert_eq!(
+            functions,
+            [
+                ("f", false, false, false),
+                ("h", false, false, true),
+                ("g", true, true, false),
+                ("k", true, true, true),
+            ]
+        );
+        assert_eq!(contract.functions[1].return_type, Some("bool".into()));
+        let tapscripts: Vec<_> = contract
+            .tapscripts
+            .iter()
+            .map(|t| (t.name.as_str(), t.has_body, t.is_override))
+            .collect();
+        assert_eq!(tapscripts, [("t", false, false), ("u", true, true)]);
+
+        let plain = parse(
+            "contract abstraction(int island) { function overrides() { require(island > 0); } }",
+        )
+        .unwrap();
+        assert!(!plain.is_abstract && plain.bases.is_empty());
+        assert!(plain.functions[0].has_body && !plain.functions[0].is_override);
+
+        for (source, message) in [
+            ("abstractcontract A() {}", "Parse error"),
+            ("contract C() isB {}", "Parse error"),
+            ("contract C() is {}", "Parse error"),
+            ("abstract library L {}", "Parse error"),
+            ("library L is B {}", "Parse error"),
+            (
+                "contract C() { overridefunction f() { require(true); } }",
+                "Parse error",
+            ),
+            (
+                "abstract contract A() { private override function f() int; }",
+                "Parse error",
+            ),
+            (
+                "contract C() { function f(); }",
+                "only an abstract contract can declare",
+            ),
+            (
+                "contract C() { function t(signature s) tapscript; }",
+                "only an abstract contract can declare",
+            ),
+            (
+                "abstract contract A() { static function f(); }",
+                "a static function needs a body",
+            ),
+            (
+                "library L { function f(int a) int; }",
+                "only an abstract contract can declare",
+            ),
+            (
+                "abstract contract A() { override function f(); }",
+                "an override needs a body",
+            ),
+            (
+                "abstract contract A() { override function t() tapscript; }",
+                "an override needs a body",
+            ),
+            (
+                "abstract contract A() { function f(int a); }",
+                "declaration 'f' must be marked `virtual`",
+            ),
+            (
+                "abstract contract A() { function t(signature s) tapscript; }",
+                "declaration 't' must be marked `virtual`",
+            ),
+            (
+                "abstract contract A() { private function h(int a) bool; }",
+                "declaration 'h' must be marked `virtual`",
+            ),
+        ] {
+            let error = parse(source).unwrap_err();
+            assert!(error.to_string().contains(message), "{source}: {error}");
+        }
+    }
+
+    #[test]
+    fn an_override_lists_the_bases_it_overrides_from() {
+        let source = "abstract contract A() is B, C {
+                override(B, C) function f() { require(true); }
+                virtual override (B,C,) private function g() bool { return true; }
+                override(C, B) function t(signature s) tapscript { require(checkSig(s, operator)); }
+                override function u() { require(true); }
+            }";
+        let contract = parse(source).unwrap();
+        let names = |list: &[models::Base]| list.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
+        let [f, g, u] = &contract.functions[..] else {
+            panic!("three functions");
+        };
+        assert!(f.is_override && g.is_override && g.is_virtual && g.is_private);
+        assert_eq!(names(&f.override_list), ["B", "C"]);
+        assert_eq!(names(&g.override_list), ["B", "C"]);
+        assert_eq!(names(&contract.tapscripts[0].override_list), ["C", "B"]);
+        assert!(u.is_override && u.override_list.is_empty());
+        let span = f.override_list[1].span;
+        assert_eq!(&source[span.start..span.end], "C");
+        for source in [
+            "abstract contract A() { override() function f() { require(true); } }",
+            "abstract contract A() { override(B C) function f() { require(true); } }",
+            "abstract contract A() { override(1) function f() { require(true); } }",
+            "abstract contract A() { override(B.C) function f() { require(true); } }",
+            "abstract contract A() { (B) function f() { require(true); } }",
+            "abstract contract A() { virtual(B) function f() { require(true); } }",
+            "abstract contract A() { override(B) virtual function f() { require(true); } }",
+            "abstract contract A() { private override(B) function f() { require(true); } }",
+        ] {
+            assert!(parse(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn virtual_comes_before_override_private_and_static() {
+        let contract = parse(
+            "abstract contract A() {
+                virtual function f(int a);
+                virtual override function g() { require(true); }
+                virtual private function h(int a) bool { return a > 0; }
+                virtual override static function s(int a) int { return a; }
+                function u() { require(true); }
+                virtual function t(signature s) tapscript { require(checkSig(s, operator)); }
+                virtual override function v(signature s) tapscript { require(checkSig(s, operator)); }
+            }",
+        )
+        .unwrap();
+        let functions: Vec<_> = contract
+            .functions
+            .iter()
+            .map(|f| (f.name.as_str(), f.is_virtual, f.is_override, f.is_static))
+            .collect();
+        assert_eq!(
+            functions,
+            [
+                ("f", true, false, false),
+                ("g", true, true, false),
+                ("h", true, false, false),
+                ("s", true, true, true),
+                ("u", false, false, false),
+            ]
+        );
+        assert!(contract.functions[2].is_private);
+        let tapscripts: Vec<_> = contract
+            .tapscripts
+            .iter()
+            .map(|t| (t.name.as_str(), t.is_virtual, t.is_override))
+            .collect();
+        assert_eq!(tapscripts, [("t", true, false), ("v", true, true)]);
+
+        for source in [
+            "abstract contract A() { override virtual function f() { require(true); } }",
+            "abstract contract A() { private virtual function f() bool { return true; } }",
+            "abstract contract A() { static virtual function f() int { return 1; } }",
+            "abstract contract A() { virtual virtual function f() { require(true); } }",
+            "abstract contract A() { virtualfunction f() { require(true); } }",
+        ] {
+            let error = parse(source).unwrap_err();
+            assert!(
+                error.to_string().contains("Parse error"),
+                "{source}: {error}"
+            );
         }
     }
 }

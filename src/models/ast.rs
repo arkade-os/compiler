@@ -119,6 +119,10 @@ pub struct Contract {
     pub span: Span,
     /// Whether this declaration is a library rather than an instantiable contract.
     pub is_library: bool,
+    /// Whether this contract is abstract: only extended, never deployed or instantiated.
+    pub is_abstract: bool,
+    /// The abstract contracts its `is` clause extends, in order.
+    pub bases: Vec<Base>,
     /// Struct types available to this contract.
     pub structs: Vec<StructDefinition>,
     /// Contract parameters
@@ -214,6 +218,16 @@ pub struct Constant {
     pub span: Span,
 }
 
+/// An abstract contract a contract extends: `Base`, or `Base(args)` binding its parameters.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Base {
+    pub name: String,
+    /// Byte range of the name.
+    pub span: Span,
+    pub args: Option<Vec<Expression>>,
+}
+
 /// Function AST
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -238,6 +252,18 @@ pub struct Function {
     /// Explicit result type; None means the function returns no value.
     pub return_type: Option<TypeName>,
     pub attributes: Vec<Attribute>,
+    /// Whether it has a body; an abstract contract declares a function without one.
+    pub has_body: bool,
+    /// Whether this body replaces one it inherits.
+    pub is_override: bool,
+    /// The bases `override(A, B)` names; empty for a bare `override`.
+    pub override_list: Vec<Base>,
+    /// Whether a contract extending this one may replace this body.
+    pub is_virtual: bool,
+    /// The file that wrote it, when the contract inherits it from an abstract contract there.
+    // TODO(ir): only `instance::inherit`'s copies set it, so it and the code locating and
+    // source-mapping by it go once emission reads the HIR.
+    pub(crate) origin: Option<String>,
 }
 
 impl Function {
@@ -469,7 +495,8 @@ impl HashFn {
 pub enum KeyExpr {
     /// A pubkey binding: the reserved `operator` role or any pubkey in scope.
     Ident(Path),
-    /// A 32-byte x-only key from a `pubkey` constant, as `0x`-prefixed hex.
+    /// A key from a `pubkey` constant or a literal base argument, as `0x`-prefixed hex; a leaf
+    /// takes only a 32-byte x-only one.
     Literal(String),
     /// `tweak(base, func)`: `base` tweaked by `func`'s Arkade Script hash.
     /// `base` is `operator` or a constructor pubkey (a second enclave).
@@ -618,6 +645,18 @@ pub struct NamedTapscript {
     pub requires: Vec<TapRequire>,
     /// Ordered closure components, built from `requires` once constants are known.
     pub items: Vec<TapItem>,
+    /// Whether it has a body; an abstract contract declares a tapscript without one.
+    pub has_body: bool,
+    /// Whether this body replaces one it inherits.
+    pub is_override: bool,
+    /// The bases `override(A, B)` names; empty for a bare `override`.
+    pub override_list: Vec<Base>,
+    /// Whether a contract extending this one may replace this body.
+    pub is_virtual: bool,
+    /// The file that wrote it, when the contract inherits it from an abstract contract there.
+    // TODO(ir): only `instance::inherit`'s copies set it, so it and the code locating and
+    // source-mapping by it go once emission reads the HIR.
+    pub(crate) origin: Option<String>,
 }
 
 /// Source of an asset lookup (input or output)

@@ -5,7 +5,8 @@
 
 use crate::diagnostics::{Diagnostic, Span};
 use crate::hir;
-use crate::models::{Contract, TapItem, TapOperand};
+use crate::models::{Contract, NamedTapscript, TapItem, TapOperand};
+use crate::validator::body::Checker;
 
 pub(crate) mod attributes;
 mod expressions;
@@ -23,11 +24,34 @@ use finding::FindingKind;
 pub(crate) struct Finding {
     span: Span,
     kind: FindingKind,
+    /// The file `span` is in; `None` for the file being checked.
+    file: Option<String>,
 }
 
 impl Finding {
     fn new(span: Span, kind: FindingKind) -> Self {
-        Self { span, kind }
+        Self {
+            span,
+            kind,
+            file: None,
+        }
+    }
+
+    /// A finding at `tapscript`'s name, in the file that wrote it.
+    fn at_tapscript(tapscript: &NamedTapscript, kind: FindingKind) -> Self {
+        let file = tapscript.origin.clone();
+        Self {
+            file,
+            ..Self::new(tapscript.span, kind)
+        }
+    }
+}
+
+/// Puts `findings`, from a walk of `at`, in the file of its body.
+fn place(findings: &mut [Finding], at: &Checker) {
+    let file = at.origin();
+    for finding in findings {
+        finding.file.clone_from(&file);
     }
 }
 
@@ -36,17 +60,18 @@ impl Finding {
 pub(crate) struct Lints(Vec<(Finding, Option<Level>)>);
 
 impl Lints {
-    /// The findings of `file` that `levels` does not allow; an imported file's are at most
-    /// warnings, since only the file being compiled decides what fails it.
+    /// Each finding of `file` as a diagnostic, an allowed one as a warning, with its level in
+    /// `levels`; an imported file's are at most warnings, since only the file being compiled
+    /// decides what fails it.
     pub(crate) fn diagnostics(
         &self,
         file: &str,
         levels: &Levels,
         imported: bool,
-    ) -> Vec<Diagnostic> {
+    ) -> Vec<(Diagnostic, Level)> {
         self.0
             .iter()
-            .filter_map(|(finding, attribute)| {
+            .map(|(finding, attribute)| {
                 let lint = finding.kind.lint();
                 let mut level = attribute.unwrap_or_else(|| levels.level(lint));
                 if level == Level::Warn {
@@ -55,12 +80,12 @@ impl Lints {
                 if imported {
                     level = level.min(Level::Warn);
                 }
+                let file = finding.file.as_deref().unwrap_or(file);
                 let diagnostic = match level {
-                    Level::Allow => return None,
-                    Level::Warn => Diagnostic::warning(file, finding.kind.to_string()),
                     Level::Deny => Diagnostic::error(file, finding.kind.to_string()),
+                    _ => Diagnostic::warning(file, finding.kind.to_string()),
                 };
-                Some(diagnostic.with_lint(lint).with_span(finding.span))
+                (diagnostic.with_lint(lint).with_span(finding.span), level)
             })
             .collect()
     }
@@ -75,7 +100,7 @@ pub(crate) fn check(contract: &Contract, (program, file): (&hir::Program, hir::F
     signatures::check(program, file, &mut findings);
     functions::check(contract, (program, file), &mut findings);
     expressions::check(contract, (program, file), &mut findings);
-    Lints(attributes::levels(&program.files[file], findings))
+    Lints(attributes::levels((program, file), findings))
 }
 
 /// A literal or constant timelock without blocks(n) or seconds(n) is pushed raw.
@@ -99,7 +124,7 @@ fn timelock_units(contract: &Contract, findings: &mut Vec<Finding>) {
                 },
                 _ => continue,
             };
-            findings.push(Finding::new(tapscript.span, kind));
+            findings.push(Finding::at_tapscript(tapscript, kind));
         }
     }
 }

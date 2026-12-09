@@ -5,33 +5,55 @@ use std::collections::HashSet;
 
 use super::{Finding, FindingKind};
 use crate::hir::body::Stmt;
-use crate::hir::{DefKind, FileId, Program};
+use crate::hir::{Binding, DefId, DefKind, FileId, Instance, Program};
+use crate::validator::body::checkers;
 use crate::validator::liveness::{live_reads, tapscript_reads};
 
 pub(super) fn check(program: &Program, file: FileId, findings: &mut Vec<Finding>) {
     let Some(owner) = program.files[file].contract else {
         return;
     };
+    let instance = program.instance(owner);
+    let inherited = instance.map(|_| program.inherited(owner, DefKind::Tapscript));
     let tapscripts = program.children(owner, DefKind::Tapscript);
-    let tapscripts = tapscripts.filter_map(|tapscript| program.tapscripts.get(&tapscript));
-    let mut used: HashSet<&str> = tapscripts
-        .flat_map(|(body, _)| tapscript_reads(program, body))
-        .collect();
-    for function in program.children(owner, DefKind::Function) {
-        let Some((body, map, statements)) = program.function_body(function) else {
-            continue;
-        };
-        let (live, mut dead) = live_reads(program, body, statements);
-        used.extend(live);
-        dead.sort_by_key(|statement| map.stmts[statement].start);
+    let mut used = HashSet::new();
+    for tapscript in tapscripts.chain(inherited.into_iter().flatten()) {
+        if let Some((body, _)) = program.tapscripts.get(&tapscript) {
+            let reads = tapscript_reads(program, body);
+            used.extend(own(program, instance, tapscript, reads));
+        }
+    }
+    for (at, statements) in checkers(program, file) {
+        let (live, mut dead) = live_reads(program, at.body, statements);
+        used.extend(own(program, instance, at.function, live));
+        dead.sort_by_key(|statement| at.map.stmts[statement].start);
+        let first = findings.len();
         for statement in dead {
-            if let Stmt::Declare { local, .. } | Stmt::Let { local, .. } = &body.stmts[statement] {
+            if let Stmt::Declare { local, .. } | Stmt::Let { local, .. } = &at.body.stmts[statement]
+            {
                 let kind = FindingKind::UnusedVariable {
-                    name: body.locals[*local].name.clone(),
-                    function: program.defs[function].name.clone(),
+                    name: at.body.locals[*local].name.clone(),
+                    function: at.function_name(),
                 };
-                findings.push(Finding::new(map.stmts[&statement], kind));
+                findings.push(Finding::new(at.map.stmts[&statement], kind));
             }
+        }
+        super::place(&mut findings[first..], &at);
+    }
+    // ponytail: an abstract contract reads a parameter it passes to a base, even when its own
+    // bodies override every body that reads the base parameter; follow the bindings to the
+    // bodies it keeps if that matters.
+    let passed = program
+        .bases
+        .get(&owner)
+        .filter(|_| program.abstracts.contains(&owner));
+    let args = passed
+        .into_iter()
+        .flatten()
+        .flat_map(|base| base.args.iter().flatten());
+    for (body, _) in args {
+        if let Some(Binding::Parameter(parameter)) = program.argument(body) {
+            used.insert(program.defs[parameter].name.as_str());
         }
     }
     for parameter in program.children(owner, DefKind::Parameter) {
@@ -41,4 +63,25 @@ pub(super) fn check(program: &Program, file: FileId, findings: &mut Vec<Finding>
             findings.push(Finding::new(program.defs[parameter].span, kind));
         }
     }
+}
+
+/// The constructor parameters of the contract checked that `reads`, the names `member`'s body
+/// reads, stand for: in a body `instance` inherits, the ones it binds the base's parameters to.
+fn own<'a>(
+    program: &'a Program,
+    instance: Option<&Instance>,
+    member: DefId,
+    reads: HashSet<&'a str>,
+) -> Vec<&'a str> {
+    let base = program.owner(member);
+    let Some(instance) = instance.filter(|instance| instance.contract != base) else {
+        return reads.into_iter().collect();
+    };
+    let parameters = program.children(base, DefKind::Parameter);
+    let parameters = parameters.filter(|&p| reads.contains(program.defs[p].name.as_str()));
+    let bound = parameters.filter_map(|p| match instance.bindings.get(&p) {
+        Some(&Binding::Parameter(own)) => Some(program.defs[own].name.as_str()),
+        _ => None,
+    });
+    bound.collect()
 }

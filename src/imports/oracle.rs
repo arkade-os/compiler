@@ -47,7 +47,16 @@ impl Loaded {
     /// the typed AST still has a node of the same kind at the expression's span.
     fn check_hir_types(&self, program: &hir::Program) {
         for (&def, types) in &program.typeck {
-            let file = &program.files[program.defs[def].file].path;
+            let file = &program.files[program.defs[def].file];
+            // An abstract contract's AST holds only its own members, and it compiles into no
+            // artifact.
+            if file
+                .contract
+                .is_some_and(|c| program.abstracts.contains(&c))
+            {
+                continue;
+            }
+            let file = &file.path;
             let module = &self.modules[file];
             let name = &program.defs[def].name;
             let Some(function) = module.contract.functions.iter().find(|f| f.name == *name) else {

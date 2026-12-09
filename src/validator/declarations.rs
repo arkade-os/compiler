@@ -239,11 +239,15 @@ impl<'a> Declarations<'a> {
             issues.push(ValidationError::EmptyContractName.into());
         }
         let private = &self.program.private;
-        let public = self
-            .members(DefKind::Function)
-            .filter(|f| !private.contains(f));
-        let tapscripts = self.members(DefKind::Tapscript);
-        if require_entrypoint && public.count() == 0 && tapscripts.count() == 0 {
+        let inherited = |kind| self.owner.map(|owner| self.program.inherited(owner, kind));
+        let mut members = [DefKind::Function, DefKind::Tapscript]
+            .into_iter()
+            .flat_map(|kind| {
+                self.members(kind)
+                    .chain(inherited(kind).into_iter().flatten())
+            });
+        // A tapscript is never private.
+        if require_entrypoint && !members.any(|member| !private.contains(&member)) {
             // A file with no contract has no name to locate this at.
             issues.push(ValidationIssue {
                 span: self.owner.map(|owner| self.span(owner)),

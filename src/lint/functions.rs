@@ -9,7 +9,7 @@ use super::{Finding, FindingKind};
 use crate::compiler::tapscript::{default_leaves, offchain_leaves, shared_tweak_func};
 use crate::diagnostics::Span;
 use crate::hir::body::{Expr, ExprId, Stmt, StmtId};
-use crate::hir::{consts, FileId, Program};
+use crate::hir::{FileId, Program};
 use crate::models::{AssetLookupSource, Contract, KeyExpr, TapItem};
 use crate::properties::{InputProperty, OutputProperty, ThisProperty, TxProperty};
 use crate::validator::body::{checkers, Checker};
@@ -26,7 +26,8 @@ impl OutputIndex {
     fn of(at: &Checker, index: ExprId) -> Option<Self> {
         match at.node(index) {
             Expr::Literal(literal) => literal.parse().ok().map(OutputIndex::Literal),
-            Expr::Path(_) => consts::evaluate_expr(at.program, at.body, index)
+            Expr::Path(_) => at
+                .constant(index)
                 .ok()?
                 .parse()
                 .ok()
@@ -117,8 +118,9 @@ impl Facts {
     }
 }
 
-/// A function by its name and span, with what holds on every path through it.
-type Walked = (String, Span, PathFacts);
+/// A function by its name, span and the file it is in when inherited, with what holds on every
+/// path through it.
+type Walked = (String, Span, Option<String>, PathFacts);
 
 pub(super) fn check(
     contract: &Contract,
@@ -128,7 +130,10 @@ pub(super) fn check(
     let mut functions = Vec::new();
     let offchain = offchain_leaves(contract);
     for (at, statements) in checkers(program, file) {
-        if !program.has_own_script(at.function) {
+        // A declaration is linted on each body that implements it.
+        if !program.has_own_script(at.instance, at.function)
+            || program.bodiless.contains(&at.function)
+        {
             continue;
         }
         let mut facts = Facts::default();
@@ -145,8 +150,10 @@ pub(super) fn check(
         if program.private.contains(&at.function) && !offchain.contains(&name) {
             facts.locktime.clear();
         }
+        let first = findings.len();
         report(&name, span, &facts, findings);
-        functions.push((name, span, facts.path));
+        super::place(&mut findings[first..], &at);
+        functions.push((name, span, at.origin(), facts.path));
     }
     unsigned_spend_path(&functions, &spending_paths(contract, &functions), findings);
 }
@@ -198,14 +205,18 @@ fn unsigned_spend_path(functions: &[Walked], paths: &[SpendingPath], findings: &
         .filter(|(signed, _)| !signed)
         .filter_map(|(_, function)| Some(function.as_ref()?.0.as_str()))
         .collect();
-    for (function, span, path) in functions {
+    for (function, span, file, path) in functions {
         if path.never_passes || path.signed || !unsigned.contains(function.as_str()) {
             continue;
         }
         let kind = FindingKind::UnsignedSpendPath {
             function: function.clone(),
         };
-        findings.push(Finding::new(*span, kind));
+        let file = file.clone();
+        findings.push(Finding {
+            file,
+            ..Finding::new(*span, kind)
+        });
     }
 }
 
@@ -300,6 +311,13 @@ impl Visitor for Facts {
             Some((call, depth)) if depth > 1 => Some((call, depth - 1)),
             _ => None,
         };
+    }
+
+    /// A helper without a body may check a signature, so the findings that need an unsigned
+    /// function do not fire; each contract implementing it is linted on its body.
+    fn bodiless_call(&mut self) {
+        self.signed = true;
+        self.path.signed = true;
     }
 
     fn expression(&mut self, at: &Checker, expr: ExprId) {
@@ -441,5 +459,5 @@ fn find_witness_choices(
 
 /// A requirement that evaluates to false, as in a disabled function.
 fn never_passes(at: &Checker, condition: ExprId) -> bool {
-    consts::evaluate_expr(at.program, at.body, condition).as_deref() == Ok("false")
+    at.constant(condition).as_deref() == Ok("false")
 }

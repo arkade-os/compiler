@@ -3,8 +3,7 @@
 //! shares. Builtins with a non-positional check (`cast`, `tunnel`) are validated by hand.
 
 use crate::builtins;
-use crate::language::constants::ConstantError;
-use crate::models::{constants, Expression, OperandDomainError, Path};
+use crate::models::OperandDomainError;
 
 pub(crate) const BUILTIN_SIGNATURES: &[(&str, &[&str])] = &[
     ("tx.packet", &["int"]),
@@ -21,6 +20,7 @@ pub(crate) const BUILTIN_SIGNATURES: &[(&str, &[&str])] = &[
     ("tx.inputs[].assets.lookup", &["int"]),
     ("tx.inputs[].assets.has", &["int"]),
     ("tx.inputs[].assets.tryLookup", &["int"]),
+    ("requireRenewal", &["int"]),
 ];
 
 /// Builtin, operand index, operand name, and the inclusive ranges the VM accepts.
@@ -42,22 +42,6 @@ pub(crate) const CONSTANT_DOMAINS: &[Domain] = &[
     // The VM takes any window, but one below 1 never opens before expiry.
     ("requireRenewal", 0, "window", &[(1, i128::MAX)]),
 ];
-
-/// `None` also when `operand` has no domain or is not constant.
-pub(crate) fn constant_domain_error(
-    name: &str,
-    index: usize,
-    operand: &Expression,
-    constant: &mut impl FnMut(&Path) -> Result<String, ConstantError>,
-) -> Option<OperandDomainError> {
-    if !CONSTANT_DOMAINS
-        .iter()
-        .any(|(builtin, at, ..)| *builtin == name && *at == index)
-    {
-        return None;
-    }
-    domain_error(name, index, constants::evaluate(operand, constant).ok()?)
-}
 
 /// The error of the constant `value` as operand `index` of `name`, if outside its domain.
 pub(crate) fn domain_error(name: &str, index: usize, value: String) -> Option<OperandDomainError> {
