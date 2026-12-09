@@ -1091,7 +1091,7 @@ fn decode_hex(hex: &str) -> Flow<Vec<u8>> {
         .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
         .collect();
     match digits {
-        Some(bytes) if hex.len() % 2 == 0 => Ok(bytes),
+        Some(bytes) if hex.len().is_multiple_of(2) => Ok(bytes),
         _ => unsupported(format!("the hex 0x{hex}")),
     }
 }

@@ -627,9 +627,10 @@ fn function_vectors(
                 .iter()
                 .map(|(d, s, h)| (d.index(), s.index(), *h)),
         );
-        let new = keys
-            .into_iter()
-            .fold(false, |new, key| seen.insert(key) || new);
+        let mut new = false;
+        for key in keys {
+            new |= seen.insert(key);
+        }
         if !new || kept.len() >= KEPT {
             runs += 1;
             let slot = rng.below(runs);
