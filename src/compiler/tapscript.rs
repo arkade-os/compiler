@@ -1207,6 +1207,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            override_list: Vec::new(),
             is_virtual: false,
             origin: None,
             items,
@@ -1380,6 +1381,7 @@ mod tests {
                     attributes: vec![],
                     has_body: true,
                     is_override: false,
+                    override_list: Vec::new(),
                     is_virtual: false,
                     origin: None,
                 })
@@ -1420,6 +1422,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            override_list: Vec::new(),
             is_virtual: false,
             origin: None,
             items: vec![sig(keys)],
@@ -1541,6 +1544,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            override_list: Vec::new(),
             is_virtual: false,
             origin: None,
             items: vec![sig(vec![ident("owner")])],
@@ -1578,6 +1582,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            override_list: Vec::new(),
             is_virtual: false,
             origin: None,
             items: vec![sig(vec![ident("owner"), ident("backup")])],
@@ -1613,6 +1618,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            override_list: Vec::new(),
             is_virtual: false,
             origin: None,
             items: vec![
@@ -1640,6 +1646,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            override_list: Vec::new(),
             is_virtual: false,
             origin: None,
             items: vec![sig(vec![ident("operator"), ident("ghost")])],
@@ -1764,6 +1771,7 @@ mod tests {
                 requires: vec![],
                 has_body: true,
                 is_override: false,
+                override_list: Vec::new(),
                 is_virtual: false,
                 origin: None,
                 items: vec![timelock, sig(vec![ident("operator"), ident("owner")])],
@@ -1816,6 +1824,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            override_list: Vec::new(),
             is_virtual: false,
             origin: None,
             items: vec![TapItem::Sig {
@@ -1844,6 +1853,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            override_list: Vec::new(),
             is_virtual: false,
             origin: None,
             items: vec![TapItem::Sig {
@@ -1872,6 +1882,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            override_list: Vec::new(),
             is_virtual: false,
             origin: None,
             items: vec![
@@ -1914,6 +1925,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            override_list: Vec::new(),
             is_virtual: false,
             origin: None,
             items: vec![
@@ -1966,6 +1978,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            override_list: Vec::new(),
             is_virtual: false,
             origin: None,
             items: vec![
@@ -2013,6 +2026,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            override_list: Vec::new(),
             is_virtual: false,
             origin: None,
             items: vec![
@@ -2051,6 +2065,7 @@ mod tests {
             requires: vec![],
             has_body: true,
             is_override: false,
+            override_list: Vec::new(),
             is_virtual: false,
             origin: None,
             items: vec![

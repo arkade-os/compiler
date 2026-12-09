@@ -1045,57 +1045,157 @@ fn bodies_from_unrelated_bases_need_an_override() {
     let b = "abstract contract B(pubkey kb) { virtual function f(signature s) { require(checkSig(s, kb)); } }";
     let declared = "abstract contract A(pubkey ka) { virtual function f(signature s); }";
     let main = "import \"a.ark\"; import \"b.ark\"; contract Main(pubkey x) is A(x), B(x) {}";
+    let unresolved = "function 'f' is inherited from bases where neither extends the other; override it in 'Main' with `override(A, B)`";
     let error = compile(&[("main.ark", main), ("a.ark", a), ("b.ark", b)]).unwrap_err();
-    assert!(
-        error.contains("function 'f' has bodies in 'A' and 'B', and neither extends the other; override it in 'Main'"),
-        "{error}"
-    );
+    assert!(error.contains(unresolved), "{error}");
+    // A body of one and a declaration of the other are overridden alike.
+    let error = compile(&[("main.ark", main), ("a.ark", declared), ("b.ark", b)]).unwrap_err();
+    assert!(error.contains(unresolved), "{error}");
     let resolved = main.replace(
         "{}",
-        "{ override function f(signature s) { require(checkSig(s, x)); } }",
+        "{ override(A, B) function f(signature s) { require(checkSig(s, x)); } }",
     );
-    let output = compile(&[("main.ark", &resolved), ("a.ark", a), ("b.ark", b)]).unwrap();
-    assert_eq!(output.functions.len(), 1);
-    // Passing `x` to `A` would read it only in the body `f` this override replaces.
+    compile(&[("main.ark", &resolved), ("a.ark", declared), ("b.ark", b)]).unwrap();
+    // The list names the bases in any order, and the override is the body kept.
     let overriding = "import \"a.ark\"; import \"b.ark\";
 contract Main(pubkey x, pubkey y) is A(x), B(y) {
-  override function f(signature s) { require(checkSig(s, y)); }
+  override(B, A) function f(signature s) { require(checkSig(s, y)); }
 }";
+    let output = compile(&[("main.ark", overriding), ("a.ark", a), ("b.ark", b)]).unwrap();
+    assert_eq!(output.functions.len(), 1);
+    let f = arkade_asm(&output, "f");
+    assert!(f.contains("<y> OP_CHECKSIG") && !f.contains("<x>"), "{f}");
+    // Passing `x` to `A` would read it only in the body `f` this override replaces.
     let sources = files(&[("main.ark", overriding), ("a.ark", a), ("b.ark", b)]);
     let [unused]: [_; 1] = check("main.ark", &sources).try_into().unwrap();
     assert_eq!(
         (unused.file.as_str(), unused.message.as_str()),
         ("main.ark", "constructor parameter 'x' is never used")
     );
-    // An abstract contract leaves the choice to a contract extending it.
+    let missing = "function 'f' is inherited from bases where neither extends the other; mark it `override(A, B)`";
+    for (list, message) in [
+        ("override", missing),
+        ("", missing),
+        (
+            "override(A, C)",
+            "'C' is no most derived base that defines function 'f'; mark it `override(A, B)`",
+        ),
+        (
+            "override(A, B, C)",
+            "'C' is no most derived base that defines function 'f'; mark it `override(A, B)`",
+        ),
+        (
+            "override(B)",
+            "function 'f' also overrides 'A'; mark it `override(A, B)`",
+        ),
+        (
+            "override(A, B, A)",
+            "'A' is listed twice in the `override` of function 'f'",
+        ),
+    ] {
+        let main = overriding.replace("override(B, A)", list);
+        let sources = files(&[("main.ark", &main), ("a.ark", a), ("b.ark", b)]);
+        let [error]: [_; 1] = check("main.ark", &sources).try_into().unwrap();
+        assert_eq!(
+            (error.file.as_str(), error.message.as_str()),
+            ("main.ark", message),
+            "{list}"
+        );
+        let span = error.span.unwrap();
+        assert_eq!(&main[span.start..span.end], "f");
+    }
+    // A function of a single most derived base takes no list.
+    let single = "import \"a.ark\"; contract Main(pubkey x) is A(x) {
+  override(A) function f(signature s) { require(checkSig(s, x)); }
+}";
+    let error = compile(&[("main.ark", single), ("a.ark", a)]).unwrap_err();
+    assert!(
+        error.contains("function 'f' is not inherited from bases where neither extends the other, so its `override` takes no list"),
+        "{error}"
+    );
+    // An abstract contract extending both overrides it itself.
     let mid =
         "import \"a.ark\"; import \"b.ark\"; abstract contract Mid(pubkey k) is A(k), B(k) {}";
+    let sources = files(&[("mid.ark", mid), ("a.ark", a), ("b.ark", b)]);
+    let [error]: [_; 1] = check("mid.ark", &sources).try_into().unwrap();
+    assert_eq!(
+        error.message,
+        "function 'f' is inherited from bases where neither extends the other; override it in 'Mid' with `override(A, B)`"
+    );
+    let mid = mid.replace(
+        "{}",
+        "{ virtual override(A, B) function f(signature s) { require(checkSig(s, k)); } }",
+    );
     let through = "import \"mid.ark\"; contract Main(pubkey x) is Mid(x) { override function f(signature s) { require(checkSig(s, x)); } }";
     let sources = [
         ("main.ark", through),
-        ("mid.ark", mid),
+        ("mid.ark", &mid),
         ("a.ark", a),
         ("b.ark", b),
     ];
     assert_eq!(compile(&sources).unwrap().functions.len(), 1);
     assert_eq!(check("mid.ark", &files(&sources)), vec![]);
-    let unresolved = "import \"mid.ark\"; contract Main(pubkey x) is Mid(x) {}";
-    let error = compile(&[
-        ("main.ark", unresolved),
-        ("mid.ark", mid),
-        ("a.ark", a),
-        ("b.ark", b),
-    ])
-    .unwrap_err();
-    assert!(error.contains("override it in 'Main'"), "{error}");
-    // A sibling's body does not implement an unrelated declaration.
-    let error = compile(&[("main.ark", main), ("a.ark", declared), ("b.ark", b)]).unwrap_err();
+}
+
+#[test]
+fn a_diamond_lists_the_most_derived_bodies() {
+    let a = "abstract contract A(pubkey k) { virtual function f(signature s) { require(checkSig(s, k)); } }";
+    let side = |name: &str, base: &str, body: &str| {
+        format!("import \"a.ark\"; abstract contract {name}(pubkey k) is {base} {{ {body} }}")
+    };
+    let over = "virtual override function f(signature s) { require(checkSig(s, k)); require(tx.numInputs == 1); }";
+    let compile = |b: &str, c: &str, d: &str| {
+        let main = format!(
+            "import \"b.ark\"; import \"c.ark\"; contract D(pubkey x) is B(x), C(x) {{ {d} }}"
+        );
+        let (b, c) = (side("B", "A(k)", b), side("C", "A", c));
+        compile(&[
+            ("main.ark", &main),
+            ("b.ark", &b),
+            ("c.ark", &c),
+            ("a.ark", a),
+        ])
+    };
+    let own = |list: &str| format!("{list} function f(signature s) {{ require(checkSig(s, x)); }}");
+    // Only `B` overrides `f`, so `B` is the one most derived base that defines it.
+    let kept = arkade_asm(&compile(over, "", "").unwrap(), "f");
+    assert!(kept.contains("OP_INSPECTNUMINPUTS"), "{kept}");
+    compile(over, "", &own("override")).unwrap();
+    // Both override it.
+    let error = compile(over, over, "").unwrap_err();
+    assert!(
+        error.contains("override it in 'D' with `override(B, C)`"),
+        "{error}"
+    );
+    compile(over, over, &own("override(C, B)")).unwrap();
+    let error = compile(over, over, &own("override(A, B, C)")).unwrap_err();
     assert!(
         error.contains(
-            "function 'f' declared in 'A' (a.ark) has no body; the body in 'B' does not extend 'A'"
+            "'A' is no most derived base that defines function 'f'; mark it `override(B, C)`"
         ),
         "{error}"
     );
+}
+
+#[test]
+fn a_function_and_a_tapscript_from_unrelated_bases_are_no_spend_group() {
+    let a =
+        "abstract contract A(pubkey ka) { function f(signature s) { require(checkSig(s, ka)); } }";
+    let b = "abstract contract B(pubkey kb) { function f(signature s) tapscript { require(older(operatorExitDelay)); require(checkSig(s, kb)); } }";
+    for main in [
+        "import \"a.ark\"; import \"b.ark\"; contract Main(pubkey x) is A(x), B(x) {}",
+        "import \"a.ark\"; import \"b.ark\"; abstract contract Main(pubkey x) is A(x), B(x) {}",
+    ] {
+        let sources = files(&[("main.ark", main), ("a.ark", a), ("b.ark", b)]);
+        let [error]: [_; 1] = check("main.ark", &sources).try_into().unwrap();
+        assert_eq!(
+            (error.file.as_str(), error.message.as_str()),
+            (
+                "main.ark",
+                "'f' is both a function in 'A' and a tapscript in 'B'"
+            )
+        );
+    }
 }
 
 #[test]

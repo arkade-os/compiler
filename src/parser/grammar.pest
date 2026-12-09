@@ -66,10 +66,11 @@ parameter = { data_type ~ identifier }
 array_size = @{ !"0" ~ number_literal | qualified_name }
 data_type = { identifier ~ ("[" ~ array_size ~ "]")* }
 
-// A function without a modifier is public. `virtual` and `override` come first, in that order.
-// Tapscript declarations have no return type. A function declared without a body ends in `;`.
+// A function without a modifier is public. `virtual` and `override` come first, in that order;
+// `override(A, B)` names the bases it overrides from. Tapscript declarations have no return type.
+// A function declared without a body ends in `;`.
 function = {
-    virtual_keyword? ~ override_keyword? ~ function_visibility? ~
+    virtual_keyword? ~ (override_keyword ~ override_list?)? ~ function_visibility? ~
     &function_keyword ~ "function" ~ identifier ~
     "(" ~ param_list ~ ")" ~
     ( &tapscript_keyword ~ "tapscript" ~ tapscript_block
@@ -77,6 +78,7 @@ function = {
 }
 virtual_keyword = @{ "virtual" ~ !(ASCII_ALPHANUMERIC | "_") }
 override_keyword = @{ "override" ~ !(ASCII_ALPHANUMERIC | "_") }
+override_list = { "(" ~ identifier ~ ("," ~ identifier)* ~ ","? ~ ")" }
 function_visibility = @{ ("private" | "static") ~ !(ASCII_ALPHANUMERIC | "_") }
 function_keyword = @{ "function" ~ !(ASCII_ALPHANUMERIC | "_") }
 tapscript_keyword = @{ "tapscript" ~ !(ASCII_ALPHANUMERIC | "_") }

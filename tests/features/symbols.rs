@@ -615,3 +615,34 @@ fn an_is_clause_references_its_bases_and_arguments() {
         "{references:?}"
     );
 }
+
+#[test]
+fn an_override_list_references_its_bases() {
+    let base = |name: &str| {
+        format!("abstract contract {name}(pubkey k) {{\n  virtual function f(signature s) {{ require(checkSig(s, k)); }}\n}}")
+    };
+    let files = BTreeMap::from([
+        (
+            "main.ark".to_string(),
+            "import \"a.ark\";\nimport { B as Bee } from \"b.ark\";\ncontract Main(pubkey o) is A(o), Bee(o) {\n  override(Bee, A) function f(signature s) { require(checkSig(s, o)); }\n}".to_string(),
+        ),
+        ("a.ark".to_string(), base("A")),
+        ("b.ark".to_string(), base("B")),
+    ]);
+    assert_eq!(arkade_compiler::check("main.ark", &files), vec![]);
+    let analysis = analyze("main.ark", &files);
+    let references = references(&files, analysis.symbols());
+    let list: Vec<_> = (references.iter())
+        .filter(|r| r.starts_with("main.ark:4:"))
+        .collect();
+    assert_eq!(
+        list,
+        [
+            "main.ark:4:12 Bee -> Contract B b.ark:1:19",
+            "main.ark:4:17 A -> Contract A a.ark:1:19",
+            "main.ark:4:63 s -> Parameter s signature main.ark:4:41",
+            "main.ark:4:66 o -> Parameter o pubkey main.ark:3:22",
+        ],
+        "{references:?}"
+    );
+}

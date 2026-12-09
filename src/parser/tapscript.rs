@@ -28,6 +28,7 @@ pub(crate) fn parse_named_tapscript(pair: Pair<Rule>) -> Result<NamedTapscript, 
     let is_override = inner
         .next_if(|p| p.as_rule() == Rule::override_keyword)
         .is_some();
+    let override_list = super::parse_override_list(&mut inner);
     if let Some(visibility) = inner.next_if(|p| p.as_rule() == Rule::function_visibility) {
         let visibility = visibility.as_str().to_string();
         return Err(ParseError::TapscriptVisibility { visibility }.into());
@@ -89,6 +90,7 @@ pub(crate) fn parse_named_tapscript(pair: Pair<Rule>) -> Result<NamedTapscript, 
         items: Vec::new(),
         has_body,
         is_override,
+        override_list,
         is_virtual,
         origin: None,
     })

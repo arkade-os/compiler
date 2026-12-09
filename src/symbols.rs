@@ -279,8 +279,9 @@ impl Symbols {
             let names = map.names.iter();
             names.map(move |&(span, res)| (file, span, program.target(file, res, map)))
         });
-        // Each base an `is` clause names.
-        let bases = program.bases.iter().flat_map(|(&owner, bases)| {
+        // Each base an `is` clause or an `override` list names.
+        let lists = program.bases.iter().chain(&program.override_lists);
+        let bases = lists.flat_map(|(&owner, bases)| {
             let file = program.defs[owner].file;
             bases.iter().filter_map(move |base| {
                 let def = &program.defs[base.def?];

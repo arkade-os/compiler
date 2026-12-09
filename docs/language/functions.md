@@ -11,6 +11,7 @@ function name(<params>) tapscript { ... }      // L1 tapleaf, plain Bitcoin Scri
 virtual function name(<params>);               // Declaration without a body, in an abstract contract
 virtual function name(<params>) { ... }        // A body a contract extending this abstract one may replace
 override function name(<params>) { ... }       // Implements a declaration or replaces an inherited virtual body
+override(A, B) function name(<params>) { ... } // Overrides one inherited from bases where neither extends the other
 ```
 
 [Abstract contracts](modules.md#abstract-contracts) covers declarations, `virtual`, `override` and how a contract inherits functions.

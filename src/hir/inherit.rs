@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use super::body::{Body, BodySourceMap, Expr, Place, Res, Root};
 use super::{consts, lower, DefId, DefKind, FileId, Program, SourceFile};
 use crate::diagnostics::Span;
-use crate::models::{Expression, TapCheck, TapKey};
+use crate::models::{self, Expression, TapCheck, TapKey};
 
 /// An entry of a contract's `is` clause.
 pub(crate) struct Base {
@@ -38,21 +38,34 @@ pub(crate) struct Instance {
 }
 
 impl Program {
-    /// Resolve the `is` clause of `module`'s contract in `file`, the members it inherits, which
-    /// its bodies name unqualified after its own, and its helpers that stay in its file.
+    /// Resolve the `is` clause of `module`'s contract in `file` and the names of its `override`
+    /// lists, the members it inherits, which its bodies name unqualified after its own, and its
+    /// helpers that stay in its file.
     pub(super) fn extend(&mut self, file: FileId, module: &SourceFile) {
         let Some(owner) = self.files[file].contract else {
             return;
         };
         let scope = &self.files[file].scope;
-        let bases = module.ast.bases.iter().map(|base| Base {
-            name: base.name.clone(),
-            span: base.span,
-            def: scope.get(&base.name).copied(),
-            args: None,
-        });
-        let bases = bases.collect();
-        self.bases.insert(owner, bases);
+        let resolve = |bases: &[models::Base]| -> Vec<Base> {
+            let bases = bases.iter().map(|base| Base {
+                name: base.name.clone(),
+                span: base.span,
+                def: scope.get(&base.name).copied(),
+                args: None,
+            });
+            bases.collect()
+        };
+        let functions = (module.ast.functions.iter()).filter(|f| !f.is_imported());
+        let lists = (functions.map(|f| &f.override_list))
+            .chain(module.ast.tapscripts.iter().map(|t| &t.override_list));
+        let members = self.children(owner, DefKind::Function);
+        let members = members.chain(self.children(owner, DefKind::Tapscript));
+        let lists: Vec<_> = (members.zip(lists))
+            .filter(|(_, list)| !list.is_empty())
+            .map(|(member, list)| (member, resolve(list)))
+            .collect();
+        self.override_lists.extend(lists);
+        self.bases.insert(owner, resolve(&module.ast.bases));
         let ancestry = self.ancestry(owner);
         let mut inherited: HashMap<(DefKind, String), DefId> = HashMap::new();
         for &ancestor in &ancestry[..ancestry.len() - 1] {

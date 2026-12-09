@@ -256,6 +256,8 @@ pub struct Function {
     pub has_body: bool,
     /// Whether this body replaces one it inherits.
     pub is_override: bool,
+    /// The bases `override(A, B)` names; empty for a bare `override`.
+    pub override_list: Vec<Base>,
     /// Whether a contract extending this one may replace this body.
     pub is_virtual: bool,
     /// The file that wrote it, when the contract inherits it from an abstract contract there.
@@ -646,6 +648,8 @@ pub struct NamedTapscript {
     pub has_body: bool,
     /// Whether this body replaces one it inherits.
     pub is_override: bool,
+    /// The bases `override(A, B)` names; empty for a bare `override`.
+    pub override_list: Vec<Base>,
     /// Whether a contract extending this one may replace this body.
     pub is_virtual: bool,
     /// The file that wrote it, when the contract inherits it from an abstract contract there.

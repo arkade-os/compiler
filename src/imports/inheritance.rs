@@ -52,16 +52,40 @@ pub(crate) enum InheritanceError {
     AmbiguousBody {
         kind: &'static str,
         name: String,
-        first: String,
-        second: String,
+        bases: String,
         contract: String,
+    },
+    OverrideListMissing {
+        kind: &'static str,
+        name: String,
+        bases: String,
+    },
+    OverrideListUnneeded {
+        kind: &'static str,
+        name: String,
+    },
+    OverrideListExtra {
+        kind: &'static str,
+        name: String,
+        base: String,
+        bases: String,
+    },
+    OverrideListDuplicate {
+        kind: &'static str,
+        name: String,
+        base: String,
+    },
+    OverrideListIncomplete {
+        kind: &'static str,
+        name: String,
+        base: String,
+        bases: String,
     },
     MissingBody {
         kind: &'static str,
         name: String,
         owner: String,
         path: String,
-        winner: Option<String>,
     },
     InheritedNameClash {
         name: String,
@@ -177,30 +201,55 @@ impl fmt::Display for InheritanceError {
             InheritanceError::AmbiguousBody {
                 kind,
                 name,
-                first,
-                second,
+                bases,
                 contract,
             } => write!(
                 f,
-                "{kind} '{name}' has bodies in '{first}' and '{second}', and neither extends the \
-                 other; override it in '{contract}'"
+                "{kind} '{name}' is inherited from bases where neither extends the other; \
+                 override it in '{contract}' with `override({bases})`"
+            ),
+            InheritanceError::OverrideListMissing { kind, name, bases } => write!(
+                f,
+                "{kind} '{name}' is inherited from bases where neither extends the other; mark \
+                 it `override({bases})`"
+            ),
+            InheritanceError::OverrideListUnneeded { kind, name } => write!(
+                f,
+                "{kind} '{name}' is not inherited from bases where neither extends the other, \
+                 so its `override` takes no list"
+            ),
+            InheritanceError::OverrideListExtra {
+                kind,
+                name,
+                base,
+                bases,
+            } => write!(
+                f,
+                "'{base}' is no most derived base that defines {kind} '{name}'; mark it \
+                 `override({bases})`"
+            ),
+            InheritanceError::OverrideListDuplicate { kind, name, base } => write!(
+                f,
+                "'{base}' is listed twice in the `override` of {kind} '{name}'"
+            ),
+            InheritanceError::OverrideListIncomplete {
+                kind,
+                name,
+                base,
+                bases,
+            } => write!(
+                f,
+                "{kind} '{name}' also overrides '{base}'; mark it `override({bases})`"
             ),
             InheritanceError::MissingBody {
                 kind,
                 name,
                 owner,
                 path,
-                winner,
-            } => {
-                write!(
-                    f,
-                    "{kind} '{name}' declared in '{owner}' ({path}) has no body"
-                )?;
-                match winner {
-                    Some(winner) => write!(f, "; the body in '{winner}' does not extend '{owner}'"),
-                    None => Ok(()),
-                }
-            }
+            } => write!(
+                f,
+                "{kind} '{name}' declared in '{owner}' ({path}) has no body"
+            ),
             InheritanceError::InheritedNameClash {
                 name,
                 first_kind,
@@ -452,10 +501,11 @@ fn constants(
 
 /// Check the functions and tapscripts of `own` and the contracts it extends against each other:
 /// each name and kind declared once per contract with one signature, a body implementing or
-/// replacing another marked `override` and replacing only `virtual` bodies, an inherited spend
-/// group joined only where it is `virtual` or declared, and, in a deployable contract, one body
-/// for each; then the names they share with each other and with `constants`. A helper that stays
-/// in its file shares no name, and only an `override` of it is an error.
+/// replacing another marked `override` and replacing only `virtual` bodies, one inherited from
+/// bases where neither extends the other overridden with `override(A, B)` naming them, an
+/// inherited spend group joined only where it is `virtual` or declared, and, in a deployable
+/// contract, one body for each; then the names they share with each other and with `constants`.
+/// A helper that stays in its file shares no name, and only an `override` of it is an error.
 fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result<(), LoadFailure> {
     let span = |def: DefId| program.defs[def].span;
     let name_of = |def: DefId| program.defs[def].name.clone();
@@ -466,7 +516,6 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
     };
     let has_body = |member: DefId| !program.bodiless.contains(&member);
     let shared = |&(_, member): &(DefId, DefId)| !program.file_scoped.contains(&member);
-    let extends = |(a, _): (DefId, DefId), (b, _): (DefId, DefId)| program.extends(a, b);
     let members: Vec<(DefId, DefId)> = (program.ancestry(own).into_iter())
         .flat_map(|section| callable(program, section).map(move |member| (section, member)))
         .collect();
@@ -503,6 +552,16 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
         };
         let (kind, name) = (Kind::of(program, first).describe(), name_of(first));
         let (resolved, expected) = signature(program, first);
+        // The most derived contracts `section` extends that define this member: those no other of
+        // them extends.
+        let most_derived = |section: DefId| -> Vec<DefId> {
+            let ancestors: Vec<_> = (shared_group.iter())
+                .map(|&(ancestor, _)| ancestor)
+                .filter(|&ancestor| program.extends(section, ancestor))
+                .collect();
+            let derived = |&a: &DefId| !ancestors.iter().any(|&b| program.extends(b, a));
+            ancestors.iter().copied().filter(derived).collect()
+        };
         for (n, &(section, member)) in shared_group.iter().enumerate() {
             if shared_group[..n].iter().any(|&(other, _)| other == section) {
                 let kind = match Kind::of(program, member) {
@@ -573,6 +632,7 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
                 .filter(|&replaced| !replaces || shared(replaced))
                 .find(|&&(_, other)| !program.virtuals.contains(&other));
             let name = name.clone();
+            let bases = most_derived(section);
             let error = match (program.overrides.contains(&member), replaces, fixed) {
                 (true, _, Some(&(owner, _))) => InheritanceError::NotVirtual {
                     kind,
@@ -580,6 +640,14 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
                     owner: name_of(owner),
                 },
                 (true, false, _) => InheritanceError::OverrideWithoutBase { kind, name },
+                (true, true, _) => match override_list(program, member, &bases, kind, name) {
+                    Some(error) => error,
+                    None => continue,
+                },
+                (false, true, _) if has_body(member) && bases.len() > 1 => {
+                    let bases = names(program, program.defs[member].file, &bases);
+                    InheritanceError::OverrideListMissing { kind, name, bases }
+                }
                 (false, true, _) if has_body(member) => {
                     InheritanceError::MissingOverride { kind, name }
                 }
@@ -588,43 +656,48 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
             };
             return Err(fail(error, at(section, member)));
         }
-        // An abstract contract leaves an unresolved choice to the contracts extending it.
-        if program.abstracts.contains(&own) {
-            continue;
-        }
-        let bodies: Vec<_> = (shared_group.iter().copied())
-            .filter(|&(_, m)| has_body(m))
-            .collect();
-        let winner = (bodies.iter().copied())
-            .find(|&w| bodies.iter().all(|&other| other == w || extends(w, other)));
-        if winner.is_none() {
-            for (n, &a) in bodies.iter().enumerate() {
-                if let Some(&b) =
-                    (bodies[n + 1..].iter()).find(|&&b| !extends(a, b) && !extends(b, a))
-                {
-                    let error = InheritanceError::AmbiguousBody {
-                        kind,
-                        name: name.clone(),
-                        first: name_of(a.0),
-                        second: name_of(b.0),
-                        contract: name_of(own),
-                    };
-                    return Err(fail(error, span(own)));
-                }
-            }
-        }
-        let declarations = shared_group.iter().copied().filter(|&(_, m)| !has_body(m));
-        for declaration in declarations {
-            if winner.is_some_and(|w| extends(w, declaration)) {
-                continue;
-            }
-            let section = declaration.0;
-            let error = InheritanceError::MissingBody {
+        // A contract that inherits this member from bases where neither extends the other
+        // overrides it itself.
+        let bases = most_derived(own);
+        if bases.len() > 1 && !shared_group.iter().any(|&(section, _)| section == own) {
+            let error = InheritanceError::AmbiguousBody {
                 kind,
                 name: name.clone(),
-                owner: name_of(section),
-                path: program.files[program.defs[section].file].path.clone(),
-                winner: winner.map(|(w, _)| name_of(w)),
+                bases: names(program, program.defs[own].file, &bases),
+                contract: name_of(own),
+            };
+            return Err(fail(error, span(own)));
+        }
+        // A deployable contract keeps the body of the one most derived contract that defines this
+        // member, which only declares it where no contract writes a body, since no declaration
+        // follows a body.
+        if program.abstracts.contains(&own) || shared_group.iter().any(|&(_, m)| has_body(m)) {
+            continue;
+        }
+        let error = InheritanceError::MissingBody {
+            kind,
+            name: name.clone(),
+            owner: name_of(first_section),
+            path: program.files[program.defs[first_section].file].path.clone(),
+        };
+        return Err(fail(error, span(own)));
+    }
+
+    // A function and a tapscript of one name form one spend group, which no contract wrote when
+    // they come from contracts where neither extends the other.
+    for function in program.inherited(own, DefKind::Function) {
+        let name = &program.defs[function].name;
+        let Some(tapscript) = program.inherited_member(own, DefKind::Tapscript, name) else {
+            continue;
+        };
+        let (first, second) = (program.owner(function), program.owner(tapscript));
+        if first != second && !program.extends(first, second) && !program.extends(second, first) {
+            let error = InheritanceError::InheritedNameClash {
+                name: name.clone(),
+                first_kind: Kind::of(program, function).describe(),
+                first_owner: name_of(first),
+                second_kind: Kind::Tapscript.describe(),
+                second_owner: name_of(second),
             };
             return Err(fail(error, span(own)));
         }
@@ -672,6 +745,68 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
         }
     }
     Ok(())
+}
+
+/// `bases` as `file` names them, in an `is` clause or an `override` list.
+fn names(program: &Program, file: FileId, bases: &[DefId]) -> String {
+    let scope = &program.files[file].scope;
+    let name = |base: DefId| {
+        let local = scope.iter().find(|&(_, &def)| def == base);
+        local
+            .map_or(&program.defs[base].name, |(name, _)| name)
+            .as_str()
+    };
+    let names: Vec<_> = bases.iter().map(|&base| name(base)).collect();
+    names.join(", ")
+}
+
+/// The error in the bases `member`'s `override` names, given `bases`, the most derived contracts
+/// that define it: where there is more than one, it lists them all, each once, and else none.
+fn override_list(
+    program: &Program,
+    member: DefId,
+    bases: &[DefId],
+    kind: &'static str,
+    name: String,
+) -> Option<InheritanceError> {
+    let listed = program
+        .override_lists
+        .get(&member)
+        .map_or(&[][..], Vec::as_slice);
+    if bases.len() < 2 {
+        return (!listed.is_empty())
+            .then_some(InheritanceError::OverrideListUnneeded { kind, name });
+    }
+    let file = program.defs[member].file;
+    let expected = names(program, file, bases);
+    if listed.is_empty() {
+        let bases = expected;
+        return Some(InheritanceError::OverrideListMissing { kind, name, bases });
+    }
+    let defs: Vec<_> = listed.iter().map(|base| base.def).collect();
+    for (n, base) in listed.iter().enumerate() {
+        let error = if !base.def.is_some_and(|def| bases.contains(&def)) {
+            InheritanceError::OverrideListExtra {
+                kind,
+                name,
+                base: base.name.clone(),
+                bases: expected,
+            }
+        } else if defs[..n].contains(&base.def) {
+            let base = base.name.clone();
+            InheritanceError::OverrideListDuplicate { kind, name, base }
+        } else {
+            continue;
+        };
+        return Some(error);
+    }
+    let missing = bases.iter().find(|&&base| !defs.contains(&Some(base)))?;
+    Some(InheritanceError::OverrideListIncomplete {
+        kind,
+        name,
+        base: names(program, file, &[*missing]),
+        bases: expected,
+    })
 }
 
 /// Check that each base with parameters is bound once, by as many arguments, each of the

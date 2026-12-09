@@ -707,6 +707,7 @@ fn parse_function(pair: Pair<Rule>, is_library: bool) -> Result<Function, Compil
     let is_override = inner
         .next_if(|p| p.as_rule() == Rule::override_keyword)
         .is_some();
+    let override_list = parse_override_list(&mut inner);
     let modifier = inner.next_if(|p| p.as_rule() == Rule::function_visibility);
     let visibility = modifier.as_ref().map_or("", |p| p.as_str());
     if is_library && visibility == "static" {
@@ -750,9 +751,22 @@ fn parse_function(pair: Pair<Rule>, is_library: bool) -> Result<Function, Compil
         attributes: Vec::new(),
         has_body,
         is_override,
+        override_list,
         is_virtual,
         origin: None,
     })
+}
+
+/// The bases an `override(A, B)` list names, the next of `inner` when it is one.
+fn parse_override_list(inner: &mut iter::Peekable<Pairs<Rule>>) -> Vec<Base> {
+    let list = inner.next_if(|p| p.as_rule() == Rule::override_list);
+    (list.into_iter().flat_map(Pair::into_inner))
+        .map(|name| Base {
+            name: name.as_str().to_string(),
+            span: name.as_span().into(),
+            args: None,
+        })
+        .collect()
 }
 
 /// A function body or block's statements, each after its own attributes.
@@ -2476,6 +2490,40 @@ contract Demo(pubkey first, pubkey second) {{
         ] {
             let error = parse(source).unwrap_err();
             assert!(error.to_string().contains(message), "{source}: {error}");
+        }
+    }
+
+    #[test]
+    fn an_override_lists_the_bases_it_overrides_from() {
+        let source = "abstract contract A() is B, C {
+                override(B, C) function f() { require(true); }
+                virtual override (B,C,) private function g() bool { return true; }
+                override(C, B) function t(signature s) tapscript { require(checkSig(s, operator)); }
+                override function u() { require(true); }
+            }";
+        let contract = parse(source).unwrap();
+        let names = |list: &[models::Base]| list.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
+        let [f, g, u] = &contract.functions[..] else {
+            panic!("three functions");
+        };
+        assert!(f.is_override && g.is_override && g.is_virtual && g.is_private);
+        assert_eq!(names(&f.override_list), ["B", "C"]);
+        assert_eq!(names(&g.override_list), ["B", "C"]);
+        assert_eq!(names(&contract.tapscripts[0].override_list), ["C", "B"]);
+        assert!(u.is_override && u.override_list.is_empty());
+        let span = f.override_list[1].span;
+        assert_eq!(&source[span.start..span.end], "C");
+        for source in [
+            "abstract contract A() { override() function f() { require(true); } }",
+            "abstract contract A() { override(B C) function f() { require(true); } }",
+            "abstract contract A() { override(1) function f() { require(true); } }",
+            "abstract contract A() { override(B.C) function f() { require(true); } }",
+            "abstract contract A() { (B) function f() { require(true); } }",
+            "abstract contract A() { virtual(B) function f() { require(true); } }",
+            "abstract contract A() { override(B) virtual function f() { require(true); } }",
+            "abstract contract A() { private override(B) function f() { require(true); } }",
+        ] {
+            assert!(parse(source).is_err(), "{source}");
         }
     }
 
