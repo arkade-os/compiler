@@ -625,6 +625,7 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
             let ts = tapscript::parse_named_tapscript(func_pair).map_err(|error| error.at(span))?;
             check_declaration(
                 contract,
+                &ts.name,
                 ts.has_body,
                 ts.is_override,
                 ts.is_virtual,
@@ -638,6 +639,7 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
             let func = parse_function(func_pair, contract.is_library)?;
             check_declaration(
                 contract,
+                &func.name,
                 func.has_body,
                 func.is_override,
                 func.is_virtual,
@@ -651,10 +653,11 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
 }
 
 /// Reject `virtual` outside an abstract contract, and a member without a body that is no valid
-/// declaration: only an abstract contract declares one, and never one that is static or an
-/// override.
+/// declaration: only an abstract contract declares one, always `virtual`, and never one that is
+/// static or an override.
 fn check_declaration(
     contract: &Contract,
+    name: &str,
     has_body: bool,
     is_override: bool,
     is_virtual: bool,
@@ -663,14 +666,18 @@ fn check_declaration(
 ) -> Result<(), CompileError> {
     let error = if is_virtual && !contract.is_abstract {
         ParseError::VirtualOutsideAbstract
-    } else if has_body || contract.is_abstract && !is_override && !is_static {
+    } else if has_body || contract.is_abstract && is_virtual && !is_override && !is_static {
         return Ok(());
     } else if is_override {
         ParseError::OverrideWithoutBody
-    } else if is_static && contract.is_abstract {
+    } else if !contract.is_abstract {
+        ParseError::DeclarationOutsideAbstract
+    } else if is_static {
         ParseError::StaticWithoutBody
     } else {
-        ParseError::DeclarationOutsideAbstract
+        ParseError::DeclarationNotVirtual {
+            name: name.to_string(),
+        }
     };
     Err(CompileError::from(error).at(span))
 }
@@ -2371,9 +2378,9 @@ contract Demo(pubkey first, pubkey second) {{
     fn abstract_contracts_parse_bases_declarations_and_overrides() {
         let contract = parse(
             "abstract contract A(int x) is B, C(x, 1,), {
-                function f(int a);
-                function t(signature s) tapscript;
-                private function h(int a) bool;
+                virtual function f(int a);
+                virtual function t(signature s) tapscript;
+                virtual private function h(int a) bool;
                 override function g() { require(true); }
                 override private function k(int a) bool { return a > 0; }
                 override function u(signature s) tapscript { require(checkSig(s, operator)); }
@@ -2453,6 +2460,18 @@ contract Demo(pubkey first, pubkey second) {{
             (
                 "abstract contract A() { override function t() tapscript; }",
                 "an override needs a body",
+            ),
+            (
+                "abstract contract A() { function f(int a); }",
+                "declaration 'f' must be marked `virtual`",
+            ),
+            (
+                "abstract contract A() { function t(signature s) tapscript; }",
+                "declaration 't' must be marked `virtual`",
+            ),
+            (
+                "abstract contract A() { private function h(int a) bool; }",
+                "declaration 'h' must be marked `virtual`",
             ),
         ] {
             let error = parse(source).unwrap_err();

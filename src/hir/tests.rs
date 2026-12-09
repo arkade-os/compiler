@@ -230,7 +230,7 @@ fn expressions_are_the_same_by_meaning_not_spelling() {
 fn a_contract_inherits_the_winning_bodies_and_binds_through_its_bases() {
     let root = "abstract contract Root(pubkey owner, int delay) {
         virtual function spend(signature sig) { require(checkSig(sig, owner)); }
-        function west(signature sig);
+        virtual function west(signature sig);
         function exit(signature sig) tapscript { require(older(delay)); require(checkSig(sig, owner)); }
     }";
     let left = "abstract contract Left(pubkey l) is Root(l, 144) {

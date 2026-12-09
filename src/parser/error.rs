@@ -89,6 +89,9 @@ pub(crate) enum ParseError {
     OverrideWithoutBody,
     StaticWithoutBody,
     DeclarationOutsideAbstract,
+    DeclarationNotVirtual {
+        name: String,
+    },
     VirtualOutsideAbstract,
     RangeLoopVariables,
     RangeLoopNotRange,
@@ -247,6 +250,9 @@ impl fmt::Display for ParseError {
             ParseError::StaticWithoutBody => f.write_str("a static function needs a body"),
             ParseError::DeclarationOutsideAbstract => {
                 f.write_str("only an abstract contract can declare a function without a body")
+            }
+            ParseError::DeclarationNotVirtual { name } => {
+                write!(f, "declaration '{name}' must be marked `virtual`")
             }
             ParseError::VirtualOutsideAbstract => {
                 f.write_str("only an abstract contract can mark a function `virtual`")

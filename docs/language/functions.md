@@ -8,7 +8,7 @@ private function name(<params>) { ... }        // Void helper
 private function name(<params>) bool { ... }   // Helper with a typed result
 static function name(<params>) int { ... }     // Helper without access to constructor state
 function name(<params>) tapscript { ... }      // L1 tapleaf, plain Bitcoin Script
-function name(<params>);                       // Declaration without a body, in an abstract contract
+virtual function name(<params>);               // Declaration without a body, in an abstract contract
 virtual function name(<params>) { ... }        // A body a contract extending this abstract one may replace
 override function name(<params>) { ... }       // Replaces an inherited virtual body
 ```

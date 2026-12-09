@@ -21,7 +21,7 @@ const MUTUAL_EXIT: &str = r#"abstract contract MutualExit(pubkey keyA, pubkey ke
 "#;
 
 const TIMEOUT_REFUND: &str = r#"abstract contract TimeoutRefund(ScriptPubKey refundScript, int timeoutAt) {
-  function complete(bytes32 oracleMsg, signature oracleSig);
+  virtual function complete(bytes32 oracleMsg, signature oracleSig);
   @allow(unsigned-spend-path, "anyone may refund after the timeout, and output 0 pays the refund script")
   function cancel() {
     require(tx.numInputs == 1, "single-input spend required");
@@ -556,8 +556,8 @@ fn a_literal_cannot_replace_a_tweak_base() {
 #[test]
 fn a_declaration_binds_no_names() {
     let base = "abstract contract Base() {
-  function pay(signature sig, int amount);
-  function exit(signature owner) tapscript;
+  virtual function pay(signature sig, int amount);
+  virtual function exit(signature owner) tapscript;
 }";
     let mid = "import \"base.ark\";
 abstract contract Mid(pubkey owner, int amount) is Base {
@@ -685,7 +685,7 @@ abstract contract Paid(pubkey owner, int fee) {
 #[test]
 fn a_base_body_calls_a_helper_its_extender_implements() {
     let guarded = "abstract contract Guarded(pubkey owner) {
-  private function allowed(int value) bool;
+  virtual private function allowed(int value) bool;
   function spend(signature sig, int value) {
     require(checkSig(sig, owner));
     require(allowed(value));
@@ -700,7 +700,7 @@ contract Main(pubkey owner, int limit) is Guarded(owner) {
     let sources = files(&[("guarded.ark", guarded)]);
     assert_eq!(check("guarded.ark", &sources), vec![]);
     // The extender names inherited constants and helpers unqualified.
-    let constant = guarded.replace("{\n  private", "{\n  const int CAP = 9;\n  private");
+    let constant = guarded.replace("{\n  virtual", "{\n  const int CAP = 9;\n  virtual");
     let uses = main.replace(
         "{\n  private",
         "{\n  function check(int value) { require(allowed(value) && value < CAP); }\n  private",
@@ -716,7 +716,7 @@ contract Main(pubkey owner, int limit) is Guarded(owner) {
 #[test]
 fn a_path_may_require_through_a_helper_without_a_body() {
     let delegating = "abstract contract A() {
-  private function check(signature s);
+  virtual private function check(signature s);
   function spend(signature s) { check(s); }
 }";
     let main = "import \"a.ark\";
@@ -759,7 +759,7 @@ contract M(pubkey k) is A {
 #[test]
 fn a_lint_does_not_judge_a_helper_without_a_body() {
     let guarded = "abstract contract G() {
-  private function authorized(signature s) bool;
+  virtual private function authorized(signature s) bool;
   function spend(signature sig) { require(authorized(sig)); }
 }";
     let main = "import \"g.ark\";
@@ -782,7 +782,7 @@ contract M(pubkey owner) is G {
 #[test]
 fn a_call_in_an_inherited_body_runs_the_body_the_extender_keeps() {
     let base = "abstract contract B(pubkey k) {
-  private function g(int x) bool;
+  virtual private function g(int x) bool;
   virtual private function h(int x) bool { return g(x); }
   function f(signature s, int x) {
     require(checkSig(s, k));
@@ -846,7 +846,7 @@ fn a_private_function_has_its_own_script_where_a_kept_tapscript_tweaks_it() {
   function t(signature s) tapscript { require(checkSig(s, tweak(operator, g))); }
 }";
     let declared = "abstract contract A(pubkey k) {
-  private function g(signature s);
+  virtual private function g(signature s);
   function t(signature s) tapscript { require(checkSig(s, tweak(operator, g))); }
 }";
     for (base, g, message) in [
@@ -872,7 +872,7 @@ fn a_private_function_has_its_own_script_where_a_kept_tapscript_tweaks_it() {
     }
     // Another contract's tapscript gives the body no script of its own here.
     let base = "abstract contract A(pubkey k) {
-  private function check(signature s);
+  virtual private function check(signature s);
   virtual private function g(signature s) { check(s); }
   function f(signature s) { require(checkSig(s, k)); g(s); }
 }";
@@ -966,7 +966,7 @@ fn signatures_match_by_the_types_they_resolve_to() {
     let base = "import \"cap_a.ark\";
 abstract contract A(pubkey k) {
   const int N = 2;
-  private function ok(Cap c, int[N] xs) bool;
+  virtual private function ok(Cap c, int[N] xs) bool;
   function f(signature s, int[2] xs) { require(checkSig(s, k)); require(ok(Cap { a: 1, b: 2 }, xs)); }
 }";
     let main = |cap: &str| {
@@ -1043,7 +1043,7 @@ fn a_qualified_call_runs_the_body_it_names() {
 fn bodies_from_unrelated_bases_need_an_override() {
     let a = "abstract contract A(pubkey ka) { virtual function f(signature s) { require(checkSig(s, ka)); } }";
     let b = "abstract contract B(pubkey kb) { virtual function f(signature s) { require(checkSig(s, kb)); } }";
-    let declared = "abstract contract A(pubkey ka) { function f(signature s); }";
+    let declared = "abstract contract A(pubkey ka) { virtual function f(signature s); }";
     let main = "import \"a.ark\"; import \"b.ark\"; contract Main(pubkey x) is A(x), B(x) {}";
     let error = compile(&[("main.ark", main), ("a.ark", a), ("b.ark", b)]).unwrap_err();
     assert!(
@@ -1387,7 +1387,7 @@ fn a_virtual_default_is_kept_or_overridden_once_unless_the_override_is_virtual()
 
 #[test]
 fn the_implementation_of_a_declaration_is_final_unless_virtual() {
-    let declared = "abstract contract D() { function f(signature s); }";
+    let declared = "abstract contract D() { virtual function f(signature s); }";
     let middle = |modifiers: &str| {
         format!("import \"d.ark\"; abstract contract Mid(pubkey k) is D {{ {modifiers}function f(signature s) {{ require(checkSig(s, k)); }} }}")
     };
@@ -1528,7 +1528,7 @@ fn a_helper_that_is_not_virtual_stays_in_its_file() {
 fn a_virtual_or_declared_helper_is_a_hook() {
     let hooked = "abstract contract A(pubkey k) {
   virtual private function above(int x) bool { return x > 0; }
-  private function below(int x) bool;
+  virtual private function below(int x) bool;
   function f(signature s, int x) { require(checkSig(s, k)); require(above(x) && below(x)); }
 }";
     let main = "import \"a.ark\"; contract M(pubkey o) is A(o) {
