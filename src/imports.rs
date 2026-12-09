@@ -1211,16 +1211,30 @@ fn restore_declared_names(module: &Module, json: &mut ContractJson) -> Result<()
     Ok(())
 }
 
-/// The span of the first `new name(...)` in `contract`'s own and inherited functions, with the
-/// file an inherited one is in.
+/// The span of the first `new name(...)` in the functions `contract` compiles, own or inherited:
+/// its spend paths, then the helpers they call; with the file an inherited one is in.
 fn instantiation(contract: &Contract, name: &str) -> Option<(Span, Option<String>)> {
+    let mut compiled: Vec<_> = (contract.functions.iter())
+        .filter(|f| contract.has_own_script(f))
+        .collect();
     let mut span = None;
-    for function in contract.functions.iter().filter(|f| !f.is_imported()) {
+    let mut next = 0;
+    while let Some(&function) = compiled.get(next) {
+        next += 1;
         let mut statements = function.statements.clone();
         let _ = visit_statements(&mut statements, &mut |expression| {
-            if matches!(&expression.kind, ExprKind::ContractInstance { contract_name, .. } if contract_name == name)
-            {
-                span.get_or_insert((expression.span, function.origin.clone()));
+            match &expression.kind {
+                ExprKind::ContractInstance { contract_name, .. } if contract_name == name => {
+                    span.get_or_insert((expression.span, function.origin.clone()));
+                }
+                // An imported helper's spans index its own file.
+                ExprKind::Call { name: callee, .. }
+                    if !compiled.iter().any(|f| f.name == *callee) =>
+                {
+                    let helper = (contract.functions.iter()).find(|f| f.name == *callee);
+                    compiled.extend(helper.filter(|helper| !helper.is_imported()));
+                }
+                _ => {}
             }
             Ok(())
         });

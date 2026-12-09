@@ -683,6 +683,53 @@ abstract contract Paid(pubkey owner, int fee) {
 }
 
 #[test]
+fn a_dependency_error_is_located_at_an_instantiation_the_contract_compiles() {
+    let base = "import \"other.ark\"; abstract contract Base(pubkey k) {
+  virtual private function paysOther() bool { return tx.outputs[0].script == new Other(k); }
+  function g(signature s) { require(checkSig(s, k)); }
+}";
+    let main = |spend: &str| {
+        format!("import \"base.ark\"; import \"other.ark\"; contract Main(pubkey o) is Base(o) {{\n  function spend(signature s) {{ require(checkSig(s, o)); {spend} }}\n}}")
+    };
+    for (spend, file, at) in [
+        // The helper is never called, so only the spend path compiles `Other`.
+        (
+            "require(tx.outputs[0].script == new Other(o));",
+            "main.ark",
+            "new Other(o)",
+        ),
+        ("require(paysOther());", "base.ark", "new Other(k)"),
+    ] {
+        let main = main(spend);
+        let sources = files(&[
+            ("main.ark", &main),
+            ("base.ark", base),
+            ("other.ark", "contract Other(pubkey owner) {}"),
+        ]);
+        let diagnostics = check("main.ark", &sources);
+        let error = (diagnostics.iter())
+            .find(|d| d.severity == Severity::Error)
+            .unwrap();
+        assert!(
+            error
+                .message
+                .contains("contract 'Other' does not compile on its own"),
+            "{error:?}"
+        );
+        let source = if file == "main.ark" {
+            main.as_str()
+        } else {
+            base
+        };
+        let span = error.span.unwrap();
+        assert_eq!(
+            (error.file.as_str(), &source[span.start..span.end]),
+            (file, at)
+        );
+    }
+}
+
+#[test]
 fn a_base_body_calls_a_helper_its_extender_implements() {
     let guarded = "abstract contract Guarded(pubkey owner) {
   virtual private function allowed(int value) bool;
