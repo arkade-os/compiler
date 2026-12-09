@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use super::error::Declared;
 use super::{locate, validate_source_identifier, ValidationError, ValidationIssue};
 use crate::hir::body::{Body, BodySourceMap, Expr, ExprId, LocalId, Root, Stmt, StmtId, Target};
-use crate::hir::{consts, DefKind, FileId, Program};
+use crate::hir::{consts, DefId, DefKind, FileId, Program};
 use crate::models::Path;
 
 pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<ValidationIssue>) {
@@ -19,9 +19,13 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
             .map(|def| program.defs[def].name.as_str())
     };
     let parameters: HashSet<&str> = names(DefKind::Parameter).collect();
-    let constants: HashSet<&str> = names(DefKind::Constant).collect();
+    let inherited = program.inherited(owner, DefKind::Constant).into_iter();
+    let inherited = inherited.map(|def| program.defs[def].name.as_str());
+    let constants: HashSet<&str> = names(DefKind::Constant).chain(inherited).collect();
+    // A declaration binds no names, since it has no body.
+    let has_body = |def: &DefId| !program.bodiless.contains(def);
 
-    for tapscript in program.children(owner, DefKind::Tapscript) {
+    for tapscript in program.children(owner, DefKind::Tapscript).filter(has_body) {
         let Some((body, map)) = program.tapscripts.get(&tapscript) else {
             continue;
         };
@@ -39,7 +43,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
         }
     }
 
-    for function in program.children(owner, DefKind::Function) {
+    for function in program.children(owner, DefKind::Function).filter(has_body) {
         let Some((body, map)) = program.bodies.get(&function) else {
             continue;
         };

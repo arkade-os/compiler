@@ -24,6 +24,7 @@ struct Read {
 
 pub(super) fn check(program: &Program, file: FileId, findings: &mut Vec<Finding>) {
     for (at, statements) in checkers(program, file) {
+        let first = findings.len();
         let mut assigned = Assigned::default();
         Walk::default().statements(&at, statements, &mut assigned);
         let mut walk = Reads {
@@ -57,6 +58,7 @@ pub(super) fn check(program: &Program, file: FileId, findings: &mut Vec<Finding>
                 findings.push(Finding::new(read.span, kind));
             }
         }
+        super::place(&mut findings[first..], &at);
     }
 }
 

@@ -2,6 +2,7 @@
 //! on the node they precede and everything inside it, as rustc's lint attributes do.
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
 
 use super::{Finding, FindingKind, Level, Lint};
 use crate::diagnostics::Span;
@@ -73,8 +74,49 @@ struct Entry {
 
 /// `findings` each with the level `file`'s attributes give it, or `None` where none does,
 /// plus an `unknown-lint` finding for each unknown name and an `unfulfilled-expectation` finding
-/// for each `@expect` whose lint did not fire.
-pub(super) fn levels(file: &hir::File, findings: Vec<Finding>) -> Vec<(Finding, Option<Level>)> {
+/// for each `@expect` whose lint did not fire. A finding in a body `file`'s contract inherits
+/// takes the level the attributes of the file that wrote it give it, where an `@expect` only
+/// allows, else the level of the contract's own attributes.
+pub(super) fn levels(
+    (program, file): (&hir::Program, hir::FileId),
+    findings: Vec<Finding>,
+) -> Vec<(Finding, Option<Level>)> {
+    let (mut entries, unknown) = self::entries(&program.files[file]);
+    let mut inherited = HashMap::new();
+    let contract = program.files[file].contract.map(|c| program.defs[c].span);
+    let mut leveled = Vec::new();
+    for finding in findings.into_iter().chain(unknown) {
+        let lint = finding.kind.lint();
+        let level = match finding.file.as_deref().and_then(|path| program.file(path)) {
+            None => level(&mut entries, lint, finding.span),
+            Some(origin) => {
+                let origin = inherited
+                    .entry(origin)
+                    .or_insert_with(|| self::entries(&program.files[origin]).0);
+                let own = || level(&mut entries, lint, contract?);
+                level(origin, lint, finding.span).or_else(own)
+            }
+        };
+        leveled.push((finding, level));
+    }
+    let unfulfilled: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.kind == Kind::Expect && !entry.fulfilled)
+        .map(|entry| {
+            let kind = FindingKind::UnfulfilledExpectation { lint: entry.lint };
+            Finding::new(entry.name_span, kind)
+        })
+        .collect();
+    for finding in unfulfilled {
+        let level = level(&mut entries, finding.kind.lint(), finding.span);
+        leveled.push((finding, level));
+    }
+    leveled
+}
+
+/// The lint each of `file`'s attributes names, and an `unknown-lint` finding for each unknown
+/// name.
+fn entries(file: &hir::File) -> (Vec<Entry>, Vec<Finding>) {
     let mut entries = Vec::new();
     let mut unknown = Vec::new();
     for (declaration, attributes) in &file.attributes {
@@ -105,37 +147,18 @@ pub(super) fn levels(file: &hir::File, findings: Vec<Finding>) -> Vec<(Finding, 
             }
         }
     }
-    let mut leveled = Vec::new();
-    for finding in findings.into_iter().chain(unknown) {
-        let level = level(&mut entries, &finding);
-        leveled.push((finding, level));
-    }
-    let unfulfilled: Vec<_> = entries
-        .iter()
-        .filter(|entry| entry.kind == Kind::Expect && !entry.fulfilled)
-        .map(|entry| {
-            let kind = FindingKind::UnfulfilledExpectation { lint: entry.lint };
-            Finding::new(entry.name_span, kind)
-        })
-        .collect();
-    for finding in unfulfilled {
-        let level = level(&mut entries, &finding);
-        leveled.push((finding, level));
-    }
-    leveled
+    (entries, unknown)
 }
 
-/// The level of the innermost entry for `finding`'s lint around it; in one scope, the later
-/// attribute wins.
-fn level(entries: &mut [Entry], finding: &Finding) -> Option<Level> {
+/// The level of the innermost entry for `lint` around `span`; in one scope, the later attribute
+/// wins.
+fn level(entries: &mut [Entry], lint: Lint, span: Span) -> Option<Level> {
     let size = |entry: &Entry| entry.scope.end - entry.scope.start;
     let innermost = entries
         .iter()
         .enumerate()
         .filter(|(_, entry)| {
-            entry.lint == finding.kind.lint()
-                && entry.scope.start <= finding.span.start
-                && finding.span.end <= entry.scope.end
+            entry.lint == lint && entry.scope.start <= span.start && span.end <= entry.scope.end
         })
         .min_by_key(|(index, entry)| (size(entry), Reverse(*index)))
         .map(|(index, _)| index)?;

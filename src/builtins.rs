@@ -380,6 +380,12 @@ pub(crate) fn find(name: &str) -> Option<&'static Builtin> {
     BUILTINS.iter().find(|builtin| builtin.name == name)
 }
 
+/// The window of a `requireRenewal`, which it pushes as it is. The statement checks
+/// `checkTime(this.expiry - requireRenewal(window))`, so the window's domain is checked wherever
+/// its value becomes known. Source code cannot call it.
+pub(crate) static RENEWAL_WINDOW: Builtin =
+    builtin("requireRenewal", &[("window", "int")], "int", &[], "");
+
 /// Parameter names of the tapscript-only call `name`, such as `older`.
 pub(crate) fn tapscript_params(name: &str) -> Option<Vec<&'static str>> {
     let spelled = SPELLED.iter().find(|s| s.tapscript && s.name == name)?;

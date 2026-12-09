@@ -114,6 +114,8 @@ Clients use this order to build the Taproot tree:
 
 This holds regardless of how the declarations are interleaved. Within a function's group, author-written leaves keep their declaration order, and a synthesized default leaf, when kept, comes first.
 
+A contract that extends [abstract contracts](language/modules.md#abstract-contracts) counts the functions and tapscripts it inherits as declared before its own, in the order that section gives: every abstract contract before the contracts extending it, left to right through each `is` clause.
+
 Reordering leaves can change the output key and address. Retain the original artifact to spend existing outputs.
 
 A leaf's `witness` is not its stack order. The leaf script consumes the preimage first, if the tapscript has a condition, then a signature for each key in the order the keys are written in `checkSig` or `checkMultisig`, so a client builds the stack from the closure: the signatures by key, the last key's at the bottom, and the preimage on top.
@@ -150,7 +152,7 @@ Warnings are not serialized into artifacts. They remain available on the Rust co
 - `artifactFingerprint` links the file to its artifact.
 - `functions` is keyed by spend group name and lists only groups with an Arkade Script.
 - Each `sourceMap` entry gives a run of `arkade.asm` tokens and the entry-file statement it comes from, as `{ asm: [from, to), start: [line, column], end: [line, column], message? }`. Positions are 1-based with columns in UTF-16 code units, and `message` is a `require`'s message.
-- Code inlined from an imported helper maps to its call. The prologue's input checks and the final stack cleanup are not mapped.
+- Code inlined from an imported or inherited helper maps to its call. A function or tapscript a contract inherits from an abstract contract is in another file and is not mapped. The prologue's input checks and the final stack cleanup are not mapped.
 - Positions point into the artifact's `source` bundle; the debug file holds no copy of the source.
 
 ## Arkade Script stack ABI

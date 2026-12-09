@@ -12,7 +12,9 @@ use crate::models::TypeName;
 /// runs.
 pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<ValidationIssue>) {
     for (checker, statements) in checkers(program, file) {
+        let first = issues.len();
         checker.asset_ids_in(statements, issues);
+        checker.place(&mut issues[first..]);
     }
 }
 

@@ -108,7 +108,7 @@ pub struct Diagnostic {
     /// A lint's id, an error code's id such as `"unknown-name"` (see [`crate::errors::ErrorCode`]),
     /// or else the pass that raised this: `"validation"` (semantic checks), `"type"` (type
     /// checker), `"emission"` (code generation) or `"internal"` (a compiler bug). `None` for file,
-    /// pragma, syntax and import errors, and for a library compiled as the entry.
+    /// pragma, syntax and import errors, and for a library or abstract contract compiled as the entry.
     pub code: Option<String>,
     pub message: String,
     pub file: String,
@@ -179,6 +179,9 @@ impl Diagnostic {
 pub(crate) struct CompileError {
     pub kind: CompileErrorKind,
     pub span: Option<Span>,
+    /// The file `span` is in, when another than the one being compiled wrote it: an inherited
+    /// member's.
+    pub file: Option<String>,
 }
 
 impl CompileError {
@@ -193,7 +196,7 @@ impl CompileError {
     }
 
     pub(crate) fn diagnostic(&self, file: &str) -> Diagnostic {
-        Diagnostic::error(file, self.to_string())
+        Diagnostic::error(self.file.as_deref().unwrap_or(file), self.to_string())
             .with_code(if self.is_internal() {
                 "internal"
             } else {
@@ -213,7 +216,11 @@ impl error::Error for CompileError {}
 
 impl From<CompileErrorKind> for CompileError {
     fn from(kind: CompileErrorKind) -> Self {
-        Self { kind, span: None }
+        Self {
+            kind,
+            span: None,
+            file: None,
+        }
     }
 }
 

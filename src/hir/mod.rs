@@ -4,6 +4,7 @@
 #[expect(dead_code, reason = "passes read bodies as they move onto the HIR")]
 pub(crate) mod body;
 pub(crate) mod consts;
+mod inherit;
 mod lower;
 #[cfg(test)]
 mod tests;
@@ -21,6 +22,7 @@ use crate::diagnostics::Span;
 use crate::models::{Attribute, Contract, Function, TypeName};
 use crate::parser::Selection;
 use body::{Body, BodySourceMap, Key, Res, Root, StmtId, TapBody, TapCheck, Type};
+pub(crate) use inherit::{Base, Binding, Instance};
 
 /// An index into an [`Arena`] of `T`.
 pub(crate) struct Idx<T> {
@@ -184,14 +186,46 @@ pub(crate) struct Program {
     pub(crate) constants: HashMap<DefId, Result<String, ConstantError>>,
     /// The types in each function's body.
     pub(crate) typeck: HashMap<DefId, typeck::Types>,
+    /// The abstract contracts.
+    pub(crate) abstracts: HashSet<DefId>,
+    /// The functions and tapscripts declared without a body.
+    pub(crate) bodiless: HashSet<DefId>,
+    /// The functions and tapscripts marked `override`.
+    pub(crate) overrides: HashSet<DefId>,
+    /// The functions and tapscripts marked `virtual`.
+    pub(crate) virtuals: HashSet<DefId>,
+    /// The helpers of abstract contracts that stay in their files; see [`Program::extend`].
+    pub(crate) file_scoped: HashSet<DefId>,
+    /// Each contract's `is` clause.
+    pub(crate) bases: HashMap<DefId, Vec<Base>>,
+    /// See [`Program::ancestry`].
+    ancestries: HashMap<DefId, Vec<DefId>>,
+    /// The bases each `override(A, B)` names, by the function or tapscript it marks.
+    pub(crate) override_lists: HashMap<DefId, Vec<Base>>,
+    /// See [`Program::inherited_member`].
+    inherited_members: HashMap<(DefId, DefKind, String), DefId>,
+    /// See [`Program::instance`].
+    instances: HashMap<DefId, Instance>,
 }
 
 impl Program {
-    /// [`Contract::has_own_script`] for `function`.
-    pub(crate) fn has_own_script(&self, function: DefId) -> bool {
+    /// [`Contract::has_own_script`] for `function` in `instance`, else in its own contract, where
+    /// a tapscript the contract keeps, its own or inherited, tweaks a key to a function that
+    /// runs `function`.
+    pub(crate) fn has_own_script(&self, instance: Option<&Instance>, function: DefId) -> bool {
+        let contract = instance.map_or_else(|| self.owner(function), |i| i.contract);
+        // Checked on its own, a contract tweaks to the body it keeps, as an instance would.
+        let own = Instance {
+            contract,
+            bindings: HashMap::new(),
+        };
+        let view = Some(instance.unwrap_or(&own));
+        let runs = |f: DefId| self.dispatch(view, f, &self.defs[f].name) == function;
         let tweaks =
-            |key: &Key| matches!(key, Key::Tweak { function: Res::Def(f), .. } if *f == function);
-        let leaves = self.tapscripts.values();
+            |key: &Key| matches!(key, Key::Tweak { function: Res::Def(f), .. } if runs(*f));
+        let tapscripts = self.children(contract, DefKind::Tapscript);
+        let tapscripts = tapscripts.chain(self.inherited(contract, DefKind::Tapscript));
+        let leaves = tapscripts.filter_map(|tapscript| self.tapscripts.get(&tapscript));
         !self.private.contains(&function)
             || !self.statics.contains(&function)
                 && !self.types.contains_key(&function)
@@ -207,6 +241,7 @@ impl Program {
         self.paths.insert(module.path.clone(), file);
         self.files[file].scope = self.scope(file, module);
         self.files[file].names = self.names(file, module);
+        self.extend(file, module);
         for (def, ty, written) in self.declared_types(file, module) {
             self.types.insert(def, ty);
             self.written.insert(def, written);
@@ -227,6 +262,7 @@ impl Program {
             .map(|(&def, (body, _))| (def, typeck::function(self, def, body)));
         let typeck: Vec<_> = functions.collect();
         self.typeck.extend(typeck);
+        self.instantiate(file);
         file
     }
 
@@ -295,7 +331,7 @@ impl Program {
         let own = ast.constants.iter().filter(|c| !c.name.contains('.'));
         let constants = self.children(owner, DefKind::Constant).zip(own);
         let constants =
-            constants.map(|(def, c)| (def, lower::constant(self, file, owner, &c.value)));
+            constants.map(|(def, c)| (def, lower::value(self, file, owner, &c.value, false)));
         functions.chain(constants).collect()
     }
 
@@ -385,13 +421,19 @@ impl Program {
         }
     }
 
-    /// The source map of each function, constant and tapscript body, in declaration order.
+    /// The source map of each function, constant and tapscript body, in declaration order, then
+    /// of each argument of an `is` clause, with the contract whose clause it is in.
     pub(crate) fn source_maps(&self) -> impl Iterator<Item = (DefId, &BodySourceMap)> {
-        self.defs.iter().filter_map(|(def, _)| {
+        let bodies = self.defs.iter().filter_map(|(def, _)| {
             let body = self.bodies.get(&def).map(|(_, map)| map);
             let map = body.or_else(|| self.tapscripts.get(&def).map(|(_, map)| map))?;
             Some((def, map))
-        })
+        });
+        let arguments = self.bases.iter().flat_map(|(&owner, bases)| {
+            let arguments = bases.iter().flat_map(|base| base.args.iter().flatten());
+            arguments.map(move |(_, map)| (owner, map))
+        });
+        bodies.chain(arguments)
     }
 
     /// `kind` named `name` in `owner`.
@@ -444,6 +486,30 @@ impl Program {
                 if function.is_exported {
                     self.exported.insert(def);
                 }
+            }
+            let callable = (members.iter())
+                .filter(|&&m| matches!(self.defs[m].kind, DefKind::Function | DefKind::Tapscript));
+            let own = contract.functions.iter().filter(|f| !f.is_imported());
+            let tapscripts = contract
+                .tapscripts
+                .iter()
+                .map(|t| (t.has_body, t.is_override, t.is_virtual));
+            let declared = own
+                .map(|f| (f.has_body, f.is_override, f.is_virtual))
+                .chain(tapscripts);
+            for (&def, (has_body, is_override, is_virtual)) in callable.zip(declared) {
+                if !has_body {
+                    self.bodiless.insert(def);
+                }
+                if is_override {
+                    self.overrides.insert(def);
+                }
+                if is_virtual {
+                    self.virtuals.insert(def);
+                }
+            }
+            if contract.is_abstract {
+                self.abstracts.insert(owner);
             }
             self.children.insert(owner, members);
             self.files[file].contract = Some(owner);

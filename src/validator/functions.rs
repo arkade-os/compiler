@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::body::Checker;
+use super::body::{self, Checker};
 use super::declarations::Declarations;
 use super::error::{Declared, ValueContext};
 use super::{locate, ValidationError, ValidationIssue};
@@ -14,7 +14,7 @@ use crate::diagnostics::Span;
 use crate::errors;
 use crate::hir::body::{access_root, Body, Expr, ExprId, LocalId, Res, Stmt, StmtId};
 use crate::hir::ty::Ty;
-use crate::hir::{consts, DefId, DefKind, FileId, Program};
+use crate::hir::{DefId, DefKind, FileId, Instance, Program};
 use crate::models::TypeName;
 use crate::operators::OperatorClass;
 use crate::types::{self, ArkType};
@@ -25,6 +25,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
     };
     let functions: Vec<_> = program.children(owner, DefKind::Function).collect();
     let declarations = Declarations::new(program, file);
+    let instance = program.instance(owner);
     for &function in &functions {
         let first = issues.len();
         let name = &program.defs[function].name;
@@ -36,7 +37,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
             let ty = program.types.get(&function);
             declarations.declared_type(Some(result), ty, Declared::ReturnType, issues);
         }
-        if let Some((checker, statements)) = Checker::of(program, function) {
+        if let Some((checker, statements)) = Checker::of(program, instance, function) {
             if program.statics.contains(&function) {
                 let read = checker.read_names();
                 for parameter in program.children(owner, DefKind::Parameter) {
@@ -54,38 +55,53 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
         }
         locate(&mut issues[first..], program.defs[function].span);
     }
+    // An instance's tapscripts may give a helper it inherits a spend group of its own.
+    let checkers = body::checkers(program, file);
+    for (checker, statements) in checkers
+        .iter()
+        .filter(|(c, _)| !functions.contains(&c.function))
+    {
+        let first = issues.len();
+        checker.calls_in(statements, issues);
+        locate(&mut issues[first..], program.defs[checker.function].span);
+        checker.place(&mut issues[first..]);
+    }
 
     let mut flows = Flows {
         program,
         file,
+        instance,
         guarantees: HashMap::new(),
         unrolled: HashMap::new(),
     };
-    for &function in &functions {
-        if let Err(cycle) = flows.analyze(function, &mut Vec::new()) {
-            let span = program.defs[function].span;
-            issues.push(ValidationError::RecursiveCall { cycle }.at(span));
+    // An instance checks the bodies it inherits along its own: their calls may reach its members.
+    for (checker, _) in &checkers {
+        if let Err(cycle) = flows.analyze(checker.function, &mut Vec::new()) {
+            let span = program.defs[checker.function].span;
+            issues.push(checker.issue(ValidationError::RecursiveCall { cycle }, span));
             return;
         }
     }
-    for &function in &functions {
-        flows.unrolled_function(function, issues);
+    for (checker, _) in &checkers {
+        flows.unrolled_function(checker.function, issues);
     }
-    for &function in &functions {
-        let Some((body, _, statements)) = program.function_body(function) else {
+    // A declaration's body is checked in each contract that implements it.
+    for (checker, statements) in &checkers {
+        let function = checker.function;
+        if program.bodiless.contains(&function) {
             continue;
-        };
-        let flow = flows.block(body, statements, Paths::UNENFORCED);
-        let name = &program.defs[function].name;
-        let span = program.defs[function].span;
+        }
+        let flow = flows.block(checker.body, statements, Paths::UNENFORCED);
+        let name = program.defs[function].name.clone();
+        let at = |error| checker.issue(error, program.defs[function].span);
         let private = program.private.contains(&function);
         if private && program.types.contains_key(&function) && flow.fallthrough.any() {
-            let function = name.clone();
-            issues.push(ValidationError::MissingReturnPath { function }.at(span));
+            issues.push(at(ValidationError::MissingReturnPath {
+                function: name.clone(),
+            }));
         }
-        if program.has_own_script(function) && flow.has_unenforced() {
-            let function = name.clone();
-            issues.push(ValidationError::UnenforcedPath { function }.at(span));
+        if program.has_own_script(instance, function) && flow.has_unenforced() {
+            issues.push(at(ValidationError::UnenforcedPath { function: name }));
         }
     }
 }
@@ -112,7 +128,7 @@ impl Checker<'_> {
             let function = self.function_name();
             match &self.body.stmts[statement] {
                 Stmt::Return(value) => {
-                    if self.program.has_own_script(self.function) {
+                    if self.program.has_own_script(self.instance, self.function) {
                         let function = function.clone();
                         issues.push(ValidationError::ReturnInEntrypoint { function }.into());
                     }
@@ -185,24 +201,40 @@ impl Checker<'_> {
             args,
         } = self.node(expr)
         {
-            // Another file lends only its static helpers.
+            // Another file lends only its static helpers, and the members its contract inherits.
             let program = self.program;
+            let contract = program.files[self.file].contract;
+            let inherited = |def: &DefId| contract.is_some_and(|c| program.inherits(c, *def));
             let callee = match function {
                 Res::Def(def)
                     if program.defs[*def].kind == DefKind::Function
                         && (program.defs[*def].file == self.file
-                            || program.statics.contains(def)) =>
+                            || program.statics.contains(def)
+                            || inherited(def)) =>
                 {
                     Some(*def)
                 }
                 _ => None,
             };
-            match callee {
+            // A helper that stays in the file of a contract this one extends is that file's.
+            let ancestry = match (callee, contract) {
+                (None, Some(contract)) => program.ancestry(contract),
+                _ => Vec::new(),
+            };
+            let hidden = (ancestry.into_iter())
+                .filter_map(|base| program.member(base, DefKind::Function, name))
+                .find(|helper| program.file_scoped.contains(helper));
+            match (callee, hidden) {
                 // `require(ok, 5);` parses as a call only because its message is not a string.
-                None if name == "require" && !value_position && args.len() == 2 => {
+                (None, _) if name == "require" && !value_position && args.len() == 2 => {
                     issues.push(ValidationError::RequireMessageNotString.into())
                 }
-                None => {
+                (None, Some(helper)) => {
+                    let owner = program.defs[program.owner(helper)].name.clone();
+                    let name = name.clone();
+                    issues.push(ValidationError::FileScopedHelper { name, owner }.into());
+                }
+                (None, None) => {
                     let issue = ValidationIssue::from(ValidationError::UnknownFunction {
                         name: name.clone(),
                     });
@@ -220,7 +252,7 @@ impl Checker<'_> {
                         None => issue,
                     });
                 }
-                Some(callee) => self.call(callee, name, args, value_position, issues),
+                (Some(callee), _) => self.call(callee, name, args, value_position, issues),
             }
         }
         // A named literal is checked against its own type; its position checks only the name.
@@ -330,6 +362,9 @@ impl Checker<'_> {
 struct Flows<'a> {
     program: &'a Program,
     file: FileId,
+    /// The file's contract when it is an instance, whose members the calls of the bodies it
+    /// inherits reach.
+    instance: Option<&'a Instance>,
     /// Whether each function enforces a requirement on every path.
     guarantees: HashMap<DefId, bool>,
     /// The iterations each function unrolls along its deepest nest of loops.
@@ -337,10 +372,14 @@ struct Flows<'a> {
 }
 
 impl<'a> Flows<'a> {
-    /// The name the file calls `function` by, as the recursion cycle prints it.
+    /// The name the file calls `function` by, as the recursion cycle prints it; a helper that
+    /// stays in its file by the name its file calls it.
     fn name(&self, function: DefId) -> String {
         let def = &self.program.defs[function];
-        if def.file == self.file {
+        let inherited = self
+            .instance
+            .is_some_and(|i| self.program.inherits(i.contract, function));
+        if def.file == self.file || inherited || self.program.file_scoped.contains(&function) {
             return def.name.clone();
         }
         let owner = self.program.files[def.file].contract;
@@ -370,11 +409,15 @@ impl<'a> Flows<'a> {
         for (_, expr) in body.exprs.iter() {
             if let Expr::Call {
                 function: Res::Def(callee),
+                name,
                 ..
             } = expr
             {
                 if self.program.defs[*callee].kind == DefKind::Function {
-                    self.analyze(*callee, visiting)?;
+                    self.analyze(
+                        self.program.dispatch(self.instance, *callee, name),
+                        visiting,
+                    )?;
                 }
             }
         }
@@ -391,8 +434,21 @@ impl<'a> Flows<'a> {
                 return self.enforces(body, *left);
             }
         }
-        let call = matches!(&body.exprs[expr], Expr::Call { function: Res::Def(f), .. }
-            if self.guarantees.get(f) == Some(&true));
+        // A body this file sees only declared may require anything, so it counts as one that
+        // does; each contract implementing it is checked on the body.
+        let call = match &body.exprs[expr] {
+            Expr::Call {
+                function: Res::Def(f),
+                name,
+                ..
+            } => {
+                let f = self.program.dispatch(self.instance, *f, name);
+                let contract = self.program.files[self.file].contract;
+                self.guarantees.get(&f) == Some(&true)
+                    || contract.is_some_and(|c| self.program.declared_only(c, f, name))
+            }
+            _ => false,
+        };
         call || body.exprs[expr]
             .children()
             .into_iter()
@@ -447,7 +503,7 @@ impl<'a> Flows<'a> {
         if let Some(&iterations) = self.unrolled.get(&function) {
             return iterations;
         }
-        let iterations = match Checker::of(self.program, function) {
+        let iterations = match Checker::of(self.program, self.instance, function) {
             Some((at, statements)) => self.unrolled_body(&at, statements, &HashMap::new(), issues),
             None => 1,
         };
@@ -501,11 +557,12 @@ impl<'a> Flows<'a> {
                     let count = self.loop_count(at, statement).unwrap_or(1);
                     let total = count.saturating_mul(inner);
                     let span = at.map.stmts[&statement];
+                    let at = |error| at.issue(error, span);
                     if count == 0 {
-                        issues.push(ValidationError::LoopRunsZeroTimes.at(span));
+                        issues.push(at(ValidationError::LoopRunsZeroTimes));
                     } else if total > MAX_LOOP_ITERATIONS && inner <= MAX_LOOP_ITERATIONS {
                         // A nest already above the limit is reported at its own loop.
-                        issues.push(ValidationError::LoopUnrollLimit { total }.at(span));
+                        issues.push(at(ValidationError::LoopUnrollLimit { total }));
                     }
                     total
                 }
@@ -517,12 +574,7 @@ impl<'a> Flows<'a> {
 
     /// The iterations loop `statement` runs, when its count, range or iterable length is known.
     fn loop_count(&self, at: &Checker, statement: StmtId) -> Option<usize> {
-        let value = |expr| {
-            consts::evaluate_expr(self.program, at.body, expr)
-                .ok()?
-                .parse::<usize>()
-                .ok()
-        };
+        let value = |expr| at.constant(expr).ok()?.parse::<usize>().ok();
         match &at.body.stmts[statement] {
             Stmt::ForIn { iterable, .. } => match at.ty(*iterable) {
                 ArkType::Array(_, len) => Some(len),
@@ -548,9 +600,11 @@ impl<'a> Flows<'a> {
         match &at.body.exprs[expr] {
             Expr::Call {
                 function: Res::Def(function),
+                name,
                 ..
             } if self.program.defs[*function].kind == DefKind::Function => {
-                most = self.unrolled_function(*function, issues);
+                let function = self.program.dispatch(self.instance, *function, name);
+                most = self.unrolled_function(function, issues);
             }
             Expr::Path(place) | Expr::ArrayIndex { array: place, .. } => {
                 if let Res::Local(local) = place.res {

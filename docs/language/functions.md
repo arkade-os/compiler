@@ -8,7 +8,13 @@ private function name(<params>) { ... }        // Void helper
 private function name(<params>) bool { ... }   // Helper with a typed result
 static function name(<params>) int { ... }     // Helper without access to constructor state
 function name(<params>) tapscript { ... }      // L1 tapleaf, plain Bitcoin Script
+virtual function name(<params>);               // Declaration without a body, in an abstract contract
+virtual function name(<params>) { ... }        // A body a contract extending this abstract one may replace
+override function name(<params>) { ... }       // Implements a declaration or replaces an inherited virtual body
+override(A, B) function name(<params>) { ... } // Overrides one inherited along `is` paths from bases A and B
 ```
+
+[Abstract contracts](modules.md#abstract-contracts) covers declarations, `virtual`, `override` and how a contract inherits functions.
 
 Public functions define entrypoints:
 

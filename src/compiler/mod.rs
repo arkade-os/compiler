@@ -111,6 +111,8 @@ struct Generator {
     replacement: Option<Replacement>,
     /// How often each literal that takes 4 or more bytes is pushed.
     wide_pushes: BTreeMap<String, usize>,
+    /// The file that wrote the function being compiled, when it is inherited.
+    origin: Option<String>,
 }
 
 impl Generator {
@@ -229,6 +231,7 @@ impl Generator {
             pinned_stack_len: 0,
             replacement: None,
             wide_pushes: Default::default(),
+            origin: None,
         })
     }
 
@@ -461,7 +464,7 @@ pub(crate) fn prepare(
                         replacement: suggestion.replacement.clone(),
                     })
                 });
-                Diagnostic::error(file, i.to_string())
+                Diagnostic::error(i.file.as_deref().unwrap_or(file), i.to_string())
                     .with_code(i.kind.code())
                     .with_span(i.span)
                     .with_suggestions(suggestions.collect())
@@ -470,13 +473,25 @@ pub(crate) fn prepare(
     }
     let mut leaves = Vec::new();
     let mut leaf_errors = Vec::new();
-    for ts in &contract.tapscripts {
-        match tapscript::check_tapscript(contract, ts) {
+    // An abstract contract never emits, so its leaves may tweak a key to a function it inherits,
+    // which only the HIR holds.
+    let (program, file_id) = checked;
+    let inherited = (program.files[file_id].contract)
+        .filter(|_| contract.is_abstract)
+        .map(|owner| (program, owner));
+    // A declaration has no leaf of its own; each contract implementing it checks the body's.
+    for ts in contract.tapscripts.iter().filter(|ts| ts.has_body) {
+        let checked = match tapscript::key_width_error(ts) {
+            Some(error) => Err(error),
+            None => tapscript::check_tapscript(contract, inherited, ts)
+                .map_err(|error| (error, ts.span)),
+        };
+        match checked {
             Ok(leaf) => leaves.push(leaf),
-            Err(error) => leaf_errors.push(
-                Diagnostic::error(file, error.to_string())
+            Err((error, span)) => leaf_errors.push(
+                Diagnostic::error(ts.origin.as_deref().unwrap_or(file), error.to_string())
                     .with_code("validation")
-                    .with_span(ts.span),
+                    .with_span(span),
             ),
         }
     }
@@ -500,7 +515,9 @@ pub(crate) fn emit(
     let parameters = contract.parameters.clone();
     let entry_source = source.files.get(&source.entry).cloned().unwrap_or_default();
     let mut messages = HashMap::new();
-    for function in contract.functions.iter().filter(|f| !f.is_imported()) {
+    // An inherited function's statements are in another file, so the source map leaves them out.
+    let own = |f: &&Function| !f.is_imported() && f.origin.is_none();
+    for function in contract.functions.iter().filter(own) {
         require_messages(&function.statements, &mut messages);
     }
 
@@ -541,10 +558,17 @@ pub(crate) fn emit(
             .map(|(inputs, ops, costs)| ArkadeScript {
                 inputs,
                 asm: ops.iter().map(|(op, _)| op.spell()).collect(),
-                source_map: source_map(&ops, &entry_source, &messages),
+                source_map: match own(&function) {
+                    true => source_map(&ops, &entry_source, &messages),
+                    false => Vec::new(),
+                },
                 costs,
             })
-            .map_err(|error| error.at(function.span))?,
+            // Each span of an inherited function is in the file that wrote it.
+            .map_err(|error| CompileError {
+                file: function.origin.clone(),
+                ..error.at(function.span)
+            })?,
         );
     }
 
@@ -782,6 +806,7 @@ fn arkade_script_for(
             Generator::new(&function.parameters, &retained_parameters, structs, inlined)?;
         generator.optimize = optimize;
         generator.functions = functions.to_vec();
+        generator.origin = function.origin.clone();
         Ok(generator)
     };
     let mut counting = new(&Default::default())?;
@@ -793,6 +818,7 @@ fn arkade_script_for(
             &counting.constructor_scope,
             structs,
             functions,
+            function.origin.as_deref(),
             &mut checked,
         )?;
     }
