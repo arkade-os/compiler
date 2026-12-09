@@ -131,6 +131,12 @@ impl Program {
     /// a tapscript the contract keeps, its own or inherited, tweaks a key to a function that
     /// runs `function`.
     pub(crate) fn has_own_script(&self, instance: Option<&Instance>, function: DefId) -> bool {
+        if !self.private.contains(&function) {
+            return true;
+        }
+        if self.statics.contains(&function) || self.types.contains_key(&function) {
+            return false;
+        }
         let contract = instance.map_or_else(|| self.owner(function), |i| i.contract);
         // Checked on its own, a contract tweaks to the body it keeps, as an instance would.
         let own = Instance {
@@ -144,12 +150,9 @@ impl Program {
         let tapscripts = self.children(contract, DefKind::Tapscript);
         let tapscripts = tapscripts.chain(self.inherited(contract, DefKind::Tapscript));
         let leaves = tapscripts.filter_map(|tapscript| self.tapscripts.get(&tapscript));
-        !self.private.contains(&function)
-            || !self.statics.contains(&function)
-                && !self.types.contains_key(&function)
-                && leaves.flat_map(|(body, _)| &body.requires).any(
-                    |r| matches!(&r.check, TapCheck::Sig { keys, .. } if keys.iter().any(tweaks)),
-                )
+        leaves
+            .flat_map(|(body, _)| &body.requires)
+            .any(|r| matches!(&r.check, TapCheck::Sig { keys, .. } if keys.iter().any(tweaks)))
     }
 
     /// Add `module`, a file that parsed, whether or not it checks; the files it imports were
