@@ -14,6 +14,7 @@ use crate::models::{
     NamedTapscript, Parameter, Path, TapItem, TapOperand, TimeUnit, WitnessElement, OPERATOR,
     OPERATOR_EXIT_DELAY,
 };
+use crate::opcodes::limits::MAX_STACK_ITEMS;
 use crate::opcodes::{
     OP_CHECKLOCKTIMEVERIFY, OP_CHECKSEQUENCEVERIFY, OP_CHECKSIG, OP_CHECKSIGVERIFY, OP_DROP,
     OP_EQUAL, OP_EQUALVERIFY, OP_SIZE, OP_VERIFY,
@@ -142,6 +143,10 @@ pub(crate) enum TapscriptError {
     },
     ForfeitWithoutOperator {
         tapscript: String,
+    },
+    StackLimit {
+        tapscript: String,
+        items: usize,
     },
     KeyWidth {
         tapscript: String,
@@ -344,6 +349,11 @@ impl fmt::Display for TapscriptError {
             } => write!(
                 f,
                 "tapscript `{tapscript}`: {call}({operand}) must be {expected}"
+            ),
+            TapscriptError::StackLimit { tapscript, items } => write!(
+                f,
+                "tapscript `{tapscript}` holds {items} stack items, above the VM limit of \
+                 {MAX_STACK_ITEMS}"
             ),
             TapscriptError::ForfeitWithoutOperator { tapscript } => write!(
                 f,
@@ -1078,6 +1088,13 @@ pub(crate) fn check_tapscript(
     validate_closure_shape(&closure, &ts.name)?;
     resolve_binding(contract, inherited, ts)?;
     let script = validate_arkd_rules(contract, inherited, ts, &closure)?;
+    // The whole witness, then a pushed key or hash, or a pinned preimage's size and width.
+    let pinned = matches!(script.condition, Some((_, Some(_), _)));
+    let items = leaf_witness(ts).len() + 1 + usize::from(pinned);
+    if items > MAX_STACK_ITEMS {
+        let tapscript = ts.name.clone();
+        return Err(TapscriptError::StackLimit { tapscript, items });
+    }
     let group_key = shared_tweak_func(&ts.name, &closure.keys)?.unwrap_or_else(|| ts.name.clone());
     Ok(CheckedLeaf { script, group_key })
 }
