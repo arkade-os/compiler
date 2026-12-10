@@ -940,7 +940,11 @@ fn an_index_computed_from_unrolled_counters_and_constants_reads_one_leaf() {
     let source = "contract C(int[50] ks) { const int W = 5; function spend(int a) {
         for (j) in 0..2 { for (i) in 0..W { require(ks[j * W + i + 1] > a); } } } }";
     let lowered = lowered(source);
-    assert_eq!(lowered.matches("= constructor ks.").count(), 10, "{lowered}");
+    assert_eq!(
+        lowered.matches("= constructor ks.").count(),
+        10,
+        "{lowered}"
+    );
     assert_eq!(lowered.matches("select ").count(), 0, "{lowered}");
 }
 

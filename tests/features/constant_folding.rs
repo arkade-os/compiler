@@ -38,6 +38,10 @@ fn loop_indexes_encoding_requirements_and_branches_match_static_code() {
             !optimized.iter().any(|token| token == opcode),
             "{opcode}: {optimized:?}"
         );
+        // An index known once the loop unrolls is static in every build.
+        if opcode == "OP_WITHIN" {
+            continue;
+        }
         assert!(
             arkade_asm_tokens(&raw, "spend")
                 .iter()
@@ -377,10 +381,11 @@ fn constant_index_diagnostics_are_independent_of_optimization() {
         let span = diagnostic.span.unwrap();
         assert_eq!(&source[span.start..span.end], index);
     }
-    let source = "contract C() { function spend(int[3] values, int input) { require(values[1 + 1] == input); } }";
-    let raw = arkade_asm_tokens(&compile_unoptimized(source).unwrap(), "spend");
-    assert!(raw.iter().any(|token| token == "OP_ADD"));
-    assert!(raw.iter().any(|token| token == "OP_WITHIN"));
+    let read = |index: &str| {
+        let source = format!("contract C() {{ function spend(int[3] values, int input) {{ require(values[{index}] == input); }} }}");
+        arkade_asm_tokens(&compile_unoptimized(&source).unwrap(), "spend")
+    };
+    assert_eq!(read("1 + 1"), read("2"));
 }
 
 #[test]

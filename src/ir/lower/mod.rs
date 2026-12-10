@@ -1161,22 +1161,47 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         if let Some(index) = self.literal_index(expr) {
             return Some(index);
         }
-        let Expr::Path(place) = &self.body.exprs[expr] else {
-            return None;
-        };
-        let (Res::Local(local), true) = (place.res, place.segments.is_empty()) else {
-            return None;
-        };
-        let Some(Some(Tree::Leaf(value))) = self.vars.get(&Var::Local(local)) else {
-            return None;
-        };
-        let super::Def::Result(inst, _) = self.function.values[*value].def else {
-            return None;
-        };
-        let InstKind::Const(Literal::Int(text)) = &self.function.insts[inst].kind else {
-            return None;
-        };
-        text.parse().ok().filter(|&index| index < len)
+        let index = usize::try_from(self.known_int(expr)?).ok();
+        index.filter(|&index| index < len)
+    }
+
+    /// `expr`'s value when lowering already knows it: a literal, a named constant, a local holding
+    /// a constant such as an unrolled loop's counter, or a sum, difference or product of them.
+    fn known_int(&self, expr: ExprId) -> Option<i128> {
+        match &self.body.exprs[expr] {
+            Expr::Literal(text) => text.parse().ok(),
+            Expr::Path(place) if place.segments.is_empty() => match place.res {
+                Res::Local(local) => {
+                    let Some(Some(Tree::Leaf(value))) = self.vars.get(&Var::Local(local)) else {
+                        return None;
+                    };
+                    let super::Def::Result(inst, _) = self.function.values[*value].def else {
+                        return None;
+                    };
+                    match &self.function.insts[inst].kind {
+                        InstKind::Const(Literal::Int(text)) => text.parse().ok(),
+                        _ => None,
+                    }
+                }
+                Res::Def(def) if self.program.defs[def].kind == DefKind::Constant => {
+                    match self.program.constants.get(&def) {
+                        Some(Ok(value)) => value.parse().ok(),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            Expr::BinaryOp { left, op, right } => {
+                let (left, right) = (self.known_int(*left)?, self.known_int(*right)?);
+                match op {
+                    BinaryOperator::Add => left.checked_add(right),
+                    BinaryOperator::Sub => left.checked_sub(right),
+                    BinaryOperator::Mul => left.checked_mul(right),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// The element `index` names in `array` when lowering knows it: a literal, or an unrolled

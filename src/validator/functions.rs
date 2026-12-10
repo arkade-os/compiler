@@ -21,7 +21,7 @@ use crate::language::limits::{
 use crate::language::types::{resolved, ArkType};
 use crate::models::{builtin_struct_fields, TypeName};
 use crate::opcodes::limits::MAX_STACK_ITEMS;
-use crate::operators::OperatorClass;
+use crate::operators::{BinaryOperator, OperatorClass};
 
 pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<ValidationIssue>) {
     let Some(owner) = program.files[file].contract else {
@@ -850,19 +850,32 @@ impl<'a> Flows<'a> {
     }
 
     /// The stack items of the array `index` selects from or writes into, which lowering takes
-    /// in full unless the index is a literal or an unrolled loop's counter.
+    /// in full unless it knows the index.
     fn by_value(&mut self, at: &Checker, index: ExprId, array: impl FnOnce() -> Ty) -> usize {
-        let fixed = match &at.body.exprs[index] {
-            Expr::Literal(_) => true,
-            Expr::Path(place) => match place.res {
-                Res::Local(local) => place.segments.is_empty() && self.counters.contains(&local),
-                _ => false,
-            },
-            _ => false,
-        };
-        match fixed {
+        match self.known_index(at, index) {
             true => 0,
             false => witness_items(self.program, &array(), &mut self.sizes),
+        }
+    }
+
+    /// Whether lowering knows `index`: a literal, a named constant, an unrolled loop's counter, or
+    /// a sum, difference or product of them. It may still not when the arithmetic overflows.
+    fn known_index(&self, at: &Checker, index: ExprId) -> bool {
+        match &at.body.exprs[index] {
+            Expr::Literal(_) => true,
+            Expr::Path(place) if place.segments.is_empty() => match place.res {
+                Res::Local(local) => self.counters.contains(&local),
+                Res::Def(def) => self.program.defs[def].kind == DefKind::Constant,
+                _ => false,
+            },
+            Expr::BinaryOp { left, op, right } => {
+                matches!(
+                    op,
+                    BinaryOperator::Add | BinaryOperator::Sub | BinaryOperator::Mul
+                ) && self.known_index(at, *left)
+                    && self.known_index(at, *right)
+            }
+            _ => false,
         }
     }
 
