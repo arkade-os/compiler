@@ -64,6 +64,13 @@ impl Rebuild<'_> {
         region: RegionId,
         into: RegionId,
     ) -> Vec<ValueId> {
+        self.insts(pass, region, into);
+        let yields = &self.from.regions[region].yields;
+        yields.iter().map(|value| self.values[value]).collect()
+    }
+
+    /// Appends `region`'s instructions to `into`.
+    fn insts<P: Rewrite + ?Sized>(&mut self, pass: &mut P, region: RegionId, into: RegionId) {
         pass.enter(region);
         for &id in &self.from.regions[region].insts {
             let results = pass.inst(self, id, into);
@@ -71,8 +78,6 @@ impl Rebuild<'_> {
             self.values.extend(original.zip(results));
         }
         pass.leave(region);
-        let yields = &self.from.regions[region].yields;
-        yields.iter().map(|value| self.values[value]).collect()
     }
 
     /// `id` copied as it is, an `if` with its arms rewritten by `pass`.
@@ -95,6 +100,38 @@ impl Rebuild<'_> {
         let yields = self.region(pass, otherwise, else_copy);
         self.to.regions[else_copy].yields = yields;
         self.to.insts[copy].results.clone()
+    }
+
+    /// The `if` `id` with only the results `kept` marks and what its arms yield for them. It maps
+    /// the kept results itself and returns none, as nothing reads the others.
+    pub(super) fn keep_if<P: Rewrite + ?Sized>(
+        &mut self,
+        pass: &mut P,
+        id: InstId,
+        into: RegionId,
+        kept: &[bool],
+    ) -> Vec<ValueId> {
+        let inst = &self.from.insts[id];
+        let InstKind::If { then, otherwise } = inst.kind else {
+            unreachable!("only an if has results to keep");
+        };
+        let only = |values: &[ValueId]| -> Vec<ValueId> {
+            let kept = values.iter().zip(kept).filter(|(_, &kept)| kept);
+            kept.map(|(&value, _)| value).collect()
+        };
+        let results = only(&inst.results);
+        let condition = self.args(id)[0];
+        let (copy, then_copy, else_copy) =
+            self.to.push_if(into, condition, &self.from.types(&results));
+        self.to.insts[copy].origin = self.origin(id);
+        for (arm, arm_copy) in [(then, then_copy), (otherwise, else_copy)] {
+            self.insts(pass, arm, arm_copy);
+            let yields = only(&self.from.regions[arm].yields);
+            self.to.regions[arm_copy].yields = yields.iter().map(|v| self.values[v]).collect();
+        }
+        let copies = self.to.insts[copy].results.clone();
+        self.values.extend(results.into_iter().zip(copies));
+        Vec::new()
     }
 
     /// `id`'s operands in the copy.
