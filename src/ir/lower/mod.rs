@@ -682,12 +682,8 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 Some((group, source)) => {
                     self.record(region, group, &source, (expr, *index), None)?
                 }
-                None => match self.fixed_index(array, *index) {
-                    Some(at) => {
-                        let mut element = array.clone();
-                        element.segments.push(Segment::Index(at));
-                        self.place(region, &element)?
-                    }
+                None => match self.fixed_place(expr) {
+                    Some(element) => self.place(region, &element)?,
                     None => {
                         let root = self.place(region, array)?;
                         self.index(region, &root, *index, expr)?
@@ -954,9 +950,39 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 return Ok(self.record_count(region, group, &io));
             }
         }
+        if let Some(mut place) = self.fixed_place(value) {
+            let def = match place.res {
+                Res::Def(def) => Some(def),
+                _ => None,
+            };
+            if def.is_some_and(|def| self.program.defs[def].kind == DefKind::Parameter) {
+                place.segments.push(Segment::Field(field.to_string()));
+                return self.place(region, &place);
+            }
+        }
         let ty = self.types.exprs[&value].clone();
         let value = self.expr(region, value)?;
         Ok(self.member(region, value, &ty, field)?.0)
+    }
+
+    /// `expr` as one place when it is a path through constant indexes and fields, which a
+    /// constructor parameter lowers to the leaves it reaches.
+    fn fixed_place(&self, expr: ExprId) -> Option<Place> {
+        match &self.body.exprs[expr] {
+            Expr::Path(place) => Some(place.clone()),
+            Expr::FieldAccess { value, field } => {
+                let mut place = self.fixed_place(*value)?;
+                place.segments.push(Segment::Field(field.clone()));
+                Some(place)
+            }
+            Expr::ArrayIndex { array, index } => {
+                let at = self.fixed_index(array, *index)?;
+                let mut element = array.clone();
+                element.segments.push(Segment::Index(at));
+                Some(element)
+            }
+            _ => None,
+        }
     }
 
     /// How many records of `io`, `inputs` or `outputs`, `group` has.

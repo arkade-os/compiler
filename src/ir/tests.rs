@@ -895,6 +895,10 @@ fn a_constant_read_of_a_constructor_array_lowers_only_the_leaf_it_reads() {
         "{lowered}"
     );
     assert_eq!(lowered.matches("= constructor ps.").count(), 1, "{lowered}");
+    let nested = "struct Q { int x; int y; } struct P { int a; Q q; } contract C(P[4] ps) {
+        function spend(int a) { require(ps[3].q.y > a); } }";
+    let lowered = self::lowered(nested);
+    assert_eq!(lowered.matches("= constructor ps.").count(), 1, "{lowered}");
 }
 
 #[test]
