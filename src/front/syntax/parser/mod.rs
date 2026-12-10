@@ -11,9 +11,9 @@ use pest::iterators::{Pair, Pairs};
 use pest::Parser;
 use pest_derive::Parser;
 
-use crate::compiler;
 use crate::diagnostics::{Diagnostic, Span};
 use crate::error::{CompileError, CompileErrorKind};
+use crate::front::constants::legacy_ast_folding;
 use crate::front::syntax::ast::{
     AssignmentTarget, Attribute, AttributeArg, Base, Constant, Contract, ExprKind, Expression,
     Function, LocatedStatement, NamedTapscript, Parameter, Statement, StructDefinition,
@@ -43,7 +43,7 @@ use error::Result;
 #[cfg(test)]
 pub fn parse(source: &str) -> Result<Contract, CompileError> {
     let mut contract = build_ast(parse_main(source)?, &[])?;
-    compiler::resolve_constants(&mut contract)?;
+    legacy_ast_folding::resolve(&mut contract)?;
     leaf::fill(&mut contract)?;
     Ok(contract)
 }
@@ -678,7 +678,7 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
     // ponytail: the values of the constants after the first that reads such a name are then
     // checked only after the bases; resolve each on its own if a base argument reading one needs
     // its error first.
-    if let Err(error) = compiler::resolve_constants(&mut contract.clone()) {
+    if let Err(error) = legacy_ast_folding::resolve(&mut contract.clone()) {
         let unknown = match &error.kind {
             CompileErrorKind::Constant(ConstantError::InConstant { error, .. }) => {
                 matches!(**error, ConstantError::UnknownConstant { .. })

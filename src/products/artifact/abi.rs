@@ -1,0 +1,50 @@
+//! The artifact ABI: each function's inputs and the placeholders its scripts read.
+
+use crate::error::CompileError;
+use crate::front::syntax::ast;
+use crate::front::syntax::ast::{Parameter, Path, StructDefinition};
+use crate::language::types::TypeName;
+use crate::products::artifact::FunctionInput;
+use std::result;
+
+type Result<T, E = CompileError> = result::Result<T, E>;
+
+/// The `<name>` placeholders `asm` uses, where a composite parameter flattens (`pubkey[3]` to
+/// `name.0`, `name.1`, `name.2`); the artifact ABI keeps one entry per source parameter.
+pub(crate) fn expanded_placeholder_params(
+    params: &[Parameter],
+    structs: &[StructDefinition],
+) -> Result<Vec<Parameter>> {
+    let mut result = Vec::new();
+    for param in params {
+        for_each_expanded_param(param, structs, |name, _, param_type| {
+            result.push(Parameter {
+                span: Default::default(),
+                name,
+                param_type,
+            });
+        })?;
+    }
+    Ok(result)
+}
+
+pub(crate) fn function_inputs(params: &[Parameter]) -> Vec<FunctionInput> {
+    params
+        .iter()
+        .map(|param| FunctionInput {
+            name: param.name.clone(),
+            param_type: param.param_type.to_string(),
+        })
+        .collect()
+}
+
+pub(crate) fn for_each_expanded_param(
+    param: &Parameter,
+    structs: &[StructDefinition],
+    mut f: impl FnMut(String, Path, TypeName),
+) -> Result<()> {
+    for leaf in ast::flatten_value(&Path::new(&param.name), &param.param_type, structs)? {
+        f(leaf.emitted_name, leaf.access, leaf.leaf_type);
+    }
+    Ok(())
+}

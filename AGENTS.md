@@ -27,11 +27,12 @@ Preserve unrelated worktree changes. Do not edit secrets or Git internals. Do no
 
 This is a Cargo workspace whose only member is the compiler crate at the repository root.
 
-- `src/front/syntax/parser/grammar.pest` defines the language grammar.
-- `src/front/syntax/parser/` maps source text into the AST.
-- `src/front/syntax/ast.rs` contains the AST; `src/products/artifact/` the public artifact models.
-- `src/compiler/` emits Arkade Script and tapscript assembly.
-- `src/front/types/` types every expression once; `src/front/rules/` enforces semantic and artifact invariants.
+- `src/pipeline.rs` runs the phases in order: `front` → `middle` → `back` → `products`.
+- `src/front/` reads sources: `syntax/` (grammar in `syntax/parser/grammar.pest`, AST in `syntax/ast.rs`), `sources/` (files and imports), `program/` (HIR), `types/` (types every expression once), `rules/` (semantic invariants) and `lints/`.
+- `src/middle/` lowers the program to SSA IR and optimizes it; `optimizations/mod.rs` composes the passes.
+- `src/back/` emits code: `stack_machine/` (stack layout, peephole, translation validation), `arkade_script/` and `tapscript/`.
+- `src/products/` builds what users get: `artifact/` (public artifact models, ABI, hashes, costs) and `editor/` (symbols).
+- `src/vm/` models opcodes, assembly and VM limits; `src/language/` the language's operators, builtins and types; `src/diagnostics/` error codes and their explanations; `src/error.rs` the compile error.
 - `src/main.rs`, `src/lib.rs`, and `src/wasm.rs` expose the CLI, Rust API, and optional WASM API.
 - `tests/` contains integration and regression coverage.
 - `examples/` contains source contracts used by tests and the playground.
@@ -47,7 +48,7 @@ Language changes commonly cross the grammar, parser, models, types or validator,
 
 PEG alternative order changes parsing behavior. Review nearby alternatives and add focused parser coverage when editing `src/front/syntax/parser/grammar.pest`.
 
-Treat public artifact shapes in `src/products/artifact/`, assembly generation in `src/compiler/`, dependencies in `Cargo.toml`, and deployment workflows as high-risk interfaces. Check downstream consumers and compatibility before changing them.
+Treat public artifact shapes in `src/products/artifact/`, assembly generation in `src/back/`, dependencies in `Cargo.toml`, and deployment workflows as high-risk interfaces. Check downstream consumers and compatibility before changing them.
 
 Keep the compiler's public APIs aligned: a change to the Rust API in `src/lib.rs`, the WASM bindings in `src/wasm.rs`, or the npm wrapper in `npm/src/` must update the other layers, the playground, and their tests in the same change.
 

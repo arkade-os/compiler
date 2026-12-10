@@ -1,6 +1,6 @@
 //! Constant evaluation: the value of each `const`, reading the constants it names through their
 //! definitions, so a library's constant needs no renaming to be read in another file. The
-//! arithmetic is `compiler::constants`', which code generation folds with.
+//! arithmetic is `language::constants`', which code generation folds with.
 
 pub(crate) mod legacy_ast_evaluation;
 pub(crate) mod legacy_ast_folding;

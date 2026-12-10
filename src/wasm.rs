@@ -8,9 +8,9 @@ use std::rc::Rc;
 
 use wasm_bindgen::prelude::*;
 
-use crate::compiler;
 use crate::diagnostics::{self, Lines, Span};
 use crate::front::sources;
+use crate::pipeline;
 use crate::symbols::{Definition, SymbolKind};
 
 /// Sends Rust panic messages to the browser console.
@@ -23,7 +23,7 @@ pub fn init() {
 /// [`crate::compile`]: one source file to the artifact as pretty JSON, or the error it returns.
 #[wasm_bindgen]
 pub fn compile(source: &str) -> Result<String, String> {
-    match compiler::compile(source) {
+    match pipeline::compile(source) {
         Ok(contract_json) => serde_json::to_string_pretty(&contract_json)
             .map_err(|e| format!("Serialization error: {e}")),
         Err(e) => Err(e),

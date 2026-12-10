@@ -14,7 +14,7 @@ const LAYERS: &[(&str, usize)] = &[
     ("front", 4),
     ("middle", 6),
     ("back", 7),
-    ("compiler", 9),
+    ("pipeline", 9),
     ("error", 9),
     ("products", 8),
     ("lib", 10),
@@ -27,9 +27,10 @@ const PENDING: &[(&str, &str)] = &[
     ("back", "error"),
     ("back", "products"),
     ("front", "back"),
-    ("front", "compiler"),
     ("front", "error"),
+    ("front", "pipeline"),
     ("front", "products"),
+    ("products", "error"),
 ];
 
 fn layer(module: &str) -> usize {

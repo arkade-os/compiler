@@ -1220,9 +1220,9 @@ fn synthesize_default_leaf(func: &str) -> AbiLeaf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compiler::compile;
     use crate::diagnostics::Span;
     use crate::front::syntax::ast::{Contract, Function, Parameter, Path};
+    use crate::pipeline::compile;
 
     fn ts(items: Vec<TapItem>) -> NamedTapscript {
         NamedTapscript {

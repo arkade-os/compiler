@@ -5,12 +5,12 @@ use std::error::Error as StdError;
 use std::fmt;
 use std::path::{Path, PathBuf};
 mod back;
-mod compiler;
 pub mod diagnostics;
 mod error;
 mod front;
 mod language;
 mod middle;
+mod pipeline;
 mod products;
 mod session;
 mod support;
@@ -85,7 +85,7 @@ impl StdError for Error {}
 /// println!("{}", json);
 /// ```
 pub fn compile(source_code: &str) -> Result<ContractJson, Error> {
-    compiler::compile(source_code).map_err(Error)
+    pipeline::compile(source_code).map_err(Error)
 }
 
 /// Compile an entry file and its imports from the filesystem.
