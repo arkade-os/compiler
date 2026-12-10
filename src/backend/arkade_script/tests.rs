@@ -1,5 +1,5 @@
 use super::schedule::{bytes, orders, schedule_in, Order};
-use super::simulate::{trace_script, validate, Term, Terms};
+use super::simulate::{checked_peak, trace_script, validate, Term, Terms};
 use super::{asm, compile, print, Block, Item, Push};
 use crate::hir::{Program, SourceFile};
 use crate::ir::{lower, Function, InstKind, Literal, Module};
@@ -1101,5 +1101,20 @@ fn a_large_constant_repeated_after_another_operand_schedules() {
         let module = module(&source);
         let script = compile(spend(&module), CompileOptions::default());
         assert!(script.is_ok(), "{call}: {:?}", script.err());
+    }
+}
+
+#[test]
+fn sequential_ifs_keep_the_stack_bounded_in_every_order() {
+    let ifs: String = (0..200)
+        .map(|i| format!("if (x == {i}) {{ y = y + {i}; }} else {{ y = y - 1; }} "))
+        .collect();
+    let source =
+        format!("contract C() {{ function spend(int x) {{ int y = 0; {ifs}require(y > 0); }} }}");
+    let module = module(&source);
+    for order in orders(false) {
+        let script = schedule_in(spend(&module), order).expect("schedules");
+        let peak = checked_peak(spend(&module), &script).expect("validates");
+        assert!(peak < 16, "{peak}");
     }
 }
