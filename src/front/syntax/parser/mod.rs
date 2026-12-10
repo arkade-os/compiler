@@ -12,12 +12,12 @@ use pest::Parser;
 use pest_derive::Parser;
 
 use crate::diagnostics::{Diagnostic, Span};
-use crate::error::{CompileError, CompileErrorKind};
 use crate::front::constants::legacy_ast_folding;
 use crate::front::syntax::ast::{
     AssignmentTarget, Attribute, AttributeArg, Base, Constant, Contract, ExprKind, Expression,
     Function, LocatedStatement, NamedTapscript, Parameter, Statement, StructDefinition,
 };
+use crate::front::{Error, ErrorKind};
 use crate::language::builtins;
 use crate::language::constants::ConstantError;
 use crate::language::limits::{BRACKET, MAX_NESTING};
@@ -41,7 +41,7 @@ use crate::front::constants::leaf;
 use error::Result;
 
 #[cfg(test)]
-pub fn parse(source: &str) -> Result<Contract, CompileError> {
+pub fn parse(source: &str) -> Result<Contract, Error> {
     let mut contract = build_ast(parse_main(source)?, &[])?;
     legacy_ast_folding::resolve(&mut contract)?;
     leaf::fill(&mut contract)?;
@@ -70,9 +70,7 @@ impl ImportName {
 pub(crate) type Selection = Option<Vec<ImportName>>;
 
 /// Each import's path, the span of its statement, and the names it selects.
-pub(crate) fn imports(
-    pairs: &Pairs<'_, Rule>,
-) -> Result<Vec<(String, Span, Selection)>, CompileError> {
+pub(crate) fn imports(pairs: &Pairs<'_, Rule>) -> Result<Vec<(String, Span, Selection)>, Error> {
     pairs
         .clone()
         .next()
@@ -84,7 +82,7 @@ pub(crate) fn imports(
             let mut inner = p.into_inner();
             let path = inner.next_back().expect("import path");
             let path = expr::parse_string_literal(path.as_str())
-                .map_err(|error| CompileError::from(error).at(span))?;
+                .map_err(|error| Error::from(error).at(span))?;
             let Some(list) = inner.next() else {
                 return Ok((path, span, None));
             };
@@ -96,7 +94,7 @@ pub(crate) fn imports(
                 let name = declared.as_str().to_string();
                 if names.iter().any(|listed| listed.name == name) {
                     let error = ParseError::DuplicateImport { name };
-                    return Err(CompileError::from(error).at(span));
+                    return Err(Error::from(error).at(span));
                 }
                 let alias = parts
                     .next_back()
@@ -112,7 +110,7 @@ pub(crate) fn imports(
 /// alternatives; only major.minor.patch counts, so a prerelease satisfies what its release does.
 /// The pragma is parsed alone so a file for another compiler fails here, not on syntax this one
 /// lacks. An absent or malformed pragma passes; the full parse reports a malformed one.
-pub(crate) fn check_pragma(source: &str, version: &str) -> Result<(), CompileError> {
+pub(crate) fn check_pragma(source: &str, version: &str) -> Result<(), Error> {
     let Ok(mut head) = ArkadeParser::parse(Rule::pragma_head, source) else {
         return Ok(());
     };
@@ -151,7 +149,7 @@ pub(crate) fn check_pragma(source: &str, version: &str) -> Result<(), CompileErr
         alternatives,
         version: version.to_string(),
     };
-    Err(CompileError::from(error).at(pragma.as_span().into()))
+    Err(Error::from(error).at(pragma.as_span().into()))
 }
 
 fn version_numbers(version: &str) -> [u64; 3] {
@@ -524,10 +522,7 @@ pub(crate) fn parse_error_diagnostic(
     Diagnostic::error(file, error.variant.message().into_owned()).with_span(Span { start, end })
 }
 
-pub(crate) fn build_ast(
-    pairs: Pairs<Rule>,
-    constants: &[Constant],
-) -> Result<Contract, CompileError> {
+pub(crate) fn build_ast(pairs: Pairs<Rule>, constants: &[Constant]) -> Result<Contract, Error> {
     let mut contract = Contract {
         name: String::new(),
         span: Default::default(),
@@ -564,7 +559,7 @@ pub(crate) fn build_ast(
                         Rule::struct_definition => {
                             let span = inner_pair.as_span().into();
                             let definition = parse_struct_definition(inner_pair)
-                                .map_err(|error| CompileError::from(error).at(span))?;
+                                .map_err(|error| Error::from(error).at(span))?;
                             contract.structs.push(definition);
                         }
                         _ => {}
@@ -632,7 +627,7 @@ fn parse_struct_definition(pair: Pair<Rule>) -> Result<StructDefinition> {
     Ok(StructDefinition { name, fields, span })
 }
 
-fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), CompileError> {
+fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Error> {
     contract.is_library = pair.as_rule() == Rule::library;
     contract.declaration = pair.as_span().into();
     let mut inner_pairs = pair.into_inner().peekable();
@@ -668,7 +663,7 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
         .filter(|pair| pair.as_rule() == Rule::const_decl)
         .map(|pair| {
             let span = pair.as_span().into();
-            parse_const_decl(pair).map_err(|error| CompileError::from(error).at(span))
+            parse_const_decl(pair).map_err(|error| Error::from(error).at(span))
         })
         .collect::<Result<Vec<_>, _>>()?;
     contract.constants.extend(constants);
@@ -680,7 +675,7 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
     // its error first.
     if let Err(error) = legacy_ast_folding::resolve(&mut contract.clone()) {
         let unknown = match &error.kind {
-            CompileErrorKind::Constant(ConstantError::InConstant { error, .. }) => {
+            ErrorKind::Constant(ConstantError::InConstant { error, .. }) => {
                 matches!(**error, ConstantError::UnknownConstant { .. })
             }
             _ => false,
@@ -704,7 +699,7 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Compi
         if tapscript::function_pair_is_tapscript(&func_pair) {
             let span = func_pair.as_span().into();
             if contract.is_library {
-                return Err(CompileError::from(ParseError::LibraryTapscript).at(span));
+                return Err(Error::from(ParseError::LibraryTapscript).at(span));
             }
             let ts = tapscript::parse_named_tapscript(func_pair).map_err(|error| error.at(span))?;
             check_declaration(
@@ -747,7 +742,7 @@ fn check_declaration(
     is_virtual: bool,
     is_static: bool,
     span: Span,
-) -> Result<(), CompileError> {
+) -> Result<(), Error> {
     let error = if is_virtual && !contract.is_abstract {
         ParseError::VirtualOutsideAbstract
     } else if has_body || contract.is_abstract && is_virtual && !is_override && !is_static {
@@ -763,7 +758,7 @@ fn check_declaration(
             name: name.to_string(),
         }
     };
-    Err(CompileError::from(error).at(span))
+    Err(Error::from(error).at(span))
 }
 
 fn parse_const_decl(pair: Pair<Rule>) -> Result<Constant> {
@@ -782,7 +777,7 @@ fn parse_const_decl(pair: Pair<Rule>) -> Result<Constant> {
     })
 }
 
-fn parse_function(pair: Pair<Rule>, is_library: bool) -> Result<Function, CompileError> {
+fn parse_function(pair: Pair<Rule>, is_library: bool) -> Result<Function, Error> {
     let declaration = pair.as_span().into();
     let mut inner = pair.into_inner().peekable();
     let is_virtual = inner
@@ -796,7 +791,7 @@ fn parse_function(pair: Pair<Rule>, is_library: bool) -> Result<Function, Compil
     let visibility = modifier.as_ref().map_or("", |p| p.as_str());
     if is_library && visibility == "static" {
         let span = modifier.expect("static modifier").as_span().into();
-        return Err(CompileError::from(ParseError::StaticLibraryFunction).at(span));
+        return Err(Error::from(ParseError::StaticLibraryFunction).at(span));
     }
     let is_static = is_library || visibility == "static";
     let is_private = is_library || !visibility.is_empty();
@@ -857,13 +852,13 @@ fn parse_override_list(inner: &mut iter::Peekable<Pairs<Rule>>) -> Vec<Base> {
 fn parse_statements<'a>(
     function_name: &str,
     pairs: impl Iterator<Item = Pair<'a, Rule>>,
-) -> Result<Vec<LocatedStatement>, CompileError> {
+) -> Result<Vec<LocatedStatement>, Error> {
     let mut statements = Vec::new();
     let mut attributes = Vec::new();
     for pair in pairs {
         let span = pair.as_span().into();
         if pair.as_rule() == Rule::attribute {
-            attributes.push(parse_attribute(pair).map_err(|e| CompileError::from(e).at(span))?);
+            attributes.push(parse_attribute(pair).map_err(|e| Error::from(e).at(span))?);
             continue;
         }
         let parsed = parse_statement(function_name, pair).map_err(|e| e.at(span))?;
@@ -876,10 +871,7 @@ fn parse_statements<'a>(
     Ok(statements)
 }
 
-fn parse_statement(
-    function_name: &str,
-    pair: Pair<Rule>,
-) -> Result<Vec<LocatedStatement>, CompileError> {
+fn parse_statement(function_name: &str, pair: Pair<Rule>) -> Result<Vec<LocatedStatement>, Error> {
     let mut span: Span = pair.as_span().into();
     let mut names = Vec::new();
     let mut branches: Vec<Span> = Vec::new();
@@ -1108,10 +1100,7 @@ fn parse_assignment_target(pair: Pair<Rule>) -> Result<(AssignmentTarget, Vec<Sp
     })
 }
 
-fn parse_block(
-    function_name: &str,
-    pair: Pair<Rule>,
-) -> Result<Vec<LocatedStatement>, CompileError> {
+fn parse_block(function_name: &str, pair: Pair<Rule>) -> Result<Vec<LocatedStatement>, Error> {
     parse_statements(function_name, pair.into_inner())
 }
 
@@ -1160,11 +1149,11 @@ mod tests {
 
     use super::{parse, ParseError};
     use crate::diagnostics::Span;
-    use crate::error::{CompileError, CompileErrorKind};
     use crate::front::syntax::ast;
     use crate::front::syntax::ast::{
         AssignmentTarget, Attribute, AttributeArg, ExprKind, Expression, Function, Statement,
     };
+    use crate::front::{Error, ErrorKind};
     use crate::language::operators::UnaryOperator;
     use crate::language::properties::TxProperty;
 
@@ -1175,7 +1164,7 @@ mod tests {
                 "contract C() {{ const int ZERO = 0; function spend() {{ {statement} }} }}"
             );
             match parse(&source).expect_err(statement).kind {
-                CompileErrorKind::Parse(error) => error,
+                ErrorKind::Parse(error) => error,
                 other => panic!("{statement}: {other:?}"),
             }
         };
@@ -1245,7 +1234,7 @@ mod tests {
             assert!(
                 matches!(
                     error.kind,
-                    CompileErrorKind::Parse(ParseError::CurrentInputMemberRequired { .. })
+                    ErrorKind::Parse(ParseError::CurrentInputMemberRequired { .. })
                 ),
                 "{misuse}: {error}"
             );
@@ -1254,7 +1243,7 @@ mod tests {
 
     #[test]
     fn member_chains_resolve_after_parsing() {
-        let value = |expression: &str| -> Result<ExprKind, CompileError> {
+        let value = |expression: &str| -> Result<ExprKind, Error> {
             let source = format!(
                 "contract C() {{ function spend(AssetGroup g) {{ let v = {expression}; }} }}"
             );
@@ -1329,7 +1318,7 @@ mod tests {
         let error = value("this.tunnel(0, ({script: true, value: true, assets: true}))");
         assert!(matches!(
             error.unwrap_err().kind,
-            CompileErrorKind::Parse(ParseError::WrongReservedArguments { name, .. }) if name == "this.tunnel"
+            ErrorKind::Parse(ParseError::WrongReservedArguments { name, .. }) if name == "this.tunnel"
         ));
         assert!(matches!(value("bytes32(x)"), Ok(ExprKind::Cast { .. })));
         assert!(matches!(value("int(0x0100)"), Ok(ExprKind::Literal(value)) if value == "256"));
@@ -1362,7 +1351,7 @@ mod tests {
             assert!(
                 matches!(
                     value(call).unwrap_err().kind,
-                    CompileErrorKind::Parse(ParseError::UncallableSuffix { .. })
+                    ErrorKind::Parse(ParseError::UncallableSuffix { .. })
                 ),
                 "{call}"
             );
@@ -2340,7 +2329,7 @@ contract Demo(pubkey first, pubkey second) {{
         assert_eq!(contract.functions[0].statements.len(), 10);
         let error = parse(r#"contract C() { function spend() { let f = tx.proof.field("Bad Path",); require(f == f); } }"#).unwrap_err();
         assert!(
-            matches!(&error.kind, CompileErrorKind::Parse(ParseError::InvalidProofPath { path }) if path == "Bad Path"),
+            matches!(&error.kind, ErrorKind::Parse(ParseError::InvalidProofPath { path }) if path == "Bad Path"),
             "{error}"
         );
         for list in [
@@ -2425,7 +2414,7 @@ contract Demo(pubkey first, pubkey second) {{
         ] {
             let source = format!(r#"import {{ {list} }} from "b.ark"; contract C() {{}}"#);
             let error = super::imports(&super::parse_main(&source).unwrap()).unwrap_err();
-            assert_eq!(error.kind, CompileErrorKind::Parse(expected), "{list}");
+            assert_eq!(error.kind, ErrorKind::Parse(expected), "{list}");
             let span = error.span.unwrap();
             assert_eq!(span.start, source.rfind(at).unwrap(), "{list}");
             assert_eq!(&source[span.start..span.end], at, "{list}");

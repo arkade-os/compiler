@@ -8,10 +8,10 @@ use pest::iterators::Pair;
 use super::error::{ParseError, Result};
 use super::{expr, Rule};
 use crate::diagnostics::Span;
-use crate::error::CompileError;
 use crate::front::syntax::ast::{
     ExprKind, Expression, HashFn, NamedTapscript, TapCheck, TapKey, TapRequire, TimeUnit,
 };
+use crate::front::Error;
 use crate::language::builtins;
 
 pub(crate) fn function_pair_is_tapscript(pair: &Pair<Rule>) -> bool {
@@ -20,7 +20,7 @@ pub(crate) fn function_pair_is_tapscript(pair: &Pair<Rule>) -> bool {
         .any(|p| p.as_rule() == Rule::tapscript_block)
 }
 
-pub(crate) fn parse_named_tapscript(pair: Pair<Rule>) -> Result<NamedTapscript, CompileError> {
+pub(crate) fn parse_named_tapscript(pair: Pair<Rule>) -> Result<NamedTapscript, Error> {
     let declaration = pair.as_span().into();
     let mut inner = pair.into_inner().peekable();
     let is_virtual = inner
@@ -59,7 +59,7 @@ pub(crate) fn parse_named_tapscript(pair: Pair<Rule>) -> Result<NamedTapscript, 
             })?;
             reject_misplaced_calls(&expr)?;
             let span = expr.as_span().into();
-            let check = parse_tap_check(expr).map_err(|e| CompileError::from(e).at(span))?;
+            let check = parse_tap_check(expr).map_err(|e| Error::from(e).at(span))?;
             let message = inner
                 .next()
                 .map(|message| expr::parse_string_literal(message.as_str()))
@@ -78,7 +78,7 @@ pub(crate) fn parse_named_tapscript(pair: Pair<Rule>) -> Result<NamedTapscript, 
             } else {
                 ParseError::TapscriptStatement
             };
-            return Err(CompileError::from(error).at(Span { start, end }));
+            return Err(Error::from(error).at(Span { start, end }));
         }
     }
     Ok(NamedTapscript {
@@ -98,7 +98,7 @@ pub(crate) fn parse_named_tapscript(pair: Pair<Rule>) -> Result<NamedTapscript, 
 }
 
 /// Reject a hash outside a comparison, a tapscript call out of place, and Arkade Script members.
-fn reject_misplaced_calls(expr: &Pair<Rule>) -> Result<(), CompileError> {
+fn reject_misplaced_calls(expr: &Pair<Rule>) -> Result<(), Error> {
     // Start and text of the older/after argument a blocks/seconds unit may fill.
     let mut units = Vec::new();
     for part in iter::once(expr.clone()).chain(expr.clone().into_inner().flatten()) {
@@ -113,7 +113,7 @@ fn reject_misplaced_calls(expr: &Pair<Rule>) -> Result<(), CompileError> {
                 if HashFn::parse(callee).is_some() {
                     let callee = callee.to_string();
                     let error = ParseError::HashOutsideComparison { callee };
-                    return Err(CompileError::from(error).at(part.as_span().into()));
+                    return Err(Error::from(error).at(part.as_span().into()));
                 }
                 if let Some(params) = builtins::tapscript_params(callee) {
                     let whole = matches!(callee, "older" | "after")
@@ -132,7 +132,7 @@ fn reject_misplaced_calls(expr: &Pair<Rule>) -> Result<(), CompileError> {
                         callee: callee.to_string(),
                         signature: format!("{callee}({})", params.join(", ")),
                     };
-                    return Err(CompileError::from(error).at(part.as_span().into()));
+                    return Err(Error::from(error).at(part.as_span().into()));
                 }
                 let tapscript_call = callee != "requireRenewal"
                     && builtins::find(callee)
@@ -149,7 +149,7 @@ fn reject_misplaced_calls(expr: &Pair<Rule>) -> Result<(), CompileError> {
             _ => continue,
         };
         let error = ParseError::ArkadeScriptOnly { name };
-        return Err(CompileError::from(error).at(part.as_span().into()));
+        return Err(Error::from(error).at(part.as_span().into()));
     }
     Ok(())
 }
@@ -361,9 +361,9 @@ fn parse_tap_key(pair: Pair<Rule>) -> Result<TapKey> {
 #[cfg(test)]
 mod tests {
     //! Parser-level tests for the `tapscript` modifier: AST routing, not ABI output.
-    use crate::error::CompileErrorKind;
     use crate::front::syntax::ast::{Contract, HashFn, KeyExpr, Path, TapItem, TapOperand};
     use crate::front::syntax::parser::ParseError;
+    use crate::front::ErrorKind;
 
     fn parse(src: &str) -> Contract {
         super::super::parse(src).expect("parse should succeed")
@@ -506,7 +506,7 @@ contract Demo(pubkey[2] keys, Policy[2] ps) {
         let src = "contract Demo(pubkey[2] keys) { function exit(signature s, int i) tapscript { require(checkSig(s, keys[i])); } }";
         let err = super::super::parse(src).unwrap_err();
         assert!(
-            matches!(&err.kind, CompileErrorKind::Parse(ParseError::IndexNotConstant { binding }) if binding == "keys[i]"),
+            matches!(&err.kind, ErrorKind::Parse(ParseError::IndexNotConstant { binding }) if binding == "keys[i]"),
             "got: {err}"
         );
     }
@@ -547,10 +547,7 @@ contract Demo(pubkey owner, int deadline) {
 "#;
 
         let err = super::super::parse(src).unwrap_err();
-        assert_eq!(
-            err.kind,
-            CompileErrorKind::Parse(ParseError::LocktimeInTapscript)
-        );
+        assert_eq!(err.kind, ErrorKind::Parse(ParseError::LocktimeInTapscript));
     }
 
     #[test]
@@ -565,7 +562,7 @@ contract Demo(pubkey owner) {
 
         let err = super::super::parse(src).expect_err("unsupported tapscript call should fail");
         assert!(
-            matches!(&err.kind, CompileErrorKind::Parse(ParseError::UnsupportedTapscriptCall { name }) if name == "foo"),
+            matches!(&err.kind, ErrorKind::Parse(ParseError::UnsupportedTapscriptCall { name }) if name == "foo"),
             "unexpected error: {err}"
         );
     }

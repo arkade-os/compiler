@@ -6,15 +6,15 @@ use std::result;
 
 use super::{LoadError, Unlisted};
 use crate::diagnostics::Span;
-use crate::error::CompileError;
 use crate::front::program::body::{Body, BodySourceMap, Expr, ExprId, Res, Stmt, StmtId};
 use crate::front::program::{DefId, DefKind, FileId, Program};
 use crate::front::syntax::ast;
 use crate::front::types::typeck::Types;
+use crate::front::Error;
 use crate::language::types::ArkType;
 use crate::language::types::TypeName;
 
-type Result<T = (), E = CompileError> = result::Result<T, E>;
+type Result<T = (), E = Error> = result::Result<T, E>;
 
 pub(super) fn check(
     program: &Program,
@@ -145,7 +145,7 @@ impl Scope<'_> {
     fn binding(&mut self, name: &str, span: Span) -> Result {
         self.bound.insert(name.to_string());
         match self.contract(name) {
-            Some(_) => Err(CompileError::from(LoadError::ShadowsContract {
+            Some(_) => Err(Error::from(LoadError::ShadowsContract {
                 name: name.to_string(),
             })
             .at(span)),
@@ -155,7 +155,7 @@ impl Scope<'_> {
 
     fn ty(&self, ty: &TypeName, span: Span) -> Result {
         self.known_type(ty)
-            .map_err(|error| CompileError::from(error).at(span))
+            .map_err(|error| Error::from(error).at(span))
     }
 
     fn known_type(&self, ty: &TypeName) -> Result<(), LoadError> {
@@ -217,7 +217,7 @@ impl Scope<'_> {
             self.expr(at, child)?;
         }
         self.node(at, expr)
-            .map_err(|error| CompileError::from(error).at(at.map.exprs[&expr]))
+            .map_err(|error| Error::from(error).at(at.map.exprs[&expr]))
     }
 
     fn node(&self, at: &At, expr: ExprId) -> Result<(), LoadError> {

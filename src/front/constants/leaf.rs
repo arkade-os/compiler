@@ -4,13 +4,13 @@
 use std::collections::HashSet;
 use std::result;
 
-use crate::error::CompileError;
 use crate::front::constants::legacy_ast_evaluation::{self, constant_value};
 use crate::front::syntax::ast::{
     Constant, Contract, ExprKind, Expression, KeyExpr, Parameter, Path, TapCheck, TapItem, TapKey,
     TapOperand, TapRequire,
 };
 use crate::front::syntax::parser::ParseError;
+use crate::front::Error;
 use crate::language::constants::ConstantError;
 use crate::language::types::ArkType;
 
@@ -18,7 +18,7 @@ type Result<T, E = ParseError> = result::Result<T, E>;
 
 /// Fill each tapscript's items from its requires, with `contract`'s constants, its own also
 /// as `Contract.NAME`.
-pub(crate) fn fill(contract: &mut Contract) -> Result<(), CompileError> {
+pub(crate) fn fill(contract: &mut Contract) -> Result<(), Error> {
     let qualified = contract
         .constants
         .iter()
@@ -48,12 +48,12 @@ fn items(
     inputs: &[Parameter],
     requires: &[TapRequire],
     constants: &[Constant],
-) -> Result<Vec<TapItem>, CompileError> {
+) -> Result<Vec<TapItem>, Error> {
     let mut consumed = HashSet::new();
     let mut items = Vec::new();
     for require in requires {
-        let item = tap_item(&require.check, constants)
-            .map_err(|e| CompileError::from(e).at(require.span))?;
+        let item =
+            tap_item(&require.check, constants).map_err(|e| Error::from(e).at(require.span))?;
         let operands = match (&item, &require.check) {
             (
                 TapItem::Hash { preimage, .. },
@@ -73,7 +73,7 @@ fn items(
             if inputs.iter().any(|p| p.name == input) && !consumed.insert(input.clone()) {
                 let tapscript = tapscript.to_string();
                 let error = ParseError::WitnessInputReused { tapscript, input };
-                return Err(CompileError::from(error).at(written.span));
+                return Err(Error::from(error).at(written.span));
             }
         }
         items.push(item);

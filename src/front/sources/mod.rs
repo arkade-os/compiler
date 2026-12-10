@@ -11,7 +11,6 @@ use std::{error, fmt, iter, mem};
 use crate::back;
 use crate::diagnostics::codes;
 use crate::diagnostics::{self, Diagnostic, Span};
-use crate::error::CompileError;
 use crate::front::constants::{leaf, legacy_ast_folding};
 use crate::front::lints::{Level, Levels, Lints};
 use crate::front::prepare;
@@ -21,6 +20,7 @@ use crate::front::syntax::ast;
 use crate::front::syntax::ast::{Contract, ExprKind, Expression, LocatedStatement, Statement};
 use crate::front::syntax::parser;
 use crate::front::syntax::parser::ParseError;
+use crate::front::Error;
 use crate::language::types::ArkType;
 use crate::symbols::Symbols;
 
@@ -386,7 +386,7 @@ impl Module {
 /// `load()`'s failure: one error, or the diagnostics `prepare::prepare` collected for one
 /// file, which may be in the files it inherits from.
 pub(crate) enum LoadFailure {
-    Message(CompileError),
+    Message(Error),
     /// A diagnostic, and the string the `compile_*` functions return.
     Located(Box<Diagnostic>, String),
     Diagnostics(Vec<Diagnostic>),
@@ -398,8 +398,8 @@ impl From<LoadError> for LoadFailure {
     }
 }
 
-impl From<CompileError> for LoadFailure {
-    fn from(error: CompileError) -> Self {
+impl From<Error> for LoadFailure {
+    fn from(error: Error) -> Self {
         LoadFailure::Message(error)
     }
 }
@@ -618,7 +618,7 @@ fn load(
                                             suggestion: codes::closest(&name.name, declared)
                                                 .map(str::to_string),
                                         };
-                                        return Err(CompileError::from(error).at(name.span).into());
+                                        return Err(Error::from(error).at(name.span).into());
                                     }
                                     if let Some((alias, at)) =
                                         name.alias.as_ref().filter(|(a, _)| reserved(a))
@@ -626,7 +626,7 @@ fn load(
                                         let error = LoadError::ReservedAlias {
                                             name: alias.clone(),
                                         };
-                                        return Err(CompileError::from(error).at(*at).into());
+                                        return Err(Error::from(error).at(*at).into());
                                     }
                                 }
                                 Ok(())
@@ -893,14 +893,7 @@ fn load(
     active.pop();
     result.map_err(|error| {
         let mut failure = match error {
-            LoadFailure::Message(error) => {
-                let code = if error.is_internal() {
-                    "internal"
-                } else {
-                    "validation"
-                };
-                locate(path, &source, error, Some(code))
-            }
+            LoadFailure::Message(error) => locate(path, &source, error, Some("validation")),
             other => other,
         };
         let readable = |message: &mut String| *message = readable(message, &stand_ins);
@@ -948,12 +941,7 @@ fn readable(message: &str, stand_ins: &HashMap<String, (String, String)>) -> Str
 }
 
 /// `error` in the file at `path`, with `code`; import errors have none.
-pub(crate) fn locate(
-    path: &str,
-    source: &str,
-    error: CompileError,
-    code: Option<&str>,
-) -> LoadFailure {
+pub(crate) fn locate(path: &str, source: &str, error: Error, code: Option<&str>) -> LoadFailure {
     let message = diagnostics::located(&error.to_string(), error.span, source);
     let mut diagnostic = Diagnostic::error(path, error.to_string()).with_span(error.span);
     diagnostic.code = code.map(str::to_string);
@@ -969,7 +957,7 @@ fn import_names(
     spelled: &HashMap<String, (String, Span)>,
     names: &mut BTreeMap<String, Declaration>,
     locals: &mut HashMap<Declaration, String>,
-) -> Result<(), CompileError> {
+) -> Result<(), Error> {
     for (dependency, span, selection) in selections {
         let Some(module) = loaded.modules.get(dependency) else {
             continue;
@@ -1008,7 +996,7 @@ fn import_names(
                     continue;
                 }
             };
-            return Err(CompileError::from(error).at(at));
+            return Err(Error::from(error).at(at));
         }
     }
     Ok(())
@@ -1064,14 +1052,14 @@ fn declare(
     contract: &Contract,
     names: &mut BTreeMap<String, Declaration>,
     locals: &mut HashMap<Declaration, String>,
-) -> Result<(), CompileError> {
+) -> Result<(), Error> {
     if ast::is_builtin_type(&contract.name)
         || ast::is_builtin_struct(&contract.name)
         || matches!(contract.name.as_str(), "tx" | "this")
     {
         let name = contract.name.clone();
         let error = LoadError::ReservedContractName { name };
-        return Err(CompileError::from(error).at(contract.span));
+        return Err(Error::from(error).at(contract.span));
     }
     for (name, span) in contract
         .structs
@@ -1086,7 +1074,7 @@ fn declare(
                 imported: previous.0 != path,
                 declarations: Box::new([previous, declaration]),
             };
-            return Err(CompileError::from(error).at(span));
+            return Err(Error::from(error).at(span));
         }
         locals.insert(declaration, name.clone());
     }
@@ -1132,7 +1120,7 @@ fn rename_ark_type(ty: &mut ArkType, names: &HashMap<String, String>) {
 fn rename_function(
     function: &mut ast::Function,
     names: &HashMap<String, String>,
-) -> Result<(), CompileError> {
+) -> Result<(), Error> {
     if names.is_empty() {
         return Ok(());
     }
@@ -1207,7 +1195,7 @@ fn rename_declared_types(statements: &mut [LocatedStatement], names: &HashMap<St
 pub(crate) fn visit_statements(
     statements: &mut [LocatedStatement],
     visit: &mut impl FnMut(&mut Expression) -> Result<(), LoadError>,
-) -> Result<(), CompileError> {
+) -> Result<(), Error> {
     for statement in statements {
         match &mut statement.statement {
             Statement::Call(expr)
@@ -1257,10 +1245,10 @@ pub(crate) fn visit_statements(
 fn visit_expression(
     expr: &mut Expression,
     visit: &mut impl FnMut(&mut Expression) -> Result<(), LoadError>,
-) -> Result<(), CompileError> {
+) -> Result<(), Error> {
     for child in ast::child_exprs_mut(expr) {
         visit_expression(child, visit)?;
     }
     let span = expr.span;
-    visit(expr).map_err(|error| CompileError::from(error).at(span))
+    visit(expr).map_err(|error| Error::from(error).at(span))
 }

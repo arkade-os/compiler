@@ -27,7 +27,6 @@ const PENDING: &[(&str, &str)] = &[
     ("back", "error"),
     ("back", "products"),
     ("front", "back"),
-    ("front", "error"),
     ("front", "products"),
     ("products", "error"),
 ];

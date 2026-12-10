@@ -9,8 +9,8 @@ use super::error::{ParseError, Result};
 use super::expr::{self, Suffix};
 use super::Rule;
 use crate::diagnostics::Span;
-use crate::error::CompileError;
 use crate::front::syntax::ast::{group_io_source, AssetLookupSource, ExprKind, Expression, Path};
+use crate::front::Error;
 use crate::language::builtins;
 use crate::language::operators::BinaryOperator;
 use crate::language::properties::{
@@ -427,10 +427,7 @@ const DEFAULT_RENEWAL_WINDOW: &str = "86400";
 
 /// The conditions `requireRenewal(window?, policy?, exceptions?);` requires, each in a `require` of
 /// its own, since `&&` would branch around the later ones.
-pub(crate) fn parse_renewal(
-    args: &[Pair<Rule>],
-    span: Span,
-) -> Result<[Expression; 4], CompileError> {
+pub(crate) fn parse_renewal(args: &[Pair<Rule>], span: Span) -> Result<[Expression; 4], Error> {
     // A struct or list literal is the tunnel's, so only another first argument is the window.
     let tunnel_rules = [Rule::struct_literal, Rule::array_literal, Rule::empty_list];
     let (window, literals) = match args.split_first() {

@@ -6,13 +6,13 @@
 use std::collections::HashMap;
 
 use super::{rename_function, renames, visit_statements, Declaration, Loaded};
-use crate::error::CompileError;
 use crate::front::constants::legacy_ast_folding::fold_statements;
 use crate::front::program::{Binding, DefId, DefKind, Program};
 use crate::front::syntax::ast::{
     AssignmentTarget, Constant, Contract, ExprKind, KeyExpr, LocatedStatement, Path, Statement,
     TapItem, TapOperand,
 };
+use crate::front::Error;
 
 /// The constants `owner` inherits, folded, as the prepared ASTs of their files hold them.
 pub(super) fn constants(program: &Program, owner: DefId, loaded: &Loaded) -> Vec<Constant> {
@@ -38,7 +38,7 @@ pub(super) fn inherit(
     owner: DefId,
     loaded: &Loaded,
     locals: &HashMap<Declaration, String>,
-) -> Result<(), CompileError> {
+) -> Result<(), Error> {
     let bindings = program.instance(owner).map(|instance| &instance.bindings);
     let (mut functions, mut tapscripts) = (Vec::new(), Vec::new());
     let members = program.inherited_functions(owner).into_iter();

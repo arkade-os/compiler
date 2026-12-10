@@ -5,13 +5,13 @@ use std::collections::{HashMap, HashSet};
 use std::result;
 
 use crate::diagnostics::Span;
-use crate::error::CompileError;
 use crate::front::constants::legacy_ast_evaluation::evaluate;
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{
     AssignmentTarget, Constant, Contract, ExprKind, Expression, LocatedStatement, Path, Statement,
     RESERVED_NAMES, RESERVED_PLACEHOLDERS,
 };
+use crate::front::Error;
 use crate::language::constants::{binary_kind, fits, kind, unary_kind, ConstantError};
 use crate::language::types::{ArraySize, TypeName};
 
@@ -23,7 +23,7 @@ pub(crate) fn no_names(path: &Path) -> Result<String> {
 }
 
 /// Fold every constant reference in `contract`'s types and function bodies into its value.
-pub(crate) fn fold(contract: &mut Contract) -> Result<(), CompileError> {
+pub(crate) fn fold(contract: &mut Contract) -> Result<(), Error> {
     let values = collect(contract)?;
     for parameter in contract
         .parameters
@@ -49,19 +49,19 @@ pub(crate) fn fold(contract: &mut Contract) -> Result<(), CompileError> {
     Ok(())
 }
 
-fn at(span: Span) -> impl Fn(ConstantError) -> CompileError {
-    move |error| CompileError::from(error).at(span)
+fn at(span: Span) -> impl Fn(ConstantError) -> Error {
+    move |error| Error::from(error).at(span)
 }
 
 /// An imported constant (a dotted name) is declared in another file, so its errors carry no span.
-fn at_constant(constant: &Constant) -> impl Fn(ConstantError) -> CompileError + '_ {
+fn at_constant(constant: &Constant) -> impl Fn(ConstantError) -> Error + '_ {
     move |error| match constant.name.contains('.') {
-        true => CompileError::from(error),
-        false => CompileError::from(error).at(constant.span),
+        true => Error::from(error),
+        false => Error::from(error).at(constant.span),
     }
 }
 
-fn collect(contract: &Contract) -> Result<HashMap<String, String>, CompileError> {
+fn collect(contract: &Contract) -> Result<HashMap<String, String>, Error> {
     let mut declarations = HashMap::new();
     let parameters: HashSet<&str> = contract
         .parameters
@@ -119,7 +119,7 @@ fn collect(contract: &Contract) -> Result<HashMap<String, String>, CompileError>
 }
 
 /// Threshold parsing and import exports need evaluated declarations.
-pub(crate) fn resolve(contract: &mut Contract) -> Result<(), CompileError> {
+pub(crate) fn resolve(contract: &mut Contract) -> Result<(), Error> {
     let values = collect(contract)?;
     for constant in &mut contract.constants {
         constant.value.kind = ExprKind::Literal(values[&constant.name].clone());
@@ -213,7 +213,7 @@ fn fold_type(declared_type: &mut TypeName, values: &HashMap<String, String>) -> 
 pub(crate) fn fold_statements(
     statements: &mut [LocatedStatement],
     values: &HashMap<String, String>,
-) -> Result<(), CompileError> {
+) -> Result<(), Error> {
     for statement in statements {
         let at = at(statement.span);
         match &mut statement.statement {

@@ -7,11 +7,11 @@ use std::{error, fmt};
 
 use super::{LoadError, LoadFailure};
 use crate::diagnostics::{Diagnostic, Span};
-use crate::error::CompileError;
 use crate::front::program::body::{Key, Res, Root, TapCheck};
 use crate::front::program::ty::Ty;
 use crate::front::program::{Base, Binding, DefId, DefKind, FileId, Program};
 use crate::front::types::typeck;
+use crate::front::Error;
 use crate::language::constants::ConstantError;
 use crate::language::types::ArkType;
 
@@ -321,14 +321,14 @@ impl fmt::Display for InheritanceError {
 
 impl error::Error for InheritanceError {}
 
-impl From<InheritanceError> for CompileError {
+impl From<InheritanceError> for Error {
     fn from(error: InheritanceError) -> Self {
         LoadError::Inheritance(error).into()
     }
 }
 
 /// `error` at `span` in the file being loaded.
-fn fail(error: impl Into<CompileError>, span: Span) -> LoadFailure {
+fn fail(error: impl Into<Error>, span: Span) -> LoadFailure {
     LoadFailure::Message(error.into().at(span))
 }
 

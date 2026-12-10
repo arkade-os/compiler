@@ -7,7 +7,7 @@ use std::path::{self, Path, PathBuf};
 
 use super::link::EmitError;
 use crate::diagnostics::{self, Diagnostic, Severity};
-use crate::error::CompileError;
+use crate::front;
 use crate::front::lints::Levels;
 use crate::front::program;
 use crate::front::sources::{
@@ -381,7 +381,7 @@ fn bundle_paths(
                         bundled,
                     }
                 };
-                let error = CompileError::from(error).at(*span);
+                let error = front::Error::from(error).at(*span);
                 return Err(locate(importer, &sources[importer], error, None));
             }
         }

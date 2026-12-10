@@ -3,6 +3,7 @@
 use std::{error, fmt};
 
 use crate::diagnostics::{Diagnostic, Located};
+use crate::front;
 use crate::front::rules::ValidationError;
 use crate::front::sources::LoadError;
 use crate::front::syntax::ast::{LayoutError, LoopRangeError};
@@ -12,14 +13,10 @@ use crate::vm::limits::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CompileErrorKind {
-    Parse(ParseError),
-    Load(Box<LoadError>),
-    Constant(ConstantError),
+    Front(front::ErrorKind),
     Internal(InternalError),
     MultisigThresholdRange,
-    LoopRange(LoopRangeError),
     IndexOutOfRange { index: String, array: String },
-    Layout(LayoutError),
     StackLimit { function: String, peak: usize },
     StackOverflow { function: String },
     ScriptSizeLimit { function: String, size: usize },
@@ -40,18 +37,14 @@ pub(crate) enum InternalError {
 impl fmt::Display for CompileErrorKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CompileErrorKind::Parse(error) => error.fmt(f),
-            CompileErrorKind::Load(error) => error.fmt(f),
-            CompileErrorKind::Constant(error) => error.fmt(f),
+            CompileErrorKind::Front(error) => error.fmt(f),
             CompileErrorKind::Internal(error) => write!(f, "internal compiler error: {error}"),
             CompileErrorKind::MultisigThresholdRange => f.write_str(
                 "checkMultisig threshold must be between 1 and the number of public keys",
             ),
-            CompileErrorKind::LoopRange(error) => error.fmt(f),
             CompileErrorKind::IndexOutOfRange { index, array } => {
                 write!(f, "array index '{index}' is out of range for '{array}'")
             }
-            CompileErrorKind::Layout(error) => error.fmt(f),
             CompileErrorKind::StackOverflow { function } => write!(
                 f,
                 "function '{function}' holds more than {MAX_STACK_ITEMS} stack items at once, \
@@ -134,39 +127,43 @@ impl From<InternalError> for CompileError {
     }
 }
 
-impl From<ParseError> for CompileError {
-    fn from(error: ParseError) -> Self {
-        CompileErrorKind::Parse(error).into()
+impl From<front::Error> for CompileError {
+    fn from(error: front::Error) -> Self {
+        CompileError {
+            kind: CompileErrorKind::Front(error.kind),
+            span: error.span,
+            file: error.file,
+        }
     }
 }
 
-impl From<LoadError> for CompileError {
-    fn from(error: LoadError) -> Self {
-        CompileErrorKind::Load(Box::new(error)).into()
-    }
+macro_rules! from_front {
+    ($($error:ty),*) => {$(
+        impl From<$error> for CompileError {
+            fn from(error: $error) -> Self {
+                front::Error::from(error).into()
+            }
+        }
+    )*};
 }
 
-impl From<ConstantError> for CompileError {
-    fn from(error: ConstantError) -> Self {
-        CompileErrorKind::Constant(error).into()
-    }
-}
+from_front!(
+    ParseError,
+    LoadError,
+    ConstantError,
+    LayoutError,
+    LoopRangeError
+);
 
 impl From<LayoutError> for CompileErrorKind {
     fn from(error: LayoutError) -> Self {
-        CompileErrorKind::Layout(error)
+        CompileErrorKind::Front(error.into())
     }
 }
 
-impl From<LayoutError> for CompileError {
-    fn from(error: LayoutError) -> Self {
-        CompileErrorKind::Layout(error).into()
-    }
-}
-
-impl From<LoopRangeError> for CompileError {
-    fn from(error: LoopRangeError) -> Self {
-        CompileErrorKind::LoopRange(error).into()
+impl From<front::ErrorKind> for CompileErrorKind {
+    fn from(error: front::ErrorKind) -> Self {
+        CompileErrorKind::Front(error)
     }
 }
 
