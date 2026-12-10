@@ -540,6 +540,12 @@ fn indexing_by_value_counts_the_whole_array_toward_the_expansion_limit() {
     assert!(error.contains("once inlined and unrolled"), "{error}");
     let error = compile_error(&source("i"));
     assert!(!error.contains("once inlined and unrolled"), "{error}");
+    // Without optimizing too, the counter indexes as the expansion limit counted it.
+    let files = BTreeMap::from([("main.ark".to_string(), source("i"))]);
+    let unoptimized = common::options(false);
+    assert!(
+        arkade_compiler::compile_sources_with_options("main.ark", &files, unoptimized).is_err()
+    );
     assert!(started.elapsed() < Duration::from_secs(20));
 }
 
