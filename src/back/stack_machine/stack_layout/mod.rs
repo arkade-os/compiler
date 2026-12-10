@@ -8,6 +8,7 @@ use std::result;
 use super::{Block, Item, Push, OVERFLOW};
 use crate::language::properties::GroupIoProperty;
 use crate::middle::ir::{Function, InstId, InstKind, RegionId, ValueId};
+use crate::vm::eval::push_size;
 use crate::vm::limits::MAX_STACK_ITEMS;
 use crate::vm::Literal;
 use crate::vm::Opcode;
@@ -283,19 +284,7 @@ pub(super) fn int(number: usize) -> Item {
 /// The bytes `push` takes in the script.
 pub(super) fn push_bytes(push: &Push) -> usize {
     match push {
-        Push::Literal(Literal::Int(number)) => match number.parse::<i128>() {
-            Ok(-1..=16) => 1,
-            Ok(n) => {
-                let bits = 128 - n.unsigned_abs().leading_zeros();
-                1 + usize::try_from(bits / 8 + 1).expect("at most 17")
-            }
-            Err(_) => 9,
-        },
-        Push::Literal(Literal::Bytes(bytes)) => match bytes.len() {
-            0 => 1,
-            len @ 1..=75 => 1 + len,
-            len => 2 + len,
-        },
+        Push::Literal(literal) => push_size(literal),
         Push::Constructor(_) | Push::Contract { .. } => 33,
     }
 }
