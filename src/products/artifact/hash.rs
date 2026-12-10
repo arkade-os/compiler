@@ -6,17 +6,16 @@ use std::result;
 use sha2::{Digest, Sha256};
 
 use super::abi::expanded_placeholder_params;
-use crate::error::{CompileError, CompileErrorKind, InternalError};
 use crate::front::syntax::ast::{Parameter, StructDefinition, RESERVED_PLACEHOLDERS};
 use crate::language::types::TypeName;
-use crate::products::artifact::ContractJson;
+use crate::products::artifact::{ContractJson, Error};
 
-type Result<T, E = CompileError> = result::Result<T, E>;
+type Result<T, E = Error> = result::Result<T, E>;
 
 /// The SHA-256 of `json`'s compact serialization, as `codeHash` and `fingerprint` spell it.
 /// Serialized field order is part of both hashes; reordering artifact fields changes them.
 pub(crate) fn sha256(json: &ContractJson) -> Result<String> {
-    let bytes = serde_json::to_vec(json).map_err(|error| CompileErrorKind::Serialize {
+    let bytes = serde_json::to_vec(json).map_err(|error| Error::Serialize {
         message: error.to_string(),
     })?;
     let digest = Sha256::digest(bytes);
@@ -116,7 +115,7 @@ pub(crate) fn canonical(json: &ContractJson) -> Result<ContractJson> {
         .enumerate()
         .map(|(index, group)| (group.name.as_str(), position(index)))
         .collect();
-    let unknown = |name: &str| InternalError::UnknownCodeHashName {
+    let unknown = |name: &str| Error::UnknownCodeHashName {
         name: name.to_string(),
     };
     let path = |name: &str| paths.get(name).ok_or_else(|| unknown(name));

@@ -1,13 +1,13 @@
 //! The artifact ABI: each function's inputs and the placeholders its scripts read.
 
-use crate::error::CompileError;
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{Parameter, Path, StructDefinition};
 use crate::language::types::TypeName;
+use crate::products::artifact::Error;
 use crate::products::artifact::FunctionInput;
 use std::result;
 
-type Result<T, E = CompileError> = result::Result<T, E>;
+type Result<T, E = Error> = result::Result<T, E>;
 
 /// The `<name>` placeholders `asm` uses, where a composite parameter flattens (`pubkey[3]` to
 /// `name.0`, `name.1`, `name.2`); the artifact ABI keeps one entry per source parameter.

@@ -9,6 +9,7 @@ use crate::front::sources::LoadError;
 use crate::front::syntax::ast::{LayoutError, LoopRangeError};
 use crate::front::syntax::parser::ParseError;
 use crate::language::constants::ConstantError;
+use crate::products::artifact;
 use crate::vm::limits::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,6 +165,34 @@ impl From<LayoutError> for CompileErrorKind {
 impl From<front::ErrorKind> for CompileErrorKind {
     fn from(error: front::ErrorKind) -> Self {
         CompileErrorKind::Front(error)
+    }
+}
+
+impl From<artifact::Error> for CompileErrorKind {
+    fn from(error: artifact::Error) -> Self {
+        match error {
+            artifact::Error::Layout(error) => error.into(),
+            artifact::Error::Serialize { message } => CompileErrorKind::Serialize { message },
+            artifact::Error::UnknownCodeHashName { name } => {
+                InternalError::UnknownCodeHashName { name }.into()
+            }
+            artifact::Error::LeavesMismatch => InternalError::LeavesMismatch.into(),
+            artifact::Error::UnassignedTapscriptGroups => {
+                CompileErrorKind::UnassignedTapscriptGroups
+            }
+        }
+    }
+}
+
+impl From<artifact::Error> for CompileError {
+    fn from(error: artifact::Error) -> Self {
+        CompileErrorKind::from(error).into()
+    }
+}
+
+impl From<InternalError> for CompileErrorKind {
+    fn from(error: InternalError) -> Self {
+        CompileErrorKind::Internal(error)
     }
 }
 

@@ -4,11 +4,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::back::tapscript::{default_leaf_asm, default_leaves, CheckedLeaf};
-use crate::error::{CompileError, CompileErrorKind, InternalError};
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{Contract, NamedTapscript, Parameter, Path, TapItem};
 use crate::language::types::ArkType;
-use crate::products::artifact::{AbiFunctionGroup, AbiLeaf, ArkadeScript, WitnessElement};
+use crate::products::artifact::{AbiFunctionGroup, AbiLeaf, ArkadeScript, Error, WitnessElement};
 
 /// Tapscript inputs are scalars; the validator rejects array types here.
 pub fn leaf_witness(ts: &NamedTapscript) -> Vec<WitnessElement> {
@@ -49,7 +48,7 @@ pub(crate) fn build_function_groups(
     contract: &Contract,
     leaves: &[CheckedLeaf],
     mut scripts: HashMap<String, ArkadeScript>,
-) -> Result<Vec<AbiFunctionGroup>, CompileError> {
+) -> Result<Vec<AbiFunctionGroup>, Error> {
     // A tweak joins that function's group. A leaf that tweaks nothing keeps its own name.
     let mut grouped: BTreeMap<String, Vec<AbiLeaf>> = BTreeMap::new();
 
@@ -57,7 +56,7 @@ pub(crate) fn build_function_groups(
     // tapscripts with a body, which are all of them here: an abstract contract never emits, and a
     // contract that is not abstract neither declares a tapscript nor keeps an inherited declaration.
     if leaves.len() != contract.tapscripts.len() {
-        return Err(InternalError::LeavesMismatch.into());
+        return Err(Error::LeavesMismatch);
     }
     for (ts, leaf) in contract.tapscripts.iter().zip(leaves) {
         let mut asm = leaf.asm();
@@ -103,7 +102,7 @@ pub(crate) fn build_function_groups(
     }
 
     if !grouped.is_empty() {
-        return Err(CompileErrorKind::UnassignedTapscriptGroups.into());
+        return Err(Error::UnassignedTapscriptGroups);
     }
 
     Ok(groups)
@@ -112,7 +111,7 @@ pub(crate) fn build_function_groups(
 fn resolve_constructor_field_placeholders(
     asm: &mut [String],
     contract: &Contract,
-) -> Result<(), CompileErrorKind> {
+) -> Result<(), Error> {
     let replacements = contract
         .parameters
         .iter()

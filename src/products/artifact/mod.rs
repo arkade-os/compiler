@@ -3,9 +3,12 @@
 pub(crate) mod abi;
 pub(crate) mod check;
 pub(crate) mod cost;
+mod error;
 pub(crate) mod hash;
 pub(crate) mod source_map;
 pub(crate) mod spend_groups;
+
+pub(crate) use error::Error;
 
 use std::collections::BTreeMap;
 
