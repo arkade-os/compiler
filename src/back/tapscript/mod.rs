@@ -2,8 +2,6 @@
 //! its leaf assembly and witness, and groups leaves with their functions into the artifact's spend
 //! groups.
 
-pub(crate) mod leaf;
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::{error, fmt};
 

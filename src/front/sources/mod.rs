@@ -12,7 +12,7 @@ use crate::back;
 use crate::diagnostics::codes;
 use crate::diagnostics::{self, Diagnostic, Span};
 use crate::error::CompileError;
-use crate::front::constants::legacy_ast_folding;
+use crate::front::constants::{leaf, legacy_ast_folding};
 use crate::front::lints::{Level, Levels, Lints};
 use crate::front::prepare;
 use crate::front::program;
@@ -708,7 +708,7 @@ fn load(
         let parsed = parsed.and_then(|mut contract| {
             contract.constants.splice(0..0, inherited);
             legacy_ast_folding::resolve(&mut contract)?;
-            back::tapscript::leaf::fill(&mut contract)?;
+            leaf::fill(&mut contract)?;
             Ok(contract)
         });
         let mut contract = match parsed {

@@ -2,6 +2,7 @@
 //! definitions, so a library's constant needs no renaming to be read in another file. The
 //! arithmetic is `language::constants`', which code generation folds with.
 
+pub(crate) mod leaf;
 pub(crate) mod legacy_ast_evaluation;
 pub(crate) mod legacy_ast_folding;
 

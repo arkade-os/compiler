@@ -37,7 +37,7 @@ pub(crate) use error::ParseError;
 pub(crate) use expr::reserved_function_signature;
 
 #[cfg(test)]
-use crate::back::tapscript::leaf;
+use crate::front::constants::leaf;
 use error::Result;
 
 #[cfg(test)]
