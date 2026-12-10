@@ -12,7 +12,7 @@ use crate::diagnostics::Span;
 use crate::front::program::FileId;
 use crate::language::properties::GroupIoProperty;
 use crate::support::arena::{Arena, Idx};
-use crate::vm::Opcode;
+use crate::vm::{Literal, Opcode};
 
 /// The file and span of the statement an instruction or asm token comes from.
 pub(crate) type Origin = Option<(FileId, Span)>;
@@ -121,13 +121,6 @@ pub(crate) enum InstKind {
         otherwise: RegionId,
     },
     Call(FuncId),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum Literal {
-    /// A decimal number of any size; a `bool` is 0 or 1.
-    Int(String),
-    Bytes(Vec<u8>),
 }
 
 impl Function {

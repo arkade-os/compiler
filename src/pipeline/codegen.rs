@@ -27,7 +27,7 @@ use crate::products::artifact::{
 };
 use crate::vm::assembly::{Op, Spanned};
 use crate::vm::limits::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
-use crate::vm::Opcode;
+use crate::vm::{Literal, Opcode};
 
 type Result<T, E = CompileError> = result::Result<T, E>;
 
@@ -83,8 +83,8 @@ pub(crate) fn emit(
         .checked("inlining", true);
     if let Some((check, value, origin)) = module.failed_check() {
         let value = match value {
-            ir::Literal::Int(number) => number,
-            ir::Literal::Bytes(_) => unreachable!("a check compares numbers"),
+            Literal::Int(number) => number,
+            Literal::Bytes(_) => unreachable!("a check compares numbers"),
         };
         let (error, at) = match check {
             ir::Check::Index { len, array, at } => {
@@ -228,7 +228,7 @@ fn arkade_script_for(
             },
             _ => CompileErrorKind::Internal(InternalError::Ir { message }),
         })?;
-    let ops: Vec<Spanned> = back::arkade_script::ops(&script.block)
+    let ops: Vec<Spanned> = back::stack_machine::assembly::ops(&script.block)
         .into_iter()
         .map(|(op, origin)| {
             (
@@ -303,10 +303,10 @@ fn arkade_script_for(
     Ok((function_inputs(&function.parameters), ops, costs))
 }
 
-fn literal_op(literal: &ir::Literal) -> Op {
+fn literal_op(literal: &Literal) -> Op {
     match literal {
-        ir::Literal::Int(number) => Op::Push(number.clone()),
-        ir::Literal::Bytes(bytes) => Op::Push(format!(
+        Literal::Int(number) => Op::Push(number.clone()),
+        Literal::Bytes(bytes) => Op::Push(format!(
             "0x{}",
             bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
         )),

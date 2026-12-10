@@ -5,7 +5,8 @@
 use std::collections::HashSet;
 use std::result;
 
-use super::{Def, Function, InstKind, Literal, Module, RegionId, Ty, ValueId};
+use super::{Def, Function, InstKind, Module, RegionId, Ty, ValueId};
+use crate::vm::Literal;
 use crate::vm::Opcode;
 
 impl Module {

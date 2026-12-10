@@ -2,8 +2,8 @@
 //! rewritten script against the function, so a wrong rule fails compilation, not a spend.
 
 use super::{Block, Item, Push};
-use crate::middle::ir::Literal;
 use crate::vm::rewrites::simplify_end;
+use crate::vm::Literal;
 use crate::vm::Opcode;
 
 /// Rewrites look through `Loc` markers, so the source map never changes the code; an opcode a

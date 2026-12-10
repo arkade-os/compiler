@@ -21,9 +21,8 @@ use crate::front::types::typeck::Types;
 use crate::language::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::language::properties::{GroupIoProperty, GroupProperty};
 use crate::middle::ir;
-use crate::middle::ir::{
-    FuncId, Function, InstId, InstKind, Literal, Module, RegionId, Ty, ValueId,
-};
+use crate::middle::ir::{FuncId, Function, InstId, InstKind, Module, RegionId, Ty, ValueId};
+use crate::vm::Literal;
 use crate::vm::Opcode;
 
 /// A value split into its leaves, or the types of one.

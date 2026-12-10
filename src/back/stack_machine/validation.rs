@@ -5,12 +5,13 @@ use std::collections::{BTreeSet, HashMap};
 use std::result;
 
 use super::{Item, Push};
-use crate::back::arkade_script;
+use crate::back::stack_machine::assembly;
 use crate::language::properties::GroupIoProperty;
-use crate::middle::ir::{Function, InstKind, Literal, RegionId, ValueId};
+use crate::middle::ir::{Function, InstKind, RegionId, ValueId};
 use crate::middle::optimizations::eval::{canonical, eval, truth};
 use crate::support::arena::{Arena, Idx};
 use crate::vm::rewrites::{BOOLEAN_RESULTS, COMMUTATIVE};
+use crate::vm::Literal;
 use crate::vm::Opcode;
 
 pub(crate) type TermId = Idx<Term>;
@@ -130,9 +131,7 @@ impl Terms {
         };
         match &self.terms[term] {
             Term::Input(index) => out.push_str(&format!("in{index}")),
-            Term::Push(push) => {
-                out.push_str(&arkade_script::print(&[super::Item::Push(push.clone())]))
-            }
+            Term::Push(push) => out.push_str(&assembly::print(&[super::Item::Push(push.clone())])),
             Term::Apply(opcode, args) => {
                 out.push_str(&format!("{}(", opcode.name()));
                 list(args, out);

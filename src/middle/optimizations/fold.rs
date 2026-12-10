@@ -7,7 +7,8 @@ use std::collections::{HashMap, HashSet};
 
 use super::eval::{eval, push_size, truth};
 use crate::middle::ir::rebuild::{Rebuild, Rewrite};
-use crate::middle::ir::{Check, Def, InstId, InstKind, Literal, Module, Origin, RegionId, ValueId};
+use crate::middle::ir::{Check, Def, InstId, InstKind, Module, Origin, RegionId, ValueId};
+use crate::vm::Literal;
 use crate::vm::Opcode;
 
 impl Module {

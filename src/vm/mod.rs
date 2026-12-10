@@ -5,6 +5,14 @@ pub(crate) mod assembly;
 pub(crate) mod limits;
 pub mod rewrites;
 
+/// A value a script pushes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Literal {
+    /// A decimal number of any size; a `bool` is 0 or 1.
+    Int(String),
+    Bytes(Vec<u8>),
+}
+
 macro_rules! opcodes {
     ($($variant:ident = $name:ident $(=> ($pops:literal, $pushes:literal))?),* $(,)?) => {
         $(pub const $name: &str = stringify!($name);)*

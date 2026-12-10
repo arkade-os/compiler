@@ -1,12 +1,14 @@
 //! A program for a stack machine as a tree whose `if`s hold their arms: the stack layout builds
 //! it from the IR, peephole shortens it, and validation checks it against the IR.
 
+pub(crate) mod assembly;
 pub(crate) mod peephole;
 pub(crate) mod stack_layout;
 pub(crate) mod validation;
 
 use crate::language::properties::GroupIoProperty;
-use crate::middle::ir::{Literal, Origin};
+use crate::middle::ir::Origin;
+use crate::vm::Literal;
 use crate::vm::Opcode;
 
 /// The error of a function whose every schedule holds more than `MAX_STACK_ITEMS` at once.

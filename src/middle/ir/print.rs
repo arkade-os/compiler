@@ -2,7 +2,8 @@
 
 use std::fmt::{self, Write};
 
-use super::{Function, InstKind, Literal, Module, RegionId, ValueId};
+use super::{Function, InstKind, Module, RegionId, ValueId};
+use crate::vm::Literal;
 
 impl Module {
     pub(crate) fn print(&self) -> String {

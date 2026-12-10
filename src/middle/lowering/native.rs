@@ -11,7 +11,8 @@ use crate::language::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
     TxProperty,
 };
-use crate::middle::ir::{Check, InstKind, Literal, RegionId, Ty, ValueId};
+use crate::middle::ir::{Check, InstKind, RegionId, Ty, ValueId};
+use crate::vm::Literal;
 use crate::vm::Opcode;
 
 impl Lowerer<'_, '_> {
