@@ -77,7 +77,9 @@ pub(crate) fn emit(
         .map_err(|unsupported| InternalError::Ir {
             message: unsupported.0,
         })?
-        .inline();
+        .checked("lowering", false)
+        .inline()
+        .checked("inlining", true);
     if let Some((check, value, origin)) = module.failed_check() {
         let value = match value {
             ir::Literal::Int(number) => number,

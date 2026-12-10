@@ -13,15 +13,18 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 fn module(source: &str) -> Module {
+    inlined(source).optimize(CompileOptions::default())
+}
+
+/// The IR of `source` before any pass that verifies it, for sources the type checker rejects.
+fn inlined(source: &str) -> Module {
     let mut program = Program::default();
     let file = program.add(&SourceFile {
         path: "main.ark".to_string(),
         ast: parser::parse(source).expect("source parses"),
         imports: Vec::new(),
     });
-    lowering::lower(&program, file)
-        .expect("lowers")
-        .passes(CompileOptions::default())
+    lowering::lower(&program, file).expect("lowers").inline()
 }
 
 fn spend(module: &Module) -> &Function {
@@ -631,7 +634,7 @@ fn an_if_on_a_negated_flag_takes_the_other_arm() {
     let script = stack_layout::schedule(spend(&flagged), false, &cost).unwrap();
     assert_eq!(validate(spend(&flagged), &negate_ifs(script)), Ok(()));
     let raw = "contract C() { function spend(int a, int b) { if (a + b) { require(a > 1); } } }";
-    let raw = module(raw);
+    let raw = inlined(raw);
     let script = stack_layout::schedule(spend(&raw), false, &cost).unwrap();
     let error = validate(spend(&raw), &negate_ifs(script)).unwrap_err();
     assert!(

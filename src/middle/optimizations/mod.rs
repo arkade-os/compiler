@@ -19,8 +19,14 @@ impl Module {
     /// The passes after inlining that `options` asks for.
     pub(crate) fn optimize(&self, options: CompileOptions) -> Module {
         match options.optimize {
-            true => self.fold().dce().gvn().split_checks(),
-            false => self.split_checks(),
+            true => (self.fold().checked("fold", true))
+                .dce()
+                .checked("dce", true)
+                .gvn()
+                .checked("gvn", true)
+                .split_checks()
+                .checked("split_checks", true),
+            false => self.split_checks().checked("split_checks", true),
         }
     }
 }

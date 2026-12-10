@@ -17,6 +17,7 @@ impl Module {
                 function,
                 inlined,
                 defined: HashSet::new(),
+                visible: HashSet::new(),
                 placed: HashSet::new(),
             };
             verifier
@@ -25,6 +26,12 @@ impl Module {
         }
         Ok(())
     }
+
+    /// The module, which debug builds verify, naming the pass `after` that broke it.
+    pub(crate) fn checked(self, after: &str, inlined: bool) -> Module {
+        debug_assert_eq!(self.verify(inlined), Ok(()), "invalid IR after {after}");
+        self
+    }
 }
 
 struct Verifier<'a> {
@@ -32,6 +39,8 @@ struct Verifier<'a> {
     function: &'a Function,
     inlined: bool,
     defined: HashSet<ValueId>,
+    /// The values of `scope`, for constant-time lookup.
+    visible: HashSet<ValueId>,
     placed: HashSet<super::InstId>,
 }
 
@@ -49,7 +58,7 @@ impl Verifier<'_> {
         }
         self.region(body, &mut scope)?;
         let yields = self.types(&self.function.regions[body].yields);
-        if yields != self.function.results {
+        if !fits(&yields, &self.function.results) {
             return Err(format!("the body yields {yields:?}, not its results"));
         }
         Ok(())
@@ -67,7 +76,7 @@ impl Verifier<'_> {
                 return Err(format!("instruction #{} names another region", id.index()));
             }
             for &arg in &inst.args {
-                if !scope.contains(&arg) {
+                if !self.visible.contains(&arg) {
                     return Err(format!("v{} is used out of its scope", arg.index()));
                 }
             }
@@ -77,11 +86,13 @@ impl Verifier<'_> {
             }
         }
         for &value in &self.function.regions[region].yields {
-            if !scope.contains(&value) {
+            if !self.visible.contains(&value) {
                 return Err(format!("v{} is yielded out of its scope", value.index()));
             }
         }
-        scope.truncate(in_scope);
+        for value in scope.drain(in_scope..) {
+            self.visible.remove(&value);
+        }
         Ok(())
     }
 
@@ -95,7 +106,7 @@ impl Verifier<'_> {
                 args.is_empty()
                     && results.len() == 1
                     && match literal {
-                        Literal::Int(_) => matches!(ty, Some(Ty::Int | Ty::Bool)),
+                        Literal::Int(_) => true,
                         Literal::Bytes(_) => !matches!(ty, Some(Ty::Int | Ty::Bool)),
                     }
             }
@@ -144,7 +155,7 @@ impl Verifier<'_> {
                     return Err(format!("instruction #{} calls no function", id.index()));
                 };
                 let params = callee_params(callee);
-                args == params && results == callee.results
+                fits(&args, &params) && fits(&callee.results, &results)
             }
             InstKind::If { then, otherwise } => {
                 for arm in [*then, *otherwise] {
@@ -154,7 +165,7 @@ impl Verifier<'_> {
                     }
                     self.region(arm, scope)?;
                     let yields = self.types(&region.yields);
-                    if yields != results {
+                    if !fits(&yields, &results) {
                         return Err(format!(
                             "an arm of instruction #{} yields {yields:?}, not {results:?}",
                             id.index()
@@ -183,12 +194,27 @@ impl Verifier<'_> {
             return Err(format!("v{} is defined twice", value.index()));
         }
         scope.push(value);
+        self.visible.insert(value);
         Ok(())
     }
 
     fn types(&self, values: &[ValueId]) -> Vec<Ty> {
         values.iter().map(|&v| self.function.values[v].ty).collect()
     }
+}
+
+/// Whether values of types `given` can stand where `expected` are: Script has no types, so a
+/// narrower bytes type widens to `Bytes`, and an int literal is its encoding.
+fn fits(given: &[Ty], expected: &[Ty]) -> bool {
+    given.len() == expected.len()
+        && given.iter().zip(expected).all(|(&given, &expected)| {
+            given == expected
+                || expected == Ty::Bytes
+                    && matches!(
+                        given,
+                        Ty::Bytes20 | Ty::Bytes32 | Ty::Pubkey | Ty::Signature
+                    )
+        })
 }
 
 fn callee_params(callee: &Function) -> Vec<Ty> {

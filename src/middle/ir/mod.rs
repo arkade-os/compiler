@@ -6,7 +6,6 @@ mod print;
 pub(crate) mod rebuild;
 #[cfg(test)]
 mod tests;
-#[cfg_attr(not(test), expect(dead_code, reason = "only tests verify the IR"))]
 mod verify;
 
 use crate::diagnostics::Span;
