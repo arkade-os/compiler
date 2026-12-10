@@ -2,8 +2,8 @@
 
 use std::collections::HashSet;
 
-use super::rebuild::{Rebuild, Rewrite};
-use super::{Function, InstId, InstKind, Module, RegionId, ValueId};
+use crate::middle::ir::rebuild::{Rebuild, Rewrite};
+use crate::middle::ir::{Function, InstId, InstKind, Module, RegionId, ValueId};
 
 impl Module {
     /// The module's entry functions, each with every call inlined. Lowering adds a callee before

@@ -4,8 +4,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::rebuild::{Rebuild, Rewrite};
-use super::{Def, Function, InstId, InstKind, Module, RegionId, ValueId};
+use crate::middle::ir::rebuild::{Rebuild, Rewrite};
+use crate::middle::ir::{Def, Function, InstId, InstKind, Module, RegionId, ValueId};
 use crate::vm::rewrites::BOOLEAN_RESULTS;
 use crate::vm::Opcode;
 

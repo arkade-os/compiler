@@ -5,8 +5,8 @@
 
 use std::collections::HashMap;
 
-use super::rebuild::{Rebuild, Rewrite};
-use super::{InstId, InstKind, Module, RegionId, Ty, ValueId};
+use crate::middle::ir::rebuild::{Rebuild, Rewrite};
+use crate::middle::ir::{InstId, InstKind, Module, RegionId, Ty, ValueId};
 use crate::vm::rewrites::COMMUTATIVE;
 use crate::vm::Opcode;
 

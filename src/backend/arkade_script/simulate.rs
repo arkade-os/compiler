@@ -5,9 +5,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::result;
 
 use super::{Item, Push};
-use crate::ir::eval::{canonical, eval, truth};
-use crate::ir::{Function, InstKind, Literal, RegionId, ValueId};
 use crate::language::properties::GroupIoProperty;
+use crate::middle::ir::{Function, InstKind, Literal, RegionId, ValueId};
+use crate::middle::optimizations::eval::{canonical, eval, truth};
 use crate::support::arena::{Arena, Idx};
 use crate::vm::rewrites::{BOOLEAN_RESULTS, COMMUTATIVE};
 use crate::vm::Opcode;

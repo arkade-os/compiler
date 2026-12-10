@@ -4,12 +4,12 @@ use super::{layout, unsupported, Lowerer, Result, Tree};
 use crate::hir::body::{Expr, ExprId, Res};
 use crate::hir::ty::Ty as HirTy;
 use crate::hir::{consts, DefKind};
-use crate::ir::{Check, InstKind, Literal, RegionId, Ty, ValueId};
 use crate::language::builtins::{Builtin, Lowering};
 use crate::language::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
     TxProperty,
 };
+use crate::middle::ir::{Check, InstKind, Literal, RegionId, Ty, ValueId};
 use crate::models::{AssetLookupSource, GroupIOSource};
 use crate::vm::Opcode;
 

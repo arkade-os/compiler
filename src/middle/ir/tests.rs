@@ -4,7 +4,8 @@ use std::path::Path;
 use super::*;
 use crate::backend::arkade_script;
 use crate::hir::{Program, SourceFile};
-use crate::{imports, parser};
+use crate::middle::{lowering, optimizations};
+use crate::{imports, parser, CompileOptions};
 
 fn int(function: &mut Function, region: RegionId, number: &str) -> ValueId {
     let literal = InstKind::Const(Literal::Int(number.to_string()));
@@ -253,7 +254,7 @@ fn lowered_examples_verify() {
             let Some((program, file)) = analysis.program() else {
                 continue;
             };
-            if let Ok(module) = lower::lower(program, file) {
+            if let Ok(module) = lowering::lower(program, file) {
                 let inlined = module.inline();
                 assert_eq!(inlined.verify(true), Ok(()), "{}", path.display());
                 let numbered = module.passes(CompileOptions::default());
@@ -284,7 +285,7 @@ fn parse(source: &str) -> Module {
         ast: parser::parse(source).expect("source parses"),
         imports: Vec::new(),
     });
-    let module = lower::lower(&program, file).expect("lowers");
+    let module = lowering::lower(&program, file).expect("lowers");
     module.verify(false).expect("verifies");
     module
 }
@@ -410,7 +411,7 @@ fn a_helper_is_a_function_whose_code_after_an_early_return_is_the_other_arm() {
 fn a_child_contract_is_a_deploy_time_program_of_version_1() {
     let analysis = imports::analyze_file(Path::new("examples/htlc/htlc.ark"), &[], false);
     let (program, file) = analysis.program().expect("htlc type-checks");
-    let lowered = lower::lower(program, file).expect("htlc lowers").print();
+    let lowered = lowering::lower(program, file).expect("htlc lowers").print();
     for line in ["bytes32 = contract SingleSig(<receiver>)", "OP_EQUAL"] {
         assert!(lowered.contains(line), "{line}\n{lowered}");
     }
@@ -698,10 +699,11 @@ fn the_evaluator_folds_as_the_source_folder_does() {
         for &b in &numbers {
             for (op, opcode) in pairs {
                 let args = [Literal::Int(a.to_string()), Literal::Int(b.to_string())];
-                let folded = eval::eval(opcode, &args).map(|literal| match literal {
-                    Literal::Int(number) => number,
-                    Literal::Bytes(_) => unreachable!("numbers fold to numbers"),
-                });
+                let folded =
+                    optimizations::eval::eval(opcode, &args).map(|literal| match literal {
+                        Literal::Int(number) => number,
+                        Literal::Bytes(_) => unreachable!("numbers fold to numbers"),
+                    });
                 let expected = binary(a.to_string(), op, b.to_string()).ok();
                 let expected = expected.map(|value| match value.as_str() {
                     "true" => "1".to_string(),
@@ -719,7 +721,7 @@ fn the_evaluator_folds_as_the_source_folder_does() {
 
 #[test]
 fn the_evaluator_reads_items_as_the_vm_does() {
-    use eval::eval;
+    use crate::middle::optimizations::eval::eval;
     let int = |n: &str| Literal::Int(n.to_string());
     let bytes = |b: &[u8]| Literal::Bytes(b.to_vec());
     let equal = |a, b| eval(Opcode::Equal, &[a, b]);

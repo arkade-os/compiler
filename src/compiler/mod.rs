@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use crate::diagnostics::{self, Diagnostic, Span, Suggestion};
 use crate::language::types::ArkType;
 use crate::lint::{self, Lints};
+use crate::middle::{ir, lowering};
 use crate::models::{
     self, ArkadeScript, CompilerInfo, Contract, ContractJson, Cost, Function, FunctionInput,
     LocatedStatement, Parameter, Path, SourceBundle, SourceRange, Statement, StructDefinition,
@@ -18,7 +19,7 @@ use crate::models::{
 use crate::validator;
 use crate::vm::assembly::{Op, Spanned};
 use crate::vm::Opcode;
-use crate::{backend, hir, imports, ir, types};
+use crate::{backend, hir, imports, types};
 use error::{CompileError, CompileErrorKind, InternalError};
 
 pub mod tapscript;
@@ -149,7 +150,7 @@ pub(crate) fn emit(
         warnings,
     };
 
-    let module = ir::lower::lower(program, entry)
+    let module = lowering::lower(program, entry)
         .map_err(|unsupported| InternalError::Ir {
             message: unsupported.0,
         })?

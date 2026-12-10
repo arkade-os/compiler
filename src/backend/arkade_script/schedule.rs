@@ -7,8 +7,8 @@ use std::{mem, result};
 
 use super::peephole::peephole;
 use super::{Block, Item, Push, OVERFLOW};
-use crate::ir::{Def, Function, InstId, InstKind, Literal, RegionId, ValueId};
 use crate::language::properties::GroupIoProperty;
+use crate::middle::ir::{Def, Function, InstId, InstKind, Literal, RegionId, ValueId};
 use crate::vm::limits::MAX_STACK_ITEMS;
 use crate::vm::rewrites::COMMUTATIVE;
 use crate::vm::Opcode;

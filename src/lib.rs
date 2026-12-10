@@ -8,13 +8,9 @@ mod compiler;
 pub mod diagnostics;
 mod hir;
 mod imports;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "emission reads the IR in the next commits")
-)]
-mod ir;
 mod language;
 pub mod lint;
+mod middle;
 pub mod models;
 mod parser;
 mod session;

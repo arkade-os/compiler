@@ -7,8 +7,8 @@
 use std::collections::{HashMap, HashSet};
 
 use super::eval::eval;
-use super::rebuild::{Rebuild, Rewrite};
-use super::{Function, InstId, InstKind, Literal, Module, RegionId, ValueId};
+use crate::middle::ir::rebuild::{Rebuild, Rewrite};
+use crate::middle::ir::{Function, InstId, InstKind, Literal, Module, RegionId, ValueId};
 
 impl Module {
     pub(crate) fn dce(&self) -> Module {

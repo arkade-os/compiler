@@ -9,8 +9,8 @@ mod tests;
 
 use crate::diagnostics::Span;
 use crate::hir::FileId;
-use crate::ir::{Function, Literal, Origin};
 use crate::language::properties::GroupIoProperty;
+use crate::middle::ir::{Function, Literal, Origin};
 use crate::vm::assembly::Op;
 use crate::vm::limits::MAX_STACK_ITEMS;
 use crate::vm::Opcode;

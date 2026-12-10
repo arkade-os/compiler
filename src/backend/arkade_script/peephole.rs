@@ -2,7 +2,7 @@
 //! rewritten script against the function, so a wrong rule fails compilation, not a spend.
 
 use super::{Block, Item, Push};
-use crate::ir::Literal;
+use crate::middle::ir::Literal;
 use crate::vm::rewrites::simplify_end;
 use crate::vm::Opcode;
 

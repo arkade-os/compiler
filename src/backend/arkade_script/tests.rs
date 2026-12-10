@@ -2,7 +2,8 @@ use super::schedule::{bytes, orders, schedule_in, Order};
 use super::simulate::{checked_peak, trace_script, validate, Term, Terms};
 use super::{asm, compile, print, Block, Item, Push};
 use crate::hir::{Program, SourceFile};
-use crate::ir::{lower, Function, InstKind, Literal, Module};
+use crate::middle::ir::{Function, InstKind, Literal, Module};
+use crate::middle::lowering;
 use crate::vm::Opcode::{self, *};
 use crate::{imports, parser, CompileOptions};
 use std::fs;
@@ -15,7 +16,7 @@ fn module(source: &str) -> Module {
         ast: parser::parse(source).expect("source parses"),
         imports: Vec::new(),
     });
-    lower::lower(&program, file)
+    lowering::lower(&program, file)
         .expect("lowers")
         .passes(CompileOptions::default())
 }
@@ -211,7 +212,7 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
             let Some((program, file)) = analysis.program() else {
                 continue;
             };
-            let module = lower::lower(program, file)
+            let module = lowering::lower(program, file)
                 .expect("lowers")
                 .passes(CompileOptions::default());
             for (_, function) in module.functions.iter() {
@@ -814,7 +815,9 @@ fn without_optimize_the_script_follows_the_source_and_still_validates() {
         imports: Vec::new(),
     });
     let plain = CompileOptions { optimize: false };
-    let lowered = lower::lower(&program, file).expect("lowers").passes(plain);
+    let lowered = lowering::lower(&program, file)
+        .expect("lowers")
+        .passes(plain);
     let printed = print(&compile(spend(&lowered), plain).unwrap().block);
     assert!(printed.contains("OP_2 OP_3 OP_ADD"), "{printed}");
     let optimized = print(

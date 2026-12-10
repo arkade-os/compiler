@@ -1,17 +1,12 @@
 //! The Arkade IR: each function is a tree of regions over SSA values. An `if` is one instruction
 //! that owns a region per arm and whose results are what the arms yield, so it is one `OP_IF`.
 
-mod checks;
-mod dce;
-pub(crate) mod eval;
-mod fold;
-mod gvn;
-mod inline;
-pub(crate) mod lower;
+#[cfg_attr(not(test), expect(dead_code, reason = "only tests print the IR"))]
 mod print;
-mod rebuild;
+pub(crate) mod rebuild;
 #[cfg(test)]
 mod tests;
+#[cfg_attr(not(test), expect(dead_code, reason = "only tests verify the IR"))]
 mod verify;
 
 use crate::diagnostics::Span;
@@ -19,7 +14,6 @@ use crate::hir::FileId;
 use crate::language::properties::GroupIoProperty;
 use crate::support::arena::{Arena, Idx};
 use crate::vm::Opcode;
-use crate::CompileOptions;
 
 /// The file and span of the statement an instruction or asm token comes from.
 pub(crate) type Origin = Option<(FileId, Span)>;
@@ -137,21 +131,6 @@ pub(crate) enum Literal {
     Bytes(Vec<u8>),
 }
 
-impl Module {
-    /// The entry functions, each with every call inlined and the passes `options` asks for.
-    pub(crate) fn passes(&self, options: CompileOptions) -> Module {
-        self.inline().optimize(options)
-    }
-
-    /// The passes after inlining that `options` asks for.
-    pub(crate) fn optimize(&self, options: CompileOptions) -> Module {
-        match options.optimize {
-            true => self.fold().dce().gvn().split_checks(),
-            false => self.split_checks(),
-        }
-    }
-}
-
 impl Function {
     pub(crate) fn new(name: &str, params: &[Ty], results: Vec<Ty>) -> Function {
         let mut regions = Arena::default();
@@ -204,6 +183,10 @@ impl Function {
     }
 
     /// The single result of an instruction that has one.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only tests build values this way")
+    )]
     pub(crate) fn push_value(
         &mut self,
         region: RegionId,

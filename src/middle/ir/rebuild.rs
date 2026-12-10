@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use super::{Function, InstId, InstKind, Module, Origin, RegionId, Ty, ValueId};
 
-pub(super) trait Rewrite {
+pub(crate) trait Rewrite {
     /// The copy's values for `id`'s results.
     fn inst(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId) -> Vec<ValueId> {
         ir.keep(self, id, into)
@@ -16,16 +16,16 @@ pub(super) trait Rewrite {
     fn leave(&mut self, _region: RegionId) {}
 }
 
-pub(super) struct Rebuild<'a> {
-    pub(super) from: &'a Function,
-    pub(super) to: &'a mut Function,
-    pub(super) values: HashMap<ValueId, ValueId>,
+pub(crate) struct Rebuild<'a> {
+    pub(crate) from: &'a Function,
+    pub(crate) to: &'a mut Function,
+    pub(crate) values: HashMap<ValueId, ValueId>,
     /// The call an inlined body is copied for: its statement replaces any of another file.
-    pub(super) site: Origin,
+    pub(crate) site: Origin,
 }
 
 impl Module {
-    pub(super) fn map(&self, pass: impl Fn(&Function) -> Function) -> Module {
+    pub(crate) fn map(&self, pass: impl Fn(&Function) -> Function) -> Module {
         let mut module = Module::default();
         for (_, function) in self.functions.iter() {
             module.functions.alloc(pass(function));
@@ -35,12 +35,12 @@ impl Module {
 }
 
 impl Function {
-    pub(super) fn types(&self, values: &[ValueId]) -> Vec<Ty> {
+    pub(crate) fn types(&self, values: &[ValueId]) -> Vec<Ty> {
         values.iter().map(|&v| self.values[v].ty).collect()
     }
 
     /// A copy of this function with each instruction as `pass` rewrites it.
-    pub(super) fn rebuild(&self, pass: &mut impl Rewrite) -> Function {
+    pub(crate) fn rebuild(&self, pass: &mut impl Rewrite) -> Function {
         let mut copy = Function::new(&self.name, &self.types(self.params()), self.results.clone());
         let renamed = self.params().iter().copied().zip(copy.params().to_vec());
         let body = copy.body;
@@ -58,7 +58,7 @@ impl Function {
 
 impl Rebuild<'_> {
     /// Appends `region` to `into` and returns what it yields in the copy.
-    pub(super) fn region<P: Rewrite + ?Sized>(
+    pub(crate) fn region<P: Rewrite + ?Sized>(
         &mut self,
         pass: &mut P,
         region: RegionId,
@@ -81,7 +81,7 @@ impl Rebuild<'_> {
     }
 
     /// `id` copied as it is, an `if` with its arms rewritten by `pass`.
-    pub(super) fn keep<P: Rewrite + ?Sized>(
+    pub(crate) fn keep<P: Rewrite + ?Sized>(
         &mut self,
         pass: &mut P,
         id: InstId,
@@ -104,7 +104,7 @@ impl Rebuild<'_> {
 
     /// The `if` `id` with only the results `kept` marks and what its arms yield for them. It maps
     /// the kept results itself and returns none, as nothing reads the others.
-    pub(super) fn keep_if<P: Rewrite + ?Sized>(
+    pub(crate) fn keep_if<P: Rewrite + ?Sized>(
         &mut self,
         pass: &mut P,
         id: InstId,
@@ -135,13 +135,13 @@ impl Rebuild<'_> {
     }
 
     /// `id`'s operands in the copy.
-    pub(super) fn args(&self, id: InstId) -> Vec<ValueId> {
+    pub(crate) fn args(&self, id: InstId) -> Vec<ValueId> {
         let args = self.from.insts[id].args.iter();
         args.map(|arg| self.values[arg]).collect()
     }
 
     /// `kind` on `args` appended to `into` in place of `id`, with its result types and origin.
-    pub(super) fn push(
+    pub(crate) fn push(
         &mut self,
         id: InstId,
         kind: InstKind,
@@ -153,7 +153,7 @@ impl Rebuild<'_> {
     }
 
     /// `kind` on `args` with results of `types` appended to `into`, with `id`'s origin.
-    pub(super) fn emit(
+    pub(crate) fn emit(
         &mut self,
         id: InstId,
         kind: InstKind,

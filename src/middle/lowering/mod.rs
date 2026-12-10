@@ -1,12 +1,12 @@
 //! Lowers a file's functions from the HIR into the IR. Structs and arrays split into a value per
 //! field and element, loops unroll, and each local becomes the value last assigned to it.
 
+mod inline;
 mod native;
 
 use std::collections::HashMap;
 use std::{mem, result};
 
-use super::{FuncId, Function, InstId, InstKind, Literal, Module, RegionId, Ty, ValueId};
 use crate::diagnostics::Span;
 use crate::hir::body::{Body, BodySourceMap, Expr, ExprId, LocalId, Place, Res, Root, Stmt};
 use crate::hir::body::{StmtId, Target};
@@ -15,6 +15,10 @@ use crate::hir::typeck::Types;
 use crate::hir::{consts, Binding, DefId, DefKind, FileId, Instance, Program};
 use crate::language::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::language::properties::{GroupIoProperty, GroupProperty};
+use crate::middle::ir;
+use crate::middle::ir::{
+    FuncId, Function, InstId, InstKind, Literal, Module, RegionId, Ty, ValueId,
+};
 use crate::models::{self, group_io_source, GroupIOSource, Segment};
 use crate::vm::Opcode;
 
@@ -521,8 +525,8 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             types.extend(then_leaves.iter().map(|&v| self.function.values[v].ty));
         }
         for ty in types {
-            let def = super::Def::Result(branch, self.function.insts[branch].results.len());
-            let value = self.function.values.alloc(super::Value { ty, def });
+            let def = ir::Def::Result(branch, self.function.insts[branch].results.len());
+            let value = self.function.values.alloc(ir::Value { ty, def });
             self.function.insts[branch].results.push(value);
         }
         let mut outputs = self.function.insts[branch].results.clone().into_iter();
@@ -542,7 +546,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         let Some(Some(Tree::Leaf(value))) = vars.get(&Var::Returned) else {
             return false;
         };
-        let super::Def::Result(inst, _) = self.function.values[*value].def else {
+        let ir::Def::Result(inst, _) = self.function.values[*value].def else {
             return false;
         };
         self.function.insts[inst].kind == InstKind::Const(Literal::Int("1".to_string()))
@@ -1142,14 +1146,14 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         let value = self.scalar(region, index)?;
         let (zero, end) = (self.int(region, 0), self.int(region, len));
         let within = self.op(region, Opcode::Within, &[value, zero, end], Ty::Bool);
-        self.checked(within, super::Check::Index { len, array, at });
+        self.checked(within, ir::Check::Index { len, array, at });
         self.check(region, Opcode::Verify, &[within]);
         Ok(value)
     }
 
     /// Marks the `WITHIN` that defines `within` as `check`.
-    pub(super) fn checked(&mut self, within: ValueId, check: super::Check) {
-        if let super::Def::Result(inst, _) = self.function.values[within].def {
+    pub(super) fn checked(&mut self, within: ValueId, check: ir::Check) {
+        if let ir::Def::Result(inst, _) = self.function.values[within].def {
             self.function.insts[inst].check = Some(check);
         }
     }
@@ -1175,7 +1179,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                     let Some(Some(Tree::Leaf(value))) = self.vars.get(&Var::Local(local)) else {
                         return None;
                     };
-                    let super::Def::Result(inst, _) = self.function.values[*value].def else {
+                    let ir::Def::Result(inst, _) = self.function.values[*value].def else {
                         return None;
                     };
                     match &self.function.insts[inst].kind {
