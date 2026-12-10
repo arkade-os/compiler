@@ -12,7 +12,7 @@ use crate::front::lints::Levels;
 use crate::front::program;
 use crate::front::sources::{
     import_path, is_relative, locate, normalize, relative_path, resolve_in, Collected, LoadError,
-    LoadFailure, Loaded,
+    LoadFailure, Loaded, OnFile,
 };
 use crate::front::syntax::ast::Contract;
 use crate::products::artifact::ContractJson;
@@ -44,8 +44,15 @@ impl Analysis {
             sources.insert(path.to_string(), source.clone());
             Ok(source)
         };
+        let mut collect = |program: &program::Program, file, imports: &[_]| {
+            table.collect(program, file, imports);
+        };
+        let on_file: Option<OnFile> = match symbols {
+            true => Some(&mut collect),
+            false => None,
+        };
         let mut collected = Collected {
-            symbols: symbols.then_some(&mut table),
+            on_file,
             program: program::Program::default(),
         };
         let loaded = Loaded::load(&entry, &mut record, &mut resolve, &mut collected);

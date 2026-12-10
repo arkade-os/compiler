@@ -22,7 +22,6 @@ use crate::front::syntax::parser;
 use crate::front::syntax::parser::ParseError;
 use crate::front::Error;
 use crate::language::types::ArkType;
-use crate::symbols::Symbols;
 
 mod inheritance;
 mod instance;
@@ -477,10 +476,14 @@ pub(crate) fn resolve_in(
     Ok(root.filter(|root| files.contains_key(root)).unwrap_or(path))
 }
 
+/// Told of each file that parses, whether or not it checks, with the imports it selects.
+pub(crate) type OnFile<'a> =
+    &'a mut dyn FnMut(&program::Program, program::FileId, &[(String, Span, parser::Selection)]);
+
 /// What loading records of each file that parses, whether or not it checks.
 pub(crate) struct Collected<'a> {
-    /// The definitions in each file, when an editor asked for them.
-    pub(crate) symbols: Option<&'a mut Symbols>,
+    /// Set when an editor asked for the files' symbols.
+    pub(crate) on_file: Option<OnFile<'a>>,
     pub(crate) program: program::Program,
 }
 
@@ -641,7 +644,7 @@ fn load(
                 Err(error) => Err(error.into()),
             };
             match imported.map_err(at_import) {
-                Err(error) if collected.symbols.is_some() => {
+                Err(error) if collected.on_file.is_some() => {
                     failed = Some(error);
                     break;
                 }
@@ -691,8 +694,8 @@ fn load(
         // A file whose import failed has no bases to check against.
         if let (Some(file), None) = (hir_file, &failed) {
             if let Err(error) = inheritance::check(&collected.program, file) {
-                if let Some(symbols) = &mut collected.symbols {
-                    symbols.collect(&collected.program, file, &selections);
+                if let Some(on_file) = &mut collected.on_file {
+                    on_file(&collected.program, file, &selections);
                 }
                 return Err(error);
             }
@@ -721,8 +724,8 @@ fn load(
             None => declare(path, &contract, &mut names, &mut locals).map_err(LoadFailure::from),
         };
         if let Err(error) = declared {
-            if let (Some(symbols), Some(file)) = (&mut collected.symbols, hir_file) {
-                symbols.collect(&collected.program, file, &selections);
+            if let (Some(on_file), Some(file)) = (&mut collected.on_file, hir_file) {
+                on_file(&collected.program, file, &selections);
             }
             return Err(error);
         }
@@ -794,8 +797,8 @@ fn load(
         let checked = legacy_ast_folding::fold(&mut contract)
             .and_then(|()| scope::check(&collected.program, hir_file, &unlisted));
         if let Err(error) = checked {
-            if let Some(symbols) = &mut collected.symbols {
-                symbols.collect(&collected.program, hir_file, &selections);
+            if let Some(on_file) = &mut collected.on_file {
+                on_file(&collected.program, hir_file, &selections);
             }
             return Err(error.into());
         }
@@ -858,8 +861,8 @@ fn load(
         // ponytail: a local typed by a stand-in, such as `let made = S.mk(a);`, keeps the stand-in
         // as its symbol's type, so hover shows `Policy#2` and completion offers no fields; give
         // symbols the readable name and its struct's fields if editors need them.
-        if let Some(symbols) = &mut collected.symbols {
-            symbols.collect(&collected.program, hir_file, &selections);
+        if let Some(on_file) = &mut collected.on_file {
+            on_file(&collected.program, hir_file, &selections);
         }
         let prepared = prepared.map_err(LoadFailure::Diagnostics)?;
         // The inherited constants, first in the list, are folded into this file's code, and an

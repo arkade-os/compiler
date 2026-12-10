@@ -23,10 +23,7 @@ const LAYERS: &[(&str, usize)] = &[
 ];
 
 /// Imports against the layering that the restructuring has yet to remove.
-const PENDING: &[(&str, &str)] = &[
-    ("front", "back"),
-    ("front", "products"),
-];
+const PENDING: &[(&str, &str)] = &[("front", "back")];
 
 fn layer(module: &str) -> usize {
     let found = LAYERS.iter().find(|(name, _)| *name == module);
