@@ -20,6 +20,7 @@ use crate::front::types::legacy_ast;
 use crate::language::types::ArkType;
 use crate::middle::{ir, lowering};
 use crate::products::artifact::abi::function_inputs;
+use crate::products::artifact::check;
 use crate::products::artifact::cost::most_executions;
 use crate::products::artifact::hash::{canonical, sha256, used_structs};
 use crate::products::artifact::source_map::{require_messages, source_map};
@@ -252,7 +253,7 @@ pub(crate) fn emit(
     json.functions = tapscript::build_function_groups(contract, leaves, scripts)?;
     json.structs = used_structs(&json, &contract.structs);
 
-    let output_issues = rules::validate_output(&json);
+    let output_issues = check::validate_output(&json);
     if !output_issues.is_empty() {
         return Err(CompileErrorKind::OutputValidation {
             errors: output_issues,

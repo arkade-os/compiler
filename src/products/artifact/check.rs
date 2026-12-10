@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use super::ValidationError;
+use crate::front::rules::ValidationError;
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::Path;
 use crate::products::artifact::ContractJson;
@@ -96,4 +96,110 @@ pub(crate) fn validate_output(output: &ContractJson) -> Vec<ValidationError> {
     }
 
     issues
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::front::syntax::ast::Parameter;
+    use crate::products::artifact::{
+        AbiFunctionGroup, AbiLeaf, WitnessElement, ARTIFACT_FORMAT_VERSION,
+    };
+
+    #[test]
+    fn output_validation_checks_constructor_placeholders() {
+        let output = crate::compile("contract C(int unused, int[2] values, int limit) { function spend() { require(values[0] > limit); } }").unwrap();
+        assert_eq!(
+            output.functions[0].arkade.as_ref().unwrap().asm,
+            ["<values.0>", "<limit>", "OP_GREATERTHAN"]
+        );
+        for (placeholders, valid) in [
+            (["<values.0>", "<limit>"], true),
+            (["<limit>", "<limit>"], true),
+            (["<unknown>", "<limit>"], false),
+        ] {
+            let mut output = output.clone();
+            let asm = &mut output.functions[0].arkade.as_mut().unwrap().asm;
+            asm.splice(..2, placeholders.into_iter().map(String::from));
+            assert_eq!(
+                validate_output(&output).is_empty(),
+                valid,
+                "{placeholders:?}"
+            );
+        }
+    }
+
+    fn make_output(name: &str) -> ContractJson {
+        let witness = vec![WitnessElement {
+            name: "sig".to_string(),
+            elem_type: "signature".to_string(),
+            encoding: "schnorr-64".to_string(),
+            injected: false,
+        }];
+        ContractJson {
+            format_version: ARTIFACT_FORMAT_VERSION,
+            name: name.to_string(),
+            structs: vec![],
+            parameters: vec![],
+            functions: vec![AbiFunctionGroup {
+                name: "spend".to_string(),
+                arkade: None,
+                leaves: vec![AbiLeaf {
+                    name: "spend".to_string(),
+                    witness,
+                    asm: vec!["OP_CHECKSIG".to_string()],
+                }],
+            }],
+            contracts: Default::default(),
+            code_hash: None,
+            source: None,
+            compiler: None,
+            updated_at: None,
+            fingerprint: None,
+            warnings: vec![],
+        }
+    }
+
+    #[test]
+    fn valid_output_has_no_errors() {
+        let output = make_output("Simple");
+        let issues = validate_output(&output);
+        assert!(issues.is_empty());
+    }
+
+    #[test]
+    fn empty_asm_is_output_error() {
+        let mut output = make_output("Bad");
+        output.functions[0].leaves[0].asm.clear();
+        let issues = validate_output(&output);
+        assert!(!issues.is_empty());
+        assert!(issues
+            .iter()
+            .any(|i| matches!(i, ValidationError::EmptyLeafAsm { .. })));
+    }
+
+    #[test]
+    fn signature_placeholder_in_leaf_asm_is_output_error() {
+        for leaked in ["<operatorSig>", "<ownersig>", "<sig>"] {
+            let mut output = make_output("Leak");
+            output.functions[0].leaves[0].asm = vec![leaked.to_string()];
+            // A constructor key named like the leaf's witness signature does not hide its leak.
+            output.parameters = vec![Parameter {
+                span: Default::default(),
+                name: "sig".to_string(),
+                param_type: "pubkey".into(),
+            }];
+            let issues = validate_output(&output);
+            assert!(
+                !issues.is_empty(),
+                "leaked placeholder {leaked} must be an output error"
+            );
+            assert!(
+                issues
+                    .iter()
+                    .any(|i| matches!(i, ValidationError::SignatureInLeafAsm { .. })),
+                "expected sig-leak message for {leaked}"
+            );
+        }
+    }
 }
