@@ -6,13 +6,13 @@ use std::fmt::{self, Write as _};
 
 use super::Loaded;
 use crate::diagnostics::Span;
-use crate::hir;
+use crate::front::program;
 use crate::language::types::ArkType;
 use crate::models::{self, ExprKind, Expression, LocatedStatement, Statement};
 
 impl Loaded {
     /// Panics unless `program` names what the loader does and resolves every name.
-    pub(super) fn check_hir(&self, program: &hir::Program) {
+    pub(super) fn check_hir(&self, program: &program::Program) {
         for (_, file) in program.files.iter() {
             self.check_hir_scope(program, file);
         }
@@ -37,7 +37,7 @@ impl Loaded {
         for (def, map) in program.source_maps() {
             let file = &program.files[program.defs[def].file].path;
             for &(span, res) in &map.names {
-                let unresolved = res == hir::body::Res::Err;
+                let unresolved = res == program::body::Res::Err;
                 assert!(!unresolved, "unresolved name at {file}:{span:?}");
             }
         }
@@ -45,7 +45,7 @@ impl Loaded {
 
     /// Panics unless the HIR types each function's expressions as `types::annotate` does, where
     /// the typed AST still has a node of the same kind at the expression's span.
-    fn check_hir_types(&self, program: &hir::Program) {
+    fn check_hir_types(&self, program: &program::Program) {
         for (&def, types) in &program.typeck {
             let file = &program.files[program.defs[def].file];
             // An abstract contract's AST holds only its own members, and it compiles into no
@@ -89,15 +89,15 @@ impl Loaded {
             for (expr, ty) in types.exprs.iter().filter(|(e, _)| !inherited.contains(*e)) {
                 let node = &body.exprs[*expr];
                 // A constant reads as its value, which folding put in its place.
-                let constant = |place: &hir::body::Place| match place.res {
-                    hir::body::Res::Def(def) => {
-                        program.defs[def].kind == hir::DefKind::Constant
+                let constant = |place: &program::body::Place| match place.res {
+                    program::body::Res::Def(def) => {
+                        program.defs[def].kind == program::DefKind::Constant
                             && place.segments.is_empty()
                     }
                     _ => false,
                 };
                 let kind = match variant(node).as_str() {
-                    "Path" if matches!(node, hir::body::Expr::Path(place) if constant(place)) => {
+                    "Path" if matches!(node, program::body::Expr::Path(place) if constant(place)) => {
                         "Literal".to_string()
                     }
                     "Path" => "Name".to_string(),
@@ -118,8 +118,8 @@ impl Loaded {
 
     /// Panics unless each name `file` uses is the declaration its module names, and each member
     /// of its contract is the one its AST declares.
-    fn check_hir_scope(&self, program: &hir::Program, file: &hir::File) {
-        use hir::DefKind;
+    fn check_hir_scope(&self, program: &program::Program, file: &program::File) {
+        use program::DefKind;
         let module = &self.modules[&file.path];
         for (name, &def) in &file.scope {
             let def = &program.defs[def];
@@ -133,7 +133,7 @@ impl Loaded {
         let Some(owner) = file.contract else {
             return;
         };
-        for (kind, name, span) in hir::members(&module.contract) {
+        for (kind, name, span) in program::members(&module.contract) {
             let def = program.member(owner, kind, name);
             let found = def.map(|def| program.defs[def].span);
             assert_eq!(found, Some(span), "{kind:?} '{name}' in {}", file.path);

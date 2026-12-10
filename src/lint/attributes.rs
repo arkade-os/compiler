@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use super::{Finding, FindingKind, Level, Lint};
 use crate::diagnostics::lints::AttributeKind as Kind;
 use crate::diagnostics::Span;
-use crate::hir;
+use crate::front::program;
 use crate::models::AttributeArg;
 
 /// One lint an attribute names, in force over `scope`.
@@ -25,7 +25,7 @@ struct Entry {
 /// takes the level the attributes of the file that wrote it give it, where an `@expect` only
 /// allows, else the level of the contract's own attributes.
 pub(super) fn levels(
-    (program, file): (&hir::Program, hir::FileId),
+    (program, file): (&program::Program, program::FileId),
     findings: Vec<Finding>,
 ) -> Vec<(Finding, Option<Level>)> {
     let (mut entries, unknown) = self::entries(&program.files[file]);
@@ -63,7 +63,7 @@ pub(super) fn levels(
 
 /// The lint each of `file`'s attributes names, and an `unknown-lint` finding for each unknown
 /// name.
-fn entries(file: &hir::File) -> (Vec<Entry>, Vec<Finding>) {
+fn entries(file: &program::File) -> (Vec<Entry>, Vec<Finding>) {
     let mut entries = Vec::new();
     let mut unknown = Vec::new();
     for (declaration, attributes) in &file.attributes {

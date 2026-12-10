@@ -4,10 +4,10 @@
 use std::collections::{HashMap, HashSet};
 use std::result;
 
-use super::error::CompileError;
+use crate::compiler::error::CompileError;
 use crate::diagnostics::Span;
+use crate::front::constants::legacy_ast_evaluation::evaluate;
 use crate::language::constants::{binary_kind, fits, kind, unary_kind, ConstantError};
-use crate::models::constants::evaluate;
 use crate::models::{
     self, ArraySize, AssignmentTarget, Constant, Contract, ExprKind, Expression, LocatedStatement,
     Path, Statement, TypeName, RESERVED_NAMES, RESERVED_PLACEHOLDERS,

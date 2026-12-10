@@ -4,12 +4,13 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::Span;
-use crate::hir::body::{Body, BodySourceMap, ExprId, Local, LocalId, Stmt, StmtId};
-use crate::hir::typeck::Types;
+use crate::front::program;
+use crate::front::program::body::{Body, BodySourceMap, ExprId, Local, LocalId, Stmt, StmtId};
+use crate::front::types::typeck::Types;
 use crate::language::types::ArkType;
 use crate::models::TypeName;
+use crate::parser;
 use crate::support::arena::Arena;
-use crate::{hir, parser};
 
 /// What a [`Definition`] declares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,8 +143,8 @@ impl Symbols {
     /// its dependency, under their aliases.
     pub(crate) fn collect(
         &mut self,
-        program: &hir::Program,
-        file: hir::FileId,
+        program: &program::Program,
+        file: program::FileId,
         imports: &[(String, Span, parser::Selection)],
     ) {
         let path = program.files[file].path.as_str();
@@ -184,7 +185,7 @@ impl Symbols {
         };
         if let (Some(def), Some(owner)) = (contract, owner) {
             let kind = match program.defs[def].kind {
-                hir::DefKind::Library => SymbolKind::Library,
+                program::DefKind::Library => SymbolKind::Library,
                 _ => SymbolKind::Contract,
             };
             let id = collector.def(def, kind);
@@ -194,17 +195,17 @@ impl Symbols {
             let id = collector.def(definition, SymbolKind::Struct);
             let name = &program.defs[definition].name;
             names.export(name.clone(), id);
-            for field in program.children(definition, hir::DefKind::Field) {
+            for field in program.children(definition, program::DefKind::Field) {
                 let id = collector.def(field, SymbolKind::Field);
                 collector.symbols.definitions[id].owner = Some(name.clone());
             }
         }
-        for constant in children(hir::DefKind::Constant) {
+        for constant in children(program::DefKind::Constant) {
             let id = collector.def(constant, SymbolKind::Constant);
             names.member(owner, &program.defs[constant].name, id, true);
         }
         let mut seen = HashSet::new();
-        for function in children(hir::DefKind::Function) {
+        for function in children(program::DefKind::Function) {
             let id = collector.def(function, SymbolKind::Function);
             // An entrypoint cannot be called, so only a helper is a name in scope: the first
             // declaration of its name, which is the one a call resolves to.
@@ -214,7 +215,7 @@ impl Symbols {
                 names.member(owner, &program.defs[function].name, id, exported);
             }
         }
-        for tapscript in children(hir::DefKind::Tapscript) {
+        for tapscript in children(program::DefKind::Tapscript) {
             let id = collector.def(tapscript, SymbolKind::Tapscript);
             // A helper with the same name is what a call means.
             let name = program.defs[tapscript].name.clone();
@@ -223,7 +224,7 @@ impl Symbols {
                 collector.inputs(&body.locals, &body.inputs, map);
             }
         }
-        for parameter in children(hir::DefKind::Parameter) {
+        for parameter in children(program::DefKind::Parameter) {
             let id = collector.def(parameter, SymbolKind::Parameter);
             names
                 .globals
@@ -256,7 +257,7 @@ impl Symbols {
                 }
             }
         }
-        for function in children(hir::DefKind::Function) {
+        for function in children(program::DefKind::Function) {
             let Some((body, map, statements)) = program.function_body(function) else {
                 continue;
             };
@@ -269,7 +270,7 @@ impl Symbols {
 
     /// Add a reference for each name `program` resolves to a recorded definition, then order
     /// every reference by its position.
-    pub(crate) fn resolve(&mut self, program: &hir::Program) {
+    pub(crate) fn resolve(&mut self, program: &program::Program) {
         let definitions: HashMap<_, _> = (self.definitions.iter().enumerate())
             .map(|(id, definition)| ((definition.file.as_str(), definition.span), id))
             .collect();
@@ -333,8 +334,8 @@ impl Names {
 /// Records one file's definitions.
 struct Collector<'a> {
     symbols: &'a mut Symbols,
-    program: &'a hir::Program,
-    file: hir::FileId,
+    program: &'a program::Program,
+    file: program::FileId,
 }
 
 /// A function body, with its spans and types.
@@ -362,7 +363,7 @@ impl Collector<'_> {
     }
 
     /// Define a file-level declaration, with its type as written and its array sizes folded.
-    fn def(&mut self, def: hir::DefId, kind: SymbolKind) -> usize {
+    fn def(&mut self, def: program::DefId, kind: SymbolKind) -> usize {
         let written = self.program.written.get(&def);
         let ty = written.map(|ty| {
             self.program

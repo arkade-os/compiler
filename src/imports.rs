@@ -12,6 +12,7 @@ use crate::back;
 use crate::compiler::error::{CompileError, InternalError};
 use crate::diagnostics::codes;
 use crate::diagnostics::{self, Diagnostic, Severity, Span};
+use crate::front::program;
 use crate::language::types::ArkType;
 use crate::lint::{Level, Levels, Lints};
 use crate::models::{
@@ -19,7 +20,7 @@ use crate::models::{
 };
 use crate::parser::ParseError;
 use crate::symbols::Symbols;
-use crate::{compiler, hir, parser, validator};
+use crate::{compiler, parser, validator};
 
 mod inheritance;
 mod instance;
@@ -429,7 +430,7 @@ impl Analysis {
         };
         let mut collected = Collected {
             symbols: symbols.then_some(&mut table),
-            program: hir::Program::default(),
+            program: program::Program::default(),
         };
         let loaded = Loaded::load(&entry, &mut record, &mut resolve, &mut collected);
         let program = collected.program;
@@ -463,7 +464,7 @@ impl Analysis {
 
     /// The HIR of every file loaded, and the entry file's id, when every file checked.
     #[cfg_attr(not(test), expect(dead_code, reason = "emission reads the IR next"))]
-    pub(crate) fn program(&self) -> Option<(&hir::Program, hir::FileId)> {
+    pub(crate) fn program(&self) -> Option<(&program::Program, program::FileId)> {
         let program = &self.loaded.as_ref().ok()?.program;
         Some((program, program.file(&self.entry)?))
     }
@@ -908,14 +909,14 @@ fn resolve_in(
 struct Collected<'a> {
     /// The definitions in each file, when an editor asked for them.
     symbols: Option<&'a mut Symbols>,
-    program: hir::Program,
+    program: program::Program,
 }
 
 struct Loaded {
     modules: BTreeMap<String, Module>,
     /// Each import as its importer, its text and span, and the path it resolved to.
     imports: Vec<(String, String, Span, String)>,
-    program: hir::Program,
+    program: program::Program,
 }
 
 enum EmitError {
@@ -936,7 +937,7 @@ impl Loaded {
         let mut loaded = Loaded {
             modules: BTreeMap::new(),
             imports: Vec::new(),
-            program: hir::Program::default(),
+            program: program::Program::default(),
         };
         let active = &mut Vec::new();
         load(entry, entry, read, resolve, &mut loaded, active, collected)?;
@@ -1396,7 +1397,7 @@ fn load(
         let parsed = parser::build_ast(pairs, &constants);
         // The HIR evaluates constants itself, so it takes the AST before they are folded.
         let hir_file = parsed.as_ref().ok().map(|contract| {
-            collected.program.add(&hir::SourceFile {
+            collected.program.add(&program::SourceFile {
                 path: path.to_string(),
                 ast: contract.clone(),
                 imports: (selections.iter())

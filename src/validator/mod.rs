@@ -5,7 +5,7 @@
 use std::fmt;
 
 use crate::diagnostics::Span;
-use crate::hir;
+use crate::front::program;
 use crate::language::types::ArkType;
 use crate::models::{group_io_source, RESERVED_PLACEHOLDERS};
 
@@ -83,7 +83,7 @@ fn locate(issues: &mut [ValidationIssue], span: Span) {
 
 /// The errors in `file`.
 pub(crate) fn validate(
-    (program, file): (&hir::Program, hir::FileId),
+    (program, file): (&program::Program, program::FileId),
     require_entrypoint: bool,
 ) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
@@ -120,16 +120,16 @@ pub(crate) fn validate(
 impl body::Checker<'_> {
     /// Reports each innermost expression typing left `Unknown`; every type check reads the
     /// types, so none of them may have passed over it.
-    fn typed(&self, statements: &[hir::body::StmtId], issues: &mut Vec<ValidationIssue>) {
+    fn typed(&self, statements: &[program::body::StmtId], issues: &mut Vec<ValidationIssue>) {
         fn visit(
             checker: &body::Checker,
-            expr: hir::body::ExprId,
+            expr: program::body::ExprId,
             issues: &mut Vec<ValidationIssue>,
         ) {
             let children = checker.node(expr).children();
             // `g.inputs` is no value; typing types the `.length` or element read of it.
             let io = |expr| match checker.node(expr) {
-                hir::body::Expr::FieldAccess { value, field } => {
+                program::body::Expr::FieldAccess { value, field } => {
                     checker.ty(*value) == ArkType::AssetGroup && group_io_source(field).is_some()
                 }
                 _ => false,
@@ -211,14 +211,18 @@ pub(crate) fn is_reserved_word(name: &str) -> bool {
 /// local or assignment nothing later reads does not count, since the script drops the
 /// value. An unread constructor parameter or local is itself only a lint, since neither
 /// can be malleated.
-fn check_unused(program: &hir::Program, file: hir::FileId, issues: &mut Vec<ValidationIssue>) {
+fn check_unused(
+    program: &program::Program,
+    file: program::FileId,
+    issues: &mut Vec<ValidationIssue>,
+) {
     let Some(owner) = program.files[file].contract else {
         return;
     };
     // A declaration has no body to read its inputs.
-    let has_body = |def: &hir::DefId| !program.bodiless.contains(def);
+    let has_body = |def: &program::DefId| !program.bodiless.contains(def);
     for tapscript in program
-        .children(owner, hir::DefKind::Tapscript)
+        .children(owner, program::DefKind::Tapscript)
         .filter(has_body)
     {
         let Some((body, map)) = program.tapscripts.get(&tapscript) else {
@@ -295,8 +299,8 @@ mod tests {
     }
 
     fn validate(contract: &Contract) -> Vec<ValidationIssue> {
-        let mut program = hir::Program::default();
-        let file = program.add(&hir::SourceFile {
+        let mut program = program::Program::default();
+        let file = program.add(&program::SourceFile {
             path: "main.ark".to_string(),
             ast: contract.clone(),
             imports: Vec::new(),

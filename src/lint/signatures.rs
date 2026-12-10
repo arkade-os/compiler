@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use super::walk::{Visitor, Walk};
 use super::{Finding, FindingKind};
 use crate::diagnostics::Span;
-use crate::hir::body::{Expr, ExprId, LocalId, Res, Stmt, StmtId, Target};
-use crate::hir::{FileId, Program};
+use crate::front::program::body::{Expr, ExprId, LocalId, Res, Stmt, StmtId, Target};
+use crate::front::program::{FileId, Program};
 use crate::language::operators::{BinaryOperator, UnaryOperator};
 use crate::validator::body::{checkers, Checker};
 

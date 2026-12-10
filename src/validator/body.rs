@@ -13,13 +13,13 @@ use super::error::ValueContext;
 use super::{locate, operands, ValidationError, ValidationIssue};
 use crate::diagnostics::codes;
 use crate::diagnostics::Span;
-use crate::hir::body::{
+use crate::front::constants;
+use crate::front::program::body::{
     access_root, Body, BodySourceMap, Expr, ExprId, LocalId, Place, Res, Stmt, StmtId, Target,
 };
-use crate::hir::consts;
-use crate::hir::ty::Ty;
-use crate::hir::typeck::{self, Types};
-use crate::hir::{self, DefId, DefKind, FileId, Instance, Program};
+use crate::front::program::ty::Ty;
+use crate::front::program::{self, DefId, DefKind, FileId, Instance, Program};
+use crate::front::types::typeck::{self, Types};
 use crate::language::builtins;
 use crate::language::constants::ConstantError;
 use crate::language::operators::{BinaryOperator, OperatorClass, UnaryOperator};
@@ -171,7 +171,7 @@ impl<'a> Checker<'a> {
     /// The value of `expr`, built from literals, constants, operators and the parameters the
     /// instance binds to values.
     pub(crate) fn constant(&self, expr: ExprId) -> Result<String, ConstantError> {
-        consts::evaluate_in(self.program, self.instance, self.body, expr)
+        constants::evaluate_in(self.program, self.instance, self.body, expr)
     }
 
     /// The contract whose members this body's calls reach: the instance, else its own.
@@ -230,7 +230,7 @@ impl<'a> Checker<'a> {
     /// The instance's own constructor parameter it binds `def` to, else `def`.
     pub(crate) fn bound_def(&self, def: DefId) -> DefId {
         match self.instance.and_then(|i| i.bindings.get(&def)) {
-            Some(&hir::Binding::Parameter(own)) => own,
+            Some(&program::Binding::Parameter(own)) => own,
             _ => def,
         }
     }
@@ -245,7 +245,7 @@ impl<'a> Checker<'a> {
             .instance
             .and_then(|instance| instance.bindings.get(&def));
         self.program.defs[def].kind == DefKind::Constant
-            || matches!(bound, Some(hir::Binding::Value(_)))
+            || matches!(bound, Some(program::Binding::Value(_)))
     }
 
     /// The binding `place`'s root names.
@@ -1151,17 +1151,18 @@ impl<'a> Checker<'a> {
                     issues.push(ValidationError::TunnelIndexType { actual }.into());
                 }
                 // Folding made each constant policy field a literal.
-                let bool_literal = |value: ExprId, wanted: Option<&str>| match consts::evaluate_expr(
-                    self.program,
-                    self.body,
-                    value,
-                ) {
-                    Ok(literal) => match wanted {
-                        Some(wanted) => literal == wanted,
-                        None => literal == "true" || literal == "false",
-                    },
-                    Err(_) => false,
-                };
+                let bool_literal =
+                    |value: ExprId, wanted: Option<&str>| match constants::evaluate_expr(
+                        self.program,
+                        self.body,
+                        value,
+                    ) {
+                        Ok(literal) => match wanted {
+                            Some(wanted) => literal == wanted,
+                            None => literal == "true" || literal == "false",
+                        },
+                        Err(_) => false,
+                    };
                 if policy.iter().any(|&value| !bool_literal(value, None)) {
                     issues.push(ValidationError::TunnelPolicyNotConstant.into());
                 }
@@ -1380,7 +1381,7 @@ impl<'a> Checker<'a> {
                 | Expr::GroupControlIs { .. }
         );
         let value_position = !matches!(node, Expr::ContractInstance { .. });
-        for child in consts::operands(self.program, self.body, expr) {
+        for child in constants::operands(self.program, self.body, expr) {
             if whole {
                 self.value(child, issues);
             } else {

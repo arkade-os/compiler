@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 
 use super::{Finding, FindingKind};
-use crate::hir::body::Stmt;
-use crate::hir::{Binding, DefId, DefKind, FileId, Instance, Program};
+use crate::front::program::body::Stmt;
+use crate::front::program::{Binding, DefId, DefKind, FileId, Instance, Program};
 use crate::validator::body::checkers;
 use crate::validator::liveness::{live_reads, tapscript_reads};
 

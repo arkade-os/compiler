@@ -5,9 +5,9 @@ use std::collections::HashSet;
 use std::result;
 
 use crate::compiler::error::CompileError;
+use crate::front::constants::legacy_ast_evaluation::{self, constant_value};
 use crate::language::constants::ConstantError;
 use crate::language::types::ArkType;
-use crate::models::constants::{self, constant_value};
 use crate::models::{
     Constant, Contract, ExprKind, Expression, KeyExpr, Parameter, Path, TapCheck, TapItem, TapKey,
     TapOperand, TapRequire,
@@ -134,7 +134,7 @@ fn tap_item(check: &TapCheck, constants: &[Constant]) -> Result<TapItem> {
 fn time_value(value: &Expression, constants: &[Constant]) -> Result<TapOperand> {
     let mut constant =
         |path: &Path| constant_value(path, constants).ok_or_else(|| ConstantError::unknown(path));
-    if let Ok(literal) = constants::evaluate(value, &mut constant) {
+    if let Ok(literal) = legacy_ast_evaluation::evaluate(value, &mut constant) {
         return Ok(TapOperand::Literal(literal));
     }
     operand_path(value, constants)
@@ -151,7 +151,10 @@ fn operand_path(operand: &Expression, constants: &[Constant]) -> Option<Path> {
         let mut constant = |path: &Path| {
             constant_value(path, constants).ok_or_else(|| ConstantError::unknown(path))
         };
-        constants::evaluate(index, &mut constant).ok()?.parse().ok()
+        legacy_ast_evaluation::evaluate(index, &mut constant)
+            .ok()?
+            .parse()
+            .ok()
     };
     match &operand.kind {
         ExprKind::Name(path) => Some(path.clone()),

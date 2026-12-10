@@ -4,7 +4,7 @@
 //! warn then takes the level the caller gives `warnings`, as rustc's `-D warnings` does.
 
 use crate::diagnostics::{Diagnostic, Span};
-use crate::hir;
+use crate::front::program;
 use crate::models::{Contract, NamedTapscript, TapItem, TapOperand};
 use crate::validator::body::Checker;
 
@@ -92,7 +92,10 @@ impl Lints {
 }
 
 /// Every lint's findings in a contract that passed validation.
-pub(crate) fn check(contract: &Contract, (program, file): (&hir::Program, hir::FileId)) -> Lints {
+pub(crate) fn check(
+    contract: &Contract,
+    (program, file): (&program::Program, program::FileId),
+) -> Lints {
     let mut findings = Vec::new();
     timelock_units(contract, &mut findings);
     unused::check(program, file, &mut findings);

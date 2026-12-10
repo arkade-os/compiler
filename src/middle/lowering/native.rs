@@ -1,9 +1,10 @@
 //! Lowers introspection, asset and builtin expressions onto the opcodes that compute them.
 
 use super::{layout, unsupported, Lowerer, Result, Tree};
-use crate::hir::body::{Expr, ExprId, Res};
-use crate::hir::ty::Ty as HirTy;
-use crate::hir::{consts, DefKind};
+use crate::front::constants;
+use crate::front::program::body::{Expr, ExprId, Res};
+use crate::front::program::ty::Ty as HirTy;
+use crate::front::program::DefKind;
 use crate::language::builtins::{Builtin, Lowering};
 use crate::language::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
@@ -162,7 +163,7 @@ impl Lowerer<'_, '_> {
                 let mut args = vec![self.scalar(region, *output_index)?];
                 let mut flags = 0;
                 for (bit, &flag) in policy.iter().enumerate() {
-                    match consts::evaluate_in(self.program, self.instance(), self.body, flag)
+                    match constants::evaluate_in(self.program, self.instance(), self.body, flag)
                         .as_deref()
                     {
                         Ok("true" | "1") => flags |= 1 << bit,

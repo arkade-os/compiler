@@ -6,9 +6,9 @@
 use std::collections::HashMap;
 
 use super::{rename_function, renames, visit_statements, Declaration, Loaded};
-use crate::compiler::constants::fold_statements;
 use crate::compiler::error::CompileError;
-use crate::hir::{Binding, DefId, DefKind, Program};
+use crate::front::constants::legacy_ast_folding::fold_statements;
+use crate::front::program::{Binding, DefId, DefKind, Program};
 use crate::models::{
     AssignmentTarget, Constant, Contract, ExprKind, KeyExpr, LocatedStatement, Path, Statement,
     TapItem, TapOperand,

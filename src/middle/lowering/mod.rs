@@ -8,11 +8,14 @@ use std::collections::HashMap;
 use std::{mem, result};
 
 use crate::diagnostics::Span;
-use crate::hir::body::{Body, BodySourceMap, Expr, ExprId, LocalId, Place, Res, Root, Stmt};
-use crate::hir::body::{StmtId, Target};
-use crate::hir::ty::Ty as HirTy;
-use crate::hir::typeck::Types;
-use crate::hir::{consts, Binding, DefId, DefKind, FileId, Instance, Program};
+use crate::front::constants;
+use crate::front::program::body::{
+    Body, BodySourceMap, Expr, ExprId, LocalId, Place, Res, Root, Stmt,
+};
+use crate::front::program::body::{StmtId, Target};
+use crate::front::program::ty::Ty as HirTy;
+use crate::front::program::{Binding, DefId, DefKind, FileId, Instance, Program};
+use crate::front::types::typeck::Types;
 use crate::language::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::language::properties::{GroupIoProperty, GroupProperty};
 use crate::middle::ir;
@@ -1229,7 +1232,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     }
 
     fn constant_index(&self, expr: ExprId) -> Result<usize> {
-        let value = consts::evaluate_in(self.program, self.instance(), self.body, expr);
+        let value = constants::evaluate_in(self.program, self.instance(), self.body, expr);
         match value.ok().and_then(|value| value.parse().ok()) {
             Some(index) => Ok(index),
             None => unsupported("a bound or index that is not constant"),

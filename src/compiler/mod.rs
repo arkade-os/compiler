@@ -10,6 +10,9 @@ use sha2::{Digest, Sha256};
 use crate::back;
 use crate::back::tapscript;
 use crate::diagnostics::{self, Diagnostic, Span, Suggestion};
+use crate::front::program;
+use crate::front::types::legacy_ast;
+use crate::imports;
 use crate::language::types::ArkType;
 use crate::lint::{self, Lints};
 use crate::middle::{ir, lowering};
@@ -21,15 +24,15 @@ use crate::models::{
 use crate::validator;
 use crate::vm::assembly::{Op, Spanned};
 use crate::vm::Opcode;
-use crate::{hir, imports, types};
 use error::{CompileError, CompileErrorKind, InternalError};
 
 type Result<T, E = CompileError> = result::Result<T, E>;
 
-pub(crate) mod constants;
 pub(crate) mod error;
+pub(crate) use crate::front::constants::legacy_ast_folding::{
+    fold as fold_constants, resolve as resolve_constants,
+};
 use crate::vm::limits::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
-pub(crate) use constants::{fold as fold_constants, resolve as resolve_constants};
 
 pub fn compile(source_code: &str) -> Result<ContractJson, String> {
     imports::compile_sources(
@@ -49,11 +52,11 @@ pub(crate) struct Prepared {
 /// `diagnostics::render_errors` adds `line N, column M: ` when it joins them.
 pub(crate) fn prepare(
     contract: &mut Contract,
-    checked: (&hir::Program, hir::FileId),
+    checked: (&program::Program, program::FileId),
     require_entrypoint: bool,
     file: &str,
 ) -> Result<Prepared, Vec<Diagnostic>> {
-    types::annotate(contract);
+    legacy_ast::annotate(contract);
     let ast_issues = validator::validate(checked, require_entrypoint);
     if !ast_issues.is_empty() {
         return Err(ast_issues
@@ -111,8 +114,8 @@ pub(crate) fn prepare(
     reason = "the HIR comes in beside the AST until tapscript leaves are built from it too"
 )]
 pub(crate) fn emit(
-    program: &hir::Program,
-    entry: hir::FileId,
+    program: &program::Program,
+    entry: program::FileId,
     contract: &Contract,
     leaves: &[tapscript::CheckedLeaf],
     source: SourceBundle,
@@ -465,7 +468,7 @@ pub(crate) fn expanded_placeholder_params(
 fn arkade_script_for(
     function: &Function,
     ir: &ir::Function,
-    entry: hir::FileId,
+    entry: program::FileId,
     constructor_parameters: &[Parameter],
     structs: &[StructDefinition],
     options: crate::CompileOptions,

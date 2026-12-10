@@ -2,7 +2,7 @@
 //! parent before its children), optionally into the helpers a function calls.
 
 use crate::diagnostics::Span;
-use crate::hir::body::{Expr, ExprId, Res, StmtId};
+use crate::front::program::body::{Expr, ExprId, Res, StmtId};
 use crate::validator::body::Checker;
 
 /// What a lint sees during a [`Walk`]; `at` is the body being walked, a helper's inside one.

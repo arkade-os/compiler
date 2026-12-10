@@ -4,8 +4,8 @@
 use super::body::{checkers, Checker};
 use super::error::ValueContext;
 use super::{locate, ValidationIssue};
-use crate::hir::body::{Expr, ExprId, StmtId};
-use crate::hir::{FileId, Program};
+use crate::front::program::body::{Expr, ExprId, StmtId};
+use crate::front::program::{FileId, Program};
 use crate::models::TypeName;
 
 /// Catches at compile time what the operator's `popAssetID` check would reject when the script

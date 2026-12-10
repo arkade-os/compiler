@@ -2,7 +2,7 @@ use super::{asm, compile, print};
 use crate::back::stack_machine::stack_layout::{bytes, orders, schedule_in, Order};
 use crate::back::stack_machine::validation::{checked_peak, trace_script, validate, Term, Terms};
 use crate::back::stack_machine::{stack_layout, Block, Item, Push};
-use crate::hir::{Program, SourceFile};
+use crate::front::program::{Program, SourceFile};
 use crate::middle::ir::{Function, InstKind, Literal, Module};
 use crate::middle::lowering;
 use crate::vm::Opcode::{self, *};

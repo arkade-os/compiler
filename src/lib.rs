@@ -6,7 +6,7 @@ use std::{error, fmt};
 mod back;
 mod compiler;
 pub mod diagnostics;
-mod hir;
+mod front;
 mod imports;
 mod language;
 pub mod lint;
@@ -16,7 +16,6 @@ mod parser;
 mod session;
 mod support;
 pub mod symbols;
-mod types;
 mod validator;
 pub mod vm;
 

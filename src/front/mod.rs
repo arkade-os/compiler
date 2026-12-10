@@ -1,0 +1,5 @@
+//! The front end: source text into a checked program, with the diagnostics on the way.
+
+pub(crate) mod constants;
+pub(crate) mod program;
+pub(crate) mod types;

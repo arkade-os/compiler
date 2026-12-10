@@ -8,9 +8,10 @@ use std::{error, fmt};
 use super::{LoadError, LoadFailure};
 use crate::compiler::error::CompileError;
 use crate::diagnostics::{Diagnostic, Span};
-use crate::hir::body::{Key, Res, Root, TapCheck};
-use crate::hir::ty::Ty;
-use crate::hir::{typeck, Base, Binding, DefId, DefKind, FileId, Program};
+use crate::front::program::body::{Key, Res, Root, TapCheck};
+use crate::front::program::ty::Ty;
+use crate::front::program::{Base, Binding, DefId, DefKind, FileId, Program};
+use crate::front::types::typeck;
 use crate::language::constants::ConstantError;
 use crate::language::types::ArkType;
 

@@ -3,10 +3,11 @@
 
 use std::collections::HashSet;
 
-use crate::hir::body::{
+use crate::front::constants;
+use crate::front::program::body::{
     access_root, Body, Expr, ExprId, Key, Res, Stmt, StmtId, TapBody, TapCheck, Target,
 };
-use crate::hir::{consts, Program};
+use crate::front::program::Program;
 
 /// The names `statements` read, and the locals nothing reads (calling a helper or not). Reads of
 /// a statement without effect are left out: a local or assignment nothing later reads that calls
@@ -120,7 +121,7 @@ fn reads<'a>(program: &Program, body: &'a Body, expr: ExprId, names: &mut HashSe
     if let Expr::Path(place) | Expr::ArrayIndex { array: place, .. } = &body.exprs[expr] {
         names.insert(&place.written.root);
     }
-    for child in consts::operands(program, body, expr) {
+    for child in constants::operands(program, body, expr) {
         reads(program, body, child, names);
     }
 }

@@ -7,7 +7,7 @@ mod tests;
 use crate::back::stack_machine::{group_input, peephole, stack_layout, validation};
 use crate::back::stack_machine::{Block, Item, Push, OVERFLOW};
 use crate::diagnostics::Span;
-use crate::hir::FileId;
+use crate::front::program::FileId;
 use crate::middle::ir::{Function, Literal, Origin};
 use crate::vm::assembly::Op;
 use crate::vm::limits::MAX_STACK_ITEMS;

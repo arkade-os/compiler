@@ -9,14 +9,14 @@ use std::{error, fmt};
 
 use crate::compiler::error::{CompileError, CompileErrorKind, InternalError};
 use crate::diagnostics::Span;
-use crate::hir::{DefId, DefKind, Program};
+use crate::front::program::{DefId, DefKind, Program};
+use crate::front::types::legacy_ast;
 use crate::language::types::{bytes_of_width, ArkType};
 use crate::models::{
     self, digest_accepts, AbiFunctionGroup, AbiLeaf, ArkadeScript, Contract, HashFn, KeyExpr,
     NamedTapscript, Parameter, Path, TapItem, TapOperand, TimeUnit, WitnessElement, OPERATOR,
     OPERATOR_EXIT_DELAY,
 };
-use crate::types;
 use crate::vm::limits::MAX_STACK_ITEMS;
 use crate::vm::{
     OP_CHECKLOCKTIMEVERIFY, OP_CHECKSEQUENCEVERIFY, OP_CHECKSIG, OP_CHECKSIGVERIFY, OP_DROP,
@@ -688,7 +688,7 @@ pub fn validate_arkd_rules(
     c: &Closure,
 ) -> Result<LeafScript, TapscriptError> {
     let constructor_scope =
-        types::build_scope_with_structs(&contract.parameters, &contract.structs);
+        legacy_ast::build_scope_with_structs(&contract.parameters, &contract.structs);
     let is_input = |name: &str| ts.inputs.iter().any(|p| p.name == name);
     // The type of a scalar constructor binding the script pushes as `role`.
     let fixed = |name: &str, role: &'static str| -> Result<Option<ArkType>, TapscriptError> {

@@ -11,9 +11,11 @@ use super::error::{Declared, ValueContext};
 use super::{locate, ValidationError, ValidationIssue};
 use crate::diagnostics::codes;
 use crate::diagnostics::Span;
-use crate::hir::body::{access_root, Body, Expr, ExprId, LocalId, Res, Stmt, StmtId, Target};
-use crate::hir::ty::Ty;
-use crate::hir::{DefId, DefKind, FileId, Instance, Program};
+use crate::front::program::body::{
+    access_root, Body, Expr, ExprId, LocalId, Res, Stmt, StmtId, Target,
+};
+use crate::front::program::ty::Ty;
+use crate::front::program::{DefId, DefKind, FileId, Instance, Program};
 use crate::language::builtins::BUILTINS;
 use crate::language::limits::{
     BRACKET, MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS, MAX_NESTING,

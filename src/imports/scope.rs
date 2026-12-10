@@ -7,9 +7,9 @@ use std::result;
 use super::{LoadError, Unlisted};
 use crate::compiler::error::CompileError;
 use crate::diagnostics::Span;
-use crate::hir::body::{Body, BodySourceMap, Expr, ExprId, Res, Stmt, StmtId};
-use crate::hir::typeck::Types;
-use crate::hir::{DefId, DefKind, FileId, Program};
+use crate::front::program::body::{Body, BodySourceMap, Expr, ExprId, Res, Stmt, StmtId};
+use crate::front::program::{DefId, DefKind, FileId, Program};
+use crate::front::types::typeck::Types;
 use crate::language::types::ArkType;
 use crate::models::{self, TypeName};
 

@@ -3,7 +3,6 @@
 
 #[expect(dead_code, reason = "passes read bodies as they move onto the HIR")]
 pub(crate) mod body;
-pub(crate) mod consts;
 mod inherit;
 #[cfg(test)]
 mod interpret;
@@ -11,8 +10,9 @@ mod lower;
 #[cfg(test)]
 mod tests;
 pub(crate) mod ty;
-pub(crate) mod typeck;
 
+use crate::front::constants;
+use crate::front::types::typeck;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::diagnostics::Span;
@@ -174,7 +174,7 @@ impl Program {
         let constants = (self.defs.iter())
             .filter(|(_, def)| def.file == file && def.kind == DefKind::Constant)
             .map(|(def, _)| def);
-        let values = consts::evaluate(self, constants.collect::<Vec<_>>());
+        let values = constants::evaluate(self, constants.collect::<Vec<_>>());
         self.constants.extend(values);
         let functions = (self.bodies.iter())
             .filter(|(&def, _)| {

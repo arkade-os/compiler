@@ -10,7 +10,7 @@ mod tests;
 mod verify;
 
 use crate::diagnostics::Span;
-use crate::hir::FileId;
+use crate::front::program::FileId;
 use crate::language::properties::GroupIoProperty;
 use crate::support::arena::{Arena, Idx};
 use crate::vm::Opcode;

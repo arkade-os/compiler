@@ -2,11 +2,14 @@
 //! definitions, so a library's constant needs no renaming to be read in another file. The
 //! arithmetic is `compiler::constants`', which code generation folds with.
 
+pub(crate) mod legacy_ast_evaluation;
+pub(crate) mod legacy_ast_folding;
+
 use std::collections::HashMap;
 use std::result;
 
-use super::body::{Body, Expr, ExprId, Res, Root, Type};
-use super::{Binding, DefId, DefKind, Instance, Program};
+use crate::front::program::body::{Body, Expr, ExprId, Res, Root, Type};
+use crate::front::program::{Binding, DefId, DefKind, Instance, Program};
 use crate::language::constants::{self, ConstantError};
 use crate::models::TypeName;
 

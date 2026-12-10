@@ -186,7 +186,7 @@ fn an_expression_of_constants_evaluates_through_their_definitions() {
     let Expr::BinaryOp { right, .. } = &body.exprs[*condition] else {
         panic!("the condition compares");
     };
-    let value = consts::evaluate_expr(&program, body, *right);
+    let value = constants::evaluate_expr(&program, body, *right);
     assert_eq!(value, Ok("2".to_string()));
 }
 

@@ -5,8 +5,9 @@
 use std::collections::HashMap;
 
 use super::body::{Body, BodySourceMap, Expr, Place, Res, Root};
-use super::{consts, lower, DefId, DefKind, FileId, Program, SourceFile};
+use super::{lower, DefId, DefKind, FileId, Program, SourceFile};
 use crate::diagnostics::Span;
+use crate::front::constants;
 use crate::models::{self, Expression, TapCheck, TapKey};
 
 /// An entry of a contract's `is` clause.
@@ -324,7 +325,7 @@ impl Program {
         let Root::Value(value) = body.root else {
             return None;
         };
-        if let Ok(value) = consts::evaluate_expr(self, body, value) {
+        if let Ok(value) = constants::evaluate_expr(self, body, value) {
             return Some(Binding::Value(value));
         }
         match &body.exprs[value] {

@@ -2,8 +2,8 @@
 
 use std::result;
 
-use super::{Constant, ExprKind, Expression, Path};
 use crate::language::constants::{binary, short_circuit, unary, ConstantError};
+use crate::models::{Constant, ExprKind, Expression, Path};
 
 type Result<T, E = ConstantError> = result::Result<T, E>;
 
