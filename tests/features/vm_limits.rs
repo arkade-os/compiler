@@ -661,3 +661,11 @@ fn nesting_counts_the_helpers_a_function_inlines() {
     let thread = thread::Builder::new().stack_size(stack).spawn(run);
     thread.expect("a thread").join().expect("no panic");
 }
+
+#[test]
+fn an_index_computed_from_unrolled_counters_counts_one_element() {
+    let source = "contract C(pubkey owner, int[500] ks) { function spend(signature s, int a) {
+        for (j) in 0..10 { for (i) in 0..50 { require(ks[j * 50 + i] != a); } }
+        require(checkSig(s, owner)); } }";
+    compile(source).expect("one element per access");
+}
