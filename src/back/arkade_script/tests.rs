@@ -8,6 +8,7 @@ use crate::front::syntax::parser;
 use crate::middle::ir::{Function, InstKind, Module};
 use crate::middle::lowering;
 use crate::pipeline;
+use crate::vm::eval::push_size;
 use crate::vm::Literal;
 use crate::vm::Opcode::{self, *};
 use crate::CompileOptions;
@@ -1120,5 +1121,20 @@ fn sequential_ifs_keep_the_stack_bounded_in_every_order() {
         let script = schedule_in(spend(&module), order, &cost).expect("schedules");
         let peak = checked_peak(spend(&module), &script).expect("validates");
         assert!(peak < 16, "{peak}");
+    }
+}
+
+#[test]
+fn the_scheduler_prices_a_literal_push_as_the_script_holds_it() {
+    let literals = [
+        Literal::Bytes(vec![0x05]),
+        Literal::Bytes(vec![0x81]),
+        Literal::Bytes(vec![7; 80]),
+        Literal::Bytes(vec![7; 300]),
+        Literal::Int("1".repeat(45)),
+    ];
+    for literal in literals {
+        let push = [Item::Push(Push::Literal(literal.clone()))];
+        assert_eq!(bytes(&push), push_size(&literal), "{literal:?}");
     }
 }
