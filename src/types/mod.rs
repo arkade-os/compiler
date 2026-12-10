@@ -26,37 +26,45 @@ pub fn build_scope_with_structs(params: &[Parameter], structs: &[StructDefinitio
 
 /// No value with more items fits the VM stack, and validation rejects it; binding each would
 /// take memory exponential in the type's depth.
-fn exceeds_stack(declared_type: &TypeName, structs: &[StructDefinition], depth: usize) -> bool {
-    items(declared_type, structs, depth) > MAX_STACK_ITEMS
+fn exceeds_stack(declared_type: &TypeName, structs: &[StructDefinition]) -> bool {
+    items(declared_type, structs, &mut Vec::new()) > MAX_STACK_ITEMS
 }
 
-/// The type's stack items, counted no further than past `MAX_STACK_ITEMS`.
-fn items(declared_type: &TypeName, structs: &[StructDefinition], depth: usize) -> usize {
-    if depth > 64 {
-        return 1;
-    }
+/// The type's stack items, counted no further than past `MAX_STACK_ITEMS`. A struct that
+/// contains itself is reported elsewhere and counts once inside itself.
+fn items<'a>(
+    declared_type: &TypeName,
+    structs: &'a [StructDefinition],
+    visiting: &mut Vec<&'a str>,
+) -> usize {
     if let Some((base, length)) = declared_type.array_parts() {
-        return length.saturating_mul(items(base, structs, depth + 1));
+        return length.saturating_mul(items(base, structs, visiting));
     }
     let type_name = declared_type.name().unwrap_or_default();
+    let depth = visiting.len();
     let fields: Vec<TypeName> = match models::builtin_struct_fields(type_name) {
         Some(fields) => fields.iter().map(|(_, ty)| TypeName::parse(ty)).collect(),
         None => match structs.iter().find(|s| s.name == type_name) {
-            Some(definition) => definition
-                .fields
-                .iter()
-                .map(|f| f.param_type.clone())
-                .collect(),
+            Some(_) if visiting.contains(&type_name) => return 1,
+            Some(definition) => {
+                visiting.push(&definition.name);
+                definition
+                    .fields
+                    .iter()
+                    .map(|f| f.param_type.clone())
+                    .collect()
+            }
             None => return 1,
         },
     };
     let mut total: usize = 0;
     for field in &fields {
-        total = total.saturating_add(items(field, structs, depth + 1));
+        total = total.saturating_add(items(field, structs, visiting));
         if total > MAX_STACK_ITEMS {
             break;
         }
     }
+    visiting.truncate(depth);
     // An empty struct still takes a binding, so counting it keeps the work bounded.
     total.max(1)
 }
@@ -73,7 +81,7 @@ fn insert_type_bindings(
             name.to_string(),
             ArkType::Array(Box::new(base.ark_type()), length),
         );
-        if exceeds_stack(declared_type, structs, 0) {
+        if exceeds_stack(declared_type, structs) {
             return;
         }
         for index in 0..length {
@@ -100,7 +108,7 @@ fn insert_type_bindings(
         .find(|definition| definition.name == type_name)
     {
         scope.insert(name.to_string(), ArkType::Struct(type_name.to_string()));
-        if stack.iter().any(|name| name == type_name) || exceeds_stack(declared_type, structs, 0) {
+        if stack.iter().any(|name| name == type_name) || exceeds_stack(declared_type, structs) {
             return;
         }
         stack.push(type_name.to_string());

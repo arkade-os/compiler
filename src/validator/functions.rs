@@ -29,7 +29,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
     let declarations = Declarations::new(program, file);
     let mut sizes = HashMap::new();
     for parameter in program.children(owner, DefKind::Parameter) {
-        let items = witness_items(program, &program.def_ty(parameter), 0, &mut sizes);
+        let items = witness_items(program, &program.def_ty(parameter), &mut sizes);
         if items > MAX_STACK_ITEMS {
             let name = program.defs[parameter].name.clone();
             let error = ValidationError::ParameterLimit { name, items };
@@ -113,7 +113,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
             .iter()
             .filter_map(|&p| body.locals[p].ty.as_ref());
         let items = params.fold(0, |all: usize, ty| {
-            all.saturating_add(witness_items(program, &program.ty(ty), 0, &mut sizes))
+            all.saturating_add(witness_items(program, &program.ty(ty), &mut sizes))
         });
         if program.has_own_script(instance, function) && items > MAX_STACK_ITEMS {
             issues.push(checker.issue(ValidationError::WitnessLimit { items }, span));
@@ -146,28 +146,19 @@ fn locals<'a>(at: &'a Checker) -> &'a HashMap<LocalId, Ty> {
     &at.program.typeck[&at.function].locals
 }
 
-fn witness_items(
-    program: &Program,
-    ty: &Ty,
-    depth: usize,
-    structs: &mut HashMap<DefId, usize>,
-) -> usize {
-    // A struct that contains itself is reported elsewhere; this only has to end.
-    if depth > 64 {
-        return 1;
-    }
+fn witness_items(program: &Program, ty: &Ty, structs: &mut HashMap<DefId, usize>) -> usize {
     match ty {
-        Ty::Array(element, len) => {
-            len.saturating_mul(witness_items(program, element, depth + 1, structs))
-        }
+        Ty::Array(element, len) => len.saturating_mul(witness_items(program, element, structs)),
         Ty::Struct(def) => {
             if let Some(&items) = structs.get(def) {
                 return items;
             }
+            // A struct that contains itself is reported elsewhere and counts once inside itself.
+            structs.insert(*def, 1);
             let items = program
                 .children(*def, DefKind::Field)
                 .fold(0, |all: usize, field| {
-                    let field = witness_items(program, &program.def_ty(field), depth + 1, structs);
+                    let field = witness_items(program, &program.def_ty(field), structs);
                     all.saturating_add(field)
                 });
             structs.insert(*def, items);
@@ -175,12 +166,7 @@ fn witness_items(
         }
         Ty::Builtin(name) => match builtin_struct_fields(name) {
             Some(fields) => fields.iter().fold(0, |all: usize, (_, field)| {
-                all.saturating_add(witness_items(
-                    program,
-                    &Ty::parse(field),
-                    depth + 1,
-                    structs,
-                ))
+                all.saturating_add(witness_items(program, &Ty::parse(field), structs))
             }),
             None => 1,
         },
@@ -787,7 +773,7 @@ impl<'a> Flows<'a> {
         };
         match fixed {
             true => 0,
-            false => witness_items(self.program, &array(), 0, &mut self.sizes),
+            false => witness_items(self.program, &array(), &mut self.sizes),
         }
     }
 
