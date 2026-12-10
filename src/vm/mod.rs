@@ -13,8 +13,25 @@ pub(crate) enum Literal {
     Bytes(Vec<u8>),
 }
 
+/// What an opcode does to the main stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Effect {
+    Fixed {
+        pops: usize,
+        pushes: usize,
+    },
+    /// The count depends on an item the opcode reads, as `OP_PICK`'s depth.
+    Operand,
+    /// Branches, or moves items to or from the alt stack.
+    Control,
+}
+
+const fn fixed(pops: usize, pushes: usize) -> Effect {
+    Effect::Fixed { pops, pushes }
+}
+
 macro_rules! opcodes {
-    ($($variant:ident = $name:ident $(=> ($pops:literal, $pushes:literal))?),* $(,)?) => {
+    ($($variant:ident = $name:ident => $effect:expr),* $(,)?) => {
         $(pub const $name: &str = stringify!($name);)*
 
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -31,16 +48,10 @@ macro_rules! opcodes {
                 }
             }
 
-            /// Items the opcode pops and pushes; `None` when that depends on an operand
-            /// (`OP_PICK`, `OP_ROLL`, `OP_TUNNEL`) or the opcode is not modelled.
-            pub(crate) fn stack_effect(self) -> Option<(usize, usize)> {
-                #[allow(
-                    unreachable_patterns,
-                    reason = "the fallback is unreachable once every opcode lists its effect"
-                )]
+            pub(crate) const fn effect(self) -> Effect {
+                use Effect::{Control, Operand};
                 match self {
-                    $($(Self::$variant => Some(($pops, $pushes)),)?)*
-                    _ => None,
+                    $(Self::$variant => $effect),*
                 }
             }
         }
@@ -55,201 +66,201 @@ macro_rules! opcodes {
 
 opcodes! {
     // Numeric pushes
-    Int0 = OP_0 => (0, 1),
-    Int1 = OP_1 => (0, 1),
-    Int2 = OP_2 => (0, 1),
-    Int3 = OP_3 => (0, 1),
-    Int4 = OP_4 => (0, 1),
-    Int5 = OP_5 => (0, 1),
-    Int6 = OP_6 => (0, 1),
-    Int7 = OP_7 => (0, 1),
-    Int8 = OP_8 => (0, 1),
-    Int9 = OP_9 => (0, 1),
-    Int10 = OP_10 => (0, 1),
-    Int11 = OP_11 => (0, 1),
-    Int12 = OP_12 => (0, 1),
-    Int13 = OP_13 => (0, 1),
-    Int14 = OP_14 => (0, 1),
-    Int15 = OP_15 => (0, 1),
-    Int16 = OP_16 => (0, 1),
+    Int0 = OP_0 => fixed(0, 1),
+    Int1 = OP_1 => fixed(0, 1),
+    Int2 = OP_2 => fixed(0, 1),
+    Int3 = OP_3 => fixed(0, 1),
+    Int4 = OP_4 => fixed(0, 1),
+    Int5 = OP_5 => fixed(0, 1),
+    Int6 = OP_6 => fixed(0, 1),
+    Int7 = OP_7 => fixed(0, 1),
+    Int8 = OP_8 => fixed(0, 1),
+    Int9 = OP_9 => fixed(0, 1),
+    Int10 = OP_10 => fixed(0, 1),
+    Int11 = OP_11 => fixed(0, 1),
+    Int12 = OP_12 => fixed(0, 1),
+    Int13 = OP_13 => fixed(0, 1),
+    Int14 = OP_14 => fixed(0, 1),
+    Int15 = OP_15 => fixed(0, 1),
+    Int16 = OP_16 => fixed(0, 1),
 
     // Absolute and relative timelock verification
-    CheckLockTimeVerify = OP_CHECKLOCKTIMEVERIFY,
-    CheckSequenceVerify = OP_CHECKSEQUENCEVERIFY,
+    CheckLockTimeVerify = OP_CHECKLOCKTIMEVERIFY => fixed(1, 1),
+    CheckSequenceVerify = OP_CHECKSEQUENCEVERIFY => fixed(1, 1),
 
     // Signature verification
-    CheckMultiSig = OP_CHECKMULTISIG,
-    CheckSig = OP_CHECKSIG => (2, 1),
-    CheckSigVerify = OP_CHECKSIGVERIFY => (2, 0),
-    CheckSigFromStack = OP_CHECKSIGFROMSTACK => (3, 1),
-    CheckSigAdd = OP_CHECKSIGADD => (3, 1),
-    SigHash = OP_SIGHASH => (1, 1),
+    CheckMultiSig = OP_CHECKMULTISIG => Operand,
+    CheckSig = OP_CHECKSIG => fixed(2, 1),
+    CheckSigVerify = OP_CHECKSIGVERIFY => fixed(2, 0),
+    CheckSigFromStack = OP_CHECKSIGFROMSTACK => fixed(3, 1),
+    CheckSigAdd = OP_CHECKSIGADD => fixed(3, 1),
+    SigHash = OP_SIGHASH => fixed(1, 1),
 
     // Comparisons
-    Equal = OP_EQUAL => (2, 1),
-    NumEqual = OP_NUMEQUAL => (2, 1),
-    NumNotEqual = OP_NUMNOTEQUAL => (2, 1),
-    GreaterThanOrEqual = OP_GREATERTHANOREQUAL => (2, 1),
-    LessThanOrEqual = OP_LESSTHANOREQUAL => (2, 1),
-    GreaterThan = OP_GREATERTHAN => (2, 1),
-    LessThan = OP_LESSTHAN => (2, 1),
+    Equal = OP_EQUAL => fixed(2, 1),
+    NumEqual = OP_NUMEQUAL => fixed(2, 1),
+    NumNotEqual = OP_NUMNOTEQUAL => fixed(2, 1),
+    GreaterThanOrEqual = OP_GREATERTHANOREQUAL => fixed(2, 1),
+    LessThanOrEqual = OP_LESSTHANOREQUAL => fixed(2, 1),
+    GreaterThan = OP_GREATERTHAN => fixed(2, 1),
+    LessThan = OP_LESSTHAN => fixed(2, 1),
 
     // Cryptography
-    Sha256 = OP_SHA256 => (1, 1),
-    Sha256Update = OP_SHA256UPDATE => (2, 1),
-    Sha256Initialize = OP_SHA256INITIALIZE => (1, 1),
-    Sha256Finalize = OP_SHA256FINALIZE => (2, 1),
-    Hash160 = OP_HASH160 => (1, 1),
-    Hash256 = OP_HASH256 => (1, 1),
-    Ripemd160 = OP_RIPEMD160 => (1, 1),
-    Digest = OP_DIGEST => (2, 1),
+    Sha256 = OP_SHA256 => fixed(1, 1),
+    Sha256Update = OP_SHA256UPDATE => fixed(2, 1),
+    Sha256Initialize = OP_SHA256INITIALIZE => fixed(1, 1),
+    Sha256Finalize = OP_SHA256FINALIZE => fixed(2, 1),
+    Hash160 = OP_HASH160 => fixed(1, 1),
+    Hash256 = OP_HASH256 => fixed(1, 1),
+    Ripemd160 = OP_RIPEMD160 => fixed(1, 1),
+    Digest = OP_DIGEST => fixed(2, 1),
 
     // Byte-string manipulation
-    Cat = OP_CAT => (2, 1),
+    Cat = OP_CAT => fixed(2, 1),
 
     // Stack manipulation
-    Drop = OP_DROP => (1, 0),
-    Nip = OP_NIP => (2, 1),
-    Swap = OP_SWAP => (2, 2),
-    ToAltStack = OP_TOALTSTACK,
-    FromAltStack = OP_FROMALTSTACK,
+    Drop = OP_DROP => fixed(1, 0),
+    Nip = OP_NIP => fixed(2, 1),
+    Swap = OP_SWAP => fixed(2, 2),
+    ToAltStack = OP_TOALTSTACK => Control,
+    FromAltStack = OP_FROMALTSTACK => Control,
 
     // Elliptic curve
-    EcAdd = OP_ECADD => (5, 2),
-    EcMul = OP_ECMUL => (4, 2),
-    EcPairing = OP_ECPAIRING,
-    EcMulScalarVerify = OP_ECMULSCALARVERIFY => (3, 0),
-    TweakVerify = OP_TWEAKVERIFY => (3, 0),
+    EcAdd = OP_ECADD => fixed(5, 2),
+    EcMul = OP_ECMUL => fixed(4, 2),
+    EcPairing = OP_ECPAIRING => Operand,
+    EcMulScalarVerify = OP_ECMULSCALARVERIFY => fixed(3, 0),
+    TweakVerify = OP_TWEAKVERIFY => fixed(3, 0),
 
     // Boolean logic and flow control
-    BoolAnd = OP_BOOLAND => (2, 1),
-    Not = OP_NOT => (1, 1),
-    False = OP_FALSE,
+    BoolAnd = OP_BOOLAND => fixed(2, 1),
+    Not = OP_NOT => fixed(1, 1),
+    False = OP_FALSE => fixed(0, 1),
     // The only opcode that opens a branch: an `OP_NOTIF` added here must also open one in the
     // generator's stack model and in `most_executions`.
-    If = OP_IF,
-    EndIf = OP_ENDIF,
-    Else = OP_ELSE,
+    If = OP_IF => Control,
+    EndIf = OP_ENDIF => Control,
+    Else = OP_ELSE => Control,
 
     // Condition verification
-    Verify = OP_VERIFY => (1, 0),
+    Verify = OP_VERIFY => fixed(1, 0),
 
     // Arithmetic (BigNum)
-    Add1 = OP_1ADD => (1, 1),
-    Sub1 = OP_1SUB,
-    Negate = OP_NEGATE => (1, 1),
-    Abs = OP_ABS => (1, 1),
-    NotEqual0 = OP_0NOTEQUAL => (1, 1),
-    Add = OP_ADD => (2, 1),
-    Sub = OP_SUB => (2, 1),
-    Mul = OP_MUL => (2, 1),
-    Div = OP_DIV => (2, 1),
-    Mod = OP_MOD => (2, 1),
-    LShift = OP_LSHIFT => (2, 1),
-    RShift = OP_RSHIFT => (2, 1),
-    Mul2 = OP_2MUL,
-    Div2 = OP_2DIV,
-    Min = OP_MIN => (2, 1),
-    Max = OP_MAX => (2, 1),
-    Within = OP_WITHIN => (3, 1),
-    ModExp = OP_MODEXP => (3, 1),
+    Add1 = OP_1ADD => fixed(1, 1),
+    Sub1 = OP_1SUB => fixed(1, 1),
+    Negate = OP_NEGATE => fixed(1, 1),
+    Abs = OP_ABS => fixed(1, 1),
+    NotEqual0 = OP_0NOTEQUAL => fixed(1, 1),
+    Add = OP_ADD => fixed(2, 1),
+    Sub = OP_SUB => fixed(2, 1),
+    Mul = OP_MUL => fixed(2, 1),
+    Div = OP_DIV => fixed(2, 1),
+    Mod = OP_MOD => fixed(2, 1),
+    LShift = OP_LSHIFT => fixed(2, 1),
+    RShift = OP_RSHIFT => fixed(2, 1),
+    Mul2 = OP_2MUL => fixed(1, 1),
+    Div2 = OP_2DIV => fixed(1, 1),
+    Min = OP_MIN => fixed(2, 1),
+    Max = OP_MAX => fixed(2, 1),
+    Within = OP_WITHIN => fixed(3, 1),
+    ModExp = OP_MODEXP => fixed(3, 1),
 
     // Verify variants
-    EqualVerify = OP_EQUALVERIFY => (2, 0),
-    NumEqualVerify = OP_NUMEQUALVERIFY => (2, 0),
+    EqualVerify = OP_EQUALVERIFY => fixed(2, 0),
+    NumEqualVerify = OP_NUMEQUALVERIFY => fixed(2, 0),
 
     // Boolean logic
-    BoolOr = OP_BOOLOR,
+    BoolOr = OP_BOOLOR => fixed(2, 1),
 
     // Numeric push
-    Negate1 = OP_1NEGATE,
+    Negate1 = OP_1NEGATE => fixed(0, 1),
 
     // Stack manipulation (extended)
-    Dup = OP_DUP => (1, 2),
-    Rot = OP_ROT => (3, 3),
-    Over = OP_OVER => (2, 3),
-    Pick = OP_PICK,
-    Put = OP_PUT,
-    Roll = OP_ROLL,
-    Tuck = OP_TUCK,
-    IfDup = OP_IFDUP,
-    Depth = OP_DEPTH,
-    Drop2 = OP_2DROP => (2, 0),
-    Dup2 = OP_2DUP => (2, 4),
-    Dup3 = OP_3DUP => (3, 6),
-    Over2 = OP_2OVER => (4, 6),
-    Rot2 = OP_2ROT => (6, 6),
-    Swap2 = OP_2SWAP => (4, 4),
+    Dup = OP_DUP => fixed(1, 2),
+    Rot = OP_ROT => fixed(3, 3),
+    Over = OP_OVER => fixed(2, 3),
+    Pick = OP_PICK => Operand,
+    Put = OP_PUT => Operand,
+    Roll = OP_ROLL => Operand,
+    Tuck = OP_TUCK => fixed(2, 3),
+    IfDup = OP_IFDUP => Operand,
+    Depth = OP_DEPTH => fixed(0, 1),
+    Drop2 = OP_2DROP => fixed(2, 0),
+    Dup2 = OP_2DUP => fixed(2, 4),
+    Dup3 = OP_3DUP => fixed(3, 6),
+    Over2 = OP_2OVER => fixed(4, 6),
+    Rot2 = OP_2ROT => fixed(6, 6),
+    Swap2 = OP_2SWAP => fixed(4, 4),
 
     // Byte-string manipulation (introspector extensions)
-    Substr = OP_SUBSTR => (3, 1),
-    Left = OP_LEFT => (2, 1),
-    Right = OP_RIGHT => (2, 1),
-    Size = OP_SIZE => (1, 2),
+    Substr = OP_SUBSTR => fixed(3, 1),
+    Left = OP_LEFT => fixed(2, 1),
+    Right = OP_RIGHT => fixed(2, 1),
+    Size = OP_SIZE => fixed(1, 2),
 
     // Bitwise (introspector extensions)
-    Invert = OP_INVERT => (1, 1),
-    And = OP_AND => (2, 1),
-    Or = OP_OR => (2, 1),
-    Xor = OP_XOR => (2, 1),
+    Invert = OP_INVERT => fixed(1, 1),
+    And = OP_AND => fixed(2, 1),
+    Or = OP_OR => fixed(2, 1),
+    Xor = OP_XOR => fixed(2, 1),
 
     // Numeric conversion (introspector extensions)
-    Bin2Num = OP_BIN2NUM => (1, 1),
-    Num2Bin = OP_NUM2BIN => (2, 1),
-    ReverseBytes = OP_REVERSEBYTES => (1, 1),
+    Bin2Num = OP_BIN2NUM => fixed(1, 1),
+    Num2Bin = OP_NUM2BIN => fixed(2, 1),
+    ReverseBytes = OP_REVERSEBYTES => fixed(1, 1),
 
     // Hashing (additional)
-    Sha1 = OP_SHA1 => (1, 1),
+    Sha1 = OP_SHA1 => fixed(1, 1),
 
     // Merkle root (introspector extension)
-    MerkleBranchRoot = OP_MERKLEBRANCHROOT => (4, 1),
+    MerkleBranchRoot = OP_MERKLEBRANCHROOT => fixed(4, 1),
 
     // Introspection (transaction global)
-    Txid = OP_TXID => (0, 1),
-    TxWeight = OP_TXWEIGHT => (0, 1),
-    InspectVersion = OP_INSPECTVERSION => (0, 1),
-    InspectLockTime = OP_INSPECTLOCKTIME => (0, 1),
-    InspectNumInputs = OP_INSPECTNUMINPUTS => (0, 1),
-    InspectNumOutputs = OP_INSPECTNUMOUTPUTS => (0, 1),
+    Txid = OP_TXID => fixed(0, 1),
+    TxWeight = OP_TXWEIGHT => fixed(0, 1),
+    InspectVersion = OP_INSPECTVERSION => fixed(0, 1),
+    InspectLockTime = OP_INSPECTLOCKTIME => fixed(0, 1),
+    InspectNumInputs = OP_INSPECTNUMINPUTS => fixed(0, 1),
+    InspectNumOutputs = OP_INSPECTNUMOUTPUTS => fixed(0, 1),
 
     // Introspection (input metadata)
-    PushCurrentInputIndex = OP_PUSHCURRENTINPUTINDEX => (0, 1),
-    PushExpiry = OP_PUSHEXPIRY => (0, 1),
-    CheckTime = OP_CHECKTIME => (1, 1),
-    Tunnel = OP_TUNNEL,
-    InspectInputOutpoint = OP_INSPECTINPUTOUTPOINT => (1, 2),
-    InspectInputScriptPubKey = OP_INSPECTINPUTSCRIPTPUBKEY => (1, 2),
-    InspectInputValue = OP_INSPECTINPUTVALUE => (1, 1),
-    InspectInputSequence = OP_INSPECTINPUTSEQUENCE => (1, 1),
-    InspectInputArkadeScriptHash = OP_INSPECTINPUTARKADESCRIPTHASH => (1, 1),
-    InspectInputArkadeWitnessHash = OP_INSPECTINPUTARKADEWITNESSHASH => (1, 1),
+    PushCurrentInputIndex = OP_PUSHCURRENTINPUTINDEX => fixed(0, 1),
+    PushExpiry = OP_PUSHEXPIRY => fixed(0, 1),
+    CheckTime = OP_CHECKTIME => fixed(1, 1),
+    Tunnel = OP_TUNNEL => Operand,
+    InspectInputOutpoint = OP_INSPECTINPUTOUTPOINT => fixed(1, 2),
+    InspectInputScriptPubKey = OP_INSPECTINPUTSCRIPTPUBKEY => fixed(1, 2),
+    InspectInputValue = OP_INSPECTINPUTVALUE => fixed(1, 1),
+    InspectInputSequence = OP_INSPECTINPUTSEQUENCE => fixed(1, 1),
+    InspectInputArkadeScriptHash = OP_INSPECTINPUTARKADESCRIPTHASH => fixed(1, 1),
+    InspectInputArkadeWitnessHash = OP_INSPECTINPUTARKADEWITNESSHASH => fixed(1, 1),
 
     // Introspection (output metadata)
-    InspectOutputValue = OP_INSPECTOUTPUTVALUE => (1, 1),
-    InspectOutputScriptPubKey = OP_INSPECTOUTPUTSCRIPTPUBKEY => (1, 2),
+    InspectOutputValue = OP_INSPECTOUTPUTVALUE => fixed(1, 1),
+    InspectOutputScriptPubKey = OP_INSPECTOUTPUTSCRIPTPUBKEY => fixed(1, 2),
 
     // Introspection (packet)
-    InspectPacket = OP_INSPECTPACKET => (1, 2),
-    InspectIntentMessage = OP_INSPECTINTENTMESSAGE => (1, 2),
-    InspectInputPacket = OP_INSPECTINPUTPACKET => (2, 2),
+    InspectPacket = OP_INSPECTPACKET => fixed(1, 2),
+    InspectIntentMessage = OP_INSPECTINTENTMESSAGE => fixed(1, 2),
+    InspectInputPacket = OP_INSPECTINPUTPACKET => fixed(2, 2),
 
     // Introspection (asset groups)
-    InspectAssetGroup = OP_INSPECTASSETGROUP => (3, 3),
-    InspectAssetGroupNum = OP_INSPECTASSETGROUPNUM => (2, 1),
-    InspectAssetGroupSum = OP_INSPECTASSETGROUPSUM => (2, 1),
-    InspectNumAssetGroups = OP_INSPECTNUMASSETGROUPS => (0, 1),
-    FindAssetGroupByAssetId = OP_FINDASSETGROUPBYASSETID => (2, 2),
-    InspectAssetGroupCtrl = OP_INSPECTASSETGROUPCTRL => (1, 3),
-    InspectAssetGroupMetadataHash = OP_INSPECTASSETGROUPMETADATAHASH => (1, 1),
-    InspectAssetGroupAssetId = OP_INSPECTASSETGROUPASSETID => (1, 2),
+    InspectAssetGroup = OP_INSPECTASSETGROUP => fixed(3, 3),
+    InspectAssetGroupNum = OP_INSPECTASSETGROUPNUM => fixed(2, 1),
+    InspectAssetGroupSum = OP_INSPECTASSETGROUPSUM => fixed(2, 1),
+    InspectNumAssetGroups = OP_INSPECTNUMASSETGROUPS => fixed(0, 1),
+    FindAssetGroupByAssetId = OP_FINDASSETGROUPBYASSETID => fixed(2, 2),
+    InspectAssetGroupCtrl = OP_INSPECTASSETGROUPCTRL => fixed(1, 3),
+    InspectAssetGroupMetadataHash = OP_INSPECTASSETGROUPMETADATAHASH => fixed(1, 1),
+    InspectAssetGroupAssetId = OP_INSPECTASSETGROUPASSETID => fixed(1, 2),
 
     // Introspection (asset cross-input/output)
-    InspectInAssetLookup = OP_INSPECTINASSETLOOKUP => (3, 2),
-    InspectOutAssetLookup = OP_INSPECTOUTASSETLOOKUP => (3, 2),
-    InspectInAssetCount = OP_INSPECTINASSETCOUNT => (1, 1),
-    InspectOutAssetCount = OP_INSPECTOUTASSETCOUNT => (1, 1),
-    InspectInAssetAt = OP_INSPECTINASSETAT => (2, 3),
-    InspectOutAssetAt = OP_INSPECTOUTASSETAT => (2, 3),
+    InspectInAssetLookup = OP_INSPECTINASSETLOOKUP => fixed(3, 2),
+    InspectOutAssetLookup = OP_INSPECTOUTASSETLOOKUP => fixed(3, 2),
+    InspectInAssetCount = OP_INSPECTINASSETCOUNT => fixed(1, 1),
+    InspectOutAssetCount = OP_INSPECTOUTASSETCOUNT => fixed(1, 1),
+    InspectInAssetAt = OP_INSPECTINASSETAT => fixed(2, 3),
+    InspectOutAssetAt = OP_INSPECTOUTASSETAT => fixed(2, 3),
 }
 
 /// `OP_0` … `OP_16`, each at the index of the number it pushes.
@@ -265,6 +276,14 @@ const SMALL_INTS: [Opcode; 17] = {
 };
 
 impl Opcode {
+    /// Items the opcode pops and pushes, when that is fixed.
+    pub(crate) fn stack_effect(self) -> Option<(usize, usize)> {
+        match self.effect() {
+            Effect::Fixed { pops, pushes } => Some((pops, pushes)),
+            Effect::Operand | Effect::Control => None,
+        }
+    }
+
     /// The opcode that pushes `number`, if one does.
     pub(crate) fn small_int(number: i64) -> Option<Opcode> {
         match number {
