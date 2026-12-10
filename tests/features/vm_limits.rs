@@ -558,3 +558,28 @@ fn many_functions_beside_many_constants_check_in_bounded_time() {
     assert!(diagnostics.iter().all(|d| d.severity == Severity::Warning));
     assert!(started.elapsed() < Duration::from_secs(10));
 }
+
+/// A leaf of `n` keys, the operator's among them, each signed by its own witness signature.
+fn multisig_leaf(n: usize) -> String {
+    let params: Vec<String> = (1..n).map(|i| format!("pubkey k{i}")).collect();
+    let inputs: Vec<String> = (0..n).map(|i| format!("signature s{i}")).collect();
+    let keys: Vec<String> = (1..n).map(|i| format!("k{i}")).collect();
+    format!(
+        "contract C({}) {{ function t({}) tapscript {{ require(checkMultisig([operator, {}], [{}])); }} }}",
+        params.join(", "),
+        inputs.join(", "),
+        keys.join(", "),
+        (0..n).map(|i| format!("s{i}")).collect::<Vec<_>>().join(", "),
+    )
+}
+
+#[test]
+fn a_leaf_whose_stack_passes_the_vm_limit_does_not_compile() {
+    // The witness and the key pushed above it are on the stack at once.
+    assert!(
+        compile(&multisig_leaf(999)).is_ok(),
+        "a peak of 1000 items compiles"
+    );
+    let error = compile_error(&multisig_leaf(1000));
+    assert!(error.contains("1001 stack items"), "{error}");
+}
