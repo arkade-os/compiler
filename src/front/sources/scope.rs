@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::result;
 
 use super::{LoadError, Unlisted};
-use crate::compiler::error::CompileError;
 use crate::diagnostics::Span;
+use crate::error::CompileError;
 use crate::front::program::body::{Body, BodySourceMap, Expr, ExprId, Res, Stmt, StmtId};
 use crate::front::program::{DefId, DefKind, FileId, Program};
 use crate::front::syntax::ast;

@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::{error, fmt};
 
 use super::{LoadError, LoadFailure};
-use crate::compiler::error::CompileError;
 use crate::diagnostics::{Diagnostic, Span};
+use crate::error::CompileError;
 use crate::front::program::body::{Key, Res, Root, TapCheck};
 use crate::front::program::ty::Ty;
 use crate::front::program::{Base, Binding, DefId, DefKind, FileId, Program};

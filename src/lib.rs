@@ -1,11 +1,13 @@
 //! Arkade compiler library: compiles, analyzes and checks Arkade contracts into JSON artifacts.
 #![deny(clippy::exit, clippy::print_stderr, clippy::print_stdout)]
 use std::collections::BTreeMap;
+use std::error::Error as StdError;
+use std::fmt;
 use std::path::{Path, PathBuf};
-use std::{error, fmt};
 mod back;
 mod compiler;
 pub mod diagnostics;
+mod error;
 mod front;
 mod language;
 mod middle;
@@ -51,7 +53,7 @@ impl fmt::Display for Error {
     }
 }
 
-impl error::Error for Error {}
+impl StdError for Error {}
 
 /// Compile one in-memory source file, with default options, into a serializable artifact.
 /// The source is compiled as `main.ark`, so it cannot import other files; use

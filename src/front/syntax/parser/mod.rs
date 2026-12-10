@@ -12,8 +12,8 @@ use pest::Parser;
 use pest_derive::Parser;
 
 use crate::compiler;
-use crate::compiler::error::{CompileError, CompileErrorKind};
 use crate::diagnostics::{Diagnostic, Span};
+use crate::error::{CompileError, CompileErrorKind};
 use crate::front::syntax::ast::{
     AssignmentTarget, Attribute, AttributeArg, Base, Constant, Contract, ExprKind, Expression,
     Function, LocatedStatement, NamedTapscript, Parameter, Statement, StructDefinition,
@@ -1159,8 +1159,8 @@ mod tests {
     use std::time::Duration;
 
     use super::{parse, ParseError};
-    use crate::compiler::error::{CompileError, CompileErrorKind};
     use crate::diagnostics::Span;
+    use crate::error::{CompileError, CompileErrorKind};
     use crate::front::syntax::ast;
     use crate::front::syntax::ast::{
         AssignmentTarget, Attribute, AttributeArg, ExprKind, Expression, Function, Statement,

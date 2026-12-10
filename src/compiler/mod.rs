@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use crate::back;
 use crate::back::tapscript;
 use crate::diagnostics::{self, Diagnostic, Span, Suggestion};
+use crate::error::{CompileError, CompileErrorKind, InternalError};
 use crate::front::lints::{self, Lints};
 use crate::front::program;
 use crate::front::rules;
@@ -29,11 +30,9 @@ use crate::products::artifact::{
 };
 use crate::vm::assembly::{Op, Spanned};
 use crate::vm::Opcode;
-use error::{CompileError, CompileErrorKind, InternalError};
 
 type Result<T, E = CompileError> = result::Result<T, E>;
 
-pub(crate) mod error;
 pub(crate) use crate::front::constants::legacy_ast_folding::{
     fold as fold_constants, resolve as resolve_constants,
 };

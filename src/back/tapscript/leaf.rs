@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::result;
 
-use crate::compiler::error::CompileError;
+use crate::error::CompileError;
 use crate::front::constants::legacy_ast_evaluation::{self, constant_value};
 use crate::front::syntax::ast::{
     Constant, Contract, ExprKind, Expression, KeyExpr, Parameter, Path, TapCheck, TapItem, TapKey,

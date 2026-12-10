@@ -7,8 +7,8 @@ use pest::iterators::Pair;
 
 use super::error::{ParseError, Result};
 use super::{expr, Rule};
-use crate::compiler::error::CompileError;
 use crate::diagnostics::Span;
+use crate::error::CompileError;
 use crate::front::syntax::ast::{
     ExprKind, Expression, HashFn, NamedTapscript, TapCheck, TapKey, TapRequire, TimeUnit,
 };
@@ -361,7 +361,7 @@ fn parse_tap_key(pair: Pair<Rule>) -> Result<TapKey> {
 #[cfg(test)]
 mod tests {
     //! Parser-level tests for the `tapscript` modifier: AST routing, not ABI output.
-    use crate::compiler::error::CompileErrorKind;
+    use crate::error::CompileErrorKind;
     use crate::front::syntax::ast::{Contract, HashFn, KeyExpr, Path, TapItem, TapOperand};
     use crate::front::syntax::parser::ParseError;
 

@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 use std::result;
 
-use crate::compiler::error::CompileError;
 use crate::diagnostics::Span;
+use crate::error::CompileError;
 use crate::front::constants::legacy_ast_evaluation::evaluate;
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{

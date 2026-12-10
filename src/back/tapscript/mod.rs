@@ -7,8 +7,8 @@ pub(crate) mod leaf;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::{error, fmt};
 
-use crate::compiler::error::{CompileError, CompileErrorKind, InternalError};
 use crate::diagnostics::Span;
+use crate::error::{CompileError, CompileErrorKind, InternalError};
 use crate::front::program::{DefId, DefKind, Program};
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{

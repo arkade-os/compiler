@@ -10,9 +10,9 @@ use std::{error, fmt, fs, iter, mem};
 
 use crate::back;
 use crate::compiler;
-use crate::compiler::error::{CompileError, InternalError};
 use crate::diagnostics::codes;
 use crate::diagnostics::{self, Diagnostic, Severity, Span};
+use crate::error::{CompileError, InternalError};
 use crate::front::lints::{Level, Levels, Lints};
 use crate::front::program;
 use crate::front::rules;
