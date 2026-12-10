@@ -825,6 +825,27 @@ fn unused_values_go_unless_computing_them_may_fail() {
 }
 
 #[test]
+fn an_if_result_nothing_reads_goes_with_its_yields() {
+    let source = "contract C() { function spend(bytes b, int n, int k) {
+        bytes kept = 0x00;
+        bytes lost = 0x00;
+        if (n > 0) { kept = substr(b, 0, n); lost = substr(b, 1, n); }
+        require(kept == b);
+        require(k > 0);
+    } }";
+    let module = parse(source).inline().fold().dce();
+    assert_eq!(module.verify(true), Ok(()));
+    let results = module.functions.iter().flat_map(|(_, f)| f.insts.iter());
+    let results: Vec<usize> = results
+        .filter(|(_, inst)| matches!(inst.kind, InstKind::If { .. }))
+        .map(|(_, inst)| inst.results.len())
+        .collect();
+    assert_eq!(results, [1], "{}", module.print());
+    let printed = module.print();
+    assert_eq!(printed.matches("OP_SUBSTR").count(), 2, "{printed}");
+}
+
+#[test]
 fn an_if_whose_arms_yield_one_constant_is_that_constant() {
     let source = "contract C() { function spend(int a, int b) {
         int x = 0;
