@@ -1,12 +1,12 @@
 //! The checks every loaded module passes before code generation: the semantic rules, its
 //! tapscript leaves and its lints.
 
-use crate::back::tapscript;
 use crate::diagnostics::{Diagnostic, Suggestion};
 use crate::front::lints::{self, Lints};
 use crate::front::program;
 use crate::front::rules;
 use crate::front::syntax::ast::Contract;
+use crate::front::tapscript;
 use crate::front::types::legacy_ast;
 
 /// A validated contract's warnings and its checked tapscript leaves, in declaration order.

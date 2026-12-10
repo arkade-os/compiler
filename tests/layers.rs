@@ -22,9 +22,6 @@ const LAYERS: &[(&str, usize)] = &[
     ("wasm", 10),
 ];
 
-/// Imports against the layering that the restructuring has yet to remove.
-const PENDING: &[(&str, &str)] = &[("front", "back")];
-
 fn layer(module: &str) -> usize {
     let found = LAYERS.iter().find(|(name, _)| *name == module);
     found.expect("every module is in LAYERS").1
@@ -136,12 +133,8 @@ fn modules_import_only_from_layers_below() {
         .filter(against)
         .map(|(from, to)| (from.as_str(), to.as_str()))
         .collect();
-    let pending: BTreeSet<(&str, &str)> = PENDING.iter().copied().collect();
-    let new: Vec<_> = violations.difference(&pending).collect();
-    let resolved: Vec<_> = pending.difference(&violations).collect();
-    assert!(new.is_empty(), "imports against the layers: {new:?}");
     assert!(
-        resolved.is_empty(),
-        "no longer pending, remove: {resolved:?}"
+        violations.is_empty(),
+        "imports against the layers: {violations:?}"
     );
 }

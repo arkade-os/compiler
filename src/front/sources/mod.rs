@@ -8,7 +8,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::{error, fmt, iter, mem};
 
-use crate::back;
 use crate::diagnostics::codes;
 use crate::diagnostics::{self, Diagnostic, Span};
 use crate::front::constants::{leaf, legacy_ast_folding};
@@ -20,6 +19,7 @@ use crate::front::syntax::ast;
 use crate::front::syntax::ast::{Contract, ExprKind, Expression, LocatedStatement, Statement};
 use crate::front::syntax::parser;
 use crate::front::syntax::parser::ParseError;
+use crate::front::tapscript::CheckedLeaf;
 use crate::front::Error;
 use crate::language::types::ArkType;
 
@@ -367,7 +367,7 @@ pub(crate) struct Module {
     /// this file, with the import that reaches it, as written, and its span.
     pub(crate) renamed: HashMap<String, (String, Span)>,
     pub(crate) lints: Lints,
-    pub(crate) leaves: Vec<back::tapscript::CheckedLeaf>,
+    pub(crate) leaves: Vec<CheckedLeaf>,
 }
 
 impl Module {

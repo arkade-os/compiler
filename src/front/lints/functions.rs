@@ -6,12 +6,12 @@ use std::{fmt, mem};
 
 use super::walk::{Visitor, Walk};
 use super::{Finding, FindingKind};
-use crate::back::tapscript::{default_leaves, offchain_leaves, shared_tweak_func};
 use crate::diagnostics::Span;
 use crate::front::program::body::{Expr, ExprId, Stmt, StmtId};
 use crate::front::program::{FileId, Program};
 use crate::front::rules::body::{checkers, Checker};
 use crate::front::syntax::ast::{AssetLookupSource, Contract, KeyExpr, TapItem};
+use crate::front::tapscript::{default_leaves, offchain_leaves, shared_tweak_func};
 use crate::language::properties::{InputProperty, OutputProperty, ThisProperty, TxProperty};
 
 /// An output the function constrains at a fixed place; outputs at a computed index are not

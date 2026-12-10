@@ -7,12 +7,12 @@ use std::result;
 use chrono::Utc;
 
 use crate::back;
-use crate::back::tapscript;
 use crate::diagnostics::{self};
 use crate::error::{CompileError, CompileErrorKind, InternalError};
 use crate::front::program;
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{Contract, Function, Parameter, Path, StructDefinition};
+use crate::front::tapscript;
 use crate::language::types::ArkType;
 use crate::middle::{ir, lowering};
 use crate::products::artifact::abi::function_inputs;

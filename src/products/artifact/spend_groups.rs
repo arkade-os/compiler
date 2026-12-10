@@ -3,9 +3,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::back::tapscript::{default_leaf_asm, default_leaves, CheckedLeaf};
+use crate::back::tapscript::{default_leaf_asm, leaf_asm};
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{Contract, NamedTapscript, Parameter, Path, TapItem};
+use crate::front::tapscript::{default_leaves, CheckedLeaf};
 use crate::language::types::ArkType;
 use crate::products::artifact::{AbiFunctionGroup, AbiLeaf, ArkadeScript, Error, WitnessElement};
 
@@ -59,7 +60,7 @@ pub(crate) fn build_function_groups(
         return Err(Error::LeavesMismatch);
     }
     for (ts, leaf) in contract.tapscripts.iter().zip(leaves) {
-        let mut asm = leaf.asm();
+        let mut asm = leaf_asm(leaf);
         resolve_constructor_field_placeholders(&mut asm, contract)?;
         grouped
             .entry(leaf.group().to_string())

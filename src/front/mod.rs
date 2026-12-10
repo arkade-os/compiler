@@ -8,6 +8,7 @@ pub(crate) mod program;
 pub(crate) mod rules;
 pub(crate) mod sources;
 pub mod syntax;
+pub(crate) mod tapscript;
 pub(crate) mod types;
 
 pub(crate) use error::{Error, ErrorKind};
