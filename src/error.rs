@@ -2,7 +2,7 @@
 
 use std::{error, fmt};
 
-use crate::diagnostics::{Diagnostic, Span};
+use crate::diagnostics::{Diagnostic, Located};
 use crate::front::rules::ValidationError;
 use crate::front::sources::LoadError;
 use crate::front::syntax::ast::{LayoutError, LoopRangeError};
@@ -110,22 +110,9 @@ impl error::Error for CompileErrorKind {}
 
 impl error::Error for InternalError {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CompileError {
-    pub kind: CompileErrorKind,
-    pub span: Option<Span>,
-    /// The file `span` is in, when another than the one being compiled wrote it: an inherited
-    /// member's.
-    pub file: Option<String>,
-}
+pub(crate) type CompileError = Located<CompileErrorKind>;
 
 impl CompileError {
-    /// Locates the error at `span` unless a narrower span already does.
-    pub(crate) fn at(mut self, span: Span) -> Self {
-        self.span.get_or_insert(span);
-        self
-    }
-
     pub(crate) fn is_internal(&self) -> bool {
         matches!(self.kind, CompileErrorKind::Internal(_))
     }
@@ -138,24 +125,6 @@ impl CompileError {
                 "emission"
             })
             .with_span(self.span)
-    }
-}
-
-impl fmt::Display for CompileError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.kind.fmt(f)
-    }
-}
-
-impl error::Error for CompileError {}
-
-impl From<CompileErrorKind> for CompileError {
-    fn from(kind: CompileErrorKind) -> Self {
-        Self {
-            kind,
-            span: None,
-            file: None,
-        }
     }
 }
 
@@ -204,6 +173,7 @@ impl From<LoopRangeError> for CompileError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diagnostics::Span;
 
     #[test]
     fn compile_errors_keep_the_narrowest_span_and_mark_internal_ones() {

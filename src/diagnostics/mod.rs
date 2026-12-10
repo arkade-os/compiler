@@ -1,7 +1,7 @@
 //! Compiler errors and warnings as structured diagnostics: spans, line and column conversion,
 //! the JSON form tools read, and the joined string the `compile*` functions return.
 
-use std::iter;
+use std::{error, fmt, iter};
 
 use crate::diagnostics::codes::ErrorCode;
 use lints::Lint;
@@ -15,6 +15,42 @@ pub struct Span {
     pub start: usize,
     pub end: usize,
 }
+
+/// An error of any phase, with where it happened when that is known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Located<K> {
+    pub kind: K,
+    pub span: Option<Span>,
+    /// The file `span` is in, when another than the one being compiled wrote it: an inherited
+    /// member's.
+    pub file: Option<String>,
+}
+
+impl<K> Located<K> {
+    /// Locates the error at `span` unless a narrower span already does.
+    pub(crate) fn at(mut self, span: Span) -> Self {
+        self.span.get_or_insert(span);
+        self
+    }
+}
+
+impl<K> From<K> for Located<K> {
+    fn from(kind: K) -> Self {
+        Located {
+            kind,
+            span: None,
+            file: None,
+        }
+    }
+}
+
+impl<K: fmt::Display> fmt::Display for Located<K> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.kind.fmt(f)
+    }
+}
+
+impl<K: fmt::Debug + fmt::Display> error::Error for Located<K> {}
 
 /// The 1-based line and column of byte `offset` in `source`, counting columns in UTF-16 code
 /// units as editors do; `None` past the end or inside a character.
