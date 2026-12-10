@@ -583,3 +583,44 @@ fn a_leaf_whose_stack_passes_the_vm_limit_does_not_compile() {
     let error = compile_error(&multisig_leaf(1000));
     assert!(error.contains("1001 stack items"), "{error}");
 }
+
+/// `S0` holds `leaf`; each of `S1..=S{depth}` wraps the one below once, or twice if `twice`.
+fn struct_chain(leaf: &str, depth: usize, twice: bool) -> String {
+    let mut structs = format!("struct S0 {{ {leaf} }}\n");
+    for i in 1..=depth {
+        let second = if twice {
+            format!(" S{} b;", i - 1)
+        } else {
+            String::new()
+        };
+        structs += &format!("struct S{i} {{ S{} a;{second} }}\n", i - 1);
+    }
+    structs
+}
+
+#[test]
+fn a_type_nested_past_64_levels_is_counted_whole() {
+    let deep = struct_chain("int[2000] x;", 70, false);
+    let parameter = format!(
+        "{deep}contract C(S70 x, pubkey owner) {{ function spend(signature s) {{ require(checkSig(s, owner)); }} }}"
+    );
+    let error = compile_error(&parameter);
+    assert!(error.contains("'x' holds 2000 stack items"), "{error}");
+    let witness = format!(
+        "{deep}contract C(pubkey owner) {{ function spend(S70 x, signature s) {{ require(checkSig(s, owner)); }} }}"
+    );
+    let error = compile_error(&witness);
+    assert!(error.contains("witness of 2001 items"), "{error}");
+    // Doubling 40 times below a deep wrapper is measured, not expanded.
+    let mut wide = struct_chain("int a;", 40, true);
+    wide += "struct T0 { S40 a; }\n";
+    for i in 1..=60 {
+        wide += &format!("struct T{i} {{ T{} a; }}\n", i - 1);
+    }
+    let started = Instant::now();
+    let error = compile_error(&format!(
+        "{wide}contract C(T60 big, pubkey owner) {{ function spend(signature s) {{ require(checkSig(s, owner)); }} }}"
+    ));
+    assert!(error.contains("above the VM limit"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
