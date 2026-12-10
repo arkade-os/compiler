@@ -1132,19 +1132,47 @@ fn solve(smt: &str) -> Result<Vec<String>, String> {
     Ok(answer.lines().map(str::to_string).collect())
 }
 
-fn holds(lhs: &[Token], rhs: &[Token], assumed: &Assumption) -> Result<(), String> {
-    let answers = solve(&query(lhs, rhs, assumed)?)?;
+/// Why Z3 did not prove a rewrite.
+#[derive(Debug, Clone)]
+pub enum Unproven {
+    /// Z3 found items on which the two sides differ.
+    Refuted,
+    /// Z3 answered neither way.
+    GaveUp,
+    /// The rewrite or the solver could not be set up.
+    Failed(String),
+}
+
+impl std::fmt::Display for Unproven {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unproven::Refuted => f.write_str("the solver found items it cannot tell apart"),
+            Unproven::GaveUp => f.write_str("the solver gave up"),
+            Unproven::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+impl From<Unproven> for String {
+    fn from(unproven: Unproven) -> String {
+        unproven.to_string()
+    }
+}
+
+fn holds(lhs: &[Token], rhs: &[Token], assumed: &Assumption) -> Result<(), Unproven> {
+    let query = query(lhs, rhs, assumed).map_err(Unproven::Failed)?;
+    let answers = solve(&query).map_err(Unproven::Failed)?;
     match answers.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["sat", "unsat"] => Ok(()),
-        ["sat", "sat"] => Err("the solver found items it cannot tell apart".to_string()),
-        _ => Err("the solver gave up".to_string()),
+        ["sat", "sat"] => Err(Unproven::Refuted),
+        _ => Err(Unproven::GaveUp),
     }
 }
 
 /// When Z3 proves that `rhs` can replace `lhs` in `domain`, the least it had to assume about
 /// each item; else why the rewrite is not proven.
-pub fn prove(lhs: &[Token], rhs: &[Token], domain: Domain) -> Result<Assumption, String> {
-    let mut assumed = Assumption::uniform(domain, depth(lhs)?);
+pub fn prove(lhs: &[Token], rhs: &[Token], domain: Domain) -> Result<Assumption, Unproven> {
+    let mut assumed = Assumption::uniform(domain, depth(lhs).map_err(Unproven::Failed)?);
     holds(lhs, rhs, &assumed)?;
     let weaker = |assumed: &Assumption| holds(lhs, rhs, assumed).is_ok();
     if assumed.fits {
@@ -1181,7 +1209,7 @@ mod tests {
     }
 
     fn prove(lhs: &[Opcode], rhs: &[Opcode], domain: Domain) -> Result<Assumption, String> {
-        super::prove(&script(lhs), &script(rhs), domain)
+        super::prove(&script(lhs), &script(rhs), domain).map_err(String::from)
     }
 
     fn solver() -> bool {
