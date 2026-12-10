@@ -7,12 +7,10 @@ mod back;
 mod compiler;
 pub mod diagnostics;
 mod front;
-mod imports;
 mod language;
 pub mod lint;
 mod middle;
 pub mod models;
-mod parser;
 mod session;
 mod support;
 pub mod symbols;
@@ -22,8 +20,10 @@ pub mod vm;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 
+use front::sources;
+
 pub use diagnostics::{Diagnostic, Severity, Span};
-pub use imports::Analysis;
+pub use front::sources::Analysis;
 pub use language::types::ArkType;
 pub use models::{
     Contract, ContractJson, Expression, Function, Parameter, StructDefinition, WitnessElement,
@@ -95,7 +95,7 @@ pub fn compile_file_with_options(
     path: impl AsRef<Path>,
     options: CompileOptions,
 ) -> Result<ContractJson, Error> {
-    imports::compile_file(path.as_ref(), options).map_err(Error)
+    sources::compile_file(path.as_ref(), options).map_err(Error)
 }
 
 /// Compile an entry file from an in-memory map of relative paths to source text.
@@ -103,7 +103,7 @@ pub fn compile_sources(
     entry: &str,
     files: &BTreeMap<String, String>,
 ) -> Result<ContractJson, Error> {
-    imports::compile_sources(entry, files, CompileOptions::default()).map_err(Error)
+    sources::compile_sources(entry, files, CompileOptions::default()).map_err(Error)
 }
 
 /// Compile in-memory sources with per-call options.
@@ -112,7 +112,7 @@ pub fn compile_sources_with_options(
     files: &BTreeMap<String, String>,
     options: CompileOptions,
 ) -> Result<ContractJson, Error> {
-    imports::compile_sources(entry, files, options).map_err(Error)
+    sources::compile_sources(entry, files, options).map_err(Error)
 }
 
 /// Parse, resolve imports, type and validate `entry` from an in-memory map of
@@ -132,13 +132,13 @@ pub fn compile_sources_with_options(
 /// assert_eq!(artifact.name, "C");
 /// ```
 pub fn analyze(entry: &str, files: &BTreeMap<String, String>) -> Analysis {
-    imports::analyze(entry, files, true)
+    sources::analyze(entry, files, true)
 }
 
 /// [`analyze`] for an entry file and its imports on the filesystem; diagnostics name files by
 /// absolute path.
 pub fn analyze_file(path: impl AsRef<Path>) -> Analysis {
-    imports::analyze_file(path.as_ref(), &[], true)
+    sources::analyze_file(path.as_ref(), &[], true)
 }
 
 /// [`analyze_file`], looking an import that does not start with `./` or `../`, and names no
@@ -148,7 +148,7 @@ pub fn analyze_file_with_include_paths(
     path: impl AsRef<Path>,
     include_paths: &[PathBuf],
 ) -> Analysis {
-    imports::analyze_file(path.as_ref(), include_paths, true)
+    sources::analyze_file(path.as_ref(), include_paths, true)
 }
 
 /// Every parse, validation and type diagnostic for `entry`, without writing
@@ -158,7 +158,7 @@ pub fn analyze_file_with_include_paths(
 /// Diagnostics from imports name the imported file. `entry` may be a library
 /// or abstract contract file.
 pub fn check(entry: &str, files: &BTreeMap<String, String>) -> Vec<Diagnostic> {
-    imports::check_sources(entry, files)
+    sources::check_sources(entry, files)
 }
 
 /// Every builtin function and `tx`/`this` member as JSON: its parameters, its result or type,

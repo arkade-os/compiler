@@ -11,8 +11,8 @@ use crate::back;
 use crate::back::tapscript;
 use crate::diagnostics::{self, Diagnostic, Span, Suggestion};
 use crate::front::program;
+use crate::front::sources;
 use crate::front::types::legacy_ast;
-use crate::imports;
 use crate::language::types::ArkType;
 use crate::lint::{self, Lints};
 use crate::middle::{ir, lowering};
@@ -35,7 +35,7 @@ pub(crate) use crate::front::constants::legacy_ast_folding::{
 use crate::vm::limits::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
 
 pub fn compile(source_code: &str) -> Result<ContractJson, String> {
-    imports::compile_sources(
+    sources::compile_sources(
         "main.ark",
         &BTreeMap::from([("main.ark".to_string(), source_code.to_string())]),
         crate::CompileOptions::default(),

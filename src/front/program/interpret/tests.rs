@@ -6,7 +6,7 @@ use std::{env, fs, slice};
 use serde_json::{json, Value as Json};
 
 use super::*;
-use crate::imports::{self, Analysis};
+use crate::front::sources::{self, Analysis};
 use crate::models::ContractJson;
 use crate::CompileOptions;
 
@@ -17,7 +17,7 @@ const KEPT: usize = 40;
 
 fn analyze_source(source: &str) -> Analysis {
     let files = BTreeMap::from([("main.ark".to_string(), source.to_string())]);
-    imports::analyze("main.ark", &files, false)
+    sources::analyze("main.ark", &files, false)
 }
 
 fn entry_functions(program: &Program, file: super::super::FileId) -> Vec<DefId> {
@@ -741,7 +741,7 @@ fn differential(files: &[PathBuf], coverage: &mut Coverage) -> Vec<Json> {
             .unwrap_or(file)
             .display()
             .to_string();
-        let analysis = imports::analyze_file(file, &[], false);
+        let analysis = sources::analyze_file(file, &[], false);
         let Ok(artifact) = analysis.compile(CompileOptions::default()) else {
             coverage
                 .skipped

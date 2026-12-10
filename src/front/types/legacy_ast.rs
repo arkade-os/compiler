@@ -708,7 +708,7 @@ pub(crate) fn static_byte_width(expr: &Expression) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parser;
+    use crate::front::syntax::parser;
 
     #[test]
     fn only_asset_groups_have_group_members() {

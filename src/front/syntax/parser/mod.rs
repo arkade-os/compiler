@@ -24,7 +24,7 @@ use crate::models::{
 };
 
 #[derive(Parser)]
-#[grammar = "parser/grammar.pest"]
+#[grammar = "front/syntax/parser/grammar.pest"]
 pub struct ArkadeParser;
 
 mod casts;

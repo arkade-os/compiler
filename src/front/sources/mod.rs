@@ -13,14 +13,15 @@ use crate::compiler::error::{CompileError, InternalError};
 use crate::diagnostics::codes;
 use crate::diagnostics::{self, Diagnostic, Severity, Span};
 use crate::front::program;
+use crate::front::syntax::parser;
+use crate::front::syntax::parser::ParseError;
 use crate::language::types::ArkType;
 use crate::lint::{Level, Levels, Lints};
 use crate::models::{
     self, Contract, ContractJson, ExprKind, Expression, LocatedStatement, SourceBundle, Statement,
 };
-use crate::parser::ParseError;
 use crate::symbols::Symbols;
-use crate::{compiler, parser, validator};
+use crate::{compiler, validator};
 
 mod inheritance;
 mod instance;

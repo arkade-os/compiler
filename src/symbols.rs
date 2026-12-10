@@ -6,10 +6,10 @@ use std::collections::{HashMap, HashSet};
 use crate::diagnostics::Span;
 use crate::front::program;
 use crate::front::program::body::{Body, BodySourceMap, ExprId, Local, LocalId, Stmt, StmtId};
+use crate::front::syntax::parser;
 use crate::front::types::typeck::Types;
 use crate::language::types::ArkType;
 use crate::models::TypeName;
-use crate::parser;
 use crate::support::arena::Arena;
 
 /// What a [`Definition`] declares.

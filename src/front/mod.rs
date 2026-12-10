@@ -2,4 +2,6 @@
 
 pub(crate) mod constants;
 pub(crate) mod program;
+pub(crate) mod sources;
+pub(crate) mod syntax;
 pub(crate) mod types;

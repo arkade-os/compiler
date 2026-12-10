@@ -1,7 +1,7 @@
 use super::body::{Expr, Res, Root, Stmt, StmtId};
 use super::ty::Ty;
 use super::*;
-use crate::parser;
+use crate::front::syntax::parser;
 
 /// A file's path, its source and the imports it lists.
 type Source<'a> = (&'a str, &'a str, Vec<(String, Selection)>);

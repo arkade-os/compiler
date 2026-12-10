@@ -27,8 +27,8 @@ Preserve unrelated worktree changes. Do not edit secrets or Git internals. Do no
 
 This is a Cargo workspace whose only member is the compiler crate at the repository root.
 
-- `src/parser/grammar.pest` defines the language grammar.
-- `src/parser/` maps source text into the AST.
+- `src/front/syntax/parser/grammar.pest` defines the language grammar.
+- `src/front/syntax/parser/` maps source text into the AST.
 - `src/models/mod.rs` contains AST and public artifact models.
 - `src/compiler/` emits Arkade Script and tapscript assembly.
 - `src/types/` types every expression once; `src/validator/` enforces semantic and artifact invariants.
@@ -45,7 +45,7 @@ Source and tests are authoritative when README examples or generated output disa
 
 Language changes commonly cross the grammar, parser, models, types or validator, compiler emission, and tests. Trace the actual flow and change only the layers the behavior needs.
 
-PEG alternative order changes parsing behavior. Review nearby alternatives and add focused parser coverage when editing `src/parser/grammar.pest`.
+PEG alternative order changes parsing behavior. Review nearby alternatives and add focused parser coverage when editing `src/front/syntax/parser/grammar.pest`.
 
 Treat public artifact shapes in `src/models/mod.rs`, assembly generation in `src/compiler/`, dependencies in `Cargo.toml`, and deployment workflows as high-risk interfaces. Check downstream consumers and compatibility before changing them.
 

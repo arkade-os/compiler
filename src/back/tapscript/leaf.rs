@@ -6,13 +6,13 @@ use std::result;
 
 use crate::compiler::error::CompileError;
 use crate::front::constants::legacy_ast_evaluation::{self, constant_value};
+use crate::front::syntax::parser::ParseError;
 use crate::language::constants::ConstantError;
 use crate::language::types::ArkType;
 use crate::models::{
     Constant, Contract, ExprKind, Expression, KeyExpr, Parameter, Path, TapCheck, TapItem, TapKey,
     TapOperand, TapRequire,
 };
-use crate::parser::ParseError;
 
 type Result<T, E = ParseError> = result::Result<T, E>;
 

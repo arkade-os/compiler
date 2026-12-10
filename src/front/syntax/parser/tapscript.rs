@@ -362,8 +362,8 @@ fn parse_tap_key(pair: Pair<Rule>) -> Result<TapKey> {
 mod tests {
     //! Parser-level tests for the `tapscript` modifier: AST routing, not ABI output.
     use crate::compiler::error::CompileErrorKind;
+    use crate::front::syntax::parser::ParseError;
     use crate::models::{Contract, HashFn, KeyExpr, Path, TapItem, TapOperand};
-    use crate::parser::ParseError;
 
     fn parse(src: &str) -> Contract {
         super::super::parse(src).expect("parse should succeed")

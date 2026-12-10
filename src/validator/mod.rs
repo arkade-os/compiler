@@ -263,13 +263,13 @@ mod tests {
 
     use super::*;
     use crate::diagnostics::Span;
+    use crate::front::syntax::parser;
     use crate::language::builtins;
     use crate::models::ContractJson;
     use crate::models::ExprKind;
     use crate::models::{self, ARTIFACT_FORMAT_VERSION};
     use crate::models::{AbiFunctionGroup, AbiLeaf, Contract, Function, Parameter, WitnessElement};
     use crate::models::{LocatedStatement, Statement};
-    use crate::parser;
 
     #[test]
     fn output_validation_checks_constructor_placeholders() {

@@ -3,10 +3,10 @@
 use std::{error, fmt};
 
 use crate::diagnostics::{Diagnostic, Span};
-use crate::imports::LoadError;
+use crate::front::sources::LoadError;
+use crate::front::syntax::parser::ParseError;
 use crate::language::constants::ConstantError;
 use crate::models::{LayoutError, LoopRangeError};
-use crate::parser::ParseError;
 use crate::validator::ValidationError;
 use crate::vm::limits::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
 

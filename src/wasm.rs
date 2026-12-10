@@ -8,9 +8,10 @@ use std::rc::Rc;
 
 use wasm_bindgen::prelude::*;
 
+use crate::compiler;
 use crate::diagnostics::{self, Lines, Span};
+use crate::front::sources;
 use crate::symbols::{Definition, SymbolKind};
-use crate::{compiler, imports};
 
 /// Sends Rust panic messages to the browser console.
 #[wasm_bindgen(start)]
@@ -82,7 +83,7 @@ pub fn compile_sources_with_diagnostics(
     let options = crate::CompileOptions {
         optimize: optimize.unwrap_or(true),
     };
-    let analysis = imports::analyze(entry, &files, false);
+    let analysis = sources::analyze(entry, &files, false);
     let mut diagnostics = analysis.diagnostics();
     let (mut artifact, mut debug, mut contracts, mut contracts_debug) = (None, None, None, None);
     let failed = diagnostics
@@ -137,7 +138,7 @@ pub fn check_sources(entry: &str, files: &str, optimize: Option<bool>) -> Result
     let options = crate::CompileOptions {
         optimize: optimize.unwrap_or(true),
     };
-    let analysis = imports::analyze(entry, &files, false);
+    let analysis = sources::analyze(entry, &files, false);
     let mut index = HashMap::new();
     let diagnostics: Vec<_> = analysis
         .check(options)
@@ -160,7 +161,7 @@ fn compile_project(
     let options = crate::CompileOptions {
         optimize: optimize.unwrap_or(true),
     };
-    imports::compile_sources(entry, &files, options)
+    sources::compile_sources(entry, &files, options)
 }
 
 /// The analysis of `entry`, made relative, in the `files` JSON, kept while both stay the same.
@@ -171,7 +172,7 @@ fn analyzed(entry: &str, files: &str) -> Result<(String, Rc<crate::Analysis>), S
         static ANALYZED: RefCell<Option<(String, String, Rc<crate::Analysis>)>> =
             Default::default();
     }
-    let entry = imports::relative_path(entry).map_err(|error| error.to_string())?;
+    let entry = sources::relative_path(entry).map_err(|error| error.to_string())?;
     let analysis = ANALYZED.with_borrow_mut(|analyzed| match analyzed {
         Some((e, f, analysis)) if *e == entry && f == files => Ok(analysis.clone()),
         _ => {

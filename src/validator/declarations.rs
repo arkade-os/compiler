@@ -11,8 +11,8 @@ use crate::front::program::body::{
     Body, BodySourceMap, Local, LocalId, Res, Root, Stmt, StmtId, Type,
 };
 use crate::front::program::{DefId, DefKind, FileId, Program};
+use crate::front::syntax::parser;
 use crate::models::{self, TypeName, RESERVED_NAMES};
-use crate::parser;
 use crate::support::arena::Arena;
 
 pub(super) struct Declarations<'a> {

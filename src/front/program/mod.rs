@@ -16,9 +16,9 @@ use crate::front::types::typeck;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::diagnostics::Span;
+use crate::front::syntax::parser::Selection;
 use crate::language::constants::ConstantError;
 use crate::models::{Attribute, Contract, Function, TypeName};
-use crate::parser::Selection;
 use crate::support::arena::{Arena, Idx};
 use body::{Body, BodySourceMap, Key, Res, Root, StmtId, TapBody, TapCheck, Type};
 pub(crate) use inherit::{Base, Binding, Instance};
