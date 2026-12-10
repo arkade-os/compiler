@@ -10,9 +10,9 @@ use crate::back::tapscript::{default_leaves, offchain_leaves, shared_tweak_func}
 use crate::diagnostics::Span;
 use crate::front::program::body::{Expr, ExprId, Stmt, StmtId};
 use crate::front::program::{FileId, Program};
+use crate::front::rules::body::{checkers, Checker};
 use crate::language::properties::{InputProperty, OutputProperty, ThisProperty, TxProperty};
 use crate::models::{AssetLookupSource, Contract, KeyExpr, TapItem};
-use crate::validator::body::{checkers, Checker};
 
 /// An output the function constrains at a fixed place; outputs at a computed index are not
 /// tracked.

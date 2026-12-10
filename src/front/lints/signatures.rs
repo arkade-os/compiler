@@ -8,8 +8,8 @@ use super::{Finding, FindingKind};
 use crate::diagnostics::Span;
 use crate::front::program::body::{Expr, ExprId, LocalId, Res, Stmt, StmtId, Target};
 use crate::front::program::{FileId, Program};
+use crate::front::rules::body::{checkers, Checker};
 use crate::language::operators::{BinaryOperator, UnaryOperator};
-use crate::validator::body::{checkers, Checker};
 
 pub(super) fn check(program: &Program, file: FileId, findings: &mut Vec<Finding>) {
     for (at, statements) in checkers(program, file) {

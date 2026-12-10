@@ -31,7 +31,7 @@ This is a Cargo workspace whose only member is the compiler crate at the reposit
 - `src/front/syntax/parser/` maps source text into the AST.
 - `src/models/mod.rs` contains AST and public artifact models.
 - `src/compiler/` emits Arkade Script and tapscript assembly.
-- `src/types/` types every expression once; `src/validator/` enforces semantic and artifact invariants.
+- `src/front/types/` types every expression once; `src/front/rules/` enforces semantic and artifact invariants.
 - `src/main.rs`, `src/lib.rs`, and `src/wasm.rs` expose the CLI, Rust API, and optional WASM API.
 - `tests/` contains integration and regression coverage.
 - `examples/` contains source contracts used by tests and the playground.

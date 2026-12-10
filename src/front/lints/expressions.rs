@@ -4,10 +4,10 @@ use super::walk::{Visitor, Walk};
 use super::{Finding, FindingKind};
 use crate::front::program::body::{Expr, ExprId, Res};
 use crate::front::program::{DefKind, FileId, Program};
+use crate::front::rules::body::{checkers, Checker};
 use crate::language::operators::BinaryOperator;
 use crate::language::types::ArkType;
 use crate::models::{Contract, HashFn, KeyExpr, TapItem, TypeName};
-use crate::validator::body::{checkers, Checker};
 
 pub(super) fn check(
     contract: &Contract,

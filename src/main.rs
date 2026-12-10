@@ -8,7 +8,7 @@ use std::{env, fs, iter, process};
 
 use arkade_compiler::diagnostics::codes::ErrorCode;
 use arkade_compiler::diagnostics::Lines;
-use arkade_compiler::lint::{Level, Levels, Lint};
+use arkade_compiler::lints::{Level, Levels, Lint};
 use arkade_compiler::models::ContractJson;
 use arkade_compiler::{
     analyze_file_with_include_paths, diagnostics, Analysis, CompileOptions, Severity,

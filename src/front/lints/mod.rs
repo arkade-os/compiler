@@ -5,8 +5,8 @@
 
 use crate::diagnostics::{Diagnostic, Span};
 use crate::front::program;
+use crate::front::rules::body::Checker;
 use crate::models::{Contract, NamedTapscript, TapItem, TapOperand};
-use crate::validator::body::Checker;
 
 pub(crate) mod attributes;
 mod expressions;

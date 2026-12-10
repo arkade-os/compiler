@@ -315,7 +315,7 @@ fn all_examples_compile_and_satisfy_invariants() {
 
 #[test]
 fn no_example_has_a_security_finding() {
-    use arkade_compiler::lint::Category;
+    use arkade_compiler::lints::Category;
     for path in collect_ark_files(&examples_dir()) {
         let findings: Vec<_> = arkade_compiler::analyze_file(&path)
             .diagnostics()

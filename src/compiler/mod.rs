@@ -10,18 +10,18 @@ use sha2::{Digest, Sha256};
 use crate::back;
 use crate::back::tapscript;
 use crate::diagnostics::{self, Diagnostic, Span, Suggestion};
+use crate::front::lints::{self, Lints};
 use crate::front::program;
+use crate::front::rules;
 use crate::front::sources;
 use crate::front::types::legacy_ast;
 use crate::language::types::ArkType;
-use crate::lint::{self, Lints};
 use crate::middle::{ir, lowering};
 use crate::models::{
     self, ArkadeScript, CompilerInfo, Contract, ContractJson, Cost, Function, FunctionInput,
     LocatedStatement, Parameter, Path, SourceBundle, SourceRange, Statement, StructDefinition,
     TypeName, ARTIFACT_FORMAT_VERSION, RESERVED_PLACEHOLDERS,
 };
-use crate::validator;
 use crate::vm::assembly::{Op, Spanned};
 use crate::vm::Opcode;
 use error::{CompileError, CompileErrorKind, InternalError};
@@ -57,7 +57,7 @@ pub(crate) fn prepare(
     file: &str,
 ) -> Result<Prepared, Vec<Diagnostic>> {
     legacy_ast::annotate(contract);
-    let ast_issues = validator::validate(checked, require_entrypoint);
+    let ast_issues = rules::validate(checked, require_entrypoint);
     if !ast_issues.is_empty() {
         return Err(ast_issues
             .iter()
@@ -104,7 +104,7 @@ pub(crate) fn prepare(
         return Err(leaf_errors);
     }
     Ok(Prepared {
-        lints: lint::check(contract, checked),
+        lints: lints::check(contract, checked),
         leaves,
     })
 }
@@ -253,7 +253,7 @@ pub(crate) fn emit(
     json.functions = tapscript::build_function_groups(contract, leaves, scripts)?;
     json.structs = used_structs(&json, &contract.structs);
 
-    let output_issues = validator::validate_output(&json);
+    let output_issues = rules::validate_output(&json);
     if !output_issues.is_empty() {
         return Err(CompileErrorKind::OutputValidation {
             errors: output_issues,

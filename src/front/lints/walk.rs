@@ -3,7 +3,7 @@
 
 use crate::diagnostics::Span;
 use crate::front::program::body::{Expr, ExprId, Res, StmtId};
-use crate::validator::body::Checker;
+use crate::front::rules::body::Checker;
 
 /// What a lint sees during a [`Walk`]; `at` is the body being walked, a helper's inside one.
 pub(super) trait Visitor {

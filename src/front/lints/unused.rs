@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use super::{Finding, FindingKind};
 use crate::front::program::body::Stmt;
 use crate::front::program::{Binding, DefId, DefKind, FileId, Instance, Program};
-use crate::validator::body::checkers;
-use crate::validator::liveness::{live_reads, tapscript_reads};
+use crate::front::rules::body::checkers;
+use crate::front::rules::liveness::{live_reads, tapscript_reads};
 
 pub(super) fn check(program: &Program, file: FileId, findings: &mut Vec<Finding>) {
     let Some(owner) = program.files[file].contract else {

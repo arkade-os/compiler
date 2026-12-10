@@ -9,19 +9,20 @@ use std::path::{self, Component, Path, PathBuf};
 use std::{error, fmt, fs, iter, mem};
 
 use crate::back;
+use crate::compiler;
 use crate::compiler::error::{CompileError, InternalError};
 use crate::diagnostics::codes;
 use crate::diagnostics::{self, Diagnostic, Severity, Span};
+use crate::front::lints::{Level, Levels, Lints};
 use crate::front::program;
+use crate::front::rules;
 use crate::front::syntax::parser;
 use crate::front::syntax::parser::ParseError;
 use crate::language::types::ArkType;
-use crate::lint::{Level, Levels, Lints};
 use crate::models::{
     self, Contract, ContractJson, ExprKind, Expression, LocatedStatement, SourceBundle, Statement,
 };
 use crate::symbols::Symbols;
-use crate::{compiler, validator};
 
 mod inheritance;
 mod instance;
@@ -1135,7 +1136,7 @@ impl Loaded {
             .file(path)
             .expect("a loaded file is in the HIR");
         let checked = (&self.program, file);
-        let compiled = match validator::validate(checked, true).first() {
+        let compiled = match rules::validate(checked, true).first() {
             Some(issue) => {
                 let file = issue.file.as_deref().unwrap_or(path);
                 let source = files.get(file).map_or("", String::as_str);
@@ -1811,7 +1812,7 @@ fn reserved(alias: &str) -> bool {
     models::is_builtin_type(alias)
         || models::is_builtin_struct(alias)
         || models::RESERVED_PLACEHOLDERS.contains(&alias)
-        || validator::is_reserved_word(alias)
+        || rules::is_reserved_word(alias)
 }
 
 /// Rename the struct in `ty` by `names`.

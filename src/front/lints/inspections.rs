@@ -8,9 +8,9 @@ use super::{Finding, FindingKind};
 use crate::diagnostics::Span;
 use crate::front::program::body::{access_root, Expr, ExprId, Stmt, StmtId, Target};
 use crate::front::program::{FileId, Program};
+use crate::front::rules::body::{checkers, Checker};
 use crate::language::properties::{InputProperty, OutputProperty, ThisProperty};
 use crate::models::AssetLookupSource;
-use crate::validator::body::{checkers, Checker};
 
 /// The `if` arms a read sits in, as (if id, then-arm) pairs.
 type Arms = Vec<(usize, bool)>;

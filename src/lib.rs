@@ -8,19 +8,19 @@ mod compiler;
 pub mod diagnostics;
 mod front;
 mod language;
-pub mod lint;
 mod middle;
 pub mod models;
 mod session;
 mod support;
 pub mod symbols;
-mod validator;
 pub mod vm;
 
 #[cfg(feature = "wasm")]
 pub mod wasm;
 
 use front::sources;
+
+pub use front::lints;
 
 pub use diagnostics::{Diagnostic, Severity, Span};
 pub use front::sources::Analysis;
