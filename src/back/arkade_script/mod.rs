@@ -1,6 +1,7 @@
 //! Arkade Script: the stack machine's program for a function, printed as the assembly the
 //! artifact holds.
 
+pub mod rules;
 #[cfg(test)]
 mod tests;
 
@@ -15,7 +16,7 @@ pub(crate) use crate::back::stack_machine::validation::equivalent;
 
 /// A block's size in Arkade Script: its bytes after peephole.
 pub(crate) fn cost(block: Block) -> usize {
-    stack_layout::bytes(&peephole::peephole(block))
+    stack_layout::bytes(&peephole::peephole(block, rules::TABLES))
 }
 
 /// The Arkade Script for `function`, checked against it: the shortest order after peephole, or
@@ -52,7 +53,7 @@ pub(crate) fn cheapest(function: &Function, repush: bool) -> Result<Block, Strin
     for order in stack_layout::orders(repush) {
         let block = match stack_layout::schedule_in(function, order, &cost) {
             Err(error) if error == OVERFLOW => continue,
-            block => peephole::peephole(block?),
+            block => peephole::peephole(block?, rules::TABLES),
         };
         let size = stack_layout::bytes(&block);
         if best.as_ref().is_none_or(|(least, _)| size < *least) {

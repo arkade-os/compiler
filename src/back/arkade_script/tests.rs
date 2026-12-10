@@ -237,11 +237,11 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
                     function.name,
                     print(&script)
                 );
-                let optimized = super::peephole::peephole(script.clone());
+                let optimized = super::peephole::peephole(script.clone(), super::rules::TABLES);
                 assert_eq!(validate(function, &optimized), Ok(()), "{}", function.name);
-                let without = super::peephole::peephole(unmarked(&script));
+                let without = super::peephole::peephole(unmarked(&script), super::rules::TABLES);
                 assert_eq!(unmarked(&optimized), without, "{}", function.name);
-                let cost = |script| bytes(&super::peephole::peephole(script));
+                let cost = |script| bytes(&super::peephole::peephole(script, super::rules::TABLES));
                 let costs = orders(false).map(|order| schedule_in(function, order, &cost));
                 let costs = costs.map(|block| block.map(cost).expect("an order fails"));
                 assert_eq!(cost(script), costs.min().unwrap());
@@ -352,7 +352,10 @@ fn the_peephole_rewrites_each_straight_run_of_the_tree() {
     ];
     let expected =
         "OP_DUP OP_1 OP_IF OP_SWAP OP_ELSE OP_ROT OP_ENDIF OP_ROLL OP_1ADD OP_EQUALVERIFY";
-    assert_eq!(print(&super::peephole::peephole(block)), expected);
+    assert_eq!(
+        print(&super::peephole::peephole(block, super::rules::TABLES)),
+        expected
+    );
 }
 
 #[test]

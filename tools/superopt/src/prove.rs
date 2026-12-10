@@ -1522,12 +1522,26 @@ mod tests {
         if !solver() {
             return;
         }
-        let dropped = arkade_compiler::BOOLEAN_RESULTS.map(|op| (vec![op, NotEqual0], vec![op]));
-        let table = arkade_compiler::REWRITES
+        let dropped = arkade_compiler::BOOLEAN_RESULTS.map(|op| {
+            (
+                vec![op, NotEqual0],
+                vec![op],
+                arkade_compiler::Domain::Bytes,
+            )
+        });
+        let table = arkade_compiler::TABLES
             .iter()
-            .map(|(from, to)| (from.to_vec(), to.to_vec()));
-        for (from, to) in table.chain(dropped) {
-            let assumed = prove(&from, &to, Domain::Bytes);
+            .copied()
+            .flatten()
+            .map(|rule| (rule.from.to_vec(), rule.to.to_vec(), rule.domain));
+        for (from, to, domain) in table.chain(dropped) {
+            let domain = match domain {
+                arkade_compiler::Domain::Bytes => Domain::Bytes,
+                arkade_compiler::Domain::Num => Domain::Num,
+                arkade_compiler::Domain::Int => Domain::Int,
+                arkade_compiler::Domain::Bool => Domain::Bool,
+            };
+            let assumed = prove(&from, &to, domain);
             assert_eq!(
                 assumed.map(|assumed| assumed.to_string()),
                 Ok(String::new()),

@@ -41,6 +41,11 @@ macro_rules! opcodes {
             $($variant),*
         }
 
+        /// Each opcode by its assembly spelling, as rewrite rules name them.
+        impl Opcode {
+            $(pub const $name: Opcode = Opcode::$variant;)*
+        }
+
         impl Opcode {
             /// The assembly spelling, such as `OP_EQUAL`.
             pub const fn name(self) -> &'static str {

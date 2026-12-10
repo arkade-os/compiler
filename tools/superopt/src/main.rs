@@ -40,7 +40,7 @@ enum Command {
             allow_negative_numbers = true
         )]
         consts: Vec<String>,
-        /// Print the rewrites as entries of the compiler's rewrite table.
+        /// Print the rewrites as entries of the compiler's `rules!` tables.
         #[arg(long)]
         rust: bool,
         /// Ask Z3 to prove each rewrite that moves alone do not prove.
@@ -393,7 +393,11 @@ fn learn(
             let proof = proof.clone();
             let mut tokens = rule.lhs.iter().chain(&rule.rhs);
             if rust && tokens.all(|token| matches!(token, Token::Op(_))) {
-                println!("(&{:?}, &{:?}),", rule.lhs, rule.rhs);
+                let rhs = match rule.rhs.is_empty() {
+                    true => String::new(),
+                    false => format!(" {}", asm(&rule.rhs)),
+                };
+                println!("{}: {} =>{rhs};", domain.name(), asm(&rule.lhs));
             } else if !rust {
                 let holds = matches!(rule.verdict, Verdict::Equivalent { proven: true, .. })
                     || matches!(proof, Some(Ok(_)));

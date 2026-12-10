@@ -24,15 +24,17 @@ pub use front::syntax::ast;
 pub use products::artifact;
 pub use products::editor::symbols;
 
+/// The optimizer's peephole rewrites, exposed so that `tools/superopt` can prove them.
+#[doc(hidden)]
+pub use back::arkade_script::rules::TABLES;
+pub use back::stack_machine::peephole::{Domain, Rule};
 pub use diagnostics::{Diagnostic, Severity, Span};
 pub use front::syntax::ast::{Contract, Expression, Function, Parameter, StructDefinition};
 pub use language::types::ArkType;
 pub use pipeline::Analysis;
 pub use products::artifact::{ContractJson, WitnessElement};
 pub use session::CompileOptions;
-/// The optimizer's peephole rewrites, exposed so that `tools/superopt` can prove them.
-#[doc(hidden)]
-pub use vm::rewrites::{BOOLEAN_RESULTS, REWRITES};
+pub use vm::rewrites::BOOLEAN_RESULTS;
 
 /// A failed `compile*` call, which displays the error located in its file.
 #[derive(Clone)]
