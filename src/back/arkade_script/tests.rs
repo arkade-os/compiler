@@ -1,4 +1,4 @@
-use super::{asm, compile, print};
+use super::{asm, compile, cost, print};
 use crate::back::stack_machine::stack_layout::{bytes, orders, schedule_in, Order};
 use crate::back::stack_machine::validation::{checked_peak, trace_script, validate, Term, Terms};
 use crate::back::stack_machine::{stack_layout, Block, Item, Push};
@@ -219,7 +219,7 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
                 .expect("lowers")
                 .passes(CompileOptions::default());
             for (_, function) in module.functions.iter() {
-                let Ok(script) = stack_layout::schedule(function, false) else {
+                let Ok(script) = stack_layout::schedule(function, false, &cost) else {
                     continue;
                 };
                 let result = validate(function, &script);
@@ -236,7 +236,7 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
                 let without = super::peephole::peephole(unmarked(&script));
                 assert_eq!(unmarked(&optimized), without, "{}", function.name);
                 let cost = |script| bytes(&super::peephole::peephole(script));
-                let costs = orders(false).map(|order| schedule_in(function, order));
+                let costs = orders(false).map(|order| schedule_in(function, order, &cost));
                 let costs = costs.map(|block| block.map(cost).expect("an order fails"));
                 assert_eq!(cost(script), costs.min().unwrap());
                 scheduled += 1;
@@ -252,19 +252,14 @@ fn source_order_wins_where_dfs_moves_a_read_before_another() {
         require(bytes2int(tx.inputs[0].packet(2)) + 1 == bytes2int(tx.packet(2)));
     } }";
     let module = module(source);
-    let cost = |dfs| {
-        bytes(&super::peephole::peephole(
-            schedule_in(
-                spend(&module),
-                Order {
-                    dfs,
-                    ..Order::default()
-                },
-            )
-            .unwrap(),
-        ))
+    let size = |dfs| {
+        let order = Order {
+            dfs,
+            ..Order::default()
+        };
+        cost(schedule_in(spend(&module), order, &cost).unwrap())
     };
-    assert!(cost(false) < cost(true), "{} {}", cost(false), cost(true));
+    assert!(size(false) < size(true), "{} {}", size(false), size(true));
 }
 
 #[test]
@@ -284,7 +279,7 @@ fn scheduled_scripts_validate_where_operands_repeat_or_constants_are_large() {
     ];
     for source in sources {
         let module = module(source);
-        let script = stack_layout::schedule(spend(&module), false).expect("schedules");
+        let script = stack_layout::schedule(spend(&module), false, &cost).expect("schedules");
         assert_eq!(
             validate(spend(&module), &script),
             Ok(()),
@@ -300,7 +295,7 @@ fn the_arms_of_an_if_meet_on_the_cheaper_layout() {
         int x = a; if (b > 1) { x = b; } require(x < 9);
     } }";
     let module = module(source);
-    let script = stack_layout::schedule(spend(&module), false).expect("schedules");
+    let script = stack_layout::schedule(spend(&module), false, &cost).expect("schedules");
     assert_eq!(validate(spend(&module), &script), Ok(()));
     let expected =
         "OP_1 OP_PICK OP_1 OP_GREATERTHAN OP_IF OP_DROP OP_ELSE OP_NIP OP_ENDIF OP_9 OP_LESSTHAN";
@@ -320,7 +315,7 @@ fn a_large_constant_used_in_more_than_one_place_is_pushed_once() {
             }}"
         );
         let module = module(&source);
-        let script = stack_layout::schedule(spend(&module), false).expect("schedules");
+        let script = stack_layout::schedule(spend(&module), false, &cost).expect("schedules");
         assert_eq!(validate(spend(&module), &script), Ok(()));
         assert_eq!(
             print(&script).matches("<k>").count(),
@@ -633,11 +628,11 @@ fn an_if_on_a_negated_flag_takes_the_other_arm() {
         require(r < 9);
     } }";
     let flagged = module(source);
-    let script = stack_layout::schedule(spend(&flagged), false).unwrap();
+    let script = stack_layout::schedule(spend(&flagged), false, &cost).unwrap();
     assert_eq!(validate(spend(&flagged), &negate_ifs(script)), Ok(()));
     let raw = "contract C() { function spend(int a, int b) { if (a + b) { require(a > 1); } } }";
     let raw = module(raw);
-    let script = stack_layout::schedule(spend(&raw), false).unwrap();
+    let script = stack_layout::schedule(spend(&raw), false, &cost).unwrap();
     let error = validate(spend(&raw), &negate_ifs(script)).unwrap_err();
     assert!(
         error.contains("not apply [OP_ADD(in0, in1)] OP_VERIFY"),
@@ -655,7 +650,7 @@ fn counted_opcodes_take_their_count_as_an_operand() {
     }";
     let module = module(source);
     for (_, function) in module.functions.iter() {
-        let script = stack_layout::schedule(function, false).unwrap();
+        let script = stack_layout::schedule(function, false, &cost).unwrap();
         assert_eq!(validate(function, &script), Ok(()), "{}", function.name);
         let mut miscounted = script.clone();
         let counted = |item: &Item| matches!(item, Item::Op(Tunnel | EcPairing));
@@ -698,7 +693,7 @@ fn an_array_read_and_written_at_a_runtime_index_validates() {
     assert_eq!(printed.matches("OP_WITHIN").count(), 1, "{printed}");
     assert!(!printed.contains("OP_NUMEQUAL OP_"), "{printed}");
     assert!(printed.contains("OP_PUT"), "{printed}");
-    let mut unchecked = stack_layout::schedule(spend(&module), false).unwrap();
+    let mut unchecked = stack_layout::schedule(spend(&module), false, &cost).unwrap();
     let within = unchecked.iter().position(|item| *item == Item::Op(Within));
     let verify = unchecked
         .iter()
@@ -873,7 +868,7 @@ fn the_size_of_a_value_computed_once_schedules_in_every_order() {
         } }",
     );
     for order in orders(false) {
-        let script = schedule_in(spend(&module), order).expect("schedules");
+        let script = schedule_in(spend(&module), order, &cost).expect("schedules");
         assert_eq!(validate(spend(&module), &script), Ok(()));
     }
 }
@@ -1117,7 +1112,7 @@ fn sequential_ifs_keep_the_stack_bounded_in_every_order() {
         format!("contract C() {{ function spend(int x) {{ int y = 0; {ifs}require(y > 0); }} }}");
     let module = module(&source);
     for order in orders(false) {
-        let script = schedule_in(spend(&module), order).expect("schedules");
+        let script = schedule_in(spend(&module), order, &cost).expect("schedules");
         let peak = checked_peak(spend(&module), &script).expect("validates");
         assert!(peak < 16, "{peak}");
     }

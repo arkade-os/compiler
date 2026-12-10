@@ -17,20 +17,25 @@ use crate::CompileOptions;
 #[cfg(test)]
 pub(crate) use crate::back::stack_machine::validation::equivalent;
 
+/// A block's size in Arkade Script: its bytes after peephole.
+pub(crate) fn cost(block: Block) -> usize {
+    stack_layout::bytes(&peephole::peephole(block))
+}
+
 /// The Arkade Script for `function`, checked against it: the shortest order after peephole, or
 /// without `optimize` the one order that follows the source.
 pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Script, String> {
     let block = match options.optimize {
-        true => match stack_layout::schedule(function, false) {
-            Err(error) if error == OVERFLOW => stack_layout::schedule(function, true),
+        true => match stack_layout::schedule(function, false, &cost) {
+            Err(error) if error == OVERFLOW => stack_layout::schedule(function, true, &cost),
             block => block,
         }
         .map(peephole::peephole)?,
-        false => stack_layout::schedule_in(function, stack_layout::Order::SOURCE)?,
+        false => stack_layout::schedule_in(function, stack_layout::Order::SOURCE, &cost)?,
     };
     let peak = validation::checked_peak(function, &block)?;
     if options.optimize && peak > MAX_STACK_ITEMS {
-        let block = match stack_layout::schedule(function, true) {
+        let block = match stack_layout::schedule(function, true, &cost) {
             Err(error) if error == OVERFLOW => return Ok(Script { block, peak }),
             repushed => peephole::peephole(repushed?),
         };

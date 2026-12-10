@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::{mem, result};
 
-use super::peephole::peephole;
 use super::{Block, Item, Push, OVERFLOW};
 use crate::language::properties::GroupIoProperty;
 use crate::middle::ir::{Def, Function, InstId, InstKind, Literal, RegionId, ValueId};
@@ -14,6 +13,9 @@ use crate::vm::rewrites::COMMUTATIVE;
 use crate::vm::Opcode;
 
 type Result<T = ()> = result::Result<T, String>;
+
+/// What a schedule costs; the scheduler keeps the cheapest.
+pub(crate) type Cost<'a> = &'a dyn Fn(Block) -> usize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Slot {
@@ -63,23 +65,25 @@ pub(crate) fn orders(repush: bool) -> impl Iterator<Item = Order> {
     })
 }
 
-/// The shortest schedule after peephole, or [`OVERFLOW`] if every order overflows.
-pub(crate) fn schedule(function: &Function, repush: bool) -> Result<Block> {
-    let cost = |block: &Block| bytes(&peephole(block.clone()));
+/// The cheapest schedule by `cost`, or [`OVERFLOW`] if every order overflows.
+pub(crate) fn schedule(function: &Function, repush: bool, cost: Cost) -> Result<Block> {
     let mut best: Option<Block> = None;
     for order in orders(repush) {
-        let block = match schedule_in(function, order) {
+        let block = match schedule_in(function, order, cost) {
             Err(error) if error == OVERFLOW => continue,
             block => block?,
         };
-        if best.as_ref().is_none_or(|best| cost(&block) < cost(best)) {
+        if best
+            .as_ref()
+            .is_none_or(|best| cost(block.clone()) < cost(best.clone()))
+        {
             best = Some(block);
         }
     }
     best.ok_or_else(|| OVERFLOW.to_string())
 }
 
-pub(crate) fn schedule_in(function: &Function, order: Order) -> Result<Block> {
+pub(crate) fn schedule_in(function: &Function, order: Order, cost: Cost) -> Result<Block> {
     let mut uses = HashMap::new();
     count_uses(function, function.body, &mut uses);
     let nested = match order.nested {
@@ -103,6 +107,7 @@ pub(crate) fn schedule_in(function: &Function, order: Order) -> Result<Block> {
         spent: Vec::new(),
         keep: order.keep,
         repush: order.repush,
+        cost,
     };
     let mut out = Block::new();
     let insts = self::order(function, function.body, order.dfs);
@@ -123,9 +128,7 @@ pub(crate) fn schedule_in(function: &Function, order: Order) -> Result<Block> {
             endings.push(block);
         }
     }
-    let ending = endings
-        .into_iter()
-        .min_by_key(|block| bytes(&peephole(block.clone())));
+    let ending = endings.into_iter().min_by_key(|block| cost(block.clone()));
     out.extend(ending.expect("the ending that verifies always applies"));
     Ok(out)
 }
@@ -318,6 +321,7 @@ struct Scheduler<'a> {
     spent: Vec<ValueId>,
     keep: bool,
     repush: bool,
+    cost: Cost<'a>,
 }
 
 impl Scheduler<'_> {
@@ -445,7 +449,7 @@ impl Scheduler<'_> {
         let mut gathered = (self.clone(), Block::new());
         gathered.0.gathered(id, &mut gathered.1)?;
         let mut placed = (self.clone(), Block::new());
-        let cost = |block: &Block| bytes(&peephole(block.clone()));
+        let cost = |block: &Block| (self.cost)(block.clone());
         if placed.0.in_place(id, &mut placed.1).is_ok() && cost(&placed.1) <= cost(&gathered.1) {
             gathered = placed;
         }
@@ -660,7 +664,7 @@ impl Scheduler<'_> {
             *self.remaining.get_mut(&value).expect("spent") += 1;
         }
         (self.stack, self.protected) = (stack, protected);
-        fetched.map(|()| bytes(&peephole(block)))
+        fetched.map(|()| (self.cost)(block))
     }
 
     /// Takes one use of `value`, returning the uses left.
@@ -935,6 +939,7 @@ impl Scheduler<'_> {
             spent: Vec::new(),
             keep: false,
             repush: self.repush,
+            cost: self.cost,
         };
         let mut out = Block::new();
         let rest = &wanted[prefix..];
