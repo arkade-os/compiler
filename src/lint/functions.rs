@@ -6,14 +6,13 @@ use std::{fmt, mem};
 
 use super::walk::{Visitor, Walk};
 use super::{Finding, FindingKind};
-use crate::compiler::constants;
-use crate::compiler::tapscript::{keeps_default_leaf, shared_tweak_func};
+use crate::compiler::tapscript::{has_offchain_leaf, keeps_default_leaf, shared_tweak_func};
 use crate::diagnostics::Span;
-use crate::models::{
-    AssetLookupSource, Contract, ExprKind, Expression, Function, KeyExpr, LocatedStatement,
-    Statement, TapItem,
-};
-use crate::properties::{InputProperty, OutputProperty, TxProperty};
+use crate::hir::body::{Expr, ExprId, Stmt, StmtId};
+use crate::hir::{FileId, Program};
+use crate::models::{AssetLookupSource, Contract, KeyExpr, TapItem};
+use crate::properties::{InputProperty, OutputProperty, ThisProperty, TxProperty};
+use crate::validator::body::{checkers, Checker};
 
 /// An output the function constrains at a fixed place; outputs at a computed index are not
 /// tracked.
@@ -24,12 +23,22 @@ pub(super) enum OutputIndex {
 }
 
 impl OutputIndex {
-    fn of(index: &Expression) -> Option<Self> {
-        match index.literal_index() {
-            Some(literal) => Some(OutputIndex::Literal(literal)),
-            None => index.is_active_input().then_some(OutputIndex::ActiveInput),
+    fn of(at: &Checker, index: ExprId) -> Option<Self> {
+        match at.node(index) {
+            Expr::Literal(literal) => literal.parse().ok().map(OutputIndex::Literal),
+            Expr::Path(_) => at
+                .constant(index)
+                .ok()?
+                .parse()
+                .ok()
+                .map(OutputIndex::Literal),
+            _ => is_active_input(at, index).then_some(OutputIndex::ActiveInput),
         }
     }
+}
+
+fn is_active_input(at: &Checker, expr: ExprId) -> bool {
+    matches!(at.node(expr), Expr::This(ThisProperty::ActiveInputIndex))
 }
 
 impl fmt::Display for OutputIndex {
@@ -109,36 +118,52 @@ impl Facts {
     }
 }
 
-pub(super) fn check(contract: &Contract, findings: &mut Vec<Finding>) {
+/// A function by its name, span and the file it is in when inherited, with what holds on every
+/// path through it.
+type Walked = (String, Span, Option<String>, PathFacts);
+
+pub(super) fn check(
+    contract: &Contract,
+    (program, file): (&Program, FileId),
+    findings: &mut Vec<Finding>,
+) {
     let mut functions = Vec::new();
-    for function in contract
-        .functions
-        .iter()
-        .filter(|f| !f.is_private && !f.is_imported() && f.has_body)
-    {
+    for (at, statements) in checkers(program, file) {
+        // A declaration is linted on each body that implements it.
+        if !program.has_own_script(at.instance, at.function)
+            || program.bodiless.contains(&at.function)
+        {
+            continue;
+        }
         let mut facts = Facts::default();
-        let witness: HashSet<&str> = function
-            .parameters
+        let witness: HashSet<&str> = at
+            .body
+            .params
             .iter()
-            .map(|p| p.name.as_str())
+            .map(|&p| at.body.locals[p].name.as_str())
             .collect();
-        find_witness_choices(&function.statements, &witness, &mut facts);
-        Walk::into_helpers(contract).statements(&function.statements, &mut facts);
-        report(function, &facts, findings);
-        functions.push((function, facts.path));
+        find_witness_choices(&at, statements, &witness, &mut facts);
+        Walk::into_helpers().statements(&at, statements, &mut facts);
+        let (name, span) = (at.function_name(), program.defs[at.function].span);
+        // A private function has no default leaf, so with only CSV leaves it has no offchain path.
+        if program.private.contains(&at.function) && !has_offchain_leaf(contract, &name) {
+            facts.locktime.clear();
+        }
+        let first = findings.len();
+        report(&name, span, &facts, findings);
+        super::place(&mut findings[first..], &at);
+        functions.push((name, span, at.origin(), facts.path));
     }
     unsigned_spend_path(&functions, &spending_paths(contract, &functions), findings);
 }
 
 /// A tapscript leaf, or the synthesized default leaf of an Arkade Script function that keeps it:
-/// whether it needs a constructor key's signature, and the Arkade Script function whose tweaked
-/// key it signs with, which must then pass too.
-type SpendingPath<'a> = (bool, Option<(&'a Function, PathFacts)>);
+/// whether it needs a constructor key's signature, and the function whose tweaked key it signs
+/// with, which must then pass too.
+// TODO(ir): reads the leaf syntax code generation builds leaves from.
+type SpendingPath<'a> = (bool, Option<&'a Walked>);
 
-fn spending_paths<'a>(
-    contract: &Contract,
-    functions: &[(&'a Function, PathFacts)],
-) -> Vec<SpendingPath<'a>> {
+fn spending_paths<'a>(contract: &Contract, functions: &'a [Walked]) -> Vec<SpendingPath<'a>> {
     let mut paths = Vec::new();
     for tapscript in &contract.tapscripts {
         let keys = tapscript
@@ -157,42 +182,42 @@ fn spending_paths<'a>(
             matches!(key, KeyExpr::Literal(_))
                 || matches!(key, KeyExpr::Ident(path) if contract.parameters.iter().any(|p| p.name == path.root))
         });
-        let function = bound.and_then(|name| functions.iter().find(|(f, _)| f.name == name));
-        paths.push((signed, function.copied()));
+        let function = bound.and_then(|name| functions.iter().find(|(f, ..)| *f == name));
+        paths.push((signed, function));
     }
     paths.extend(
         functions
             .iter()
-            .filter(|(f, _)| keeps_default_leaf(contract, &f.name))
-            .map(|&function| (false, Some(function))),
+            .filter(|(f, ..)| keeps_default_leaf(contract, f))
+            .map(|function| (false, Some(function))),
     );
     paths
 }
 
-/// Reports each Arkade Script function with a path that checks no transaction signature,
-/// through a leaf that needs no constructor key's signature either. Introspection does not
-/// count: such a path may still be sound, as a hash lock or a stateful covenant is.
-fn unsigned_spend_path(
-    functions: &[(&Function, PathFacts)],
-    paths: &[SpendingPath],
-    findings: &mut Vec<Finding>,
-) {
-    for &(function, path) in functions {
+/// Reports each function with a path that checks no transaction signature, through a leaf that
+/// needs no constructor key's signature either. Introspection does not count: such a path may
+/// still be sound, as a hash lock or a stateful covenant is.
+fn unsigned_spend_path(functions: &[Walked], paths: &[SpendingPath], findings: &mut Vec<Finding>) {
+    for (function, span, file, path) in functions {
         let unsigned_leaf = paths
             .iter()
-            .any(|&(signed, c)| !signed && c.is_some_and(|(f, _)| f.name == function.name));
+            .any(|&(signed, c)| !signed && c.is_some_and(|(f, ..)| f == function));
         if path.never_passes || path.signed || !unsigned_leaf {
             continue;
         }
         let kind = FindingKind::UnsignedSpendPath {
-            function: function.name.clone(),
+            function: function.clone(),
         };
-        findings.push(Finding::new(function.span, kind));
+        let file = file.clone();
+        findings.push(Finding {
+            file,
+            ..Finding::new(*span, kind)
+        });
     }
 }
 
-fn report(function: &Function, facts: &Facts, findings: &mut Vec<Finding>) {
-    let name = || function.name.clone();
+fn report(function: &str, span: Span, facts: &Facts, findings: &mut Vec<Finding>) {
+    let name = || function.to_string();
     if facts.path.never_passes {
         return;
     }
@@ -217,7 +242,7 @@ fn report(function: &Function, facts: &Facts, findings: &mut Vec<Finding>) {
     }
     if !facts.outputs.is_empty() && !facts.bounds_inputs && !facts.signed {
         let kind = FindingKind::OutputsSharedAcrossInputs { function: name() };
-        findings.push(Finding::new(function.span, kind));
+        findings.push(Finding::new(span, kind));
     }
     for (message, span) in &facts.unbound_messages {
         let kind = FindingKind::OracleMessageUnbound {
@@ -246,14 +271,14 @@ fn report(function: &Function, facts: &Facts, findings: &mut Vec<Finding>) {
     }
 }
 
-impl<'a> Visitor<'a> for Facts {
-    fn statement(&mut self, statement: &'a LocatedStatement) {
-        if let Statement::Require(condition) = &statement.statement {
-            self.path.never_passes |= never_passes(condition);
+impl Visitor for Facts {
+    fn statement(&mut self, at: &Checker, statement: StmtId) {
+        if let Stmt::Require { condition, .. } = &at.body.stmts[statement] {
+            self.path.never_passes |= never_passes(at, *condition);
         }
     }
 
-    fn enter_arm(&mut self, _id: usize, then: bool, _body: &'a [LocatedStatement]) {
+    fn enter_arm(&mut self, _id: usize, then: bool) {
         let before = mem::take(&mut self.path);
         if then {
             self.arms.push((before, None));
@@ -284,73 +309,69 @@ impl<'a> Visitor<'a> for Facts {
         };
     }
 
-    // A helper without a body may check a signature, so the findings that need an unsigned
-    // function do not fire; each contract implementing it is linted on its body.
+    /// A helper without a body may check a signature, so the findings that need an unsigned
+    /// function do not fire; each contract implementing it is linted on its body.
     fn bodiless_call(&mut self) {
         self.signed = true;
         self.path.signed = true;
     }
 
-    fn expression(&mut self, expression: &'a Expression) {
+    fn expression(&mut self, at: &Checker, expr: ExprId) {
         let facts = self;
-        match &expression.kind {
-            ExprKind::Builtin { builtin, .. }
+        match at.node(expr) {
+            Expr::Builtin { builtin, .. }
                 if matches!(builtin.name, "checkSig" | "checkMultisig") =>
             {
                 facts.signed = true;
                 facts.path.signed = true;
             }
-            ExprKind::OutputIntrospection { index, property } => {
-                facts.bounds_inputs |= index.is_active_input();
-                let Some(index) = OutputIndex::of(index) else {
+            Expr::OutputIntrospection { index, property } => {
+                facts.bounds_inputs |= is_active_input(at, *index);
+                let Some(index) = OutputIndex::of(at, *index) else {
                     return;
                 };
-                let at = facts.at(expression.span);
+                let span = facts.at(at.span(expr));
                 let checks = facts.outputs.entry(index).or_default();
                 match property {
-                    OutputProperty::Value => checks.value = Some(at),
-                    OutputProperty::Script => checks.script = Some(at),
+                    OutputProperty::Value => checks.value = Some(span),
+                    OutputProperty::Script => checks.script = Some(span),
                     OutputProperty::WitnessVersion => {}
                 }
             }
-            ExprKind::AssetLookup {
+            Expr::AssetLookup {
                 source: AssetLookupSource::Output,
                 index,
                 ..
             }
-            | ExprKind::AssetHas {
+            | Expr::AssetHas {
                 source: AssetLookupSource::Output,
                 index,
                 ..
             }
-            | ExprKind::AssetTryLookup {
+            | Expr::AssetTryLookup {
                 source: AssetLookupSource::Output,
                 index,
                 ..
             }
-            | ExprKind::AssetCount {
+            | Expr::AssetCount {
                 source: AssetLookupSource::Output,
                 index,
             } => {
-                if let Some(index) = OutputIndex::of(index) {
+                if let Some(index) = OutputIndex::of(at, *index) {
                     facts.outputs.entry(index).or_default().assets = true;
                 }
             }
-            ExprKind::TxIntrospection {
-                property: TxProperty::NumInputs,
-            } => facts.bounds_inputs = true,
-            ExprKind::BinaryOp { left, op, right } if op.compares() => {
-                facts.bounds_inputs |= [left, right].iter().any(|side| side.is_active_input())
+            Expr::TxIntrospection(TxProperty::NumInputs) => facts.bounds_inputs = true,
+            Expr::BinaryOp { left, op, right } if op.compares() => {
+                facts.bounds_inputs |= [left, right].iter().any(|&&side| is_active_input(at, side))
             }
-            ExprKind::InputIntrospection { property, .. } => {
+            Expr::InputIntrospection { property, .. } => {
                 facts.bounds_inputs |= matches!(property, InputProperty::Outpoint);
             }
-            ExprKind::TxIntrospection {
-                property: TxProperty::Locktime,
-            } => {
-                let at = facts.at(expression.span);
-                if !facts.locktime.contains(&at) {
-                    facts.locktime.push(at);
+            Expr::TxIntrospection(TxProperty::Locktime) => {
+                let span = facts.at(at.span(expr));
+                if !facts.locktime.contains(&span) {
+                    facts.locktime.push(span);
                 }
             }
             _ => {}
@@ -368,70 +389,71 @@ enum Choice {
 /// witness parameter the function names only as such operands; any other mention of it, even
 /// `k != owner`, counts as binding it.
 fn find_witness_choices(
-    statements: &[LocatedStatement],
+    at: &Checker,
+    statements: &[StmtId],
     witness: &HashSet<&str>,
     facts: &mut Facts,
 ) {
     #[derive(Default)]
-    struct Choices<'a> {
-        found: Vec<(Choice, &'a str, Span)>,
-        uses: HashMap<&'a str, usize>,
-        chosen: HashMap<&'a str, usize>,
+    struct Choices {
+        found: Vec<(Choice, String, Span)>,
+        uses: HashMap<String, usize>,
+        chosen: HashMap<String, usize>,
     }
-    impl<'a> Visitor<'a> for Choices<'a> {
-        fn expression(&mut self, expression: &'a Expression) {
-            if let ExprKind::Builtin { builtin, args } = &expression.kind {
-                let mut operands: Vec<(Choice, &Expression)> = Vec::new();
+    impl Visitor for Choices {
+        fn expression(&mut self, at: &Checker, expr: ExprId) {
+            if let Expr::Builtin { builtin, args } = at.node(expr) {
+                let mut operands: Vec<(Choice, ExprId)> = Vec::new();
                 match builtin.name {
-                    "checkSig" => operands.extend(args.get(1).map(|key| (Choice::Key, key))),
+                    "checkSig" => operands.extend(args.get(1).map(|&key| (Choice::Key, key))),
                     "checkMultisig" => {
-                        if let Some(ExprKind::ArrayLiteral(keys)) = args.first().map(|a| &a.kind) {
-                            operands.extend(keys.iter().map(|key| (Choice::Key, key)));
+                        if let Some(Expr::ArrayLiteral(keys)) = args.first().map(|&a| at.node(a)) {
+                            operands.extend(keys.iter().map(|&key| (Choice::Key, key)));
                         }
-                        operands.extend(args.get(2).map(|n| (Choice::Threshold, n)));
+                        operands.extend(args.get(2).map(|&n| (Choice::Threshold, n)));
                     }
                     name if name.starts_with("checkSigFromStack") => {
-                        operands.extend(args.get(1).map(|key| (Choice::Key, key)));
-                        operands.extend(args.get(2).map(|message| (Choice::Message, message)));
+                        operands.extend(args.get(1).map(|&key| (Choice::Key, key)));
+                        operands.extend(args.get(2).map(|&message| (Choice::Message, message)));
                     }
                     _ => {}
                 }
                 for (choice, operand) in operands {
-                    if let ExprKind::Name(path) = &operand.kind {
-                        if path.segments.is_empty() {
-                            self.found
-                                .push((choice, path.root.as_str(), expression.span));
-                            *self.chosen.entry(path.root.as_str()).or_default() += 1;
+                    if let Expr::Path(place) = at.node(operand) {
+                        if place.written.segments.is_empty() && !at.is_rewritten(operand) {
+                            let root = place.written.root.clone();
+                            *self.chosen.entry(root.clone()).or_default() += 1;
+                            self.found.push((choice, root, at.span(expr)));
                         }
                     }
                 }
             }
-            if let ExprKind::Name(path) = &expression.kind {
-                *self.uses.entry(path.root.as_str()).or_default() += 1;
+            if let Expr::Path(place) = at.node(expr) {
+                *self.uses.entry(place.written.root.clone()).or_default() += 1;
             }
         }
     }
     let mut walked = Choices::default();
-    Walk::default().statements(statements, &mut walked);
+    Walk::default().statements(at, statements, &mut walked);
     let Choices {
-        found: choices,
+        found,
         uses,
         chosen,
     } = walked;
-    for (choice, name, span) in choices {
-        let count = |counts: &HashMap<&str, usize>| counts.get(name).copied().unwrap_or(0);
-        if witness.contains(name) && count(&uses) == count(&chosen) {
+    for (choice, name, span) in found {
+        let count = |counts: &HashMap<String, usize>| counts.get(&name).copied().unwrap_or(0);
+        if witness.contains(name.as_str()) && count(&uses) == count(&chosen) {
             let found = match choice {
                 Choice::Key => &mut facts.witness_signers,
                 Choice::Threshold => &mut facts.witness_thresholds,
                 Choice::Message => &mut facts.unbound_messages,
             };
-            found.push((name.to_string(), span));
+            found.push((name, span));
         }
     }
 }
 
-/// A requirement the constant folder evaluates to false, as in a disabled function.
-fn never_passes(condition: &Expression) -> bool {
-    constants::evaluate(condition, &mut constants::no_names).as_deref() == Ok("false")
+/// A requirement that evaluates to false, as in a disabled function.
+fn never_passes(at: &Checker, condition: ExprId) -> bool {
+    at.constant(condition).as_deref() == Ok("false")
 }

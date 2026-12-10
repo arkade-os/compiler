@@ -4,53 +4,84 @@
 use std::collections::HashSet;
 
 use super::{Finding, FindingKind};
-use crate::models::{Contract, ExprKind, Statement};
-use crate::validator;
-use crate::validator::references::live_reads;
+use crate::hir::body::Stmt;
+use crate::hir::{Binding, DefId, DefKind, FileId, Instance, Program};
+use crate::validator::body::checkers;
+use crate::validator::liveness::{live_reads, tapscript_reads};
 
-pub(super) fn check(contract: &Contract, findings: &mut Vec<Finding>) {
-    let mut used: HashSet<&str> = contract
-        .tapscripts
-        .iter()
-        .flat_map(validator::tapscript_reads)
-        .collect();
-    // A contract that is not abstract reads a parameter it passes to a base only in the
-    // inherited bodies it keeps. An abstract one keeps only declarations, so passing it counts.
-    // LIMITATION: that holds even when its own bodies override every body reading the base
-    // parameter; follow the bindings to the surviving bodies if that matters.
-    let arguments = contract
-        .bases
-        .iter()
-        .filter(|_| contract.is_abstract)
-        .flat_map(|base| base.args.iter().flatten());
-    used.extend(arguments.filter_map(|arg| match &arg.kind {
-        ExprKind::Name(path) => Some(path.root.as_str()),
-        _ => None,
-    }));
-    for function in contract.functions.iter().filter(|f| !f.is_imported()) {
-        let (live, mut dead) = live_reads(&function.statements);
-        used.extend(live);
-        dead.sort_by_key(|statement| statement.span.start);
-        for statement in dead {
-            if let Statement::Declaration { name, .. } | Statement::LetBinding { name, .. } =
-                &statement.statement
-            {
-                let kind = FindingKind::UnusedVariable {
-                    name: name.clone(),
-                    function: function.name.clone(),
-                };
-                findings.push(Finding::new(statement.span, kind));
-            }
+pub(super) fn check(program: &Program, file: FileId, findings: &mut Vec<Finding>) {
+    let Some(owner) = program.files[file].contract else {
+        return;
+    };
+    let instance = program.instance(owner);
+    let inherited = instance.map(|_| program.inherited(owner, DefKind::Tapscript));
+    let tapscripts = program.children(owner, DefKind::Tapscript);
+    let mut used = HashSet::new();
+    for tapscript in tapscripts.chain(inherited.into_iter().flatten()) {
+        if let Some((body, _)) = program.tapscripts.get(&tapscript) {
+            let reads = tapscript_reads(program, body);
+            used.extend(own(program, instance, tapscript, reads));
         }
     }
-    for parameter in contract
-        .parameters
-        .iter()
-        .filter(|p| !used.contains(p.name.as_str()))
-    {
-        let kind = FindingKind::UnusedParameter {
-            name: parameter.name.clone(),
-        };
-        findings.push(Finding::new(parameter.span, kind));
+    for (at, statements) in checkers(program, file) {
+        let (live, mut dead) = live_reads(program, at.body, statements);
+        used.extend(own(program, instance, at.function, live));
+        dead.sort_by_key(|statement| at.map.stmts[statement].start);
+        let first = findings.len();
+        for statement in dead {
+            if let Stmt::Declare { local, .. } | Stmt::Let { local, .. } = &at.body.stmts[statement]
+            {
+                let kind = FindingKind::UnusedVariable {
+                    name: at.body.locals[*local].name.clone(),
+                    function: at.function_name(),
+                };
+                findings.push(Finding::new(at.map.stmts[&statement], kind));
+            }
+        }
+        super::place(&mut findings[first..], &at);
     }
+    // ponytail: an abstract contract reads a parameter it passes to a base, even when its own
+    // bodies override every body that reads the base parameter; follow the bindings to the
+    // bodies it keeps if that matters.
+    let passed = program
+        .bases
+        .get(&owner)
+        .filter(|_| program.abstracts.contains(&owner));
+    let args = passed
+        .into_iter()
+        .flatten()
+        .flat_map(|base| base.args.iter().flatten());
+    for (body, _) in args {
+        if let Some(Binding::Parameter(parameter)) = program.argument(body) {
+            used.insert(program.defs[parameter].name.as_str());
+        }
+    }
+    for parameter in program.children(owner, DefKind::Parameter) {
+        let name = &program.defs[parameter].name;
+        if !used.contains(name.as_str()) {
+            let kind = FindingKind::UnusedParameter { name: name.clone() };
+            findings.push(Finding::new(program.defs[parameter].span, kind));
+        }
+    }
+}
+
+/// The constructor parameters of the contract checked that `reads`, the names `member`'s body
+/// reads, stand for: in a body `instance` inherits, the ones it binds the base's parameters to.
+fn own<'a>(
+    program: &'a Program,
+    instance: Option<&Instance>,
+    member: DefId,
+    reads: HashSet<&'a str>,
+) -> Vec<&'a str> {
+    let base = program.owner(member);
+    let Some(instance) = instance.filter(|instance| instance.contract != base) else {
+        return reads.into_iter().collect();
+    };
+    let parameters = program.children(base, DefKind::Parameter);
+    let parameters = parameters.filter(|&p| reads.contains(program.defs[p].name.as_str()));
+    let bound = parameters.filter_map(|p| match instance.bindings.get(&p) {
+        Some(&Binding::Parameter(own)) => Some(program.defs[own].name.as_str()),
+        _ => None,
+    });
+    bound.collect()
 }

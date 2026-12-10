@@ -36,6 +36,7 @@ This is a Cargo workspace whose only member is the compiler crate at the reposit
 - `tests/` contains integration and regression coverage.
 - `examples/` contains source contracts used by tests and the playground.
 - `playground/` contains the static browser playground and its build scripts.
+- `tools/superopt/` is an offline tool that learns peephole rewrites, in a Cargo workspace of its own that CI does not build; see `docs/superopt.md`. Run `tools/superopt/check.sh` after changing the rewrite table or an opcode it models.
 - `.github/workflows/` defines workspace CI. The playground deploys from Workers Builds; see `docs/playground.md`.
 
 Source and tests are authoritative when README examples or generated output disagree.

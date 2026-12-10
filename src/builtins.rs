@@ -360,12 +360,6 @@ pub(crate) const BUILTINS: &[Builtin] = &[
     ),
 ];
 
-/// The window of a `requireRenewal`, which it pushes as it is. The statement checks
-/// `checkTime(this.expiry - requireRenewal(window))`, so the window's domain is checked wherever
-/// its value becomes known. Source code cannot call it.
-pub(crate) static RENEWAL_WINDOW: Builtin =
-    builtin("requireRenewal", &[("window", "int")], "int", &[], "");
-
 impl Builtin {
     /// Whether a call with `count` arguments matches; multisig's threshold is optional.
     pub(crate) fn accepts_arity(&self, count: usize) -> bool {
@@ -385,6 +379,12 @@ impl Builtin {
 pub(crate) fn find(name: &str) -> Option<&'static Builtin> {
     BUILTINS.iter().find(|builtin| builtin.name == name)
 }
+
+/// The window of a `requireRenewal`, which it pushes as it is. The statement checks
+/// `checkTime(this.expiry - requireRenewal(window))`, so the window's domain is checked wherever
+/// its value becomes known. Source code cannot call it.
+pub(crate) static RENEWAL_WINDOW: Builtin =
+    builtin("requireRenewal", &[("window", "int")], "int", &[], "");
 
 /// Parameter names of the tapscript-only call `name`, such as `older`.
 pub(crate) fn tapscript_params(name: &str) -> Option<Vec<&'static str>> {
@@ -441,8 +441,9 @@ const SPELLED: &[Spelled] = &[
             "tweak",
             &["pubkey base", "function name"],
             "pubkey",
-            "base (operator or a constructor pubkey) tweaked by the named function's Arkade Script hash. A \
-             tapscript-only key expression inside checkSig or checkMultisig.",
+            "base (operator or a constructor pubkey) tweaked by the named function's Arkade Script hash. The \
+             function may be private, but not static, and returns no value. A tapscript-only key \
+             expression inside checkSig or checkMultisig.",
         )
     },
     Spelled {

@@ -8,7 +8,7 @@ use crate::compiler::error::{CompileErrorKind, InternalError};
 use crate::errors::ErrorCode;
 use crate::imports::LoadError;
 use crate::lint::Lint;
-use crate::models::{LoopRangeError, RENAMED};
+use crate::models::LoopRangeError;
 use crate::parser::ParseError;
 
 /// A byte-offset range into one file's source text.
@@ -108,8 +108,7 @@ pub struct Diagnostic {
     /// A lint's id, an error code's id such as `"unknown-name"` (see [`crate::errors::ErrorCode`]),
     /// or else the pass that raised this: `"validation"` (semantic checks), `"type"` (type
     /// checker), `"emission"` (code generation) or `"internal"` (a compiler bug). `None` for file,
-    /// pragma, parse and import errors, and for a library or abstract contract compiled as the
-    /// entry.
+    /// pragma, syntax and import errors, and for a library or abstract contract compiled as the entry.
     pub code: Option<String>,
     pub message: String,
     pub file: String,
@@ -129,18 +128,12 @@ pub struct Suggestion {
     pub replacement: String,
 }
 
-/// `text` as users read it, without the mark that keeps a name an inherited body binds apart
-/// from the inheriting contract's own. Every diagnostic and error message passes through here.
-fn visible(text: impl Into<String>) -> String {
-    text.into().replace(RENAMED, "")
-}
-
 impl Diagnostic {
     pub(crate) fn error(file: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             severity: Severity::Error,
             code: None,
-            message: visible(message),
+            message: message.into(),
             file: file.into(),
             span: None,
             lint: None,
@@ -151,7 +144,12 @@ impl Diagnostic {
     pub(crate) fn warning(file: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             severity: Severity::Warning,
-            ..Self::error(file, message)
+            code: None,
+            message: message.into(),
+            file: file.into(),
+            span: None,
+            lint: None,
+            suggestions: Vec::new(),
         }
     }
 
@@ -166,12 +164,7 @@ impl Diagnostic {
     }
 
     pub(crate) fn with_suggestions(mut self, suggestions: Vec<Suggestion>) -> Self {
-        let visible = |suggestion: Suggestion| Suggestion {
-            message: visible(suggestion.message),
-            replacement: visible(suggestion.replacement),
-            ..suggestion
-        };
-        self.suggestions = suggestions.into_iter().map(visible).collect();
+        self.suggestions = suggestions;
         self
     }
 
@@ -186,6 +179,9 @@ impl Diagnostic {
 pub(crate) struct CompileError {
     pub kind: CompileErrorKind,
     pub span: Option<Span>,
+    /// The file `span` is in, when another than the one being compiled wrote it: an inherited
+    /// member's.
+    pub file: Option<String>,
 }
 
 impl CompileError {
@@ -200,7 +196,7 @@ impl CompileError {
     }
 
     pub(crate) fn diagnostic(&self, file: &str) -> Diagnostic {
-        Diagnostic::error(file, self.to_string())
+        Diagnostic::error(self.file.as_deref().unwrap_or(file), self.to_string())
             .with_code(if self.is_internal() {
                 "internal"
             } else {
@@ -212,7 +208,7 @@ impl CompileError {
 
 impl fmt::Display for CompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&visible(self.kind.to_string()))
+        self.kind.fmt(f)
     }
 }
 
@@ -220,7 +216,11 @@ impl error::Error for CompileError {}
 
 impl From<CompileErrorKind> for CompileError {
     fn from(kind: CompileErrorKind) -> Self {
-        Self { kind, span: None }
+        Self {
+            kind,
+            span: None,
+            file: None,
+        }
     }
 }
 

@@ -62,7 +62,8 @@ const arkadeCompletions = [
     // Keywords
     S('contract', 'Keyword', 'contract ${1:Name}(${2:params}) {\n\t$0\n}'),
     S('abstract', 'Keyword', 'abstract contract ${1:Name}(${2:params}) {\n\t$0\n}', 'A contract that other contracts extend with `is`'),
-    S('override', 'Keyword', 'override function ${1:name}(${2:params}) {\n\t$0\n}', 'Replace an inherited body'),
+    S('virtual', 'Keyword', 'virtual function ${1:name}(${2:params}) {\n\t$0\n}', 'A body a contract extending this abstract one may replace'),
+    S('override', 'Keyword', 'override function ${1:name}(${2:params}) {\n\t$0\n}', 'Implement an inherited declaration or replace an inherited virtual body'),
     S('library', 'Keyword', 'library ${1:Name} {\n\t$0\n}'),
     S('struct', 'Keyword', 'struct ${1:Name} {\n\t${2:int} ${3:field};\n}'),
     S('function', 'Keyword', 'function ${1:name}(${2:params}) {\n\t$0\n}'),
@@ -77,8 +78,8 @@ const arkadeCompletions = [
     S('const', 'Keyword', 'const ${1:int} ${2:NAME} = ${3:0};'),
     S('return', 'Keyword', 'return ${1:value};'),
     S('new', 'Keyword', 'new ${1:Contract}(${2:args})'),
-    S('import', 'Keyword', 'import "${1:./contract.ark}";', 'Import structs, a contract, or a library from a relative file'),
-    S('pragma', 'Keyword', 'pragma arkade ^${1:0.2.0};', 'Compiler version constraint'),
+    S('import', 'Keyword', 'import "${1:./contract.ark}";', 'Import structs, a contract, or a library from another file'),
+    S('pragma', 'Keyword', 'pragma arkade ^${1:0.3.0};', 'Compiler version constraint'),
     S('true', 'Keyword', 'true'),
     S('false', 'Keyword', 'false'),
 
@@ -106,6 +107,10 @@ const arkadeMonarch = {
             { include: '@whitespace' },
             [/@(allow|warn|deny|expect)(?=\s*\()/, { token: 'annotation', next: '@lints' }],
             [/(pragma)(\s+)(arkade)\b/, ['keyword', 'white', 'keyword']],
+            // `from` is a keyword only before an import path, so a field named `from` stays a name.
+            [/from(?=\s*")/, 'keyword'],
+            // `as` is a keyword only before an alias in an import list, so a binding named `as` stays a name.
+            [/as(?=\s+[a-zA-Z]\w*\s*[,}])/, 'keyword'],
             [/\d+\.\d+\.\d+/, 'number'],
             [/0x[0-9a-fA-F]*/, 'number.hex'],
             [/\d+(?:_\d+)*/, 'number'],

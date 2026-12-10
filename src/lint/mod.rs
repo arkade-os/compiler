@@ -8,7 +8,9 @@ use std::str::FromStr;
 use std::{error, fmt};
 
 use crate::diagnostics::{Diagnostic, Span};
-use crate::models::{Contract, TapItem, TapOperand};
+use crate::hir;
+use crate::models::{Contract, NamedTapscript, TapItem, TapOperand};
+use crate::validator::body::Checker;
 
 pub(crate) mod attributes;
 mod expressions;
@@ -26,7 +28,7 @@ use finding::FindingKind;
 pub(crate) struct Finding {
     span: Span,
     kind: FindingKind,
-    /// The file an inherited member's finding is in; `None` for the checked file.
+    /// The file `span` is in; `None` for the file being checked.
     file: Option<String>,
 }
 
@@ -38,6 +40,23 @@ impl Finding {
             file: None,
         }
     }
+
+    /// A finding at `tapscript`'s name, in the file that wrote it.
+    fn at_tapscript(tapscript: &NamedTapscript, kind: FindingKind) -> Self {
+        let file = tapscript.origin.clone();
+        Self {
+            file,
+            ..Self::new(tapscript.span, kind)
+        }
+    }
+}
+
+/// Puts `findings`, from a walk of `at`, in the file of its body.
+fn place(findings: &mut [Finding], at: &Checker) {
+    let file = at.origin();
+    for finding in findings {
+        finding.file.clone_from(&file);
+    }
 }
 
 /// A file's findings, each with the level its attributes give it, if any.
@@ -45,18 +64,18 @@ impl Finding {
 pub(crate) struct Lints(Vec<(Finding, Option<Level>)>);
 
 impl Lints {
-    /// The findings of `file`'s contract that `levels` does not allow, those in an inherited
-    /// member in the file that wrote it; an imported file's are at most warnings, since only the
-    /// file being compiled decides what fails it.
+    /// Each finding of `file` as a diagnostic, an allowed one as a warning, with its level in
+    /// `levels`; an imported file's are at most warnings, since only the file being compiled
+    /// decides what fails it.
     pub(crate) fn diagnostics(
         &self,
         file: &str,
         levels: &Levels,
         imported: bool,
-    ) -> Vec<Diagnostic> {
+    ) -> Vec<(Diagnostic, Level)> {
         self.0
             .iter()
-            .filter_map(|(finding, attribute)| {
+            .map(|(finding, attribute)| {
                 let lint = finding.kind.lint();
                 let mut level = attribute.unwrap_or_else(|| levels.level(lint));
                 if level == Level::Warn {
@@ -67,47 +86,25 @@ impl Lints {
                 }
                 let file = finding.file.as_deref().unwrap_or(file);
                 let diagnostic = match level {
-                    Level::Allow => return None,
-                    Level::Warn => Diagnostic::warning(file, finding.kind.to_string()),
                     Level::Deny => Diagnostic::error(file, finding.kind.to_string()),
+                    _ => Diagnostic::warning(file, finding.kind.to_string()),
                 };
-                Some(diagnostic.with_lint(lint).with_span(finding.span))
+                (diagnostic.with_lint(lint).with_span(finding.span), level)
             })
             .collect()
-    }
-
-    /// The file, span and lint id of every finding, allowed ones included, as `diagnostics`
-    /// gives them for `file`.
-    pub(crate) fn sites(&self, file: &str) -> Vec<(String, Option<Span>, Option<String>)> {
-        let site = |finding: &Finding| {
-            let file = finding.file.as_deref().unwrap_or(file).to_string();
-            (
-                file,
-                Some(finding.span),
-                Some(finding.kind.lint().id().to_string()),
-            )
-        };
-        self.0.iter().map(|(finding, _)| site(finding)).collect()
     }
 }
 
 /// Every lint's findings in a contract that passed validation.
-pub(crate) fn check(contract: &Contract) -> Lints {
+pub(crate) fn check(contract: &Contract, (program, file): (&hir::Program, hir::FileId)) -> Lints {
     let mut findings = Vec::new();
     timelock_units(contract, &mut findings);
-    unused::check(contract, &mut findings);
-    inspections::check(contract, &mut findings);
-    signatures::check(contract, &mut findings);
-    functions::check(contract, &mut findings);
-    expressions::check(contract, &mut findings);
-    let mut lints = attributes::levels(contract, findings);
-    for (finding, _) in &mut lints {
-        if let Some((file, span)) = contract.origin(finding.span) {
-            finding.file = Some(file.to_string());
-            finding.span = span;
-        }
-    }
-    Lints(lints)
+    unused::check(program, file, &mut findings);
+    inspections::check(program, file, &mut findings);
+    signatures::check(program, file, &mut findings);
+    functions::check(contract, (program, file), &mut findings);
+    expressions::check(contract, (program, file), &mut findings);
+    Lints(attributes::levels((program, file), findings))
 }
 
 /// A literal or constant timelock without blocks(n) or seconds(n) is pushed raw.
@@ -131,7 +128,7 @@ fn timelock_units(contract: &Contract, findings: &mut Vec<Finding>) {
                 },
                 _ => continue,
             };
-            findings.push(Finding::new(tapscript.span, kind));
+            findings.push(Finding::at_tapscript(tapscript, kind));
         }
     }
 }

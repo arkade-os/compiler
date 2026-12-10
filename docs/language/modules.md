@@ -2,7 +2,7 @@
 
 ## Imports
 
-Imports use explicit `.ark` paths relative to the importing file. Paths use `/` and contain no `\` or `:`. With in-memory sources, as in the WASM and Rust `compile_sources` APIs, they cannot leave the source root.
+Imports name an `.ark` file by a path that uses `/` and contains no `\` or `:`. A path that starts with `./` or `../` is relative to the importing file; any other path is looked up next to the importing file first and then from the source root, as [Lookup](#lookup) describes.
 
 - Each file may declare top-level structs and at most one contract or library.
 - An import exposes those structs, the declaration's constants and exported helpers, and a contract's constructor through `new Contract(...)`.
@@ -34,16 +34,88 @@ contract Vault(Policy policy) {
 }
 ```
 
+### Lookup
+
+```solidity
+import "./types.ark";                          // next to this file only
+import "fees.ark";                             // next to this file, else from the source root
+import "@arkade-os/spellbook/lib/outputs.ark"; // the same: a package's file, from any folder
+```
+
+1. An import that starts with `./` or `../` names the file at that path from the importing file's folder, and nothing else.
+2. Any other import names the file at that path from the importing file's folder when that file exists.
+3. Otherwise it names the file at that path from the source root:
+   - with in-memory sources, as in `compile_sources`, the WASM bindings and the npm package, the key of `files` with that path, so a package's files are keys such as `@arkade-os/spellbook/lib/outputs.ark`;
+   - on disk, the file at that path under each folder given with [`--include-path`](../cli.md#packages), or to Rust's `analyze_file_with_include_paths`, in order. Without one, an import not found next to its importer is missing.
+
+A lookup from the source root stays in it: an absolute import is rejected, and a `..` never climbs above the root of `files` or an include path. With in-memory sources, relative imports cannot leave the root of `files` either, and a file found under an include path imports relatively only within that folder. These rules check paths: on disk, a symbolic link is followed wherever it points, as for every import, so a workspace package linked into `node_modules` resolves.
+
+A file next to the importing file hides the root file at the same path: with `contracts/fees.ark` present, `import "fees.ark";` in `contracts/vault.ark` loads it, not the root's `fees.ark`.
+
+Import a package's files by the package path, not by a relative path such as `../node_modules/@arkade-os/spellbook/lib/outputs.ark`. A file reached both ways is two files in memory, so each of its declarations is two different ones, which clash where one file sees both under one name; on disk compilation rejects it.
+
+A file found under an include path is in the artifact's `source` bundle under its path from that folder, as are the files it imports relatively, so recompiling the bundle in memory resolves every import the same way and gives the same `codeHash`. Compilation fails when the bundle would not, as when a project file and a file under an include path would share a bundle path.
+
+### Selecting names
+
+`import { A, B } from "path";` imports only the names it lists, so the line shows what the file uses. `import "path";` imports every name.
+
+```solidity
+// vault.ark
+import { Policy } from "./types.ark";
+import { Fees } from "./fees.ark";
+```
+
+- A listed name is one of the file's top-level structs, or its contract or library. Listing a library brings its constants and exported helpers, still used as `Fees.member`.
+- A name the file does not declare is an error at the import, which suggests a declared name when one is close. Names the file imports from others are not among them: import those from the file that declares them.
+- Using a name the file declares but the list leaves out is an error at the use, which says the name is not in the list of names imported from that file, or which alias it is imported under.
+- The file still loads whole: a listed struct may have a field whose struct is not listed, and a listed contract compiles as it would on its own. A selection changes only which names the importing file can use, so the artifact is the one `import "path";` produces, apart from its `source` and the `fingerprint` that covers it.
+- Importing the same file again adds the names that import lists, and `import "path";` alongside adds them all.
+- A name appears once in a list, which may end with a comma.
+
+### Aliases
+
+`import { A as B } from "path";` imports `A` under the name `B`. The importing file uses `B`, and does not see `A` under its declared name, so it can declare or import another `A`.
+
+```solidity
+// spell.ark
+struct Policy { int cap; }
+library Spell {
+    function check(Policy policy, int amount) { require(amount <= policy.cap); }
+}
+```
+
+```solidity
+// vault.ark
+import { Policy as SpellPolicy, Spell } from "./spell.ark";
+
+struct Policy { int maximum; }
+
+contract Vault(Policy policy, SpellPolicy spell) {
+    function spend(int amount) {
+        Spell.check(spell, amount);
+        require(amount <= policy.maximum);
+    }
+}
+```
+
+- A struct, a contract or a library can be aliased. An aliased contract is instantiated as `new B(...)`, and an aliased library's members are used as `B.member`.
+- Names are unique per file: among its own declarations and the names its imports make visible. Two loaded files may declare the same name as long as no file sees both under it. A name that would stand for two declarations is an error at the second import or the file's own declaration, which says to import one of them under another name.
+- A file sees each declaration under one name: importing it again under another is an error. An alias cannot be a keyword, a builtin type, a builtin struct or a placeholder such as `OPERATOR_KEY`.
+- Imported code keeps its defining file's names, so `Spell.check` takes the struct `vault.ark` calls `SpellPolicy`.
+- The artifact names each struct and instantiated contract as the entry contract's file does: by its alias there, otherwise by its declared name, also when the entry file does not name it at all, such as a struct that only another struct's field uses or a contract that only a library helper instantiates. So a struct the entry file reaches only through an import keeps its declared name in the artifact even when the entry file uses that name for its own declaration, as long as that one is not in the artifact too. When two declarations would share a name in the artifact, compilation fails at the import that reaches one of them; importing one under an alias in the entry file fixes it. See [Names](../artifact.md#names).
+- Aliases never change a `codeHash`, which covers no names.
+
 ### Scope
 
-- Structs use their declared names; constants and exported helpers use `Name.member`.
-- Each file sees its own declarations and its direct imports.
+- Structs, contracts and libraries use their declared names, or the aliases their imports give them; constants and exported helpers use `Name.member`.
+- Each file sees its own declarations and the names its direct imports bring in.
 - Dependencies load recursively, and imported code keeps its defining scope.
 - Helpers inline into Arkade Script functions. Constants fold into literals, including in tapscript timelocks.
 
 ### Loading
 
-- Struct, contract, and library names must be unique across loaded files.
+- Struct, contract and library names must be unique among the names each file sees (see [Aliases](#aliases)).
 - The compiler loads each normalized path once.
 - Missing files, unknown members, namespace collisions, and circular imports are errors.
 - Import chains have a maximum depth of 128 files, including the entry file.
@@ -87,12 +159,12 @@ Libraries can import other libraries, contracts, and struct files using the same
 
 ## Abstract contracts
 
-An `abstract contract` holds spend paths for other contracts to reuse. A contract extends abstract contracts with an `is` clause, and compiles to one flat contract with their members merged into its own. An abstract contract can extend others too.
+An `abstract contract` holds spend paths for other contracts to reuse. A contract extends abstract contracts with an `is` clause, and its artifact holds the spend groups it inherits beside its own. An abstract contract can extend others too.
 
 ```solidity
 // mutual_exit.ark
 abstract contract MutualExit(pubkey keyA, pubkey keyB) {
-  function settle(signature aSig, signature bSig) {
+  virtual function settle(signature aSig, signature bSig) {
     require(checkSig(aSig, keyA));
     require(checkSig(bSig, keyB));
   }
@@ -104,7 +176,7 @@ abstract contract MutualExit(pubkey keyA, pubkey keyB) {
 
 // timeout_refund.ark
 abstract contract TimeoutRefund(ScriptPubKey refundScript, int timeoutAt) {
-  function complete(bytes32 oracleMsg, signature oracleSig);
+  virtual function complete(bytes32 oracleMsg, signature oracleSig);
   function cancel() { ... }
 }
 
@@ -113,7 +185,7 @@ import "mutual_exit.ark";
 import "timeout_refund.ark";
 contract Escrow(pubkey partyAPk, pubkey partyBPk, ..., ScriptPubKey partyAScript, int timeoutAt)
     is MutualExit(partyAPk, partyBPk), TimeoutRefund(partyAScript, timeoutAt) {
-  function complete(bytes32 oracleMsg, signature oracleSig) { ... }
+  override function complete(bytes32 oracleMsg, signature oracleSig) { ... }
   override function settle(signature aSig, signature bSig) { ... }
 }
 ```
@@ -127,29 +199,38 @@ contract Escrow(pubkey partyAPk, pubkey partyBPk, ..., ScriptPubKey partyAScript
 - `Base(args)` binds the base's parameters to the arguments, by position, with counts and types checked as for `new`. Each argument is a constructor parameter of the contract whose `is` clause names the base, a constant, or a literal.
 - `Base` without arguments leaves it unbound, for a contract that extends this one to bind. A base with parameters is bound exactly once across the hierarchy; a contract that is not abstract fails when one is never bound.
 - Every inherited body, tapscripts included, reads its base's parameters as the arguments bound to them, struct field paths too. The artifact lists only the compiled contract's own parameters.
+- A constant or literal argument meets the checks of every operand it reaches, as if it were written there, such as `requireRenewal`'s window and a tapscript key's width. The key a tapscript tweaks, as `k` in `tweak(k, fn)`, must be bound to a constructor parameter.
 
 ### Declaring and overriding
 
-A function is identified by its name and kind: an Arkade Script function, a tapscript, or a helper. An Arkade Script function and a tapscript of the same name are two members of one spend group, not an override.
+A function is identified by its name and kind: an Arkade Script function, a tapscript function, or a helper. An Arkade Script function and a tapscript function of the same name in one contract are two members of one spend group, not an override.
 
 ```solidity
-function name(<params>);                    // declaration: no body, abstract contracts only
-function name(<params>) tapscript;          // tapscript declaration
-private function name(<params>) bool;       // helper declaration, return type optional
-override function name(<params>) { ... }    // replaces an inherited body
+virtual function name(<params>);                    // declaration: no body, abstract contracts only
+virtual function name(<params>) tapscript;          // tapscript declaration
+virtual private function name(<params>) bool;       // helper declaration, return type optional
+virtual function name(<params>) { ... }             // a body a contract extending this one may replace
+override function name(<params>) { ... }            // implements a declaration or replaces a virtual body, and is final
+virtual override function name(<params>) { ... }    // implements or replaces one, and may be replaced in turn
+override(A, B) function name(<params>) { ... }      // overrides one inherited along `is` paths from bases A and B
 ```
 
-- A body implements a declaration without `override`, and replaces an inherited body only with it. `override` without an inherited body to replace is an error, as is a body that replaces one without `override`.
+- A body that implements an inherited declaration or replaces an inherited body is marked `override`. `override` with neither to implement or replace is an error, as is a body that implements or replaces one without `override`, or a declaration of a member its contract already inherits, as a body or a declaration. `virtual` comes before `override`, and both come before `private` or `static`.
+- Only a `virtual` body can be replaced, so the spend paths a base does not mark `virtual` stay as it wrote them. An `override` is an error when any body it replaces is not virtual, or when the only bodies of its name are helpers that [stay in their files](#order-and-scope), and the error names the contract that wrote that body. A declaration must be marked `virtual`. An override, the body that implements a declaration included, is final unless it is marked `virtual` too.
+- A spend group counts as one member. Where a contract does not implement or override an inherited function itself, its tapscript named after that function replaces the function's default leaf, and its function named after an inherited tapscript takes that leaf into its group: each overrides the member whose group it joins and is marked `override`. Its tapscript that tweaks a key to an inherited function, as `tweak(k, fn)`, adds a leaf to that function's group and needs no keyword. Either way the inherited member must be virtual or a declaration, and the error names the contract that wrote it. A tapscript that replaces or implements an inherited one may stay in the group that one was in.
+- Only an abstract contract can mark a function `virtual`, since only an abstract contract can be extended; `virtual` in a contract that is not abstract or in a library is an error. Within its own contract, a virtual static helper is called unqualified, as `s(x)`: `A.s(x)` there is an error, since a contract extending `A` may replace the body.
 - Signatures must match: the parameter types in order, and a helper's return type and staticness. Parameter names may differ; the artifact uses the names of the body that is kept.
-- A body replaces only the bodies and declarations of contracts its contract extends, directly or through others. Bodies of one function from two contracts where neither extends the other are an error, unless a contract extending both overrides it; an abstract contract may leave that to a contract extending it. A body does not implement a declaration of a contract its own contract does not extend.
+- A body replaces only the bodies and declarations of contracts its contract extends, directly or through others. A contract inherits a function from each contract that defines it, as a body or a declaration, and that it reaches along some path of `is` clauses passing no other contract that defines it. Where there is more than one, it overrides the function itself, also when it is abstract, with `override(A, B)` naming exactly those contracts, in any order and as an `is` clause names them. So in `D is B, C`, with `B is A` and `C is A`, where `A` and `B` define `f` and `C` does not, `D` overrides `f` with `override(A, B)`, while in a chain where `D is B` and `B is A` it overrides `f` with `override`. Bare `override` is then an error, as is a list where there is only one such contract, or one that names another contract, names one twice or leaves one out, and each body it replaces must still be virtual. Since a declaration cannot repeat an inherited member, an abstract contract that inherits declarations of one function from two such contracts implements it. Helpers that stay in their files never conflict. An Arkade Script function and a tapscript of one name from contracts where neither extends the other are an error, since they would form a spend group neither wrote. A body does not implement a declaration of a contract its own contract does not extend.
 - A contract that is not abstract must implement every declaration it inherits; the error names the function and the contract that declared it. Static helpers cannot be declared.
+- A body may call a helper that is only declared. Checked on its own, the abstract contract counts such a call as one that may `require` anything, a signature included; a contract that is not abstract checks each body it inherits with the helper bodies it keeps.
 
 ### Order and scope
 
-The members merge in a depth-first walk over `is` clauses, left to right, each abstract contract once, with every contract after the contracts it extends and the compiled contract last. Each contract contributes the bodies that win, in its declaration order. The [spend group order](../artifact.md#spend-group-order) then applies to the merged functions and tapscripts.
+A contract inherits in a depth-first walk over `is` clauses, left to right, each abstract contract once, with every contract after the contracts it extends and the compiled contract last. Each contract contributes the bodies that win, in its declaration order. The [spend group order](../artifact.md#spend-group-order) then applies to the functions and tapscripts gathered this way.
 
 - An inherited body keeps its own file's scope: its constants, helpers and structs, and the libraries and contracts that file imports, including contracts it instantiates with `new`. Other files' constants do not reach it, and its locals and helper parameters never capture the compiled contract's constructor parameters, even where they share a name.
 - A constructor parameter cannot share a name with an input of a function or tapscript the contract inherits, since the artifact lists both, as within one file.
-- A contract uses the constants and helpers it inherits unqualified. They share one namespace with its own names, so a duplicate is an error unless it implements or overrides a function.
+- A contract uses the constants and helpers it inherits unqualified, but a file importing it does not see them as its members. They share one namespace with its own names, so a duplicate is an error unless it implements or overrides a function. A helper that stays in its file is not inherited.
+- A helper of an abstract contract, `private` or `static`, stays in its file when it has a body that is not `virtual`, implements or overrides no helper its contract inherits, and is no key a tapscript of its contract tweaks. Only bodies in that file name it unqualified, and a call to it always runs it, also in a contract that declares a helper of the same name. No contract extending its contract inherits it, so none can call, implement, override or tweak a key to it, and an extender, or a base unrelated to its contract, may declare a member of the same name without a clash. A static helper stays callable as `A.s(x)` from any file that imports `A`. A private function that a tapscript of its contract tweaks a key to can become a spend group the artifact lists, so it is inherited as a function is even when it is not `virtual`, and it is final unless it is.
 - A base's parameters are not visible to the contract extending it.
-- Diagnostics from an inherited body name the file that wrote it, and [lint attributes](../lints.md#inherited-bodies) travel with it.
+- A diagnostic in an inherited body names the file that wrote it, also when only a binding causes it, and [lint attributes](../lints.md#inherited-bodies) travel with the body. The [debug file](../artifact.md#debug-file) does not map inherited code.

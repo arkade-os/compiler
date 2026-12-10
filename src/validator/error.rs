@@ -129,6 +129,11 @@ pub(crate) enum ValidationError {
     UnknownFunction {
         name: String,
     },
+    /// A call to a helper that stays in the file of a contract this one extends.
+    FileScopedHelper {
+        name: String,
+        owner: String,
+    },
     EntrypointCalled {
         name: String,
     },
@@ -300,7 +305,7 @@ pub(crate) enum ValidationError {
         value: String,
         array: String,
     },
-    /// An untyped expression whose error is reported elsewhere; `validate_ast` drops it.
+    /// An untyped expression whose error is reported elsewhere; `validate` drops it.
     Reported,
     UnnamedStructLiteral {
         name: String,
@@ -472,7 +477,9 @@ impl ValidationError {
             | ValidationError::RequireConditionNotBool { .. }
             | ValidationError::UndefinedComparison { .. }
             | ValidationError::ConcatenateNonBytes { .. } => "type",
-            ValidationError::UnknownFunction { .. } => ErrorCode::UnknownFunction.id(),
+            ValidationError::UnknownFunction { .. } | ValidationError::FileScopedHelper { .. } => {
+                ErrorCode::UnknownFunction.id()
+            }
             ValidationError::UndefinedName { .. } => ErrorCode::UnknownName.id(),
             ValidationError::Reported => "reported",
             _ => "validation",
@@ -625,7 +632,8 @@ impl fmt::Display for ValidationError {
             ),
             ValidationError::ReturnInEntrypoint { function } => write!(
                 f,
-                "return is only allowed in private functions: '{function}'"
+                "return is only allowed in private functions that no tapscript tweaks a key to: \
+                 '{function}'"
             ),
             ValidationError::MissingReturnValue { function } => {
                 write!(f, "function '{function}' must return a value")
@@ -637,6 +645,11 @@ impl fmt::Display for ValidationError {
                 f.write_str("the message of require must be a string")
             }
             ValidationError::UnknownFunction { name } => write!(f, "unknown function '{name}'"),
+            ValidationError::FileScopedHelper { name, owner } => write!(
+                f,
+                "private function '{name}' in '{owner}' is not virtual, so no contract extending \
+                 '{owner}' inherits it; mark it `virtual`"
+            ),
             ValidationError::EntrypointCalled { name } => write!(
                 f,
                 "Arkade Script function '{name}' is an entrypoint and cannot be called"

@@ -1,7 +1,8 @@
 //! The abstract syntax tree of an Arkade Language contract, as the parser builds it.
 //! Constant folding and `types::annotate` rewrite it in place before compilation.
 use std::fmt;
-use std::ops::Range;
+use std::ops::{Deref, Range};
+use std::vec;
 
 use super::{Parameter, StructDefinition, TypeName};
 use crate::builtins::Builtin;
@@ -130,56 +131,31 @@ pub struct Contract {
     pub functions: Vec<Function>,
     /// Tapscript (L1 leaf) declarations, parsed from `function … tapscript { }`.
     pub tapscripts: Vec<NamedTapscript>,
-    /// Imported source file paths (declared via `import "path.ark";`)
+    /// Imported source file paths, from `import "path.ark";` and `import { ... } from "path.ark";`.
     pub imports: Vec<String>,
     /// Compile-time constants declared in the contract body.
     pub constants: Vec<Constant>,
     /// Byte range of the contract or library declaration, without its attributes.
     pub declaration: Span,
     pub attributes: Vec<Attribute>,
-    /// Each file that wrote an inherited member, ascending by offset.
-    pub(crate) inherited: Vec<Inherited>,
-}
-
-/// A file that wrote inherited members. Their spans are offset past the end of the inheriting
-/// file's text and of each other file's, so a span still names one file.
-#[derive(Debug, Clone)]
-pub(crate) struct Inherited {
-    pub offset: usize,
-    pub file: String,
-    /// The declaration and attributes of the abstract contract there, which cover its members.
-    pub declaration: Span,
-    pub attributes: Vec<Attribute>,
-}
-
-/// An abstract contract a contract extends: `Base`, or `Base(args)` binding its parameters.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct Base {
-    pub name: String,
-    /// Byte range of the name.
-    pub span: Span,
-    pub args: Option<Vec<Expression>>,
 }
 
 impl Contract {
-    /// The file that wrote `span` and the span in that file, when an inherited member holds it.
-    pub(crate) fn origin(&self, span: Span) -> Option<(&str, Span)> {
-        let inherited = self
-            .inherited
-            .iter()
-            .rev()
-            .find(|i| i.offset <= span.start)?;
-        let span = Span {
-            start: span.start - inherited.offset,
-            end: span.end - inherited.offset,
-        };
-        Some((&inherited.file, span))
+    /// Whether `function` compiles to an Arkade Script of its own: always without a modifier, and
+    /// as a private function that returns no value once a tapscript tweaks a key to it.
+    pub(crate) fn has_own_script(&self, function: &Function) -> bool {
+        let tweaks =
+            |key: &KeyExpr| matches!(key, KeyExpr::Tweak { func, .. } if *func == function.name);
+        !function.is_private
+            || !function.is_static
+                && function.return_type.is_none()
+                && self.tapscripts.iter().flat_map(|ts| &ts.items).any(
+                    |item| matches!(item, TapItem::Sig { keys, .. } if keys.iter().any(tweaks)),
+                )
     }
 
-    /// Each node that has attributes, with the node's declaration span: the contract, each
-    /// abstract contract it inherits members from, their functions and tapscripts, and their
-    /// statements. Inherited members are part of this contract, so its own attributes cover them.
+    /// Each node of this file that has attributes, with the node's declaration span: the
+    /// contract, its functions and tapscripts, and their statements.
     pub(crate) fn attributed(&self) -> Vec<(Span, &[Attribute])> {
         fn walk<'a>(statements: &'a [LocatedStatement], out: &mut Vec<(Span, &'a [Attribute])>) {
             for statement in statements {
@@ -200,14 +176,7 @@ impl Contract {
                 }
             }
         }
-        let mut declaration = self.declaration;
-        if !self.inherited.is_empty() {
-            declaration.end = usize::MAX;
-        }
-        let mut out = vec![(declaration, &self.attributes[..])];
-        for inherited in &self.inherited {
-            out.push((inherited.declaration, &inherited.attributes));
-        }
+        let mut out = vec![(self.declaration, &self.attributes[..])];
         for function in self.functions.iter().filter(|f| !f.is_imported()) {
             out.push((function.declaration, &function.attributes));
             walk(&function.statements, &mut out);
@@ -249,6 +218,16 @@ pub struct Constant {
     pub span: Span,
 }
 
+/// An abstract contract a contract extends: `Base`, or `Base(args)` binding its parameters.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Base {
+    pub name: String,
+    /// Byte range of the name.
+    pub span: Span,
+    pub args: Option<Vec<Expression>>,
+}
+
 /// Function AST
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -263,7 +242,8 @@ pub struct Function {
     pub declaration: Span,
     /// Function body statements.
     pub statements: Vec<LocatedStatement>,
-    /// Whether this is a callable helper rather than a transaction entrypoint.
+    /// Whether this is a callable helper, which is spent only through tapscripts that tweak a key
+    /// to it.
     pub is_private: bool,
     /// Whether this helper cannot see constructor state.
     pub is_static: bool,
@@ -276,6 +256,14 @@ pub struct Function {
     pub has_body: bool,
     /// Whether this body replaces one it inherits.
     pub is_override: bool,
+    /// The bases `override(A, B)` names; empty for a bare `override`.
+    pub override_list: Vec<Base>,
+    /// Whether a contract extending this one may replace this body.
+    pub is_virtual: bool,
+    /// The file that wrote it, when the contract inherits it from an abstract contract there.
+    // TODO(ir): only `instance::inherit`'s copies set it, so it and the code locating and
+    // source-mapping by it go once emission reads the HIR.
+    pub(crate) origin: Option<String>,
 }
 
 impl Function {
@@ -290,7 +278,8 @@ impl Function {
 #[non_exhaustive]
 pub struct LocatedStatement {
     pub span: Span,
-    /// Byte ranges of the names the statement binds, in binding order.
+    /// Byte ranges of the names the statement binds, in binding order, or of the identifiers
+    /// in its assignment target's path.
     pub names: Vec<Span>,
     /// Byte ranges of an `if`'s then and else blocks.
     pub branches: Vec<Span>,
@@ -448,23 +437,6 @@ pub(crate) fn loop_range(
     Ok(start..end)
 }
 
-/// The indexes loop `statement` visits, if its count and range bounds are non-negative integer
-/// literals and its iterable is an array.
-pub(crate) fn loop_indexes(statement: &Statement) -> Option<Range<usize>> {
-    match statement {
-        Statement::ForIn { iterable, .. } => match iterable.ty {
-            ArkType::Array(_, length) => Some(0..length),
-            _ => None,
-        },
-        Statement::ForCount { count, .. } => match &count.kind {
-            ExprKind::Literal(count) => count.parse().ok().map(|count| 0..count),
-            _ => None,
-        },
-        Statement::ForRange { start, end, .. } => loop_range(start, end).ok(),
-        _ => None,
-    }
-}
-
 /// Hash function used in a tapscript condition prefix (`hashFn(x) == h`).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -522,7 +494,8 @@ impl HashFn {
 pub enum KeyExpr {
     /// A pubkey binding: the reserved `operator` role or any pubkey in scope.
     Ident(Path),
-    /// A 32-byte x-only key from a `pubkey` constant, as `0x`-prefixed hex.
+    /// A key from a `pubkey` constant or a literal base argument, as `0x`-prefixed hex; a leaf
+    /// takes only a 32-byte x-only one.
     Literal(String),
     /// `tweak(base, func)`: `base` tweaked by `func`'s Arkade Script hash.
     /// `base` is `operator` or a constructor pubkey (a second enclave).
@@ -535,12 +508,6 @@ pub(crate) const OPERATOR_EXIT_DELAY: &str = "operatorExitDelay";
 pub(crate) const RESERVED_NAMES: [&str; 2] = [OPERATOR, OPERATOR_EXIT_DELAY];
 /// Artifact placeholders the SDK fills; reserved as source identifiers.
 pub(crate) const RESERVED_PLACEHOLDERS: [&str; 2] = ["OPERATOR_KEY", "OPERATOR_EXIT_DELAY"];
-/// Marks a name an inherited body binds, a local, loop variable or helper parameter, that the
-/// inheriting contract's constructor parameters also use, so neither captures the other. It is
-/// a Unicode noncharacter, for internal use, which no source name contains and every
-/// diagnostic drops.
-// TODO(hir): a binding's id tells it apart, and the mark goes.
-pub(crate) const RENAMED: char = '\u{FDD0}';
 
 impl KeyExpr {
     /// The operator key, bare or tweaked: the operator supplies its signature.
@@ -616,6 +583,52 @@ pub enum TimeUnit {
     Seconds,
 }
 
+/// A tapscript `require` as written: its check, its message, and the check's byte range.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct TapRequire {
+    pub check: TapCheck,
+    pub message: Option<String>,
+    pub span: Span,
+}
+
+/// The check a tapscript `require` states, before constants and bindings are resolved.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum TapCheck {
+    /// `hashFn(preimage) == hash`, the hash a byte literal or a binding.
+    Hash {
+        hash_fn: HashFn,
+        preimage: Expression,
+        hash: Expression,
+    },
+    /// `older(value)` when `relative`, else `after(value)`, the value optionally wrapped in
+    /// `blocks(...)` or `seconds(...)`.
+    Timelock {
+        relative: bool,
+        value: Expression,
+        unit: Option<TimeUnit>,
+    },
+    /// `checkSig(sig, key)` or `checkMultisig([keys], [sigs])`.
+    Sig {
+        keys: Vec<TapKey>,
+        sigs: Vec<Expression>,
+    },
+}
+
+/// A key in a tapscript signature check, as written.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum TapKey {
+    Binding(Expression),
+    /// `tweak(base, func)`, with the spans of `base` and `func`.
+    Tweak {
+        base: String,
+        func: String,
+        names: Vec<Span>,
+    },
+}
+
 /// A `tapscript`-modified function declaration: an L1 tapleaf source member.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -628,14 +641,21 @@ pub struct NamedTapscript {
     pub attributes: Vec<Attribute>,
     /// Declared witness inputs (signatures, preimages, …), in source order.
     pub inputs: Vec<Parameter>,
-    /// Ordered closure components.
+    pub requires: Vec<TapRequire>,
+    /// Ordered closure components, built from `requires` once constants are known.
     pub items: Vec<TapItem>,
-    /// Byte range of the `require` expression each item comes from, in item order.
-    pub item_spans: Vec<Span>,
     /// Whether it has a body; an abstract contract declares a tapscript without one.
     pub has_body: bool,
     /// Whether this body replaces one it inherits.
     pub is_override: bool,
+    /// The bases `override(A, B)` names; empty for a bare `override`.
+    pub override_list: Vec<Base>,
+    /// Whether a contract extending this one may replace this body.
+    pub is_virtual: bool,
+    /// The file that wrote it, when the contract inherits it from an abstract contract there.
+    // TODO(ir): only `instance::inherit`'s copies set it, so it and the code locating and
+    // source-mapping by it go once emission reads the HIR.
+    pub(crate) origin: Option<String>,
 }
 
 /// Source of an asset lookup (input or output)
@@ -668,12 +688,54 @@ impl GroupIOSource {
     }
 }
 
+/// The byte ranges of the identifiers a node spells. Most nodes spell none, so the list is behind
+/// one pointer to keep `Expression`, which the parser recurses on and emission clones, small.
+#[derive(Debug, Clone, Default)]
+#[expect(
+    clippy::box_collection,
+    reason = "a boxed slice is two words, this is one"
+)]
+pub(crate) struct Names(Option<Box<Vec<Span>>>);
+
+impl Deref for Names {
+    type Target = [Span];
+
+    fn deref(&self) -> &[Span] {
+        self.0.as_ref().map_or(&[], |names| names)
+    }
+}
+
+impl From<Vec<Span>> for Names {
+    fn from(names: Vec<Span>) -> Self {
+        Self((!names.is_empty()).then(|| Box::new(names)))
+    }
+}
+
+impl FromIterator<Span> for Names {
+    fn from_iter<I: IntoIterator<Item = Span>>(spans: I) -> Self {
+        Vec::from_iter(spans).into()
+    }
+}
+
+impl IntoIterator for Names {
+    type Item = Span;
+    type IntoIter = vec::IntoIter<Span>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.map_or_else(Vec::new, |names| *names).into_iter()
+    }
+}
+
 /// An expression with the byte range of the source text it came from.
 /// Nodes the compiler builds in place of another keep that node's span.
 #[derive(Debug, Clone)]
 pub struct Expression {
     pub kind: ExprKind,
     pub span: Span,
+    /// Byte ranges of the identifiers the node spells itself, in order: a name's root and
+    /// fields, a callee and its owner, an instantiated contract or a struct literal's type.
+    /// Empty for nodes the compiler builds.
+    pub(crate) names: Names,
     /// Set by `types::annotate`; `Unknown` until then.
     pub(crate) ty: ArkType,
 }
@@ -683,16 +745,18 @@ impl Expression {
         Self {
             kind,
             span,
+            names: Names::default(),
             ty: ArkType::Unknown,
         }
     }
 
-    pub(crate) fn with_kind(&self, kind: ExprKind) -> Self {
-        Self::new(kind, self.span)
+    pub(crate) fn named(mut self, names: Vec<Span>) -> Self {
+        self.names = names.into();
+        self
     }
 
-    pub(crate) fn is_active_input(&self) -> bool {
-        matches!(self.kind, ExprKind::This(ThisProperty::ActiveInputIndex))
+    pub(crate) fn with_kind(&self, kind: ExprKind) -> Self {
+        Self::new(kind, self.span)
     }
 
     /// The type analysis gave this expression; `Unknown` before analysis.
@@ -716,7 +780,7 @@ pub enum ExprKind {
     Call {
         name: String,
         args: Vec<Expression>,
-        return_type: Option<TypeName>,
+        return_type: Option<Box<TypeName>>,
     },
     /// A builtin function call; its arguments are in parameter order.
     Builtin {
@@ -1076,5 +1140,16 @@ impl Expression {
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Expression;
+
+    #[test]
+    fn an_expression_stays_small() {
+        // The parser recurses on it and emission clones it, so growth costs stack and time.
+        assert!(size_of::<Expression>() <= 120);
     }
 }

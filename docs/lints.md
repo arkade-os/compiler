@@ -18,7 +18,7 @@ Lints report code that compiles but is likely unsafe or wrong. Each lint has:
 | `oracle-message-unbound` | security | warn | A `checkSigFromStack` message that is a witness parameter used nowhere else, so one signed message authorizes any spend |
 | `signer-from-witness` | security | warn | A `checkSig`, `checkSigFromStack` or `checkMultisig` key, or a multisig threshold, that is a witness parameter used nowhere else, so the spender chooses who must sign |
 | `duplicate-multisig-key` | security | warn | A key listed twice in `checkMultisig`, so one signature counts for each |
-| `ambiguous-hash-concat` | security | warn | A hash of two or more `bytes` parameters joined with `+`: their lengths vary, so other values can join to the same bytes |
+| `ambiguous-hash-concat` | security | warn | A hash of two or more `bytes`, `pubkey` or `signature` parameters joined with `+`: their lengths vary, so other values can join to the same bytes |
 | `offchain-locktime` | correctness | deny | `tx.locktime` in an Arkade Script function: the operator rebuilds offchain spends with nLockTime 0, so use `checkTime(t)` |
 | `outputs-shared-across-inputs` | security | warn | An unsigned function whose outputs are constrained at fixed indexes without bounding `tx.numInputs`, comparing `this.activeInputIndex`, or reading an outpoint, so two inputs locked by the contract can be satisfied by the same outputs |
 | `divide-before-multiply` | correctness | warn | `(a / b) * c`, which drops the remainder before it scales |
@@ -32,6 +32,8 @@ Lints report code that compiles but is likely unsafe or wrong. Each lint has:
 | `unfulfilled-expectation` | correctness | warn | An `@expect` whose lint does not fire where it applies |
 
 Outputs at a computed index are not tracked.
+
+A private function that a tapscript tweaks a key to is checked like an Arkade Script function, except that `offchain-locktime` skips one whose leaves all have a CSV delay, since it has no offchain path.
 
 ## In source
 
@@ -60,8 +62,8 @@ contract Vault(pubkey owner) {
 A body inherited from an [abstract contract](language/modules.md#abstract-contracts) is part of the compiled contract's scripts, and a lint in it names the file that wrote it:
 
 - The compiled file's levels apply to it, from the command line and from the compiled contract's attributes.
-- Its own attributes, and those of the abstract contract that wrote it, still apply and are innermost. That contract's own `@expect` only allows there, since it is about that contract's text, which is not inherited whole.
-- A lint that fires both in the abstract contract, checked as an import, and in the body the compiled contract inherits is reported once, at the compiled contract's level.
+- Its own attributes, and those of the abstract contract that wrote it, still apply and are innermost. An `@expect` there only allows its lint in the inherited body; whether it is fulfilled is reported where the abstract contract is checked on its own.
+- A lint that fires both in the abstract contract, checked as an import, and in the body the compiled contract inherits is reported once, at the compiled contract's level, so not at all where that level allows it.
 
 ## From the command line
 
@@ -74,4 +76,4 @@ The CLI sets levels with `--allow <lint>`, `--warn <lint>` and `--deny <lint>`. 
 
 Flags apply in the order given, so a later one wins. A lint named by its id overrides a category or `all` wherever it appears.
 
-A denied lint is an error that stops compilation, in the CLI and in `compile_sources`. In the Rust API, `Analysis::diagnostics_with`, `compile_with` and `check_with` take levels; see [Analyze](api.md#analyze).
+A denied lint is an error that stops compilation, in the CLI and in `compile_sources`. In the Rust API, `Analysis::diagnostics_with`, `compile_with`, `compile_with_contracts` and `check_with` take levels; see [Analyze](api.md#analyze).

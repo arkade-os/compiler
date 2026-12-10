@@ -86,6 +86,13 @@ pub(crate) enum ParseError {
     },
     LibraryTapscript,
     StaticLibraryFunction,
+    OverrideWithoutBody,
+    StaticWithoutBody,
+    DeclarationOutsideAbstract,
+    DeclarationNotVirtual {
+        name: String,
+    },
+    VirtualOutsideAbstract,
     RangeLoopVariables,
     RangeLoopNotRange,
     CallStatement {
@@ -94,6 +101,8 @@ pub(crate) enum ParseError {
     TapscriptVisibility {
         visibility: String,
     },
+    TapscriptStatement,
+    TapscriptStatementAttribute,
     HashOutsideComparison {
         callee: String,
     },
@@ -141,9 +150,9 @@ pub(crate) enum ParseError {
     IndexNotConstant {
         binding: String,
     },
-    OverrideWithoutBody,
-    StaticWithoutBody,
-    DeclarationOutsideAbstract,
+    DuplicateImport {
+        name: String,
+    },
 }
 
 impl fmt::Display for ParseError {
@@ -237,6 +246,17 @@ impl fmt::Display for ParseError {
             ParseError::StaticLibraryFunction => f.write_str(
                 "`static` marks a contract's stateless helper; library functions need no modifier",
             ),
+            ParseError::OverrideWithoutBody => f.write_str("an override needs a body"),
+            ParseError::StaticWithoutBody => f.write_str("a static function needs a body"),
+            ParseError::DeclarationOutsideAbstract => {
+                f.write_str("only an abstract contract can declare a function without a body")
+            }
+            ParseError::DeclarationNotVirtual { name } => {
+                write!(f, "declaration '{name}' must be marked `virtual`")
+            }
+            ParseError::VirtualOutsideAbstract => {
+                f.write_str("only an abstract contract can mark a function `virtual`")
+            }
             ParseError::RangeLoopVariables => {
                 f.write_str("a range binds one loop variable, as in `for (i) in 0..N`")
             }
@@ -253,6 +273,14 @@ impl fmt::Display for ParseError {
             ParseError::TapscriptVisibility { visibility } => {
                 write!(f, "tapscript functions cannot be {visibility}")
             }
+            ParseError::TapscriptStatement => f.write_str(
+                "a tapscript function can hold only `require(condition)` or \
+                 `require(condition, \"message\")` statements",
+            ),
+            ParseError::TapscriptStatementAttribute => f.write_str(
+                "a statement in a tapscript function cannot have an attribute; put it before the \
+                 function",
+            ),
             ParseError::HashOutsideComparison { callee } => write!(
                 f,
                 "a tapscript function can use `{callee}` only as \
@@ -314,11 +342,7 @@ impl fmt::Display for ParseError {
                     "`{binding}` must be indexed by an integer literal or constant"
                 )
             }
-            ParseError::OverrideWithoutBody => f.write_str("an override needs a body"),
-            ParseError::StaticWithoutBody => f.write_str("a static function needs a body"),
-            ParseError::DeclarationOutsideAbstract => {
-                f.write_str("only an abstract contract can declare a function without a body")
-            }
+            ParseError::DuplicateImport { name } => write!(f, "duplicate import '{name}'"),
         }
     }
 }

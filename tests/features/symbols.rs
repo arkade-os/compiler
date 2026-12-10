@@ -118,12 +118,8 @@ fn symbols_resolve_bindings_calls_and_constants_across_files() {
         references(&files, symbols),
         [
             "fees.ark:3:49 amount -> Parameter amount int fees.ark:3:28",
-            "main.ark:6:29 LIMIT -> Constant LIMIT int main.ark:4:15",
-            "main.ark:9:56 Fees -> Library Fees fees.ark:1:9",
-            "main.ark:9:61 DELAY -> Constant DELAY int fees.ark:2:15",
-            "main.ark:15:63 Vault -> Contract Vault main.ark:3:10",
-            "main.ark:15:69 LIMIT -> Constant LIMIT int main.ark:4:15",
             "main.ark:6:21 xs -> Parameter xs int[2] main.ark:5:42",
+            "main.ark:6:29 LIMIT -> Constant LIMIT int main.ark:4:15",
             "main.ark:7:23 xs -> Parameter xs int[2] main.ark:5:42",
             "main.ark:8:27 x -> Variable x int main.ark:7:17",
             "main.ark:8:34 doubled -> Variable doubled int main.ark:8:17",
@@ -134,14 +130,32 @@ fn symbols_resolve_bindings_calls_and_constants_across_files() {
             "main.ark:9:36 Fees -> Library Fees fees.ark:1:9",
             "main.ark:9:41 calculate -> Function calculate int fees.ark:3:14",
             "main.ark:9:51 x -> Variable x int main.ark:7:17",
+            "main.ark:9:56 Fees -> Library Fees fees.ark:1:9",
+            "main.ark:9:61 DELAY -> Constant DELAY int fees.ark:2:15",
             "main.ark:11:26 sig -> Parameter sig signature main.ark:5:30",
             "main.ark:11:31 owner -> Parameter owner pubkey main.ark:3:32",
             "main.ark:12:17 helper -> Function helper int main.ark:15:22",
             "main.ark:12:24 total -> Variable total int main.ark:6:13",
             "main.ark:12:34 p -> Parameter p Point main.ark:3:22",
             "main.ark:15:54 amount -> Parameter amount int main.ark:15:33",
+            "main.ark:15:63 Vault -> Contract Vault main.ark:3:10",
+            "main.ark:15:69 LIMIT -> Constant LIMIT int main.ark:4:15",
+            "main.ark:18:26 ownerSig -> Parameter ownerSig signature main.ark:16:35",
+            "main.ark:18:36 owner -> Parameter owner pubkey main.ark:3:32",
         ]
     );
+}
+
+#[test]
+fn a_call_means_the_helper_and_not_the_tapscript_that_shares_its_name() {
+    let source = "contract C(int min) { function spend(int x) { pay(x); } private function pay(int x) { require(x > min); } function pay(signature s) tapscript { require(checkSig(s, tweak(operator, pay))); } }";
+    let analysis = analyze("main.ark", &[("main.ark".into(), source.into())].into());
+    let call = source.find("pay(x)").unwrap();
+    let callee = analysis.symbols().definition_at("main.ark", call);
+    assert_eq!(callee.unwrap().kind, SymbolKind::Function);
+    let visible = analysis.symbols().visible_at("main.ark", call);
+    let (_, completed) = visible.iter().find(|(name, _)| *name == "pay").unwrap();
+    assert_eq!(completed.kind, SymbolKind::Function);
 }
 
 #[test]
@@ -206,6 +220,19 @@ fn symbols_survive_constant_and_scope_errors() {
             .definition_at("main.ark", source.find("n > 0").unwrap());
         assert_eq!(n.map(|n| n.kind), Some(SymbolKind::Parameter), "{source}");
     }
+}
+
+#[test]
+fn an_inferred_local_is_typed_in_a_file_that_fails_a_scope_check() {
+    let source = "contract C() { function spend(int n, Missing m) { let total = n + 1; require(total > 0); } }";
+    let files = BTreeMap::from([("main.ark".to_string(), source.to_string())]);
+    let analysis = analyze("main.ark", &files);
+    assert!(analysis.contract().is_none());
+    let total = analysis
+        .symbols()
+        .definition_at("main.ark", source.find("total > 0").unwrap())
+        .unwrap();
+    assert_eq!(describe(&files, total), "Variable total int main.ark:1:55");
 }
 
 #[test]
@@ -395,6 +422,232 @@ fn a_file_keeps_its_names_when_an_import_fails() {
 }
 
 #[test]
+fn a_selective_import_limits_the_names_seen_and_resolves_the_names_listed() {
+    let types = "struct Policy { int maximum; }
+struct Other { int x; }
+library Limits { const int CAP = 5; function cap() int { return CAP; } }";
+    let main = "import { Policy } from \"types.ark\";
+import \"fees.ark\";
+contract C(Policy p) { function spend(int n) { require(n >= Fees.DELAY + p.maximum); } }";
+    let files = BTreeMap::from([
+        ("main.ark".to_string(), main.to_string()),
+        ("types.ark".to_string(), types.to_string()),
+        ("fees.ark".to_string(), FEES.to_string()),
+    ]);
+    let analysis = analyze("main.ark", &files);
+    assert!(
+        analysis.contract().is_some(),
+        "{:?}",
+        analysis.diagnostics()
+    );
+    let symbols = analysis.symbols();
+    let visible: Vec<_> = symbols
+        .visible_at("main.ark", main.find("require").unwrap())
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    for name in ["Policy", "Fees", "Fees.DELAY", "Fees.calculate", "p", "n"] {
+        assert!(visible.contains(&name), "{name}: {visible:?}");
+    }
+    for name in ["Other", "Limits", "Limits.CAP", "Limits.cap"] {
+        assert!(!visible.contains(&name), "{name}: {visible:?}");
+    }
+    let listed = main.find("Policy").unwrap();
+    let definition = symbols.definition_at("main.ark", listed).unwrap();
+    assert_eq!(describe(&files, definition), "Struct Policy types.ark:1:8");
+    let reference = "main.ark:1:10 Policy -> Struct Policy types.ark:1:8".to_string();
+    assert!(references(&files, symbols).contains(&reference));
+}
+
+#[test]
+fn an_alias_is_the_name_seen_and_resolves_to_the_declaration() {
+    let types = "struct Policy { int maximum; }
+contract Child(pubkey k) { function spend(signature s) { require(checkSig(s, k)); } }";
+    let main = "import { Policy as Limits, Child as Kid } from \"types.ark\";
+import { Fees as Costs } from \"fees.ark\";
+struct Policy { int x; }
+contract C(Limits l, Policy own, pubkey k) {
+    function spend(signature s, int n) {
+        require(n >= Costs.DELAY + Costs.calculate(l.maximum) + own.x);
+        require(tx.outputs[0].script == new Kid(k));
+        require(checkSig(s, k));
+    }
+}";
+    let files = BTreeMap::from([
+        ("main.ark".to_string(), main.to_string()),
+        ("types.ark".to_string(), types.to_string()),
+        ("fees.ark".to_string(), FEES.to_string()),
+    ]);
+    let analysis = analyze("main.ark", &files);
+    assert!(
+        analysis.contract().is_some(),
+        "{:?}",
+        analysis.diagnostics()
+    );
+    let symbols = analysis.symbols();
+    let visible: BTreeMap<_, _> = symbols
+        .visible_at("main.ark", main.find("require").unwrap())
+        .into_iter()
+        .map(|(name, definition)| (name, describe(&files, definition)))
+        .collect();
+    for (name, definition) in [
+        ("Limits", "Struct Policy types.ark:1:8"),
+        ("Policy", "Struct Policy main.ark:3:8"),
+        ("Kid", "Contract Child types.ark:2:10"),
+        ("Costs", "Library Fees fees.ark:1:9"),
+        ("Costs.DELAY", "Constant DELAY int fees.ark:2:15"),
+        ("Costs.calculate", "Function calculate int fees.ark:3:14"),
+    ] {
+        assert_eq!(
+            visible.get(name).map(String::as_str),
+            Some(definition),
+            "{name}"
+        );
+    }
+    for name in ["Child", "Fees", "Fees.DELAY", "Fees.calculate"] {
+        assert!(!visible.contains_key(name), "{name}: {visible:?}");
+    }
+    // The listed name, its alias, and each use of the alias lead to the declaration.
+    for (at, definition) in [
+        ("Policy as", "Struct Policy types.ark:1:8"),
+        ("Limits,", "Struct Policy types.ark:1:8"),
+        ("Child as", "Contract Child types.ark:2:10"),
+        ("Kid }", "Contract Child types.ark:2:10"),
+        ("Kid(k)", "Contract Child types.ark:2:10"),
+        ("Costs }", "Library Fees fees.ark:1:9"),
+        ("Costs.calculate", "Library Fees fees.ark:1:9"),
+        ("calculate(l", "Function calculate int fees.ark:3:14"),
+    ] {
+        let found = symbols.definition_at("main.ark", main.find(at).unwrap());
+        let found = found.map(|definition| describe(&files, definition));
+        assert_eq!(found.as_deref(), Some(definition), "{at}");
+    }
+}
+
+#[test]
+fn members_spaced_around_the_dot_resolve_to_their_definitions() {
+    let main = MAIN.replace(
+        "Fees.calculate(x) + Fees.DELAY",
+        "Fees . calculate(x) + Fees /* fee */ . DELAY",
+    );
+    let files = project(&main);
+    let analysis = analyze("main.ark", &files);
+    for (spelled, name) in [("calculate(x)", "calculate"), ("DELAY);", "DELAY")] {
+        let offset = main.find(spelled).expect("spelled in main");
+        let definition = analysis.symbols().definition_at("main.ark", offset);
+        assert_eq!(definition.map(|d| d.name.as_str()), Some(name), "{spelled}");
+    }
+}
+
+#[test]
+fn a_type_sized_by_a_constant_is_shown_with_its_size() {
+    let source = "struct Pair { int[N] both; } contract C(pubkey[N] keys) { const int N = 2; function spend(int[N] xs, signature s) { int[N] ys = xs; require(ys[0] > 0); require(checkSig(s, keys[0])); } }";
+    let files = BTreeMap::from([("main.ark".to_string(), source.to_string())]);
+    let analysis = analyze("main.ark", &files);
+    for (name, ty) in [
+        ("both;", "int[2]"),
+        ("keys)", "pubkey[2]"),
+        ("xs,", "int[2]"),
+        ("ys =", "int[2]"),
+    ] {
+        let definition = analysis
+            .symbols()
+            .definition_at("main.ark", source.find(name).unwrap())
+            .unwrap();
+        assert_eq!(definition.ty.as_ref().unwrap().to_string(), ty, "{name}");
+    }
+}
+
+#[test]
+fn a_duplicated_helper_completes_as_its_first_declaration() {
+    let source = "contract C(pubkey owner) { private function helper(int a) int { return a; } private function helper(int a) bool { return a > 0; } function spend(signature s, int n) { require(helper(n) > 0); require(checkSig(s, owner)); } }";
+    let files = BTreeMap::from([("main.ark".to_string(), source.to_string())]);
+    let analysis = analyze("main.ark", &files);
+    let symbols = analysis.symbols();
+    let call = source.find("helper(n)").unwrap();
+    let visible = symbols.visible_at("main.ark", call);
+    let (_, completed) = visible.iter().find(|(name, _)| *name == "helper").unwrap();
+    assert_eq!(*completed, symbols.definition_at("main.ark", call).unwrap());
+    assert_eq!(completed.ty.as_ref().unwrap().to_string(), "int");
+}
+
+#[test]
+fn kind_names_are_the_npm_symbol_kinds() {
+    use SymbolKind::*;
+    let npm = include_str!("../../npm/src/index.ts");
+    let union = (npm.lines())
+        .find_map(|line| line.strip_prefix("export type SymbolKind = "))
+        .expect("npm declares SymbolKind");
+    let kinds = [
+        Contract, Library, Struct, Constant, Function, Tapscript, Parameter, Variable, Field,
+    ];
+    let names: Vec<_> = kinds
+        .iter()
+        .map(|kind| format!("\"{}\"", kind.name()))
+        .collect();
+    assert_eq!(names.join(" | ") + ";", union);
+}
+
+#[test]
+fn an_is_clause_references_its_bases_and_arguments() {
+    let files = BTreeMap::from([
+        (
+            "main.ark".to_string(),
+            "import \"base.ark\";\ncontract Main(pubkey owner) is Base(owner) {}".to_string(),
+        ),
+        (
+            "base.ark".to_string(),
+            "abstract contract Base(pubkey key) {\n  function spend(signature s) { require(checkSig(s, key)); }\n}"
+                .to_string(),
+        ),
+    ]);
+    let analysis = analyze("main.ark", &files);
+    let references = references(&files, analysis.symbols());
+    let clause: Vec<_> = (references.iter())
+        .filter(|r| r.starts_with("main.ark:2:"))
+        .collect();
+    assert_eq!(
+        clause,
+        [
+            "main.ark:2:32 Base -> Contract Base base.ark:1:19",
+            "main.ark:2:37 owner -> Parameter owner pubkey main.ark:2:22",
+        ],
+        "{references:?}"
+    );
+}
+
+#[test]
+fn an_override_list_references_its_bases() {
+    let base = |name: &str| {
+        format!("abstract contract {name}(pubkey k) {{\n  virtual function f(signature s) {{ require(checkSig(s, k)); }}\n}}")
+    };
+    let files = BTreeMap::from([
+        (
+            "main.ark".to_string(),
+            "import \"a.ark\";\nimport { B as Bee } from \"b.ark\";\ncontract Main(pubkey o) is A(o), Bee(o) {\n  override(Bee, A) function f(signature s) { require(checkSig(s, o)); }\n}".to_string(),
+        ),
+        ("a.ark".to_string(), base("A")),
+        ("b.ark".to_string(), base("B")),
+    ]);
+    assert_eq!(arkade_compiler::check("main.ark", &files), vec![]);
+    let analysis = analyze("main.ark", &files);
+    let references = references(&files, analysis.symbols());
+    let list: Vec<_> = (references.iter())
+        .filter(|r| r.starts_with("main.ark:4:"))
+        .collect();
+    assert_eq!(
+        list,
+        [
+            "main.ark:4:12 Bee -> Contract B b.ark:1:19",
+            "main.ark:4:17 A -> Contract A a.ark:1:19",
+            "main.ark:4:63 s -> Parameter s signature main.ark:4:41",
+            "main.ark:4:66 o -> Parameter o pubkey main.ark:3:22",
+        ],
+        "{references:?}"
+    );
+}
+
+#[test]
 fn base_arguments_and_inherited_constants_resolve_to_their_definitions() {
     let files = BTreeMap::from([
         (
@@ -429,8 +682,8 @@ contract Main(int amount, pubkey k) is Mid(k) {
         [
             "main.ark:2:40 Mid -> Contract Mid mid.ark:1:38",
             "main.ark:2:44 k -> Parameter k pubkey main.ark:2:34",
-            "main.ark:3:50 LIMIT -> Constant LIMIT int root.ark:1:38",
             "main.ark:3:41 amount -> Parameter amount int main.ark:2:19",
+            "main.ark:3:50 LIMIT -> Constant LIMIT int root.ark:1:38",
             "main.ark:3:75 s -> Parameter s signature main.ark:3:28",
             "main.ark:3:78 k -> Parameter k pubkey main.ark:2:34",
         ]

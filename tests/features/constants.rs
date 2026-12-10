@@ -882,3 +882,31 @@ fn remainder_folds_with_the_sign_of_the_dividend() {
         fold("0")
     );
 }
+
+#[test]
+fn a_constant_read_with_an_index_or_a_field_is_not_a_binding() {
+    for (access, name) in [("ONE[j]", "ONE"), ("ONE.x", "ONE"), ("A.ys[1]", "A")] {
+        let found = error(&format!(
+            "contract C(pubkey owner) {{ const int ONE = 1; const bytes A = 0x0102; function spend(signature sig) {{ for (j) in 0..3 {{ require({access} != j); }} require(checkSig(sig, owner)); require(1 << true > 0); }} }}"
+        ));
+        assert!(
+            found.contains(&format!("binding '{name}' is undefined")),
+            "{access}: {found}"
+        );
+        assert!(
+            found.contains("shift '<<' operand has type 'bool'"),
+            "{access}: {found}"
+        );
+    }
+}
+
+#[test]
+fn an_invalid_constant_is_reported_before_its_use() {
+    let found = error(
+        "contract C(pubkey owner) { const bool W = 0; function renew(signature s) { requireRenewal(W); require(checkSig(s, owner)); } }",
+    );
+    assert!(
+        found.contains("constant 'W' is not a valid 'bool' literal"),
+        "{found}"
+    );
+}

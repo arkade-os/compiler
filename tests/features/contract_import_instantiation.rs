@@ -1,4 +1,5 @@
 use crate::common;
+use std::collections::BTreeMap;
 fn compile(source: &str) -> Result<arkade_compiler::ContractJson, arkade_compiler::Error> {
     let files = [
         ("main.ark", source),
@@ -693,7 +694,7 @@ fn test_instantiation_loops_are_rejected() {
 
 const GRAND: &str = "contract {Grand}(pubkey {k}) {\n  function {go}(signature {s}) { require(checkSig({s}, {k})); }\n}\n";
 const CHILD: &str = "import \"grand.ark\";\ncontract {Child}(pubkey {owner}) {\n  function {go}(signature {s}) {\n    require(tx.outputs[0].script == new {Grand}({owner}));\n    require(checkSig({s}, {owner}));\n  }\n}\n";
-const MAIN: &str = "pragma arkade ^0.2.0;\nimport \"child.ark\";\nstruct {Policy} { int {maximum}; }\ncontract {Main}(pubkey {user}, pubkey {insurer}, {Policy} {p}, pubkey[2] {keys}) {\n  function {claim}(signature {sig}, {Policy} {q}) {\n    require(tx.input.current.value >= {p}.{maximum});\n    require(tx.input.current.value >= {q}.{maximum});\n    require(tx.outputs[0].script == new {Child}({user}));\n    require(checkSig({sig}, {keys}[1]));\n  }\n  function {late}(signature {insurerSig}) tapscript {\n    require(older(blocks(10)));\n    require(checkSig({insurerSig}, tweak({insurer}, {claim})));\n  }\n}\n";
+const MAIN: &str = "pragma arkade ^0.3.0;\nimport \"child.ark\";\nstruct {Policy} { int {maximum}; }\ncontract {Main}(pubkey {user}, pubkey {insurer}, {Policy} {p}, pubkey[2] {keys}) {\n  function {claim}(signature {sig}, {Policy} {q}) {\n    require(tx.input.current.value >= {p}.{maximum});\n    require(tx.input.current.value >= {q}.{maximum});\n    require(tx.outputs[0].script == new {Child}({user}));\n    require(checkSig({sig}, {keys}[1]));\n  }\n  function {late}(signature {insurerSig}) tapscript {\n    require(older(blocks(10)));\n    require(checkSig({insurerSig}, tweak({insurer}, {claim})));\n  }\n}\n";
 
 const ORIGINAL: &[(&str, &str)] = &[
     ("Grand", "Grand"),
@@ -827,4 +828,62 @@ fn code_hash_ignores_import_order_and_unused_structs() {
     // The structs the ABI uses, each after the structs its fields use.
     let names: Vec<_> = spare.structs.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["Window", "Policy", "Limit"]);
+}
+
+// ─── Instantiated contracts' artifacts ────────────────────────────────────────
+
+#[test]
+fn compile_returns_each_instantiated_contract_once() {
+    // `Main` instantiates `Child` and `Grand`, `Child` instantiates `Grand`, and `Twin` is `Grand`
+    // under other names, so it shares its codeHash.
+    let grand =
+        "contract Grand(pubkey k) { function go(signature s) { require(checkSig(s, k)); } }";
+    let twin =
+        "contract Twin(pubkey key) { function run(signature sig) { require(checkSig(sig, key)); } }";
+    let child = "import \"grand.ark\";\ncontract Child(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new Grand(k)); require(checkSig(s, k)); } }";
+    let main = "import \"child.ark\";\nimport \"grand.ark\";\nimport \"twin.ark\";\ncontract Main(pubkey k) { function go(signature s) { require(tx.outputs[0].script == new Child(k)); require(tx.outputs[1].script == new Grand(k)); require(tx.outputs[2].script == new Twin(k)); require(checkSig(s, k)); } }";
+    let files = [
+        ("grand.ark", grand),
+        ("twin.ark", twin),
+        ("child.ark", child),
+        ("main.ark", main),
+    ]
+    .map(|(path, source)| (path.to_string(), source.to_string()))
+    .into();
+    let (artifact, contracts) = arkade_compiler::analyze("main.ark", &files)
+        .compile_with_contracts(Default::default(), &Default::default())
+        .unwrap();
+    let names: Vec<_> = contracts.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Child", "Grand"]);
+    let pins = |pins: &[(&str, &str)]| -> BTreeMap<_, _> {
+        let hash = |name| {
+            contracts
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap()
+                .code_hash
+                .clone()
+        };
+        pins.iter()
+            .map(|&(pin, name)| (pin.to_string(), hash(name).unwrap()))
+            .collect()
+    };
+    assert_eq!(
+        artifact.contracts,
+        pins(&[("Child", "Child"), ("Grand", "Grand"), ("Twin", "Grand")])
+    );
+    assert_eq!(contracts[0].contracts, pins(&[("Grand", "Grand")]));
+    // Each is the artifact its file compiles to as the entry, whose source holds the files it
+    // reaches.
+    for contract in contracts.iter().chain([&artifact]) {
+        let source = contract.source.as_ref().unwrap();
+        let alone = arkade_compiler::compile_sources(&source.entry, &files).unwrap();
+        assert_eq!(contract.fingerprint, alone.fingerprint);
+    }
+    let bundle = |contract: &arkade_compiler::ContractJson| {
+        let files = &contract.source.as_ref().unwrap().files;
+        files.keys().cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(bundle(&contracts[0]), ["child.ark", "grand.ark"]);
+    assert_eq!(bundle(&contracts[1]), ["grand.ark"]);
 }

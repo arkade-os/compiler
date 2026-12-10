@@ -1,14 +1,17 @@
-//! Abstract contract inheritance: merges into a contract the members its `is` clause brings in,
-//! checks overrides, declarations and base arguments, and binds each base's parameters.
+//! The rules of abstract contracts, checked on a file's HIR once it is added: what an `is`
+//! clause may name, how members implement and override each other across a hierarchy, and what
+//! binds each base's parameters. An error about another file's member is at this contract's name.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::{error, fmt};
 
-use super::{locate, visit_statements, LoadError, LoadFailure, Loaded};
-use crate::compiler::error::InternalError;
-use crate::diagnostics::{CompileError, Span};
-use crate::models::{self, Contract, ExprKind, LocatedStatement, Statement};
-use crate::{compiler, types};
+use super::{LoadError, LoadFailure};
+use crate::compiler::constants::ConstantError;
+use crate::diagnostics::{CompileError, Diagnostic, Span};
+use crate::hir::body::{Key, Res, Root, TapCheck};
+use crate::hir::ty::Ty;
+use crate::hir::{typeck, Base, Binding, DefId, DefKind, FileId, Program};
+use crate::types::ArkType;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum InheritanceError {
@@ -25,6 +28,9 @@ pub(crate) enum InheritanceError {
     ExtendedTwice {
         name: String,
     },
+    ExtendsItself {
+        name: String,
+    },
     DuplicateMember {
         kind: &'static str,
         name: String,
@@ -34,23 +40,52 @@ pub(crate) enum InheritanceError {
         kind: &'static str,
         name: String,
     },
-    DeclarationReplacesBody {
+    DeclarationRepeated {
+        name: String,
+        owner: String,
+    },
+    NotVirtual {
         kind: &'static str,
         name: String,
+        owner: String,
     },
     AmbiguousBody {
         kind: &'static str,
         name: String,
-        first: String,
-        second: String,
+        bases: String,
         contract: String,
+    },
+    OverrideListMissing {
+        kind: &'static str,
+        name: String,
+        bases: String,
+    },
+    OverrideListUnneeded {
+        kind: &'static str,
+        name: String,
+    },
+    OverrideListExtra {
+        kind: &'static str,
+        name: String,
+        base: String,
+        bases: String,
+    },
+    OverrideListDuplicate {
+        kind: &'static str,
+        name: String,
+        base: String,
+    },
+    OverrideListIncomplete {
+        kind: &'static str,
+        name: String,
+        base: String,
+        bases: String,
     },
     MissingBody {
         kind: &'static str,
         name: String,
         owner: String,
         path: String,
-        winner: Option<String>,
     },
     InheritedNameClash {
         name: String,
@@ -115,7 +150,8 @@ impl fmt::Display for InheritanceError {
         match self {
             InheritanceError::OverrideWithoutBase { kind, name } => write!(
                 f,
-                "{kind} '{name}' is marked `override` but inherits no body to replace"
+                "{kind} '{name}' is marked `override` but inherits no body or declaration to \
+                 override"
             ),
             InheritanceError::LibraryExtended { name } => write!(
                 f,
@@ -126,6 +162,9 @@ impl fmt::Display for InheritanceError {
                 "contract '{name}' is not abstract; only an abstract contract can be extended"
             ),
             InheritanceError::ExtendedTwice { name } => write!(f, "'{name}' is extended twice"),
+            InheritanceError::ExtendsItself { name } => {
+                write!(f, "contract '{name}' cannot extend itself")
+            }
             InheritanceError::DuplicateMember { kind, name } => write!(
                 f,
                 "duplicate {kind} name '{name}'; each {kind} must have a unique name"
@@ -147,40 +186,69 @@ impl fmt::Display for InheritanceError {
             }
             InheritanceError::MissingOverride { kind, name } => write!(
                 f,
-                "{kind} '{name}' replaces an inherited body; mark it `override`"
+                "{kind} '{name}' overrides an inherited body or declaration; mark it `override`"
             ),
-            InheritanceError::DeclarationReplacesBody { kind, name } => write!(
+            InheritanceError::DeclarationRepeated { name, owner } => write!(
                 f,
-                "{kind} '{name}' already has an inherited body, which a declaration cannot \
-                 replace"
+                "declaration '{name}' repeats the one inherited from '{owner}'"
+            ),
+            InheritanceError::NotVirtual { kind, name, owner } => write!(
+                f,
+                "{kind} '{name}' in '{owner}' is not virtual, so it cannot be overridden; mark \
+                 it `virtual`"
             ),
             InheritanceError::AmbiguousBody {
                 kind,
                 name,
-                first,
-                second,
+                bases,
                 contract,
             } => write!(
                 f,
-                "{kind} '{name}' has bodies in '{first}' and '{second}', and neither extends the \
-                 other; override it in '{contract}'"
+                "{kind} '{name}' is inherited along `is` paths from more than one base; \
+                 override it in '{contract}' with `override({bases})`"
+            ),
+            InheritanceError::OverrideListMissing { kind, name, bases } => write!(
+                f,
+                "{kind} '{name}' is inherited along `is` paths from more than one base; mark it \
+                 `override({bases})`"
+            ),
+            InheritanceError::OverrideListUnneeded { kind, name } => write!(
+                f,
+                "{kind} '{name}' is not inherited along `is` paths from more than one base, so \
+                 its `override` takes no list"
+            ),
+            InheritanceError::OverrideListExtra {
+                kind,
+                name,
+                base,
+                bases,
+            } => write!(
+                f,
+                "'{base}' is not one of the bases `override` names for {kind} '{name}'; mark it \
+                 `override({bases})`"
+            ),
+            InheritanceError::OverrideListDuplicate { kind, name, base } => write!(
+                f,
+                "'{base}' is listed twice in the `override` of {kind} '{name}'"
+            ),
+            InheritanceError::OverrideListIncomplete {
+                kind,
+                name,
+                base,
+                bases,
+            } => write!(
+                f,
+                "{kind} '{name}' also overrides '{base}'; mark it `override({bases})`"
             ),
             InheritanceError::MissingBody {
                 kind,
                 name,
                 owner,
                 path,
-                winner,
-            } => {
-                write!(
-                    f,
-                    "{kind} '{name}' declared in '{owner}' ({path}) has no body"
-                )?;
-                match winner {
-                    Some(winner) => write!(f, "; the body in '{winner}' does not extend '{owner}'"),
-                    None => Ok(()),
-                }
-            }
+            } => write!(
+                f,
+                "{kind} '{name}' declared in '{owner}' ({path}) has no body"
+            ),
             InheritanceError::InheritedNameClash {
                 name,
                 first_kind,
@@ -251,60 +319,15 @@ impl fmt::Display for InheritanceError {
 
 impl error::Error for InheritanceError {}
 
-/// `error` located at `span`, as `load` fails with it.
-fn failure(error: impl Into<LoadError>, span: Span) -> LoadFailure {
-    LoadFailure::from(CompileError::from(error.into()).at(span))
-}
-
-impl From<InheritanceError> for LoadError {
+impl From<InheritanceError> for CompileError {
     fn from(error: InheritanceError) -> Self {
-        LoadError::Inheritance(error)
+        LoadError::Inheritance(error).into()
     }
 }
 
-/// The constants of the abstract contracts `bases` names and of those they extend, which this
-/// file uses unqualified. Each is at the span of the base that brings it in; a base that names
-/// no abstract contract is reported by [`inherit`].
-pub(super) fn inherited_constants(
-    bases: &[(String, Span)],
-    dependencies: &[String],
-    loaded: &Loaded,
-) -> Vec<(String, models::Constant)> {
-    let mut order = Vec::new();
-    let mut constants = Vec::new();
-    for (name, span) in bases {
-        let Some(base) = dependencies.iter().find(|d| {
-            let module = loaded.modules.get(*d);
-            module.is_some_and(|m| m.contract.name == *name && m.contract.is_abstract)
-        }) else {
-            continue;
-        };
-        let visited = order.len();
-        extension_order(base, loaded, &mut order);
-        for path in &order[visited..] {
-            let section = loaded.modules[path]
-                .section
-                .as_ref()
-                .expect("abstract section");
-            for constant in section.constants.iter().filter(|c| !c.name.contains('.')) {
-                let mut constant = constant.clone();
-                constant.span = *span;
-                constants.push((path.clone(), constant));
-            }
-        }
-    }
-    constants
-}
-
-/// Push the abstract contract at `path` after every contract it extends, each once.
-fn extension_order(path: &str, loaded: &Loaded, order: &mut Vec<String>) {
-    if order.iter().any(|p| p == path) {
-        return;
-    }
-    for base in &loaded.modules[path].bases {
-        extension_order(base, loaded, order);
-    }
-    order.push(path.to_string());
+/// `error` at `span` in the file being loaded.
+fn fail(error: impl Into<CompileError>, span: Span) -> LoadFailure {
+    LoadFailure::Message(error.into().at(span))
 }
 
 /// What a member is; one name can declare a member of each kind, as an Arkade Script function
@@ -317,6 +340,14 @@ enum Kind {
 }
 
 impl Kind {
+    fn of(program: &Program, member: DefId) -> Kind {
+        match program.defs[member].kind {
+            DefKind::Tapscript => Kind::Tapscript,
+            _ if program.private.contains(&member) => Kind::Helper,
+            _ => Kind::Function,
+        }
+    }
+
     fn describe(self) -> &'static str {
         match self {
             Kind::Function => "function",
@@ -326,748 +357,644 @@ impl Kind {
     }
 }
 
-/// A function or tapscript that one contract of a hierarchy declares.
-#[derive(Clone, Copy)]
-enum Member<'a> {
-    Function(&'a models::Function),
-    Tapscript(&'a models::NamedTapscript),
+/// `member`'s parameter types and, for a function, whether it is static and its result type: as
+/// they resolve, which two members of one signature share, and as written.
+fn signature(program: &Program, member: DefId) -> ((Vec<Ty>, bool, Ty), String) {
+    let (locals, map, inputs) = match program.tapscripts.get(&member) {
+        Some((body, map)) => (&body.locals, map, &body.inputs),
+        None => {
+            let (body, map) = &program.bodies[&member];
+            (&body.locals, map, &body.params)
+        }
+    };
+    let resolved = inputs.iter().map(|&input| {
+        let ty = locals[input].ty.as_ref();
+        ty.map_or(Ty::Unknown, |ty| program.ty(ty))
+    });
+    let types: Vec<_> = inputs
+        .iter()
+        .map(|input| map.types[input].to_string())
+        .collect();
+    let types = format!("({})", types.join(", "));
+    let is_static = program.statics.contains(&member);
+    let resolved = (resolved.collect(), is_static, program.def_ty(member));
+    if program.defs[member].kind == DefKind::Tapscript {
+        return (resolved, types);
+    }
+    let modifier = if is_static { "static " } else { "" };
+    let result = program.written.get(&member).map(|ty| format!(" {ty}"));
+    (
+        resolved,
+        format!("{modifier}{types}{}", result.unwrap_or_default()),
+    )
 }
 
-impl<'a> Member<'a> {
-    fn name(&self) -> &'a str {
-        match self {
-            Member::Function(f) => &f.name,
-            Member::Tapscript(t) => &t.name,
-        }
-    }
-
-    fn span(&self) -> Span {
-        match self {
-            Member::Function(f) => f.span,
-            Member::Tapscript(t) => t.span,
-        }
-    }
-
-    fn kind(&self) -> Kind {
-        match self {
-            Member::Function(f) if f.is_private => Kind::Helper,
-            Member::Function(_) => Kind::Function,
-            Member::Tapscript(_) => Kind::Tapscript,
-        }
-    }
-
-    fn has_body(&self) -> bool {
-        match self {
-            Member::Function(f) => f.has_body,
-            Member::Tapscript(t) => t.has_body,
-        }
-    }
-
-    fn is_override(&self) -> bool {
-        match self {
-            Member::Function(f) => f.is_override,
-            Member::Tapscript(t) => t.is_override,
-        }
-    }
-
-    /// Its parameter types and, for a helper, whether it is static and its result type.
-    fn signature(&self) -> String {
-        let types = |parameters: &[models::Parameter]| {
-            let types: Vec<_> = parameters
-                .iter()
-                .map(|p| p.param_type.to_string())
-                .collect();
-            format!("({})", types.join(", "))
-        };
-        match self {
-            Member::Function(f) => {
-                let modifier = if f.is_static { "static " } else { "" };
-                let result = f.return_type.as_ref().map(|ty| format!(" {ty}"));
-                format!(
-                    "{modifier}{}{}",
-                    types(&f.parameters),
-                    result.unwrap_or_default()
-                )
+/// The first error in `file`'s contract against the rules of its `is` clause, its overrides and
+/// declarations, and its bases' arguments.
+pub(super) fn check(program: &Program, file: FileId) -> Result<(), LoadFailure> {
+    let Some(own) = program.files[file].contract else {
+        return Ok(());
+    };
+    let bases = program.bases.get(&own).map_or(&[][..], Vec::as_slice);
+    if bases.is_empty() {
+        return match callable(program, own).find(|member| program.overrides.contains(member)) {
+            Some(member) => {
+                let kind = Kind::of(program, member).describe();
+                let name = program.defs[member].name.clone();
+                let error = InheritanceError::OverrideWithoutBase { kind, name };
+                Err(fail(error, program.defs[member].span))
             }
-            Member::Tapscript(t) => types(&t.inputs),
-        }
-    }
-}
-
-/// One contract of a hierarchy: an abstract contract's section, or the extending contract's own
-/// members.
-struct Section<'a> {
-    path: &'a str,
-    contract: &'a Contract,
-    /// The sections its `is` clause names, in order.
-    bases: Vec<usize>,
-    /// Every section it extends, directly or through another.
-    ancestors: HashSet<usize>,
-}
-
-/// What a base parameter is in the contract inheriting it.
-#[derive(Clone)]
-enum Bound {
-    Parameter(String),
-    Literal(String),
-}
-
-/// Merge into `contract` the members it inherits from the abstract contracts its `is` clause
-/// names, returning their paths. A contract that is not abstract inherits each winning body with
-/// every base parameter replaced by its argument; an abstract one inherits only declarations,
-/// since its bases may be unbound. `length` is the length of this file's text.
-pub(super) fn inherit(
-    contract: &mut Contract,
-    path: &str,
-    length: usize,
-    dependencies: &[String],
-    loaded: &Loaded,
-) -> Result<Vec<String>, LoadFailure> {
-    let own = contract.clone();
-    if own.bases.is_empty() {
-        let functions = own.functions.iter().map(Member::Function);
-        let mut members = functions.chain(own.tapscripts.iter().map(Member::Tapscript));
-        return match members.find(Member::is_override) {
-            Some(m) => {
-                let kind = m.kind().describe();
-                let name = m.name().to_string();
-                Err(failure(
-                    InheritanceError::OverrideWithoutBase { kind, name },
-                    m.span(),
-                ))
-            }
-            None => Ok(Vec::new()),
+            None => Ok(()),
         };
     }
-    let mut direct: Vec<String> = Vec::new();
-    for base in &own.bases {
-        let name = &base.name;
-        let found = dependencies.iter().find(|d| {
-            let module = loaded.modules.get(*d);
-            module.is_some_and(|m| m.contract.name == *name)
-        });
-        let name = name.clone();
-        let Some(found) = found else {
-            return Err(failure(LoadError::UnknownContract { name }, base.span));
+    let direct = resolve(program, own, bases)?;
+    let constants = constants(program, own, bases, &direct)?;
+    members(program, own, &constants)?;
+    arguments(program, file, own, bases, &direct)?;
+    instance(program, own)
+}
+
+/// The functions and tapscripts `contract` declares.
+fn callable(program: &Program, contract: DefId) -> impl Iterator<Item = DefId> + '_ {
+    let functions = program.children(contract, DefKind::Function);
+    functions.chain(program.children(contract, DefKind::Tapscript))
+}
+
+/// The contract each of `own`'s bases names: an abstract contract, named once.
+fn resolve(program: &Program, own: DefId, bases: &[Base]) -> Result<Vec<DefId>, LoadFailure> {
+    let contract = |def: &DefId| {
+        matches!(
+            program.defs[*def].kind,
+            DefKind::Contract | DefKind::Library
+        )
+    };
+    let mut direct = Vec::new();
+    for base in bases {
+        let name = base.name.clone();
+        let Some(def) = base.def.filter(contract) else {
+            let error = LoadError::UnknownContract { name, import: None };
+            return Err(fail(error, base.span));
         };
-        let target = &loaded.modules[found].contract;
-        let problem = if target.is_library {
+        let error = if def == own {
+            InheritanceError::ExtendsItself { name }
+        } else if program.defs[def].kind == DefKind::Library {
             InheritanceError::LibraryExtended { name }
-        } else if !target.is_abstract {
+        } else if !program.abstracts.contains(&def) {
             InheritanceError::NotAbstractBase { name }
-        } else if direct.contains(found) {
+        } else if direct.contains(&def) {
             InheritanceError::ExtendedTwice { name }
         } else {
-            direct.push(found.clone());
+            direct.push(def);
             continue;
         };
-        return Err(failure(problem, base.span));
+        return Err(fail(error, base.span));
     }
-    let mut order = Vec::new();
-    for base in &direct {
-        extension_order(base, loaded, &mut order);
-    }
-    let index = |path: &String| order.iter().position(|p| p == path).expect("walked base");
-    let mut sections: Vec<_> = order
-        .iter()
-        .map(|path| {
-            let module = &loaded.modules[path];
-            Section {
-                path,
-                contract: module.section.as_ref().expect("abstract section"),
-                bases: module.bases.iter().map(index).collect(),
-                ancestors: HashSet::new(),
-            }
-        })
-        .collect();
-    sections.push(Section {
-        path,
-        contract: &own,
-        bases: direct.iter().map(index).collect(),
-        ancestors: HashSet::new(),
-    });
-    for i in 0..sections.len() {
-        let mut ancestors = HashSet::new();
-        for &j in &sections[i].bases {
-            ancestors.insert(j);
-            ancestors.extend(sections[j].ancestors.iter().copied());
-        }
-        sections[i].ancestors = ancestors;
-    }
-    let me = sections.len() - 1;
-    let name_of = |i: usize| &sections[i].contract.name;
-    // This file locates an error at its own member or clause, or else at its name.
-    let at = |i: usize, span: Span| if i == me { span } else { own.span };
+    Ok(direct)
+}
 
-    let mut members = Vec::new();
-    for (i, section) in sections.iter().enumerate() {
-        let functions = section
-            .contract
-            .functions
-            .iter()
-            .filter(|f| !f.is_imported());
-        let tapscripts = section.contract.tapscripts.iter().map(Member::Tapscript);
-        members.extend(
-            functions
-                .map(Member::Function)
-                .chain(tapscripts)
-                .map(|m| (i, m)),
-        );
-    }
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut identities = HashMap::new();
-    for (k, (_, member)) in members.iter().enumerate() {
-        let group = *identities
-            .entry((member.name(), member.kind()))
-            .or_insert_with(|| {
-                groups.push(Vec::new());
-                groups.len() - 1
-            });
-        groups[group].push(k);
-    }
-    let mut chosen = HashSet::new();
-    for group in &groups {
-        let (first_owner, first) = members[group[0]];
-        let (kind, name) = (first.kind().describe(), first.name());
-        for (n, &k) in group.iter().enumerate() {
-            let (i, member) = members[k];
-            if group[..n].iter().any(|&other| members[other].0 == i) {
-                let kind = match member.kind() {
-                    Kind::Tapscript => "tapscript",
-                    _ => "function",
+/// The constants `own` uses unqualified, each at the base that brings it in, once none collides
+/// with another or with a member of its own.
+fn constants(
+    program: &Program,
+    own: DefId,
+    bases: &[Base],
+    direct: &[DefId],
+) -> Result<Vec<(DefId, Span)>, LoadFailure> {
+    let declared = |constants: &[(DefId, Span)], name: &str| {
+        (constants.iter()).any(|&(c, _)| program.defs[c].name == name)
+    };
+    let mut constants: Vec<(DefId, Span)> = Vec::new();
+    let mut visited = Vec::new();
+    for (base, &def) in bases.iter().zip(direct) {
+        for section in program.ancestry(def) {
+            if visited.contains(&section) {
+                continue;
+            }
+            visited.push(section);
+            for constant in program.children(section, DefKind::Constant) {
+                let name = program.defs[constant].name.clone();
+                let own_member = |kind| program.member(own, kind, &name).is_some();
+                let error = if declared(&constants, &name) {
+                    ConstantError::Duplicate { name }
+                } else if own_member(DefKind::Parameter) {
+                    ConstantError::CollidesWithParameter { name }
+                } else if own_member(DefKind::Function) || own_member(DefKind::Tapscript) {
+                    ConstantError::CollidesWithFunction { name }
+                } else {
+                    constants.push((constant, base.span));
+                    continue;
                 };
-                let name = name.to_string();
-                let duplicate = InheritanceError::DuplicateMember { kind, name };
-                return Err(failure(duplicate, at(i, member.span())));
+                return Err(fail(error, base.span));
             }
-            if member.signature() != first.signature() {
-                let mismatch = InheritanceError::SignatureMismatch(Box::new(SignatureMismatch {
-                    kind,
-                    name: name.to_string(),
-                    signature: member.signature(),
-                    owner: name_of(i).clone(),
-                    expected: first.signature(),
-                    expected_owner: name_of(first_owner).clone(),
-                }));
-                return Err(failure(mismatch, at(i, member.span())));
-            }
-            let replaces = group.iter().any(|&other| {
-                let (j, other) = members[other];
-                other.has_body() && sections[i].ancestors.contains(&j)
-            });
-            let name = name.to_string();
-            let problem = match (member.is_override(), replaces, member.has_body()) {
-                (true, false, _) => InheritanceError::OverrideWithoutBase { kind, name },
-                (false, true, true) => InheritanceError::MissingOverride { kind, name },
-                (false, true, false) => InheritanceError::DeclarationReplacesBody { kind, name },
-                _ => continue,
-            };
-            return Err(failure(problem, at(i, member.span())));
         }
-        let bodies: Vec<_> = group
-            .iter()
-            .copied()
-            .filter(|&k| members[k].1.has_body())
-            .collect();
-        let extends = |i: usize, j: usize| sections[i].ancestors.contains(&j);
-        let winner = bodies.iter().copied().find(|&k| {
-            let i = members[k].0;
-            bodies
-                .iter()
-                .all(|&other| other == k || extends(i, members[other].0))
+    }
+    for constant in program.children(own, DefKind::Constant) {
+        let name = program.defs[constant].name.clone();
+        if declared(&constants, &name) {
+            let error = ConstantError::Duplicate { name };
+            return Err(fail(error, program.defs[constant].span));
+        }
+    }
+    Ok(constants)
+}
+
+/// Check the functions and tapscripts of `own` and the contracts it extends against each other:
+/// each name and kind declared once per contract with one signature, no declaration of a member
+/// a contract inherits, a body implementing or replacing another marked `override` and replacing
+/// only `virtual` bodies, one inherited from more than one base along `is` paths overridden with
+/// `override(A, B)` naming them, an inherited spend group joined only where it is `virtual` or
+/// declared, and, in a deployable contract, one body for each; then the names they share with
+/// each other and with `constants`. A helper that stays in its file shares no name, and only an
+/// `override` of it is an error.
+fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result<(), LoadFailure> {
+    let span = |def: DefId| program.defs[def].span;
+    let name_of = |def: DefId| program.defs[def].name.clone();
+    // This file locates an error at its own member, or else at its contract's name.
+    let at = |section: DefId, member: DefId| match section == own {
+        true => span(member),
+        false => span(own),
+    };
+    let has_body = |member: DefId| !program.bodiless.contains(&member);
+    let shared = |&(_, member): &(DefId, DefId)| !program.file_scoped.contains(&member);
+    let members: Vec<(DefId, DefId)> = (program.ancestry(own).into_iter())
+        .flat_map(|section| callable(program, section).map(move |member| (section, member)))
+        .collect();
+    // The functions a tapscript tweaks a key to, whose spend group it joins.
+    let tweaks = |tapscript: DefId| {
+        let bodies = program.tapscripts.get(&tapscript).into_iter();
+        (bodies.flat_map(|(body, _)| &body.requires))
+            .flat_map(|require| match &require.check {
+                TapCheck::Sig { keys, .. } => keys.as_slice(),
+                _ => &[],
+            })
+            .filter_map(|key| match key {
+                Key::Tweak {
+                    function: Res::Def(function),
+                    ..
+                } => Some(*function),
+                _ => None,
+            })
+    };
+    let mut groups: Vec<Vec<(DefId, DefId)>> = Vec::new();
+    let mut identities = HashMap::new();
+    for &(section, member) in &members {
+        let identity = (&program.defs[member].name, Kind::of(program, member));
+        let group = *identities.entry(identity).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
         });
-        // An abstract contract leaves an unresolved choice to the contracts extending it.
-        if winner.is_none() && !own.is_abstract {
-            for (n, &a) in bodies.iter().enumerate() {
-                for &b in &bodies[n + 1..] {
-                    let (i, j) = (members[a].0, members[b].0);
-                    if !extends(i, j) && !extends(j, i) {
-                        let ambiguous = InheritanceError::AmbiguousBody {
-                            kind,
-                            name: name.to_string(),
-                            first: name_of(i).clone(),
-                            second: name_of(j).clone(),
-                            contract: own.name.clone(),
-                        };
-                        return Err(failure(ambiguous, own.span));
+        groups[group].push((section, member));
+    }
+    for group in &groups {
+        let shared_group: Vec<_> = group.iter().copied().filter(shared).collect();
+        let Some(&(first_section, first)) = shared_group.first() else {
+            continue;
+        };
+        let (kind, name) = (Kind::of(program, first).describe(), name_of(first));
+        let (resolved, expected) = signature(program, first);
+        // The contracts that define this member and that `section` reaches along an `is` path
+        // passing no other that does, in ancestry order: those a member of `section` overrides.
+        let overridden = |section: DefId| -> Vec<DefId> {
+            let defines = |contract: DefId| shared_group.iter().any(|&(s, _)| s == contract);
+            let (mut reached, mut walk) = (Vec::new(), vec![section]);
+            while let Some(contract) = walk.pop() {
+                let bases = program.bases.get(&contract).into_iter().flatten();
+                for base in bases.filter_map(|base| base.def) {
+                    if base == section
+                        || reached.contains(&base)
+                        || !program.abstracts.contains(&base)
+                    {
+                        continue;
+                    }
+                    reached.push(base);
+                    if !defines(base) {
+                        walk.push(base);
                     }
                 }
             }
-        }
-        if !own.is_abstract {
-            for &k in group.iter().filter(|&&k| !members[k].1.has_body()) {
-                let i = members[k].0;
-                if winner.is_some_and(|w| extends(members[w].0, i)) {
-                    continue;
-                }
-                let missing = InheritanceError::MissingBody {
-                    kind,
-                    name: name.to_string(),
-                    owner: name_of(i).clone(),
-                    path: sections[i].path.to_string(),
-                    winner: winner.map(|w| name_of(members[w].0).clone()),
+            let mut bases: Vec<_> = (shared_group.iter())
+                .map(|&(contract, _)| contract)
+                .filter(|contract| reached.contains(contract))
+                .collect();
+            bases.dedup();
+            bases
+        };
+        for (n, &(section, member)) in shared_group.iter().enumerate() {
+            if shared_group[..n].iter().any(|&(other, _)| other == section) {
+                let kind = match Kind::of(program, member) {
+                    Kind::Tapscript => "tapscript",
+                    _ => "function",
                 };
-                return Err(failure(missing, own.span));
+                let name = name.clone();
+                let error = InheritanceError::DuplicateMember { kind, name };
+                return Err(fail(error, at(section, member)));
             }
+            let (actual, signature) = signature(program, member);
+            if actual != resolved {
+                let mismatch = SignatureMismatch {
+                    kind,
+                    name: name.clone(),
+                    signature,
+                    owner: name_of(section),
+                    expected,
+                    expected_owner: name_of(first_section),
+                };
+                let error = InheritanceError::SignatureMismatch(Box::new(mismatch));
+                return Err(fail(error, at(section, member)));
+            }
+            let replaced: Vec<_> = (group.iter().copied())
+                .filter(|&(ancestor, other)| has_body(other) && program.extends(section, ancestor))
+                .collect();
+            // A member that inherits none of its kind joins the spend group of the member of the
+            // other kind it inherits, and so overrides it; a tapscript joins the group of an
+            // inherited function it tweaks a key to. Either needs that member virtual or a
+            // declaration, unless the tapscript it replaces or implements was in that group: a
+            // group is named after its function, which is the one `section` runs by that name.
+            let inherits = group
+                .iter()
+                .any(|&(ancestor, _)| program.extends(section, ancestor));
+            let other = match program.defs[member].kind {
+                DefKind::Tapscript => DefKind::Function,
+                _ => DefKind::Tapscript,
+            };
+            let joined = (!inherits)
+                .then(|| program.inherited_member(section, other, &name))
+                .flatten();
+            let bases = overridden(section);
+            let kept = |function: DefId| {
+                let group_name = &program.defs[function].name;
+                inherits
+                    && (*group_name == name
+                        || (group.iter()).any(|&(ancestor, tapscript)| {
+                            bases.contains(&ancestor)
+                                && tweaks(tapscript).any(|f| program.defs[f].name == *group_name)
+                        }))
+            };
+            let tweaked = tweaks(member).filter(|&f| program.inherits(section, f) && !kept(f));
+            let fixed_group = (joined.into_iter().chain(tweaked))
+                .find(|&other| has_body(other) && !program.virtuals.contains(&other));
+            if let Some(fixed) = fixed_group {
+                let error = InheritanceError::NotVirtual {
+                    kind: Kind::of(program, fixed).describe(),
+                    name: name_of(fixed),
+                    owner: name_of(program.owner(fixed)),
+                };
+                return Err(fail(error, at(section, member)));
+            }
+            // A body overrides the declarations it inherits too, and a declaration repeats them.
+            let implements = (group.iter())
+                .any(|&(ancestor, other)| !has_body(other) && program.extends(section, ancestor));
+            let replaces = replaced.iter().any(shared) || joined.is_some() || implements;
+            // A body that stays in its file is replaced only when no shared one is.
+            let fixed = (replaced.iter())
+                .filter(|&replaced| !replaces || shared(replaced))
+                .find(|&&(_, other)| !program.virtuals.contains(&other));
+            let name = name.clone();
+            let error = match (program.overrides.contains(&member), replaces, fixed) {
+                (true, _, Some(&(owner, _))) => InheritanceError::NotVirtual {
+                    kind,
+                    name,
+                    owner: name_of(owner),
+                },
+                (true, false, _) => InheritanceError::OverrideWithoutBase { kind, name },
+                (true, true, _) => {
+                    // A base the list must name is unknown in a file that does not import it.
+                    let scope = &program.files[program.defs[member].file].scope;
+                    let listed = program.override_lists.get(&member).into_iter().flatten();
+                    let unimported = listed.filter(|base| base.def.is_none()).find(|base| {
+                        bases.iter().any(|&def| {
+                            program.defs[def].name == base.name
+                                && !scope.values().any(|&d| d == def)
+                        })
+                    });
+                    if let Some(base) = unimported {
+                        let name = base.name.clone();
+                        let error = LoadError::UnknownContract { name, import: None };
+                        return Err(fail(error, base.span));
+                    }
+                    match override_list(program, member, &bases, kind, name) {
+                        Some(error) => error,
+                        None => continue,
+                    }
+                }
+                (false, true, _) if has_body(member) && bases.len() > 1 => {
+                    let bases = names(program, program.defs[member].file, &bases);
+                    InheritanceError::OverrideListMissing { kind, name, bases }
+                }
+                (false, true, _) if has_body(member) => {
+                    InheritanceError::MissingOverride { kind, name }
+                }
+                (false, true, _) => {
+                    let owner = joined.map_or_else(|| bases[0], |joined| program.owner(joined));
+                    let owner = name_of(owner);
+                    InheritanceError::DeclarationRepeated { name, owner }
+                }
+                _ => continue,
+            };
+            return Err(fail(error, at(section, member)));
         }
-        chosen.insert(winner.unwrap_or(group[0]));
+        // A contract that inherits this member along `is` paths from more than one base overrides
+        // it itself.
+        let bases = overridden(own);
+        if bases.len() > 1 && !shared_group.iter().any(|&(section, _)| section == own) {
+            let error = InheritanceError::AmbiguousBody {
+                kind,
+                name: name.clone(),
+                bases: names(program, program.defs[own].file, &bases),
+                contract: name_of(own),
+            };
+            return Err(fail(error, span(own)));
+        }
+        // Otherwise this contract or the one base it reaches the member in extends every other
+        // that defines it, so a deployable contract keeps a body unless one contract only
+        // declares the member, since no declaration follows a member its contract inherits.
+        if program.abstracts.contains(&own) || shared_group.iter().any(|&(_, m)| has_body(m)) {
+            continue;
+        }
+        let error = InheritanceError::MissingBody {
+            kind,
+            name: name.clone(),
+            owner: name_of(first_section),
+            path: program.files[program.defs[first_section].file].path.clone(),
+        };
+        return Err(fail(error, span(own)));
+    }
+
+    // A function and a tapscript of one name form one spend group, which no contract wrote when
+    // they come from contracts where neither extends the other.
+    for function in program.inherited(own, DefKind::Function) {
+        let name = &program.defs[function].name;
+        let Some(tapscript) = program.inherited_member(own, DefKind::Tapscript, name) else {
+            continue;
+        };
+        let (first, second) = (program.owner(function), program.owner(tapscript));
+        if first != second && !program.extends(first, second) && !program.extends(second, first) {
+            let error = InheritanceError::InheritedNameClash {
+                name: name.clone(),
+                first_kind: Kind::of(program, function).describe(),
+                first_owner: name_of(first),
+                second_kind: Kind::Tapscript.describe(),
+                second_owner: name_of(second),
+            };
+            return Err(fail(error, span(own)));
+        }
     }
 
     // Inherited constants and helpers share one namespace with this contract's own names.
-    let mut functions: HashMap<&str, usize> = HashMap::new();
-    for (k, &(i, member)) in members.iter().enumerate() {
-        if !chosen.contains(&k) || member.kind() == Kind::Tapscript {
+    let mut functions: HashMap<&String, (DefId, DefId)> = HashMap::new();
+    for &(section, member) in members.iter().filter(|member| shared(member)) {
+        let kind = Kind::of(program, member);
+        if kind == Kind::Tapscript {
             continue;
         }
-        if let Some(&other) = functions.get(member.name()) {
-            let (j, other) = members[other];
-            if i != me || j != me {
-                let span = if i == me {
-                    member.span()
-                } else {
-                    at(j, other.span())
-                };
-                let clash = InheritanceError::InheritedNameClash {
-                    name: member.name().to_string(),
-                    first_kind: other.kind().describe(),
-                    first_owner: name_of(j).clone(),
-                    second_kind: member.kind().describe(),
-                    second_owner: name_of(i).clone(),
-                };
-                return Err(failure(clash, span));
-            }
-        }
-        functions.insert(member.name(), k);
-    }
-    for constant in own.constants.iter().filter(|c| !c.name.contains('.')) {
-        let collision = members.iter().enumerate().find(|(k, (i, member))| {
-            chosen.contains(k) && *i != me && member.name() == constant.name
-        });
-        if let Some((_, &(i, member))) = collision {
-            let collision = InheritanceError::ConstantCollision {
-                constant: constant.name.clone(),
-                kind: member.kind().describe(),
-                name: member.name().to_string(),
-                owner: name_of(i).clone(),
+        let name = &program.defs[member].name;
+        let (other_section, other) = *functions.entry(name).or_insert((section, member));
+        if Kind::of(program, other) != kind && (section != own || other_section != own) {
+            let at = match section == own {
+                true => span(member),
+                false => at(other_section, other),
             };
-            return Err(failure(collision, constant.span));
+            let error = InheritanceError::InheritedNameClash {
+                name: name.clone(),
+                first_kind: Kind::of(program, other).describe(),
+                first_owner: name_of(other_section),
+                second_kind: kind.describe(),
+                second_owner: name_of(section),
+            };
+            return Err(fail(error, at));
         }
     }
+    let own_constants = program.children(own, DefKind::Constant);
+    let own_constants = own_constants.map(|constant| (constant, span(constant)));
+    for (constant, at) in constants.iter().copied().chain(own_constants) {
+        let name = &program.defs[constant].name;
+        let collision = (members.iter()).find(|&&(_, member)| {
+            program.inherits(own, member) && program.defs[member].name == *name
+        });
+        if let Some(&(section, member)) = collision {
+            let error = InheritanceError::ConstantCollision {
+                constant: name.clone(),
+                kind: Kind::of(program, member).describe(),
+                name: name_of(member),
+                owner: name_of(section),
+            };
+            return Err(fail(error, at));
+        }
+    }
+    Ok(())
+}
 
-    // Each base with parameters is bound once, by positional arguments that are this file's
-    // constructor parameters or literals, constants already folded.
-    let clauses: Vec<(usize, usize, &models::Base)> = sections
-        .iter()
-        .enumerate()
-        .flat_map(|(i, s)| {
-            let bases = s.bases.iter().zip(&s.contract.bases);
-            bases.map(move |(&j, base)| (i, j, base))
-        })
-        .collect();
-    let scope = types::build_scope_with_structs(&own.parameters, &own.structs);
-    for &(_, j, base) in clauses.iter().filter(|c| c.0 == me) {
+/// `bases` as `file` names them, in an `is` clause or an `override` list.
+fn names(program: &Program, file: FileId, bases: &[DefId]) -> String {
+    let scope = &program.files[file].scope;
+    let name = |base: DefId| {
+        let local = scope.iter().find(|&(_, &def)| def == base);
+        local
+            .map_or(&program.defs[base].name, |(name, _)| name)
+            .as_str()
+    };
+    let names: Vec<_> = bases.iter().map(|&base| name(base)).collect();
+    names.join(", ")
+}
+
+/// The error in the bases `member`'s `override` names, given `bases`, the contracts it overrides
+/// a member of: where there is more than one, it lists them all, each once, and else none.
+fn override_list(
+    program: &Program,
+    member: DefId,
+    bases: &[DefId],
+    kind: &'static str,
+    name: String,
+) -> Option<InheritanceError> {
+    let listed = program
+        .override_lists
+        .get(&member)
+        .map_or(&[][..], Vec::as_slice);
+    if bases.len() < 2 {
+        return (!listed.is_empty())
+            .then_some(InheritanceError::OverrideListUnneeded { kind, name });
+    }
+    let file = program.defs[member].file;
+    let expected = names(program, file, bases);
+    if listed.is_empty() {
+        let bases = expected;
+        return Some(InheritanceError::OverrideListMissing { kind, name, bases });
+    }
+    let defs: Vec<_> = listed.iter().map(|base| base.def).collect();
+    for (n, base) in listed.iter().enumerate() {
+        let error = if !base.def.is_some_and(|def| bases.contains(&def)) {
+            InheritanceError::OverrideListExtra {
+                kind,
+                name,
+                base: base.name.clone(),
+                bases: expected,
+            }
+        } else if defs[..n].contains(&base.def) {
+            let base = base.name.clone();
+            InheritanceError::OverrideListDuplicate { kind, name, base }
+        } else {
+            continue;
+        };
+        return Some(error);
+    }
+    let missing = bases.iter().find(|&&base| !defs.contains(&Some(base)))?;
+    Some(InheritanceError::OverrideListIncomplete {
+        kind,
+        name,
+        base: names(program, file, &[*missing]),
+        bases: expected,
+    })
+}
+
+/// Check that each base with parameters is bound once, by as many arguments, each of the
+/// parameter's type and one of `own`'s constructor parameters, constants or literals.
+fn arguments(
+    program: &Program,
+    file: FileId,
+    own: DefId,
+    bases: &[Base],
+    direct: &[DefId],
+) -> Result<(), LoadFailure> {
+    for (base, &target) in bases.iter().zip(direct) {
         let Some(args) = &base.args else {
             continue;
         };
-        let parameters = &sections[j].contract.parameters;
-        let name = &base.name;
+        let parameters: Vec<_> = program.children(target, DefKind::Parameter).collect();
         if args.len() != parameters.len() {
-            let count = InheritanceError::BaseArgumentCount {
-                base: name.clone(),
+            let error = InheritanceError::BaseArgumentCount {
+                base: base.name.clone(),
                 expected: parameters.len(),
                 actual: args.len(),
             };
-            return Err(failure(count, base.span));
+            return Err(fail(error, base.span));
         }
-        for (arg, parameter) in args.iter().zip(parameters) {
-            let bindable = match &arg.kind {
-                ExprKind::Literal(_) => true,
-                ExprKind::Name(path) => {
-                    path.segments.is_empty() && own.parameters.iter().any(|p| p.name == path.root)
-                }
-                _ => false,
+        for ((body, map), &parameter) in args.iter().zip(&parameters) {
+            let Root::Value(value) = body.root else {
+                continue;
             };
-            let mut typed = arg.clone();
-            types::annotate_expression(&mut typed, &scope, &own.structs);
-            let (base, parameter_name) = (name.clone(), parameter.name.clone());
-            let problem = if !bindable {
+            let types = typeck::value(program, body);
+            let actual = types.exprs.get(&value);
+            let actual = actual.map_or(ArkType::Unknown, |ty| program.ark_type(file, ty));
+            let expected = program.ark_type(file, &program.def_ty(parameter));
+            let (base, parameter_name) = (base.name.clone(), program.defs[parameter].name.clone());
+            let error = if program.argument(body).is_none() {
                 InheritanceError::BaseArgumentNotBindable {
                     base,
                     parameter: parameter_name,
                 }
-            } else if typed.ty != types::ArkType::Unknown
-                && !parameter.param_type.ark_type().accepts(&typed.ty)
-            {
+            } else if actual != ArkType::Unknown && !expected.accepts(&actual) {
                 InheritanceError::BaseArgumentType {
                     base,
                     parameter: parameter_name,
-                    expected: parameter.param_type.to_string(),
-                    actual: typed.ty.as_str(),
+                    expected: program.written[&parameter].to_string(),
+                    actual: actual.as_str(),
                 }
             } else {
                 continue;
             };
-            return Err(failure(problem, arg.span));
+            return Err(fail(error, map.exprs[&value]));
         }
     }
-    for (j, section) in sections.iter().enumerate().take(me) {
-        if section.contract.parameters.is_empty() {
-            continue;
-        }
-        let name = &section.contract.name;
-        let binders = clauses
-            .iter()
-            .filter(|c| c.1 == j && c.2.args.is_some())
-            .count();
-        let named = clauses.iter().find(|c| c.0 == me && c.1 == j);
-        let span = named.map_or(own.span, |c| c.2.span);
-        let base = name.clone();
-        if binders > 1 {
-            return Err(failure(InheritanceError::BaseBoundTwice { base }, span));
-        }
-        if binders == 0 && !own.is_abstract {
-            return Err(failure(InheritanceError::BaseNeverBound { base }, span));
-        }
-    }
-    let mut bound: Vec<HashMap<String, Bound>> = vec![HashMap::new(); sections.len()];
-    if !own.is_abstract {
-        // A binder extends what it binds, so it comes later in `order` and is resolved first.
-        for j in (0..me).rev() {
-            let Some(&(i, _, base)) = clauses.iter().find(|c| c.1 == j && c.2.args.is_some())
-            else {
-                continue;
-            };
-            let args = base.args.as_deref().unwrap_or_default();
-            for (parameter, arg) in sections[j].contract.parameters.iter().zip(args) {
-                let value = match &arg.kind {
-                    ExprKind::Literal(value) => Some(Bound::Literal(value.clone())),
-                    ExprKind::Name(name) if i == me => Some(Bound::Parameter(name.root.clone())),
-                    ExprKind::Name(name) => bound[i].get(&name.root).cloned(),
-                    _ => None,
-                };
-                let value = value.ok_or_else(|| {
-                    let base = base.name.clone();
-                    CompileError::from(InternalError::UnboundBaseArgument { base })
-                })?;
-                bound[j].insert(parameter.name.clone(), value);
-            }
-        }
-    }
-
-    // Each file's text follows this file's and the one before it, so a span names one file.
-    // TODO(hir): a span carries its file, and the offsets go.
-    let mut offsets = vec![0; sections.len()];
-    let mut inherited = Vec::new();
-    let mut next = length + 1;
-    for (i, section) in sections.iter().enumerate().take(me) {
-        offsets[i] = next;
-        let mut declaration = section.contract.declaration;
-        shift(&mut declaration, next);
-        // An abstract contract inherits declarations only, which no attribute is about.
-        let mut attributes = match own.is_abstract {
-            true => Vec::new(),
-            false => section.contract.attributes.clone(),
-        };
-        // Its `@expect` is about its own text, which this contract does not inherit whole, such
-        // as its parameters, so here it only allows.
-        for attribute in attributes.iter_mut().filter(|a| a.name == "expect") {
-            attribute.name = "allow".to_string();
-        }
-        shift_attributes(&mut attributes, next);
-        inherited.push(models::Inherited {
-            offset: next,
-            file: section.path.to_string(),
-            declaration,
-            attributes,
-        });
-        next += loaded.modules[section.path].source.len() + 1;
-    }
-    // An inherited body resolves names in its own file's scope, so none it binds may be one of
-    // this contract's constructor parameters.
-    let reserved: HashSet<&str> = own.parameters.iter().map(|p| p.name.as_str()).collect();
-    let mut functions = Vec::new();
-    let mut tapscripts = Vec::new();
-    for (k, &(i, member)) in members.iter().enumerate() {
-        if !chosen.contains(&k) {
-            continue;
-        }
-        // The inputs of a spend path reach the artifact beside the constructor's, which share no
-        // name, as shadowing ensures in one file.
-        let inputs = match member {
-            _ if i == me || own.is_abstract => &[][..],
-            Member::Function(function) if !function.is_private => &function.parameters[..],
-            Member::Tapscript(tapscript) => &tapscript.inputs[..],
-            Member::Function(_) => &[],
-        };
-        let clash = inputs
-            .iter()
-            .find_map(|input| own.parameters.iter().find(|p| p.name == input.name));
-        if let Some(parameter) = clash {
-            let shadowed = InheritanceError::InheritedInputShadowed {
-                parameter: parameter.name.clone(),
-                kind: member.kind().describe(),
-                name: member.name().to_string(),
-                owner: name_of(i).clone(),
-                path: sections[i].path.to_string(),
-            };
-            return Err(failure(shadowed, parameter.span));
-        }
-        match member {
-            Member::Function(function) => {
-                let mut function = function.clone();
-                if i != me {
-                    let declare = own.is_abstract;
-                    inherit_function(&mut function, declare, &bound[i], &reserved, offsets[i])?;
-                }
-                functions.push(function);
-            }
-            Member::Tapscript(tapscript) => {
-                let mut tapscript = tapscript.clone();
-                if i != me {
-                    let inherited =
-                        inherit_tapscript(&mut tapscript, own.is_abstract, &bound[i], offsets[i]);
-                    if let Err(error) = inherited {
-                        let file = sections[i].path;
-                        let error = CompileError::from(LoadError::from(error)).at(member.span());
-                        let source = &loaded.modules[file].source;
-                        return Err(locate(file, source, error, Some("validation")));
-                    }
-                }
-                tapscripts.push(tapscript);
-            }
-        }
-    }
-    functions.extend(own.functions.iter().filter(|f| f.is_imported()).cloned());
-    if !own.is_abstract {
-        // The library helpers an inherited body calls.
-        for section in &sections[..me] {
-            for helper in section
-                .contract
-                .functions
-                .iter()
-                .filter(|f| f.is_imported())
-            {
-                if !functions.iter().any(|f| f.name == helper.name) {
-                    functions.push(helper.clone());
-                }
-            }
-        }
-    }
-    contract.functions = functions;
-    contract.tapscripts = tapscripts;
-    contract.inherited = inherited;
-    Ok(direct)
-}
-
-/// Make `function`, written in another file, a member of the contract inheriting it: a
-/// declaration when `declare`, else its body with each name it binds that `reserved` holds
-/// marked, then each base parameter replaced as `bound` binds it. Its spans move by `offset`.
-// TODO(hir): a contract refers to the winning body by id and binds base parameters in a
-// substitution, instead of copying and rewriting the body.
-fn inherit_function(
-    function: &mut models::Function,
-    declare: bool,
-    bound: &HashMap<String, Bound>,
-    reserved: &HashSet<&str>,
-    offset: usize,
-) -> Result<(), CompileError> {
-    if declare {
-        function.statements.clear();
-        function.attributes.clear();
-        function.has_body = false;
-    }
-    let mut names: HashSet<String> = function.parameters.iter().map(|p| p.name.clone()).collect();
-    for_each_binding(&mut function.statements, &mut |name| {
-        names.insert(name.clone());
-    });
-    names.retain(|name| reserved.contains(name.as_str()));
-    let mark = |name: &mut String| {
-        if names.contains(name.as_str()) {
-            name.push(models::RENAMED);
-        }
-    };
-    function
-        .parameters
-        .iter_mut()
-        .for_each(|p| mark(&mut p.name));
-    for_each_binding(&mut function.statements, &mut |name| mark(name));
-    let literals = bound
-        .iter()
-        .filter_map(|(name, bound)| match bound {
-            Bound::Literal(value) => Some((name.clone(), value.clone())),
-            Bound::Parameter(_) => None,
+    let sections = program.ancestry(own);
+    let clauses: Vec<_> = (sections.iter())
+        .flat_map(|&section| {
+            let bases = program.bases.get(&section).into_iter().flatten();
+            bases.filter_map(move |base| Some((section, base.def?, base)))
         })
         .collect();
-    compiler::constants::fold_statements(&mut function.statements, &literals, &mut Vec::new())?;
-    visit_statements(&mut function.statements, &mut |expression| {
-        if let ExprKind::Name(path) | ExprKind::ArrayIndex { array: path, .. } =
-            &mut expression.kind
+    for &section in &sections[..sections.len() - 1] {
+        if program
+            .children(section, DefKind::Parameter)
+            .next()
+            .is_none()
         {
-            // A name the body binds is never a base parameter, so this marks only its own.
-            mark(&mut path.root);
-            if let Some(Bound::Parameter(name)) = bound.get(&path.root) {
-                path.root = name.clone();
-            }
+            continue;
         }
-        shift(&mut expression.span, offset);
-        Ok(())
-    })?;
-    shift_statements(&mut function.statements, offset);
-    shift(&mut function.span, offset);
-    shift(&mut function.declaration, offset);
-    shift_attributes(&mut function.attributes, offset);
-    for parameter in &mut function.parameters {
-        shift(&mut parameter.span, offset);
+        let binders = (clauses.iter())
+            .filter(|(_, target, base)| *target == section && base.args.is_some())
+            .count();
+        let named =
+            (clauses.iter()).find(|(binder, target, _)| *binder == own && *target == section);
+        let at = named.map_or(program.defs[own].span, |(_, _, base)| base.span);
+        let base = program.defs[section].name.clone();
+        if binders > 1 {
+            return Err(fail(InheritanceError::BaseBoundTwice { base }, at));
+        }
+        if binders == 0 && !program.abstracts.contains(&own) {
+            return Err(fail(InheritanceError::BaseNeverBound { base }, at));
+        }
     }
     Ok(())
 }
 
-/// [`inherit_function`] for a tapscript, failing when a tweak base is bound to a value, since
-/// only a constructor pubkey can be one.
-fn inherit_tapscript(
-    tapscript: &mut models::NamedTapscript,
-    declare: bool,
-    bound: &HashMap<String, Bound>,
-    offset: usize,
-) -> Result<(), InheritanceError> {
-    use models::{KeyExpr, TapItem, TapOperand};
-    if declare {
-        tapscript.items.clear();
-        tapscript.item_spans.clear();
-        tapscript.attributes.clear();
-        tapscript.has_body = false;
-    }
-    let operand = |operand: &mut TapOperand| {
-        let TapOperand::Name(path) = operand else {
-            return;
-        };
-        match bound.get(&path.root) {
-            Some(Bound::Parameter(name)) => path.root = name.clone(),
-            Some(Bound::Literal(value)) => *operand = TapOperand::Literal(value.clone()),
-            None => {}
-        }
+/// Check what `own`, when it is an instance, takes from the members it inherits: inputs no
+/// constructor parameter shadows, and a tweak base bound to a constructor pubkey.
+fn instance(program: &Program, own: DefId) -> Result<(), LoadFailure> {
+    let Some(instance) = program.instance(own) else {
+        return Ok(());
     };
-    for item in &mut tapscript.items {
-        match item {
-            TapItem::Hash { hash, .. } => operand(hash),
-            TapItem::Older { value, .. } | TapItem::After { value, .. } => operand(value),
-            TapItem::Sig { keys, .. } => {
-                for key in keys {
-                    match key {
-                        KeyExpr::Ident(path) => match bound.get(&path.root) {
-                            Some(Bound::Parameter(name)) => path.root = name.clone(),
-                            Some(Bound::Literal(value)) => *key = KeyExpr::Literal(value.clone()),
-                            None => {}
-                        },
-                        KeyExpr::Tweak { base, .. } => match bound.get(base) {
-                            Some(Bound::Parameter(name)) => *base = name.clone(),
-                            Some(Bound::Literal(value)) => {
-                                return Err(InheritanceError::TweakBaseNotPubkey {
-                                    base: base.clone(),
-                                    value: value.clone(),
-                                });
-                            }
-                            None => {}
-                        },
-                        KeyExpr::Literal(_) => {}
-                    }
-                }
-            }
-        }
-    }
-    shift(&mut tapscript.span, offset);
-    shift(&mut tapscript.declaration, offset);
-    shift_attributes(&mut tapscript.attributes, offset);
-    for span in tapscript
-        .inputs
-        .iter_mut()
-        .map(|i| &mut i.span)
-        .chain(&mut tapscript.item_spans)
+    let name = |def: DefId| program.defs[def].name.clone();
+    let kinds = [DefKind::Function, DefKind::Tapscript];
+    for member in kinds
+        .into_iter()
+        .flat_map(|kind| program.inherited(own, kind))
     {
-        shift(span, offset);
+        // The inputs of a spend path, a private function a kept tapscript tweaks to included,
+        // reach the artifact beside the constructor's, which share no name, as shadowing ensures
+        // in one file.
+        let kind = Kind::of(program, member);
+        let inputs = match (kind, program.tapscripts.get(&member)) {
+            (Kind::Helper, _) if !program.has_own_script(Some(instance), member) => Vec::new(),
+            (_, Some((body, _))) => body.inputs.iter().map(|&i| &body.locals[i].name).collect(),
+            (_, None) => {
+                let (body, _) = &program.bodies[&member];
+                body.params.iter().map(|&p| &body.locals[p].name).collect()
+            }
+        };
+        let path = &program.files[program.defs[member].file].path;
+        let shadowed =
+            (inputs.iter()).find_map(|input| program.member(own, DefKind::Parameter, input));
+        if let Some(parameter) = shadowed {
+            let error = InheritanceError::InheritedInputShadowed {
+                parameter: name(parameter),
+                kind: kind.describe(),
+                name: name(member),
+                owner: name(program.owner(member)),
+                path: path.clone(),
+            };
+            return Err(fail(error, program.defs[parameter].span));
+        }
+        // Only a constructor pubkey can be a tweak base.
+        let Some((body, _)) = program.tapscripts.get(&member) else {
+            continue;
+        };
+        let mut keys = body
+            .requires
+            .iter()
+            .flat_map(|require| match &require.check {
+                TapCheck::Sig { keys, .. } => keys.as_slice(),
+                _ => &[],
+            });
+        let literal = keys.find_map(|key| match key {
+            Key::Tweak {
+                base: Res::Def(base),
+                ..
+            } => match instance.bindings.get(base) {
+                Some(Binding::Value(value)) => Some((*base, value)),
+                _ => None,
+            },
+            _ => None,
+        });
+        if let Some((base, value)) = literal {
+            let error = InheritanceError::TweakBaseNotPubkey {
+                base: name(base),
+                value: value.clone(),
+            };
+            let diagnostic = Diagnostic::error(path, error.to_string())
+                .with_code("validation")
+                .with_span(program.defs[member].span);
+            return Err(LoadFailure::Diagnostics(vec![diagnostic]));
+        }
     }
     Ok(())
-}
-
-/// Apply `f` to each name `statements` bind, and to each name they assign to, which a local or
-/// parameter binds.
-fn for_each_binding(statements: &mut [LocatedStatement], f: &mut impl FnMut(&mut String)) {
-    use models::AssignmentTarget::{ArrayIndex, Binding};
-    for statement in statements {
-        match &mut statement.statement {
-            Statement::LetBinding { name, .. } | Statement::Declaration { name, .. } => f(name),
-            Statement::VarAssign {
-                target: Binding(path) | ArrayIndex { array: path, .. },
-                ..
-            } => f(&mut path.root),
-            Statement::IfElse {
-                then_body,
-                else_body,
-                ..
-            } => {
-                for_each_binding(then_body, f);
-                for_each_binding(else_body.as_deref_mut().unwrap_or_default(), f);
-            }
-            Statement::ForIn {
-                index_var,
-                value_var,
-                body,
-                ..
-            } => {
-                f(index_var);
-                f(value_var);
-                for_each_binding(body, f);
-            }
-            Statement::ForRange {
-                index_var, body, ..
-            } => {
-                f(index_var);
-                for_each_binding(body, f);
-            }
-            Statement::ForCount { body, .. } => for_each_binding(body, f),
-            _ => {}
-        }
-    }
-}
-
-fn shift(span: &mut Span, offset: usize) {
-    span.start += offset;
-    span.end += offset;
-}
-
-fn shift_attributes(attributes: &mut [models::Attribute], offset: usize) {
-    for attribute in attributes {
-        shift(&mut attribute.span, offset);
-        shift(&mut attribute.name_span, offset);
-        for arg in &mut attribute.args {
-            let (models::AttributeArg::Name(_, span) | models::AttributeArg::Text(_, span)) = arg;
-            shift(span, offset);
-        }
-    }
-}
-
-/// Move the spans `statements` and their nested blocks hold, but not their expressions', by
-/// `offset`.
-fn shift_statements(statements: &mut [LocatedStatement], offset: usize) {
-    for statement in statements {
-        shift(&mut statement.span, offset);
-        for span in statement.names.iter_mut().chain(&mut statement.branches) {
-            shift(span, offset);
-        }
-        shift_attributes(&mut statement.attributes, offset);
-        match &mut statement.statement {
-            Statement::IfElse {
-                then_body,
-                else_body,
-                ..
-            } => {
-                shift_statements(then_body, offset);
-                shift_statements(else_body.as_deref_mut().unwrap_or_default(), offset);
-            }
-            Statement::ForIn { body, .. }
-            | Statement::ForCount { body, .. }
-            | Statement::ForRange { body, .. } => shift_statements(body, offset),
-            _ => {}
-        }
-    }
 }

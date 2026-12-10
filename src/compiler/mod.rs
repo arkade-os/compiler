@@ -16,8 +16,8 @@ use crate::models::{
     Statement, StructDefinition, TypeName, ARTIFACT_FORMAT_VERSION, RESERVED_PLACEHOLDERS,
 };
 use crate::opcodes::Opcode;
-use crate::validator::{self, references};
-use crate::{imports, types};
+use crate::validator;
+use crate::{hir, imports, types};
 use error::{CompileErrorKind, InternalError};
 
 pub mod tapscript;
@@ -33,11 +33,14 @@ pub(crate) use constants::{fold as fold_constants, resolve as resolve_constants}
 mod expr;
 mod functions;
 mod ir;
+mod references;
 pub(crate) use ir::{Op, Spanned};
 mod introspection;
+pub(crate) mod leaf;
 mod loops;
 mod lowering;
 mod optimization;
+pub use optimization::{BOOLEAN_RESULTS, REWRITES};
 mod stack;
 mod statements;
 use statements::{emit_body, emit_function};
@@ -108,6 +111,8 @@ struct Generator {
     replacement: Option<Replacement>,
     /// How often each literal that takes 4 or more bytes is pushed.
     wide_pushes: BTreeMap<String, usize>,
+    /// The file that wrote the function being compiled, when it is inherited.
+    origin: Option<String>,
 }
 
 impl Generator {
@@ -226,6 +231,7 @@ impl Generator {
             pinned_stack_len: 0,
             replacement: None,
             wide_pushes: Default::default(),
+            origin: None,
         })
     }
 
@@ -441,11 +447,12 @@ pub(crate) struct Prepared {
 /// `diagnostics::render_errors` adds `line N, column M: ` when it joins them.
 pub(crate) fn prepare(
     contract: &mut Contract,
+    checked: (&hir::Program, hir::FileId),
     require_entrypoint: bool,
     file: &str,
 ) -> Result<Prepared, Vec<Diagnostic>> {
     types::annotate(contract);
-    let ast_issues = validator::validate_ast(contract, require_entrypoint);
+    let ast_issues = validator::validate(checked, require_entrypoint);
     if !ast_issues.is_empty() {
         return Err(ast_issues
             .iter()
@@ -457,52 +464,44 @@ pub(crate) fn prepare(
                         replacement: suggestion.replacement.clone(),
                     })
                 });
-                let diagnostic = Diagnostic::error(file, i.to_string())
+                Diagnostic::error(i.file.as_deref().unwrap_or(file), i.to_string())
                     .with_code(i.kind.code())
                     .with_span(i.span)
-                    .with_suggestions(suggestions.collect());
-                relocated(contract, diagnostic)
+                    .with_suggestions(suggestions.collect())
             })
             .collect());
     }
     let mut leaves = Vec::new();
     let mut leaf_errors = Vec::new();
+    // An abstract contract never emits, so its leaves may tweak a key to a function it inherits,
+    // which only the HIR holds.
+    let (program, file_id) = checked;
+    let inherited = (program.files[file_id].contract)
+        .filter(|_| contract.is_abstract)
+        .map(|owner| (program, owner));
+    // A declaration has no leaf of its own; each contract implementing it checks the body's.
     for ts in contract.tapscripts.iter().filter(|ts| ts.has_body) {
         let checked = match tapscript::key_width_error(ts) {
             Some(error) => Err(error),
-            None => tapscript::check_tapscript(contract, ts).map_err(|e| (e, ts.span)),
+            None => tapscript::check_tapscript(contract, inherited, ts)
+                .map_err(|error| (error, ts.span)),
         };
         match checked {
             Ok(leaf) => leaves.push(leaf),
-            Err((error, span)) => leaf_errors.push(relocated(
-                contract,
-                Diagnostic::error(file, error.to_string())
+            Err((error, span)) => leaf_errors.push(
+                Diagnostic::error(ts.origin.as_deref().unwrap_or(file), error.to_string())
                     .with_code("validation")
                     .with_span(span),
-            )),
+            ),
         }
     }
     if !leaf_errors.is_empty() {
         return Err(leaf_errors);
     }
     Ok(Prepared {
-        lints: lint::check(contract),
+        lints: lint::check(contract, checked),
         leaves,
     })
-}
-
-/// `diagnostic` in the file that wrote its span, which an inherited member's span names.
-fn relocated(contract: &Contract, mut diagnostic: Diagnostic) -> Diagnostic {
-    if let Some((file, span)) = diagnostic.span.and_then(|span| contract.origin(span)) {
-        diagnostic.file = file.to_string();
-        diagnostic.span = Some(span);
-        for suggestion in &mut diagnostic.suggestions {
-            if let Some((_, span)) = contract.origin(suggestion.span) {
-                suggestion.span = span;
-            }
-        }
-    }
-    diagnostic
 }
 
 pub(crate) fn emit(
@@ -516,7 +515,9 @@ pub(crate) fn emit(
     let parameters = contract.parameters.clone();
     let entry_source = source.files.get(&source.entry).cloned().unwrap_or_default();
     let mut messages = HashMap::new();
-    for function in contract.functions.iter().filter(|f| !f.is_imported()) {
+    // An inherited function's statements are in another file, so the source map leaves them out.
+    let own = |f: &&Function| !f.is_imported() && f.origin.is_none();
+    for function in contract.functions.iter().filter(own) {
         require_messages(&function.statements, &mut messages);
     }
 
@@ -540,7 +541,11 @@ pub(crate) fn emit(
     };
 
     let mut scripts: HashMap<String, ArkadeScript> = HashMap::new();
-    for function in contract.functions.iter().filter(|f| !f.is_private) {
+    for function in contract
+        .functions
+        .iter()
+        .filter(|f| contract.has_own_script(f))
+    {
         scripts.insert(
             function.name.clone(),
             arkade_script_for(
@@ -553,10 +558,17 @@ pub(crate) fn emit(
             .map(|(inputs, ops, costs)| ArkadeScript {
                 inputs,
                 asm: ops.iter().map(|(op, _)| op.spell()).collect(),
-                source_map: source_map(&ops, &entry_source, &messages),
+                source_map: match own(&function) {
+                    true => source_map(&ops, &entry_source, &messages),
+                    false => Vec::new(),
+                },
                 costs,
             })
-            .map_err(|error| error.at(function.span))?,
+            // Each span of an inherited function is in the file that wrote it.
+            .map_err(|error| CompileError {
+                file: function.origin.clone(),
+                ..error.at(function.span)
+            })?,
         );
     }
 
@@ -581,20 +593,6 @@ pub(crate) fn emit(
         let hash = code_hash(&name)?;
         json.contracts.insert(name, hash);
     }
-    // Serialized field order is part of both hashes; reordering artifact fields changes them.
-    let sha256 = |json: &ContractJson| -> Result<String> {
-        let bytes = serde_json::to_vec(json).map_err(|error| CompileErrorKind::Serialize {
-            message: error.to_string(),
-        })?;
-        let digest = Sha256::digest(bytes);
-        Ok(format!(
-            "sha256:{}",
-            digest
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
-        ))
-    };
     let (source, compiler) = (json.source.take(), json.compiler.take());
     json.code_hash = Some(sha256(&canonical(&json)?)?);
     (json.source, json.compiler) = (source, compiler);
@@ -602,6 +600,22 @@ pub(crate) fn emit(
     json.updated_at = Some(Utc::now().to_rfc3339());
 
     Ok(json)
+}
+
+/// The SHA-256 of `json`'s compact serialization, as `codeHash` and `fingerprint` spell it.
+/// Serialized field order is part of both hashes; reordering artifact fields changes them.
+pub(crate) fn sha256(json: &ContractJson) -> Result<String> {
+    let bytes = serde_json::to_vec(json).map_err(|error| CompileErrorKind::Serialize {
+        message: error.to_string(),
+    })?;
+    let digest = Sha256::digest(bytes);
+    Ok(format!(
+        "sha256:{}",
+        digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    ))
 }
 
 /// The structs `json`'s types name, each after the structs its fields name, in order of first use,
@@ -792,6 +806,7 @@ fn arkade_script_for(
             Generator::new(&function.parameters, &retained_parameters, structs, inlined)?;
         generator.optimize = optimize;
         generator.functions = functions.to_vec();
+        generator.origin = function.origin.clone();
         Ok(generator)
     };
     let mut counting = new(&Default::default())?;
@@ -803,6 +818,7 @@ fn arkade_script_for(
             &counting.constructor_scope,
             structs,
             functions,
+            function.origin.as_deref(),
             &mut checked,
         )?;
     }

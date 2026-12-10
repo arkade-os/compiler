@@ -30,7 +30,7 @@ export interface Diagnostic {
     severity: "error" | "warning";
     /**
      * A lint's id, such as `"unused-variable"`, an error code's id, such as `"unknown-name"`, or else the pass that
-     * raised it: `"validation"`, `"type"`, `"emission"` or `"internal"`; `null` for file, pragma, parse and import errors,
+     * raised it: `"validation"`, `"type"`, `"emission"` or `"internal"`; `null` for file, pragma, syntax and import errors,
      * and for a library or abstract contract compiled as the entry.
      */
     code: string | null;
@@ -80,9 +80,9 @@ export interface CompletionSymbol {
 
 export interface Completions {
     symbols: CompletionSymbol[];
-    /** Fields of every analyzed struct, since a field's type can name a struct the entry does not see. */
+    /** Fields of each struct the entry sees, under the name it uses for it, then of every analyzed struct under its declared name, since a field's type can name a struct the entry does not see or sees under an alias. */
     structs: { name: string; fields: { name: string; type: string | null }[] }[];
-    /** A library's or contract's names under its own. */
+    /** A library's or contract's names under the name the entry uses for it. */
     members: Record<string, CompletionSymbol[]>;
 }
 
@@ -170,10 +170,12 @@ export interface BuiltinDocs {
 
 /**
  * Source errors are diagnostics with a `null` artifact, not a rejection. `diagnostics` lists every
- * error and warning, warnings included on success. `debug` is `null` with `{ debug: false }`.
+ * error and warning, warnings included on success. `contracts` holds the artifact of every contract
+ * the entry instantiates, directly or through another one, once per `codeHash`, and `contractsDebug`
+ * their debug files in the same order. `debug` and `contractsDebug` are `null` with `{ debug: false }`.
  */
 export type CompileResult =
-    | { artifact: CompilerArtifact; debug: DebugInfo | null; diagnostics: Diagnostic[] }
+    | { artifact: CompilerArtifact; debug: DebugInfo | null; contracts: CompilerArtifact[]; contractsDebug: DebugInfo[] | null; diagnostics: Diagnostic[] }
     | { artifact: null; debug: null; diagnostics: Diagnostic[] };
 
 let initialization: ReturnType<typeof load> | undefined;
@@ -220,11 +222,12 @@ async function call<T>(method: (wasm: Awaited<ReturnType<typeof load>>) => strin
 export async function compile(input: CompileInput, options?: CompileOptions): Promise<CompileResult> {
     const { entry, files } = serializeInput(input);
     const { optimize, debug: withDebug } = options ?? {};
-    const { artifact, debug, diagnostics } = await call<{ artifact: string | null; debug: string | null; diagnostics: Diagnostic[] }>(
+    const { artifact, debug, contracts, contractsDebug, diagnostics } = await call<{ artifact: string | null; debug: string | null; contracts: string | null; contractsDebug: string | null; diagnostics: Diagnostic[] }>(
         wasm => wasm.compile_sources_with_diagnostics(entry, files, optimize, withDebug));
+    const parse = (json: string | null) => json === null ? null : JSON.parse(json);
     return artifact === null
         ? { artifact: null, debug: null, diagnostics }
-        : { artifact: JSON.parse(artifact), debug: debug === null ? null : JSON.parse(debug), diagnostics };
+        : { artifact: JSON.parse(artifact), debug: parse(debug), contracts: parse(contracts), contractsDebug: parse(contractsDebug), diagnostics };
 }
 
 /** Every diagnostic of a project without generating an artifact; a library or abstract contract entry is not an error. */

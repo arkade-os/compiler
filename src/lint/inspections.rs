@@ -6,11 +6,11 @@ use std::collections::HashSet;
 use super::walk::{Visitor, Walk};
 use super::{Finding, FindingKind};
 use crate::diagnostics::Span;
-use crate::models::{
-    AssetLookupSource, AssignmentTarget, Contract, ExprKind, Expression, LocatedStatement,
-    Statement,
-};
+use crate::hir::body::{access_root, Expr, ExprId, Stmt, StmtId, Target};
+use crate::hir::{FileId, Program};
+use crate::models::AssetLookupSource;
 use crate::properties::{InputProperty, OutputProperty, ThisProperty};
+use crate::validator::body::{checkers, Checker};
 
 /// The `if` arms a read sits in, as (if id, then-arm) pairs.
 type Arms = Vec<(usize, bool)>;
@@ -22,16 +22,17 @@ struct Read {
     span: Span,
 }
 
-pub(super) fn check(contract: &Contract, findings: &mut Vec<Finding>) {
-    for function in contract.functions.iter().filter(|f| !f.is_imported()) {
+pub(super) fn check(program: &Program, file: FileId, findings: &mut Vec<Finding>) {
+    for (at, statements) in checkers(program, file) {
+        let first = findings.len();
         let mut assigned = Assigned::default();
-        Walk::default().statements(&function.statements, &mut assigned);
+        Walk::default().statements(&at, statements, &mut assigned);
         let mut walk = Reads {
             assigned: assigned.0,
             reads: Vec::new(),
             arms: Vec::new(),
         };
-        Walk::default().statements(&function.statements, &mut walk);
+        Walk::default().statements(&at, statements, &mut walk);
         let mut warned = HashSet::new();
         for (i, read) in walk.reads.iter().enumerate() {
             if warned.contains(&read.whole) {
@@ -51,12 +52,13 @@ pub(super) fn check(contract: &Contract, findings: &mut Vec<Finding>) {
                 warned.insert(read.whole.clone());
                 let kind = FindingKind::RepeatedInspection {
                     whole: read.whole.clone(),
-                    function: function.name.clone(),
+                    function: at.function_name(),
                     fields: read.fields,
                 };
                 findings.push(Finding::new(read.span, kind));
             }
         }
+        super::place(&mut findings[first..], &at);
     }
 }
 
@@ -64,15 +66,18 @@ pub(super) fn check(contract: &Contract, findings: &mut Vec<Finding>) {
 #[derive(Default)]
 struct Assigned(HashSet<String>);
 
-impl<'a> Visitor<'a> for Assigned {
-    fn statement(&mut self, statement: &'a LocatedStatement) {
-        if let Statement::VarAssign { target, .. } = &statement.statement {
-            let name = match target {
-                AssignmentTarget::Binding(name) => Some(name.clone()),
-                AssignmentTarget::ArrayIndex { array, .. } => Some(array.clone()),
-                AssignmentTarget::Access(value) => value.binding_path(),
+impl Visitor for Assigned {
+    fn statement(&mut self, at: &Checker, statement: StmtId) {
+        if let Stmt::Assign { target, .. } = &at.body.stmts[statement] {
+            let root = match target {
+                Target::Place(place) | Target::ArrayIndex { array: place, .. } => {
+                    Some(place.written.root.clone())
+                }
+                Target::Access(value) => {
+                    access_root(&at.body.exprs, *value).map(|place| place.written.root.clone())
+                }
             };
-            self.0.extend(name.map(|name| name.root));
+            self.0.extend(root);
         }
     }
 }
@@ -83,19 +88,20 @@ struct Reads {
     arms: Arms,
 }
 
-impl<'a> Visitor<'a> for Reads {
-    fn expression(&mut self, expression: &'a Expression) {
-        if let Some((whole, fields)) = self.whole_read(expression) {
+impl Visitor for Reads {
+    fn expression(&mut self, at: &Checker, expr: ExprId) {
+        if let Some((whole, fields)) = self.whole_read(at, expr) {
+            let (arms, span) = (self.arms.clone(), at.span(expr));
             self.reads.push(Read {
                 whole,
                 fields,
-                arms: self.arms.clone(),
-                span: expression.span,
+                arms,
+                span,
             });
         }
     }
 
-    fn enter_arm(&mut self, id: usize, then: bool, _body: &'a [LocatedStatement]) {
+    fn enter_arm(&mut self, id: usize, then: bool) {
         self.arms.push((id, then));
     }
 
@@ -107,87 +113,73 @@ impl<'a> Visitor<'a> for Reads {
 impl Reads {
     /// The whole-result spelling of a single-field multi-result read, when its operands
     /// name the same value wherever they appear in the function.
-    fn whole_read(&self, expression: &Expression) -> Option<(String, &'static str)> {
+    fn whole_read(&self, at: &Checker, expr: ExprId) -> Option<(String, &'static str)> {
         let source = |source: &AssetLookupSource| match source {
             AssetLookupSource::Input => "inputs",
             AssetLookupSource::Output => "outputs",
         };
-        let (whole, fields, operands) = match &expression.kind {
-            ExprKind::InputIntrospection {
+        let (whole, fields, operands) = match at.node(expr) {
+            Expr::InputIntrospection {
                 index,
                 property: InputProperty::Script | InputProperty::WitnessVersion,
             } => {
-                let whole = if matches!(index.kind, ExprKind::This(ThisProperty::ActiveInputIndex))
-                {
+                let whole = if matches!(at.node(*index), Expr::This(ThisProperty::ActiveInputIndex)) {
                     "tx.input.current.script".to_string()
                 } else {
-                    format!("tx.inputs[{}].script", index.source_text())
+                    format!("tx.inputs[{}].script", at.text(*index))
                 };
-                (whole, "`x.program` and `x.version`", vec![index])
+                (whole, "`x.program` and `x.version`", vec![*index])
             }
-            ExprKind::OutputIntrospection {
+            Expr::OutputIntrospection {
                 index,
                 property: OutputProperty::Script | OutputProperty::WitnessVersion,
             } => (
-                format!("tx.outputs[{}].script", index.source_text()),
+                format!("tx.outputs[{}].script", at.text(*index)),
                 "`x.program` and `x.version`",
-                vec![index],
+                vec![*index],
             ),
-            ExprKind::AssetAt {
+            Expr::AssetAt {
                 source: io,
                 io_index,
                 asset_index,
                 property: Some(_),
             } => (
-                format!(
-                    "tx.{}[{}].assets[{}]",
-                    source(io),
-                    io_index.source_text(),
-                    asset_index.source_text()
-                ),
+                format!("tx.{}[{}].assets[{}]", source(io), at.text(*io_index), at.text(*asset_index)),
                 "`x.assetId` and `x.amount`",
-                vec![io_index, asset_index],
+                vec![*io_index, *asset_index],
             ),
-            ExprKind::AssetLookup {
-                source: io,
-                index,
-                asset_id,
-            }
-            | ExprKind::AssetHas {
-                source: io,
-                index,
-                asset_id,
-            } => (
-                format!(
-                    "tx.{}[{}].assets.tryLookup({})",
-                    source(io),
-                    index.source_text(),
-                    asset_id.source_text()
-                ),
+            Expr::AssetLookup { source: io, index, asset_id } | Expr::AssetHas { source: io, index, asset_id } => (
+                format!("tx.{}[{}].assets.tryLookup({})", source(io), at.text(*index), at.text(*asset_id)),
                 "`x.amount` and `x.found`, adding `require(x.found);` where `lookup` aborted on a missing asset",
-                vec![index, asset_id],
+                vec![*index, *asset_id],
             ),
             _ => return None,
         };
         operands
             .into_iter()
-            .all(|operand| self.stable(operand))
+            .all(|operand| self.stable(at, operand))
             .then_some((whole, fields))
     }
 
-    fn stable(&self, expression: &Expression) -> bool {
-        match &expression.kind {
-            ExprKind::Literal(_) | ExprKind::This(_) => true,
-            ExprKind::Name(path) => {
-                !path.key().contains('[') && !self.assigned.contains(&path.root)
+    fn stable(&self, at: &Checker, expr: ExprId) -> bool {
+        // The AST read `b.length` and group properties as nodes of their own, which are not stable.
+        if at.is_rewritten(expr) {
+            return false;
+        }
+        match at.node(expr) {
+            Expr::Literal(_) | Expr::This(_) => true,
+            Expr::Path(place) => {
+                !place.written.key().contains('[') && !self.assigned.contains(&place.written.root)
             }
-            ExprKind::ArrayIndex { array, index } => {
-                !self.assigned.contains(&array.root) && self.stable(index)
+            Expr::ArrayIndex { array, index } => {
+                !self.assigned.contains(&array.written.root) && self.stable(at, *index)
             }
-            ExprKind::IndexAccess { value, index } => self.stable(value) && self.stable(index),
-            ExprKind::FieldAccess { value, .. } => self.stable(value),
-            ExprKind::StructLiteral { fields, .. } => {
-                fields.iter().all(|(_, value)| self.stable(value))
+            Expr::IndexAccess { value, index } => {
+                self.stable(at, *value) && self.stable(at, *index)
+            }
+            Expr::FieldAccess { value, .. } => self.stable(at, *value),
+            Expr::StructLiteral { fields, .. } => {
+                fields.iter().all(|&(_, value)| self.stable(at, value))
             }
             _ => false,
         }
