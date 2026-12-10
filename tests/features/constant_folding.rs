@@ -794,3 +794,12 @@ fn a_pruned_return_in_a_loop_leaves_no_iteration_guard() {
     };
     assert_eq!(asm(&source("if (1 > 2) { return 7; }")), asm(&source("")));
 }
+
+#[test]
+fn bytes_cheaper_to_compute_than_to_push_are_computed() {
+    let source = "contract C() { const bytes32 FREE = 0x0000000000000000000000000000000000000000000000000000000000000000;
+        function spend(bytes state) { require(state == FREE + FREE + FREE + FREE); } }";
+    let tokens = arkade_asm_tokens(&compile(source).unwrap(), "spend");
+    assert!(tokens.iter().all(|token| token.len() <= 2 + 64), "{tokens:?}");
+    assert_eq!(tokens.iter().filter(|token| *token == "OP_CAT").count(), 3, "{tokens:?}");
+}
