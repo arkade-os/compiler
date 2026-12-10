@@ -33,20 +33,20 @@ enum Joined {
 
 /// One way to schedule a function; no way is shortest on every function.
 #[derive(Clone, Copy, Default)]
-pub(super) struct Order {
-    pub(super) dfs: bool,
+pub(crate) struct Order {
+    pub(crate) dfs: bool,
     /// A value one opcode uses once is computed when that opcode takes its operands.
-    pub(super) nested: bool,
+    pub(crate) nested: bool,
     /// A value that dies in an `if` stays until the join rather than moving out in one arm, so
     /// the arms leave the stack below their results alike.
-    pub(super) keep: bool,
+    pub(crate) keep: bool,
     /// Every constant is pushed at each use, which no copy of it then holds the stack for.
-    pub(super) repush: bool,
+    pub(crate) repush: bool,
 }
 
 impl Order {
     /// Source order, keeping what dies in an `if` until the join, as the old emitter did.
-    pub(super) const SOURCE: Order = Order {
+    pub(crate) const SOURCE: Order = Order {
         dfs: false,
         nested: false,
         keep: true,
@@ -54,7 +54,7 @@ impl Order {
     };
 }
 
-pub(super) fn orders(repush: bool) -> impl Iterator<Item = Order> {
+pub(crate) fn orders(repush: bool) -> impl Iterator<Item = Order> {
     (0..8).map(move |bits| Order {
         dfs: bits & 1 != 0,
         nested: bits & 2 != 0,
@@ -64,7 +64,7 @@ pub(super) fn orders(repush: bool) -> impl Iterator<Item = Order> {
 }
 
 /// The shortest schedule after peephole, or [`OVERFLOW`] if every order overflows.
-pub(super) fn schedule(function: &Function, repush: bool) -> Result<Block> {
+pub(crate) fn schedule(function: &Function, repush: bool) -> Result<Block> {
     let cost = |block: &Block| bytes(&peephole(block.clone()));
     let mut best: Option<Block> = None;
     for order in orders(repush) {
@@ -79,7 +79,7 @@ pub(super) fn schedule(function: &Function, repush: bool) -> Result<Block> {
     best.ok_or_else(|| OVERFLOW.to_string())
 }
 
-pub(super) fn schedule_in(function: &Function, order: Order) -> Result<Block> {
+pub(crate) fn schedule_in(function: &Function, order: Order) -> Result<Block> {
     let mut uses = HashMap::new();
     count_uses(function, function.body, &mut uses);
     let nested = match order.nested {
@@ -215,7 +215,7 @@ fn count_uses(function: &Function, region: RegionId, uses: &mut HashMap<ValueId,
 
 /// `region`'s instructions in DFS postorder from what nothing else in it uses, in source order,
 /// then from its yields, so each value is computed just before its first use.
-pub(super) fn order(function: &Function, region: RegionId, dfs: bool) -> Vec<InstId> {
+pub(crate) fn order(function: &Function, region: RegionId, dfs: bool) -> Vec<InstId> {
     if !dfs {
         return function.regions[region].insts.clone();
     }
@@ -1110,7 +1110,7 @@ fn push_bytes(push: &Push) -> usize {
 }
 
 /// The bytes `block` takes in the script.
-pub(super) fn bytes(block: &[Item]) -> usize {
+pub(crate) fn bytes(block: &[Item]) -> usize {
     block
         .iter()
         .map(|item| match item {

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{error, fmt};
-mod backend;
+mod back;
 mod compiler;
 pub mod diagnostics;
 mod hir;

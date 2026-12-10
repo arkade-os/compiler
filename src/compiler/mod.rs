@@ -7,6 +7,8 @@ use std::result;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 
+use crate::back;
+use crate::back::tapscript;
 use crate::diagnostics::{self, Diagnostic, Span, Suggestion};
 use crate::language::types::ArkType;
 use crate::lint::{self, Lints};
@@ -19,10 +21,8 @@ use crate::models::{
 use crate::validator;
 use crate::vm::assembly::{Op, Spanned};
 use crate::vm::Opcode;
-use crate::{backend, hir, imports, types};
+use crate::{hir, imports, types};
 use error::{CompileError, CompileErrorKind, InternalError};
-
-pub mod tapscript;
 
 type Result<T, E = CompileError> = result::Result<T, E>;
 
@@ -30,7 +30,6 @@ pub(crate) mod constants;
 pub(crate) mod error;
 use crate::vm::limits::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
 pub(crate) use constants::{fold as fold_constants, resolve as resolve_constants};
-pub(crate) mod leaf;
 
 pub fn compile(source_code: &str) -> Result<ContractJson, String> {
     imports::compile_sources(
@@ -479,13 +478,13 @@ fn arkade_script_for(
         return Err(CompileErrorKind::StackLimit { function, peak }.into());
     }
     let script =
-        backend::arkade_script::compile(ir, options).map_err(|message| match message.as_str() {
-            backend::arkade_script::OVERFLOW => CompileErrorKind::StackOverflow {
+        back::arkade_script::compile(ir, options).map_err(|message| match message.as_str() {
+            back::stack_machine::OVERFLOW => CompileErrorKind::StackOverflow {
                 function: function.name.clone(),
             },
             _ => CompileErrorKind::Internal(InternalError::Ir { message }),
         })?;
-    let ops: Vec<Spanned> = backend::arkade_script::ops(&script.block)
+    let ops: Vec<Spanned> = back::arkade_script::ops(&script.block)
         .into_iter()
         .map(|(op, origin)| {
             (

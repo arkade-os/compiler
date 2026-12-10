@@ -1,15 +1,13 @@
-//! Arkade Script as a tree whose `if`s hold their arms. The scheduler builds it from the IR,
-//! `simulate` checks it against the IR, and it prints as the assembly the artifact holds.
+//! Arkade Script: the stack machine's program for a function, printed as the assembly the
+//! artifact holds.
 
-mod peephole;
-mod schedule;
-mod simulate;
 #[cfg(test)]
 mod tests;
 
+use crate::back::stack_machine::{group_input, peephole, stack_layout, validation};
+use crate::back::stack_machine::{Block, Item, Push, OVERFLOW};
 use crate::diagnostics::Span;
 use crate::hir::FileId;
-use crate::language::properties::GroupIoProperty;
 use crate::middle::ir::{Function, Literal, Origin};
 use crate::vm::assembly::Op;
 use crate::vm::limits::MAX_STACK_ITEMS;
@@ -17,29 +15,26 @@ use crate::vm::Opcode;
 use crate::CompileOptions;
 
 #[cfg(test)]
-pub(crate) use simulate::equivalent;
-
-/// The error of a function whose every schedule holds more than `MAX_STACK_ITEMS` at once.
-pub(crate) const OVERFLOW: &str = "every schedule overflows the stack";
+pub(crate) use crate::back::stack_machine::validation::equivalent;
 
 /// The Arkade Script for `function`, checked against it: the shortest order after peephole, or
 /// without `optimize` the one order that follows the source.
 pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Script, String> {
     let block = match options.optimize {
-        true => match schedule::schedule(function, false) {
-            Err(error) if error == OVERFLOW => schedule::schedule(function, true),
+        true => match stack_layout::schedule(function, false) {
+            Err(error) if error == OVERFLOW => stack_layout::schedule(function, true),
             block => block,
         }
         .map(peephole::peephole)?,
-        false => schedule::schedule_in(function, schedule::Order::SOURCE)?,
+        false => stack_layout::schedule_in(function, stack_layout::Order::SOURCE)?,
     };
-    let peak = simulate::checked_peak(function, &block)?;
+    let peak = validation::checked_peak(function, &block)?;
     if options.optimize && peak > MAX_STACK_ITEMS {
-        let block = match schedule::schedule(function, true) {
+        let block = match stack_layout::schedule(function, true) {
             Err(error) if error == OVERFLOW => return Ok(Script { block, peak }),
             repushed => peephole::peephole(repushed?),
         };
-        let repushed = simulate::checked_peak(function, &block)?;
+        let repushed = validation::checked_peak(function, &block)?;
         if repushed < peak {
             return Ok(Script {
                 block,
@@ -56,65 +51,8 @@ pub(crate) struct Script {
     pub(crate) peak: usize,
 }
 
-pub(crate) type Block = Vec<Item>;
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Item {
-    Push(Push),
-    Op(Opcode),
-    If {
-        then: Block,
-        otherwise: Block,
-    },
-    /// Group `[group, index]`'s input record, `[type, index, amount]`, or only `field`, spelled
-    /// as `group_input` spells it.
-    GroupInput {
-        field: Option<GroupIoProperty>,
-    },
-    /// The statement the items after it come from, or none for those the compiler adds, as an
-    /// assembler's `.loc`; it emits no bytes.
-    Loc(Origin),
-}
-
 /// A run of asm tokens, `[first, past last]`, and the statement they come from.
 pub(crate) type Run = ([usize; 2], (FileId, Span));
-
-/// What a push puts on the stack; constructor arguments and child contracts are filled in when
-/// the contract is deployed.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum Push {
-    Literal(Literal),
-    Constructor(String),
-    Contract { name: String, args: Vec<String> },
-}
-
-/// A proof input's record is `[type, txid, index, amount]` and a local one's `[type, index,
-/// amount]`: the txid is told apart by its size, 32, as the type is 1 or 2.
-pub(super) fn group_input(field: Option<GroupIoProperty>) -> Block {
-    use GroupIoProperty::{Amount, Index, Txid, Type};
-    use Opcode::{
-        Drop, Drop2, EndIf, Equal, EqualVerify, FromAltStack, If, InspectAssetGroup, Int0, Nip,
-        Size, ToAltStack,
-    };
-    let lead = [Int0, InspectAssetGroup];
-    let ops: &[Opcode] = match field {
-        None => &[ToAltStack, ToAltStack, Size],
-        Some(Amount) => &[ToAltStack, Drop, Size],
-        Some(Index) => &[Drop, ToAltStack, Size],
-        Some(Type | Txid) => &[Drop2, Size],
-    };
-    let tail: &[Opcode] = match field {
-        None => &[Equal, If, Drop, EndIf, FromAltStack, FromAltStack],
-        Some(Amount | Index) => &[Equal, If, Drop, EndIf, Drop, FromAltStack],
-        Some(Type) => &[Equal, If, Drop, EndIf],
-        Some(Txid) => &[EqualVerify, Nip],
-    };
-    let ops = lead.iter().chain(ops).map(|&op| Item::Op(op));
-    let size = Item::Push(Push::Literal(Literal::Int("32".to_string())));
-    ops.chain([size])
-        .chain(tail.iter().map(|&op| Item::Op(op)))
-        .collect()
-}
 
 /// `block` as assembly tokens, spelled as the artifact holds them.
 pub(crate) fn print(block: &[Item]) -> String {

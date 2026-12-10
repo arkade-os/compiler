@@ -1,6 +1,7 @@
-use super::schedule::{bytes, orders, schedule_in, Order};
-use super::simulate::{checked_peak, trace_script, validate, Term, Terms};
-use super::{asm, compile, print, Block, Item, Push};
+use super::{asm, compile, print};
+use crate::back::stack_machine::stack_layout::{bytes, orders, schedule_in, Order};
+use crate::back::stack_machine::validation::{checked_peak, trace_script, validate, Term, Terms};
+use crate::back::stack_machine::{stack_layout, Block, Item, Push};
 use crate::hir::{Program, SourceFile};
 use crate::middle::ir::{Function, InstKind, Literal, Module};
 use crate::middle::lowering;
@@ -216,7 +217,7 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
                 .expect("lowers")
                 .passes(CompileOptions::default());
             for (_, function) in module.functions.iter() {
-                let Ok(script) = super::schedule::schedule(function, false) else {
+                let Ok(script) = stack_layout::schedule(function, false) else {
                     continue;
                 };
                 let result = validate(function, &script);
@@ -281,7 +282,7 @@ fn scheduled_scripts_validate_where_operands_repeat_or_constants_are_large() {
     ];
     for source in sources {
         let module = module(source);
-        let script = super::schedule::schedule(spend(&module), false).expect("schedules");
+        let script = stack_layout::schedule(spend(&module), false).expect("schedules");
         assert_eq!(
             validate(spend(&module), &script),
             Ok(()),
@@ -297,7 +298,7 @@ fn the_arms_of_an_if_meet_on_the_cheaper_layout() {
         int x = a; if (b > 1) { x = b; } require(x < 9);
     } }";
     let module = module(source);
-    let script = super::schedule::schedule(spend(&module), false).expect("schedules");
+    let script = stack_layout::schedule(spend(&module), false).expect("schedules");
     assert_eq!(validate(spend(&module), &script), Ok(()));
     let expected =
         "OP_1 OP_PICK OP_1 OP_GREATERTHAN OP_IF OP_DROP OP_ELSE OP_NIP OP_ENDIF OP_9 OP_LESSTHAN";
@@ -317,7 +318,7 @@ fn a_large_constant_used_in_more_than_one_place_is_pushed_once() {
             }}"
         );
         let module = module(&source);
-        let script = super::schedule::schedule(spend(&module), false).expect("schedules");
+        let script = stack_layout::schedule(spend(&module), false).expect("schedules");
         assert_eq!(validate(spend(&module), &script), Ok(()));
         assert_eq!(
             print(&script).matches("<k>").count(),
@@ -359,7 +360,7 @@ fn dfs_order_computes_each_value_just_before_its_first_use() {
     let sunk_module = module(source);
     let function = spend(&sunk_module);
     let opcodes = |dfs| {
-        let order = super::schedule::order(function, function.body, dfs);
+        let order = stack_layout::order(function, function.body, dfs);
         let ops = order
             .iter()
             .filter_map(|&id| match function.insts[id].kind {
@@ -377,7 +378,7 @@ fn dfs_order_computes_each_value_just_before_its_first_use() {
     } }";
     let guarded = module(source);
     let function = spend(&guarded);
-    let order = super::schedule::order(function, function.body, true);
+    let order = stack_layout::order(function, function.body, true);
     let kinds = order.iter().map(|&id| &function.insts[id].kind);
     let kinds: Vec<_> = kinds
         .filter(|kind| !matches!(kind, InstKind::Const(_)))
@@ -630,11 +631,11 @@ fn an_if_on_a_negated_flag_takes_the_other_arm() {
         require(r < 9);
     } }";
     let flagged = module(source);
-    let script = super::schedule::schedule(spend(&flagged), false).unwrap();
+    let script = stack_layout::schedule(spend(&flagged), false).unwrap();
     assert_eq!(validate(spend(&flagged), &negate_ifs(script)), Ok(()));
     let raw = "contract C() { function spend(int a, int b) { if (a + b) { require(a > 1); } } }";
     let raw = module(raw);
-    let script = super::schedule::schedule(spend(&raw), false).unwrap();
+    let script = stack_layout::schedule(spend(&raw), false).unwrap();
     let error = validate(spend(&raw), &negate_ifs(script)).unwrap_err();
     assert!(
         error.contains("not apply [OP_ADD(in0, in1)] OP_VERIFY"),
@@ -652,7 +653,7 @@ fn counted_opcodes_take_their_count_as_an_operand() {
     }";
     let module = module(source);
     for (_, function) in module.functions.iter() {
-        let script = super::schedule::schedule(function, false).unwrap();
+        let script = stack_layout::schedule(function, false).unwrap();
         assert_eq!(validate(function, &script), Ok(()), "{}", function.name);
         let mut miscounted = script.clone();
         let counted = |item: &Item| matches!(item, Item::Op(Tunnel | EcPairing));
@@ -695,7 +696,7 @@ fn an_array_read_and_written_at_a_runtime_index_validates() {
     assert_eq!(printed.matches("OP_WITHIN").count(), 1, "{printed}");
     assert!(!printed.contains("OP_NUMEQUAL OP_"), "{printed}");
     assert!(printed.contains("OP_PUT"), "{printed}");
-    let mut unchecked = super::schedule::schedule(spend(&module), false).unwrap();
+    let mut unchecked = stack_layout::schedule(spend(&module), false).unwrap();
     let within = unchecked.iter().position(|item| *item == Item::Op(Within));
     let verify = unchecked
         .iter()

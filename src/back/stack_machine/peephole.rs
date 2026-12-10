@@ -8,7 +8,7 @@ use crate::vm::Opcode;
 
 /// Rewrites look through `Loc` markers, so the source map never changes the code; an opcode a
 /// rule merges keeps the statement of the window's first.
-pub(super) fn peephole(block: Block) -> Block {
+pub(crate) fn peephole(block: Block) -> Block {
     let mut optimized: Block = Vec::with_capacity(block.len());
     let mut marks: Vec<(usize, Item)> = Vec::new();
     for item in block {

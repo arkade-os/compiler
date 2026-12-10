@@ -129,7 +129,7 @@ The solver sees items as opaque values with a numeric reading, a size and a trut
 only the facts about them that `prove.rs` asserts. Every such fact must hold in the VM. Hashes
 and reads of the transaction, its packets and its assets are unknown functions with known sizes
 and ranges. The tests also prove every entry of the compiler's own rewrite table, and the laws
-the IR translation validator in `src/backend/arkade_script/simulate.rs` normalizes terms by, each with a
+the IR translation validator in `src/back/stack_machine/validation.rs` normalizes terms by, each with a
 side condition shown necessary by a stack the interpreter tells apart.
 
 `OP_CHECKSIG`, `OP_CHECKSIGVERIFY` and `OP_CHECKSIGFROMSTACK` exist only in the solver's model,

@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::result;
 
-use super::error::CompileError;
+use crate::compiler::error::CompileError;
 use crate::language::constants::ConstantError;
 use crate::language::types::ArkType;
 use crate::models::constants::{self, constant_value};

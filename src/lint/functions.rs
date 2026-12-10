@@ -6,7 +6,7 @@ use std::{fmt, mem};
 
 use super::walk::{Visitor, Walk};
 use super::{Finding, FindingKind};
-use crate::compiler::tapscript::{default_leaves, offchain_leaves, shared_tweak_func};
+use crate::back::tapscript::{default_leaves, offchain_leaves, shared_tweak_func};
 use crate::diagnostics::Span;
 use crate::hir::body::{Expr, ExprId, Stmt, StmtId};
 use crate::hir::{FileId, Program};

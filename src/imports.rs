@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{self, Component, Path, PathBuf};
 use std::{error, fmt, fs, iter, mem};
 
+use crate::back;
 use crate::compiler::error::{CompileError, InternalError};
 use crate::diagnostics::codes;
 use crate::diagnostics::{self, Diagnostic, Severity, Span};
@@ -364,7 +365,7 @@ struct Module {
     /// this file, with the import that reaches it, as written, and its span.
     renamed: HashMap<String, (String, Span)>,
     lints: Lints,
-    leaves: Vec<compiler::tapscript::CheckedLeaf>,
+    leaves: Vec<back::tapscript::CheckedLeaf>,
 }
 
 impl Module {
@@ -1423,7 +1424,7 @@ fn load(
         let parsed = parsed.and_then(|mut contract| {
             contract.constants.splice(0..0, inherited);
             compiler::resolve_constants(&mut contract)?;
-            compiler::leaf::fill(&mut contract)?;
+            back::tapscript::leaf::fill(&mut contract)?;
             Ok(contract)
         });
         let mut contract = match parsed {

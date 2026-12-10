@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use super::*;
-use crate::backend::arkade_script;
+use crate::back::arkade_script;
 use crate::hir::{Program, SourceFile};
 use crate::middle::{lowering, optimizations};
 use crate::{imports, parser, CompileOptions};

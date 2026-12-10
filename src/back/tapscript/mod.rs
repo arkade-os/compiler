@@ -2,10 +2,12 @@
 //! its leaf assembly and witness, and groups leaves with their functions into the artifact's spend
 //! groups.
 
+pub(crate) mod leaf;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::{error, fmt};
 
-use super::error::{CompileError, CompileErrorKind, InternalError};
+use crate::compiler::error::{CompileError, CompileErrorKind, InternalError};
 use crate::diagnostics::Span;
 use crate::hir::{DefId, DefKind, Program};
 use crate::language::types::{bytes_of_width, ArkType};
@@ -1217,6 +1219,7 @@ fn synthesize_default_leaf(func: &str) -> AbiLeaf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compiler::compile;
     use crate::diagnostics::Span;
     use crate::models::{Contract, Function, Parameter, Path};
 
@@ -2136,7 +2139,7 @@ contract Demo(pubkey insurer) {{
 }}
 "#
             );
-            let output = super::super::compile(&src).expect("constructor tweak");
+            let output = compile(&src).expect("constructor tweak");
             assert_eq!(
                 output
                     .functions
@@ -2210,7 +2213,7 @@ contract Demo(pubkey insurer) {
   }
 }
 "#;
-        let output = super::super::compile(src).expect("author leaf");
+        let output = compile(src).expect("author leaf");
         let claim = output
             .functions
             .iter()
@@ -2284,17 +2287,17 @@ contract Demo(pubkey insurer) {
 }
 "#;
         for src in [unknown_base, no_emulator_role] {
-            let err = super::super::compile(src).unwrap_err();
+            let err = compile(src).unwrap_err();
             assert!(
                 err.contains("is not `operator` or a constructor pubkey"),
                 "{err}"
             );
         }
-        let err = super::super::compile(missing_fn).unwrap_err();
+        let err = compile(missing_fn).unwrap_err();
         assert!(err.contains("no function named `missing`"), "{err}");
-        let err = super::super::compile(tapscript_fn).unwrap_err();
+        let err = compile(tapscript_fn).unwrap_err();
         assert!(err.contains("no function named `late`"), "{err}");
-        let err = super::super::compile(two_funcs).unwrap_err();
+        let err = compile(two_funcs).unwrap_err();
         assert!(err.contains("ambiguous constructor tweak"), "{err}");
     }
 
@@ -2336,7 +2339,7 @@ contract Demo(pubkey insurer) {
 }
 "#;
         for src in [two_keys, operator_and_constructor, name_matched] {
-            let err = super::super::compile(src).unwrap_err();
+            let err = compile(src).unwrap_err();
             assert!(
                 err.contains("keys may be tweaked to only one function"),
                 "{err}"

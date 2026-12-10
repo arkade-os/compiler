@@ -36,13 +36,15 @@ mod tapscript;
 pub(crate) use error::ParseError;
 pub(crate) use expr::reserved_function_signature;
 
+#[cfg(test)]
+use crate::back::tapscript::leaf;
 use error::Result;
 
 #[cfg(test)]
 pub fn parse(source: &str) -> Result<Contract, CompileError> {
     let mut contract = build_ast(parse_main(source)?, &[])?;
     compiler::resolve_constants(&mut contract)?;
-    compiler::leaf::fill(&mut contract)?;
+    leaf::fill(&mut contract)?;
     Ok(contract)
 }
 
