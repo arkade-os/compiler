@@ -67,20 +67,19 @@ pub(crate) fn orders(repush: bool) -> impl Iterator<Item = Order> {
 
 /// The cheapest schedule by `cost`, or [`OVERFLOW`] if every order overflows.
 pub(crate) fn schedule(function: &Function, repush: bool, cost: Cost) -> Result<Block> {
-    let mut best: Option<Block> = None;
+    let mut best: Option<(usize, Block)> = None;
     for order in orders(repush) {
         let block = match schedule_in(function, order, cost) {
             Err(error) if error == OVERFLOW => continue,
             block => block?,
         };
-        if best
-            .as_ref()
-            .is_none_or(|best| cost(block.clone()) < cost(best.clone()))
-        {
-            best = Some(block);
+        let size = cost(block.clone());
+        if best.as_ref().is_none_or(|(least, _)| size < *least) {
+            best = Some((size, block));
         }
     }
-    best.ok_or_else(|| OVERFLOW.to_string())
+    best.map(|(_, block)| block)
+        .ok_or_else(|| OVERFLOW.to_string())
 }
 
 pub(crate) fn schedule_in(function: &Function, order: Order, cost: Cost) -> Result<Block> {
