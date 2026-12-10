@@ -15,7 +15,7 @@ fn module(source: &str) -> Module {
         ast: parser::parse(source).expect("source parses"),
         imports: Vec::new(),
     });
-    lower::lower(&program, file, CompileOptions::default())
+    lower::lower(&program, file)
         .expect("lowers")
         .passes(CompileOptions::default())
 }
@@ -211,7 +211,7 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
             let Some((program, file)) = analysis.program() else {
                 continue;
             };
-            let module = lower::lower(program, file, CompileOptions::default())
+            let module = lower::lower(program, file)
                 .expect("lowers")
                 .passes(CompileOptions::default());
             for (_, function) in module.functions.iter() {
@@ -814,9 +814,7 @@ fn without_optimize_the_script_follows_the_source_and_still_validates() {
         imports: Vec::new(),
     });
     let plain = CompileOptions { optimize: false };
-    let lowered = lower::lower(&program, file, CompileOptions::default())
-        .expect("lowers")
-        .passes(plain);
+    let lowered = lower::lower(&program, file).expect("lowers").passes(plain);
     let printed = print(&compile(spend(&lowered), plain).unwrap().block);
     assert!(printed.contains("OP_2 OP_3 OP_ADD"), "{printed}");
     let optimized = print(

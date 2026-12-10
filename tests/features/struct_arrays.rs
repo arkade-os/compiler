@@ -259,7 +259,7 @@ contract C(Signer[2] signers) {
     // Iteration k checks signers[k].keys[k].
     let asm = arkade_asm(&output, "spend");
     for k in [0, 1] {
-        let read = format!("<signers.{k}.keys.1> <signers.{k}.keys.0> OP_{k} OP_PICK");
+        let read = format!("<signers.{k}.keys.{k}> OP_CHECKSIG");
         assert!(asm.contains(&read), "{asm}");
     }
     assert_eq!(asm.matches("OP_CHECKSIG").count(), 2, "{asm}");

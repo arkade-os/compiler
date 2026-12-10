@@ -253,7 +253,7 @@ fn lowered_examples_verify() {
             let Some((program, file)) = analysis.program() else {
                 continue;
             };
-            if let Ok(module) = lower::lower(program, file, CompileOptions::default()) {
+            if let Ok(module) = lower::lower(program, file) {
                 let inlined = module.inline();
                 assert_eq!(inlined.verify(true), Ok(()), "{}", path.display());
                 let numbered = module.passes(CompileOptions::default());
@@ -284,7 +284,7 @@ fn parse(source: &str) -> Module {
         ast: parser::parse(source).expect("source parses"),
         imports: Vec::new(),
     });
-    let module = lower::lower(&program, file, CompileOptions::default()).expect("lowers");
+    let module = lower::lower(&program, file).expect("lowers");
     module.verify(false).expect("verifies");
     module
 }
@@ -410,9 +410,7 @@ fn a_helper_is_a_function_whose_code_after_an_early_return_is_the_other_arm() {
 fn a_child_contract_is_a_deploy_time_program_of_version_1() {
     let analysis = imports::analyze_file(Path::new("examples/htlc/htlc.ark"), &[], false);
     let (program, file) = analysis.program().expect("htlc type-checks");
-    let lowered = lower::lower(program, file, CompileOptions::default())
-        .expect("htlc lowers")
-        .print();
+    let lowered = lower::lower(program, file).expect("htlc lowers").print();
     for line in ["bytes32 = contract SingleSig(<receiver>)", "OP_EQUAL"] {
         assert!(lowered.contains(line), "{line}\n{lowered}");
     }

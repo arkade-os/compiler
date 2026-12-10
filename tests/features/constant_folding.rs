@@ -420,13 +420,10 @@ fn unoptimized_builds_check_unrolled_indexes_past_the_end_of_removed_code_at_run
         let raw = compile_unoptimized(&source).unwrap();
         if access.contains("xs[i]") {
             let tokens = arkade_asm_tokens(&raw, "branch").join(" ");
-            for index in ["OP_0", "OP_3"] {
-                let read = format!(
-                    "{index} {} <xs.2> <xs.1> <xs.0> {index} OP_PICK",
-                    check.join(" ")
-                );
-                assert!(tokens.contains(&read), "{tokens}");
-            }
+            // An index within the array reads its element; the one past the end is checked.
+            assert!(tokens.contains("OP_PICK <xs.0> OP_ADD"), "{tokens}");
+            let read = format!("OP_3 {} <xs.2> <xs.1> <xs.0> OP_3 OP_PICK", check.join(" "));
+            assert!(tokens.contains(&read), "{tokens}");
         }
         for function in ["branch", "returned"] {
             let tokens = arkade_asm_tokens(&raw, function);

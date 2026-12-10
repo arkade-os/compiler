@@ -17,7 +17,6 @@ use crate::models::{self, group_io_source, GroupIOSource, Segment};
 use crate::opcodes::Opcode;
 use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::properties::{GroupIoProperty, GroupProperty};
-use crate::CompileOptions;
 
 /// A value split into its leaves, or the types of one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,10 +79,9 @@ fn unsupported<T>(what: impl Into<String>) -> Result<T> {
 }
 
 /// Lowers every public function of `file`'s contract, and each helper they call.
-pub(crate) fn lower(program: &Program, file: FileId, options: CompileOptions) -> Result<Module> {
+pub(crate) fn lower(program: &Program, file: FileId) -> Result<Module> {
     let mut context = Context {
         program,
-        optimize: options.optimize,
         entry: file,
         module: Module::default(),
         functions: HashMap::new(),
@@ -104,9 +102,6 @@ pub(crate) fn lower(program: &Program, file: FileId, options: CompileOptions) ->
 
 struct Context<'a> {
     program: &'a Program,
-    /// Whether an unrolled loop's counter indexes statically; unoptimized builds check it at
-    /// runtime, as written.
-    optimize: bool,
     entry: FileId,
     module: Module,
     /// Each function lowered, by its definition and the contract its calls dispatch in.
@@ -1139,9 +1134,6 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     fn static_index(&self, expr: ExprId, len: usize) -> Option<usize> {
         if let Some(index) = self.literal_index(expr) {
             return Some(index);
-        }
-        if !self.context.optimize {
-            return None;
         }
         let Expr::Path(place) = &self.body.exprs[expr] else {
             return None;
