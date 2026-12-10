@@ -228,6 +228,8 @@ pub(super) fn order(function: &Function, region: RegionId, dfs: bool) -> Vec<Ins
         if let InstKind::If { then, otherwise } = inst.kind {
             free_uses(function, then, &mut args);
             free_uses(function, otherwise, &mut args);
+            // The condition is the `IF`'s operand, so it is computed last, on top.
+            args.rotate_left(inst.args.len());
         }
         let local = args
             .iter()
@@ -552,6 +554,20 @@ impl Scheduler<'_> {
         }
     }
 
+    /// [`Self::drop_dead`], and then each dead item right under the top, which an `if` that
+    /// keeps what dies in it leaves where a value it replaces died, so repeated `if`s do not
+    /// pile them up.
+    fn drop_dead_under(&mut self, out: &mut Block) {
+        self.drop_dead(out);
+        while self.keep
+            && self.stack.len() > 1
+            && self.alive(self.stack[self.stack.len() - 2]) == Slot::Junk
+        {
+            self.stack.remove(self.stack.len() - 2);
+            out.push(Item::Op(Opcode::Nip));
+        }
+    }
+
     /// The push of a constant worth keeping on the stack for its later uses.
     fn shared(&self, value: ValueId) -> Option<Push> {
         let push = self.push_of(value)?;
@@ -868,7 +884,7 @@ impl Scheduler<'_> {
                 Joined::Junk => Slot::Junk,
             })
             .collect();
-        self.drop_dead(out);
+        self.drop_dead_under(out);
         Ok(())
     }
 

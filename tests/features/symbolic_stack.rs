@@ -624,7 +624,7 @@ fn short_circuit_operands_are_read_inside_their_branch() {
         ),
         (
             "require(z > 0 || z < x); require(y == 1);",
-            "OP_2 OP_PICK OP_0 OP_GREATERTHAN OP_IF OP_1 OP_ELSE OP_2 OP_PICK OP_1 OP_PICK OP_LESSTHAN OP_ENDIF OP_VERIFY OP_DROP OP_1 OP_NUMEQUAL OP_NIP",
+            "OP_2 OP_PICK OP_0 OP_GREATERTHAN OP_IF OP_1 OP_ELSE OP_2 OP_PICK OP_1 OP_PICK OP_LESSTHAN OP_ENDIF OP_NIP OP_VERIFY OP_1 OP_NUMEQUAL OP_NIP",
         ),
     ] {
         let source =
@@ -670,7 +670,7 @@ contract BranchReplace() {
     assert!(!script.asm.iter().any(|token| token == OP_PUT));
     assert_eq!(
         &script.asm[end_index + 1..],
-        ["OP_0", OP_GREATERTHAN, "OP_NIP"]
+        ["OP_NIP", "OP_0", OP_GREATERTHAN]
     );
     for (x, choose, expected) in [(-1, 1, 0), (0, 1, 1), (-9, 0, 1)] {
         assert_eq!(run(&script.asm, &[x, choose]), Some(vec![expected]));

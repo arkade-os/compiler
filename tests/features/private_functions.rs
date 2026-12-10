@@ -139,7 +139,7 @@ contract C() {
         arkade_asm_tokens(&output, "spend").join(" "),
         "OP_0 OP_PICK OP_0NOTEQUAL OP_1 OP_PICK OP_EQUALVERIFY \
          OP_IF OP_1 OP_PUT OP_1 OP_PUT OP_ELSE OP_DROP OP_DROP OP_ENDIF \
-         OP_0 OP_GREATERTHANOREQUAL OP_NIP"
+         OP_NIP OP_0 OP_GREATERTHANOREQUAL"
     );
 }
 
