@@ -13,7 +13,7 @@ use crate::language::types::ArkType;
 
 impl Loaded {
     /// Panics unless `program` names what the loader does and resolves every name.
-    pub(super) fn check_hir(&self, program: &program::Program) {
+    pub(crate) fn check_hir(&self, program: &program::Program) {
         for (_, file) in program.files.iter() {
             self.check_hir_scope(program, file);
         }

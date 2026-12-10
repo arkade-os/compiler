@@ -27,7 +27,7 @@ Preserve unrelated worktree changes. Do not edit secrets or Git internals. Do no
 
 This is a Cargo workspace whose only member is the compiler crate at the repository root.
 
-- `src/pipeline.rs` runs the phases in order: `front` → `middle` → `back` → `products`.
+- `src/pipeline/` drives a compilation: `analysis.rs` loads and checks a program, `link.rs` compiles the contracts it instantiates, `codegen.rs` runs `front` → `middle` → `back` → `products` on one contract.
 - `src/front/` reads sources: `syntax/` (grammar in `syntax/parser/grammar.pest`, AST in `syntax/ast.rs`), `sources/` (files and imports), `program/` (HIR), `types/` (types every expression once), `rules/` (semantic invariants) and `lints/`.
 - `src/middle/` lowers the program to SSA IR and optimizes it; `optimizations/mod.rs` composes the passes.
 - `src/back/` emits code: `stack_machine/` (stack layout, peephole, translation validation), `arkade_script/` and `tapscript/`.

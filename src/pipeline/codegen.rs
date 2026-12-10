@@ -1,7 +1,7 @@
 //! The order of the compiler's phases: a validated, typed contract into one Arkade Script per
 //! public function and the artifact JSON. Each script ends with a single true item on its stack.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::result;
 
 use chrono::Utc;
@@ -11,7 +11,6 @@ use crate::back::tapscript;
 use crate::diagnostics::{self};
 use crate::error::{CompileError, CompileErrorKind, InternalError};
 use crate::front::program;
-use crate::front::sources;
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{Contract, Function, Parameter, Path, StructDefinition};
 use crate::language::types::ArkType;
@@ -30,14 +29,6 @@ use crate::vm::limits::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
 use crate::vm::Opcode;
 
 type Result<T, E = CompileError> = result::Result<T, E>;
-
-pub fn compile(source_code: &str) -> Result<ContractJson, String> {
-    sources::compile_sources(
-        "main.ark",
-        &BTreeMap::from([("main.ark".to_string(), source_code.to_string())]),
-        crate::CompileOptions::default(),
-    )
-}
 
 #[allow(
     clippy::too_many_arguments,

@@ -3,10 +3,10 @@ use crate::back::stack_machine::stack_layout::{bytes, orders, schedule_in, Order
 use crate::back::stack_machine::validation::{checked_peak, trace_script, validate, Term, Terms};
 use crate::back::stack_machine::{stack_layout, Block, Item, Push};
 use crate::front::program::{Program, SourceFile};
-use crate::front::sources;
 use crate::front::syntax::parser;
 use crate::middle::ir::{Function, InstKind, Literal, Module};
 use crate::middle::lowering;
+use crate::pipeline;
 use crate::vm::Opcode::{self, *};
 use crate::CompileOptions;
 use std::fs;
@@ -211,7 +211,7 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
             if path.extension().is_none_or(|ext| ext != "ark") {
                 continue;
             }
-            let analysis = sources::analyze_file(&path, &[], false);
+            let analysis = pipeline::analyze_file(&path, &[], false);
             let Some((program, file)) = analysis.program() else {
                 continue;
             };

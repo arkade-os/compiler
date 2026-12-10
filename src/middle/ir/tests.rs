@@ -4,9 +4,9 @@ use std::path::Path;
 use super::*;
 use crate::back::arkade_script;
 use crate::front::program::{Program, SourceFile};
-use crate::front::sources;
 use crate::front::syntax::parser;
 use crate::middle::{lowering, optimizations};
+use crate::pipeline;
 use crate::CompileOptions;
 
 fn int(function: &mut Function, region: RegionId, number: &str) -> ValueId {
@@ -252,7 +252,7 @@ fn lowered_examples_verify() {
             if path.extension().is_none_or(|ext| ext != "ark") {
                 continue;
             }
-            let analysis = sources::analyze_file(&path, &[], false);
+            let analysis = pipeline::analyze_file(&path, &[], false);
             let Some((program, file)) = analysis.program() else {
                 continue;
             };
@@ -411,7 +411,7 @@ fn a_helper_is_a_function_whose_code_after_an_early_return_is_the_other_arm() {
 
 #[test]
 fn a_child_contract_is_a_deploy_time_program_of_version_1() {
-    let analysis = sources::analyze_file(Path::new("examples/htlc/htlc.ark"), &[], false);
+    let analysis = pipeline::analyze_file(Path::new("examples/htlc/htlc.ark"), &[], false);
     let (program, file) = analysis.program().expect("htlc type-checks");
     let lowered = lowering::lower(program, file).expect("htlc lowers").print();
     for line in ["bytes32 = contract SingleSig(<receiver>)", "OP_EQUAL"] {

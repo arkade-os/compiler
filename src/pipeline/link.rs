@@ -1,0 +1,309 @@
+//! Emission of the entry contract, with the artifact of every contract it instantiates compiled
+//! first so its `codeHash` can be pinned, and the declared names restored in the artifact.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::mem;
+
+use super::analysis::{bundle_keys, render};
+use super::codegen;
+use crate::diagnostics::{self, Diagnostic, Severity, Span};
+use crate::error::{CompileError, InternalError};
+use crate::front::lints::Levels;
+use crate::front::rules;
+use crate::front::sources::{
+    import_path, rename_type, visit_statements, LoadError, Loaded, Module,
+};
+use crate::front::syntax::ast::{Contract, ExprKind};
+use crate::products::artifact::hash;
+use crate::products::artifact::{ContractJson, SourceBundle};
+
+pub(super) enum EmitError {
+    /// The entry declares no contract to compile, as a library or an abstract contract does.
+    Entry(LoadError),
+    Lints(Vec<Diagnostic>),
+    Code(CompileError),
+}
+
+impl Loaded {
+    /// `files` are the sources of the modules `entry` reaches, `paths` their bundle paths where
+    /// those differ, and `contracts` the artifact of each contract compiled so far for this
+    /// artifact, by path.
+    pub(super) fn emit(
+        &self,
+        entry: &str,
+        files: &BTreeMap<String, String>,
+        paths: &BTreeMap<String, String>,
+        options: crate::CompileOptions,
+        levels: &Levels,
+        contracts: &mut BTreeMap<String, ContractJson>,
+    ) -> Result<ContractJson, EmitError> {
+        let root = &self.modules[entry];
+        let contract = root.merged.as_ref().unwrap_or(&root.contract);
+        if root.contract.is_library {
+            return Err(EmitError::Entry(LoadError::LibraryEntry));
+        }
+        if root.contract.is_abstract {
+            return Err(EmitError::Entry(LoadError::AbstractEntry));
+        }
+        let lints = self.warnings(entry, levels, files);
+        let denied: Vec<_> = lints
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .cloned()
+            .collect();
+        if !denied.is_empty() {
+            return Err(EmitError::Lints(denied));
+        }
+        let bundled = |path: &str| paths.get(path).cloned().unwrap_or_else(|| path.to_string());
+        let bundle = SourceBundle {
+            entry: bundled(entry),
+            files: files
+                .iter()
+                .map(|(path, source)| (bundled(path), source.clone()))
+                .collect(),
+        };
+        let mut lines = HashMap::new();
+        let warnings = lints
+            .into_iter()
+            .map(|warning| {
+                let path = bundled(&warning.file);
+                let source = bundle.files.get(&path).map_or("", String::as_str);
+                let lines = lines
+                    .entry(path.clone())
+                    .or_insert_with(|| diagnostics::Lines::new(source));
+                let tag = warning.code.as_deref().unwrap_or("general");
+                let message = lines.located(&warning.message, warning.span);
+                format!("warning[{tag}]: {message} ({path})")
+            })
+            .collect();
+        let file = self.program.file(entry).ok_or_else(|| {
+            EmitError::Code(CompileError::from(InternalError::ContractNotLoaded {
+                name: entry.to_string(),
+            }))
+        })?;
+        codegen::emit(
+            &self.program,
+            file,
+            contract,
+            &root.leaves,
+            bundle,
+            warnings,
+            options,
+            &mut |name| {
+                let hash = match root.names.get(name) {
+                    Some((path, _)) => {
+                        self.code_hash(path, files, paths, options, levels, contracts)
+                    }
+                    None => Err(InternalError::ContractNotLoaded {
+                        name: name.to_string(),
+                    }
+                    .into()),
+                };
+                hash.map_err(|error| match instantiation(contract, name) {
+                    Some((span, file)) if error.span.is_none() => CompileError {
+                        file,
+                        ..error.at(span)
+                    },
+                    _ => error,
+                })
+            },
+        )
+        .and_then(|mut json| restore_declared_names(root, &mut json).map(|()| json))
+        .map_err(EmitError::Code)
+    }
+
+    /// The `codeHash` of the contract declared in `path`, compiled as the entry from the files it
+    /// reaches, failing where that compilation fails, with its artifact kept in `contracts` by
+    /// path. Imports are acyclic and a contract cannot instantiate itself, so the recursion ends.
+    fn code_hash(
+        &self,
+        path: &str,
+        files: &BTreeMap<String, String>,
+        paths: &BTreeMap<String, String>,
+        options: crate::CompileOptions,
+        levels: &Levels,
+        contracts: &mut BTreeMap<String, ContractJson>,
+    ) -> Result<String, CompileError> {
+        if let Some(contract) = contracts.get(path) {
+            return Ok(contract.code_hash.clone().expect("emit sets codeHash"));
+        }
+        let (path, module) = self.modules.get_key_value(path).ok_or_else(|| {
+            let name = path.to_string();
+            CompileError::from(InternalError::ContractNotLoaded { name })
+        })?;
+        // The files the contract reaches. On disk, as its own compile keys them, those it reaches
+        // through an import found under an include path keep their bundle path, and the others
+        // are below their common folder. Where that gives two files one path, its own compile
+        // fails, and they keep their paths in this bundle, which holds one file per path.
+        // ponytail: scans every import for each file reached, O(files × imports) per contract;
+        // index the imports by importer if projects grow to thousands of files. A package file
+        // that imports one sibling both relatively and by package path gets a bundle that does not
+        // recompile, as its own compile rejects it (#362).
+        let mut reached = BTreeMap::new();
+        let mut included = HashMap::new();
+        let mut pending = vec![(path, false)];
+        let mut seen = HashSet::new();
+        while let Some((file, through)) = pending.pop() {
+            if !seen.insert((file, through)) {
+                continue;
+            }
+            reached.insert(file.clone(), files[file].clone());
+            if let Some(bundled) = paths.get(file).filter(|_| through) {
+                included.insert(file.clone(), bundled.clone());
+            }
+            for (_, import, _, dependency) in self.imports.iter().filter(|edge| edge.0 == *file) {
+                let found = import_path(file, import).ok().as_ref() != Some(dependency);
+                pending.push((dependency, through || found));
+            }
+        }
+        let paths = match paths.is_empty() {
+            true => BTreeMap::new(),
+            false => {
+                let keys: BTreeMap<_, _> = bundle_keys(path, &reached, &included)
+                    .into_iter()
+                    .map(|(path, bundled)| (path, bundled.replace('\\', "/")))
+                    .collect();
+                match keys.values().collect::<HashSet<_>>().len() == keys.len() {
+                    true => keys,
+                    false => reached
+                        .keys()
+                        .map(|file| (file.clone(), paths[file].clone()))
+                        .collect(),
+                }
+            }
+        };
+        // Loading prepared this module as an import, without the checks only an entry gets.
+        let file = self
+            .program
+            .file(path)
+            .expect("a loaded file is in the HIR");
+        let checked = (&self.program, file);
+        let compiled = match rules::validate(checked, true).first() {
+            Some(issue) => {
+                let file = issue.file.as_deref().unwrap_or(path);
+                let source = files.get(file).map_or("", String::as_str);
+                let message = diagnostics::located(&issue.to_string(), issue.span, source);
+                Err(format!("{file}: {message}"))
+            }
+            None => self
+                .emit(path, &reached, &paths, options, levels, contracts)
+                .map_err(|error| match error {
+                    EmitError::Entry(error) => format!("{path}: {error}"),
+                    EmitError::Lints(errors) => render(&errors, files),
+                    EmitError::Code(error) => {
+                        let file = error.file.as_deref().unwrap_or(path);
+                        let source = files.get(file).map_or("", String::as_str);
+                        let message = diagnostics::located(&error.to_string(), error.span, source);
+                        format!("{file}: {message}")
+                    }
+                }),
+        };
+        let artifact = compiled.map_err(|message| {
+            CompileError::from(LoadError::DependencyFails {
+                name: module.contract.name.clone(),
+                message,
+            })
+        })?;
+        let hash = artifact.code_hash.clone().expect("emit sets codeHash");
+        contracts.insert(path.clone(), artifact);
+        Ok(hash)
+    }
+}
+
+/// Name each struct and contract in `json`, the artifact of `module`, by its declared name where
+/// the module uses a stand-in, so the artifact uses the entry file's names; fail at the import
+/// reaching a stand-in when two structs or two contracts would then share a name. The
+/// `fingerprint` covers names, so it is recomputed; `codeHash` does not.
+fn restore_declared_names(module: &Module, json: &mut ContractJson) -> Result<(), CompileError> {
+    let mut names = HashMap::new();
+    let structs = json.structs.iter().map(|s| &s.name);
+    for (kind, used) in [
+        ("structs", structs.collect::<Vec<_>>()),
+        ("contracts", json.contracts.keys().collect()),
+    ] {
+        let mut taken: HashMap<&str, &String> = HashMap::new();
+        for local in used {
+            let name = match module.renamed.contains_key(local) {
+                true => &module.names[local].1,
+                false => local,
+            };
+            if let Some(other) = taken.insert(name, local) {
+                let span = module.renamed.get(local).or(module.renamed.get(other));
+                let error = LoadError::ArtifactNameClash {
+                    kind,
+                    name: name.clone(),
+                    declarations: Box::new(
+                        [&module.names[other], &module.names[local]].map(Clone::clone),
+                    ),
+                };
+                return Err(CompileError::from(error).at(span.expect("one is a stand-in").1));
+            }
+            if name != local {
+                names.insert(local.clone(), name.clone());
+            }
+        }
+    }
+    if names.is_empty() {
+        return Ok(());
+    }
+    // The file writes only names it sees, so a stand-in can be only a struct the structs' fields
+    // name, or a contract an imported helper instantiates in an Arkade Script.
+    for definition in &mut json.structs {
+        if let Some(name) = names.get(&definition.name) {
+            definition.name = name.clone();
+        }
+        for field in &mut definition.fields {
+            rename_type(&mut field.param_type, &names);
+        }
+    }
+    for group in &mut json.functions {
+        for token in group.arkade.iter_mut().flat_map(|arkade| &mut arkade.asm) {
+            let child = token.strip_prefix("<CONTRACT:");
+            if let Some((local, rest)) = child.and_then(|child| child.split_once('(')) {
+                if let Some(name) = names.get(local) {
+                    *token = format!("<CONTRACT:{name}({rest}");
+                }
+            }
+        }
+    }
+    json.contracts = mem::take(&mut json.contracts)
+        .into_iter()
+        .map(|(local, hash)| (names.get(&local).cloned().unwrap_or(local), hash))
+        .collect();
+    let updated_at = json.updated_at.take();
+    json.fingerprint = None;
+    json.fingerprint = Some(hash::sha256(json)?);
+    json.updated_at = updated_at;
+    Ok(())
+}
+
+/// The span of the first `new name(...)` in the functions `contract` compiles, own or inherited:
+/// its spend paths, then the helpers they call; with the file an inherited one is in.
+fn instantiation(contract: &Contract, name: &str) -> Option<(Span, Option<String>)> {
+    let mut compiled: Vec<_> = (contract.functions.iter())
+        .filter(|f| contract.has_own_script(f))
+        .collect();
+    let mut span = None;
+    let mut next = 0;
+    while let Some(&function) = compiled.get(next) {
+        next += 1;
+        let mut statements = function.statements.clone();
+        let _ = visit_statements(&mut statements, &mut |expression| {
+            match &expression.kind {
+                ExprKind::ContractInstance { contract_name, .. } if contract_name == name => {
+                    span.get_or_insert((expression.span, function.origin.clone()));
+                }
+                // An imported helper's spans index its own file.
+                ExprKind::Call { name: callee, .. }
+                    if !compiled.iter().any(|f| f.name == *callee) =>
+                {
+                    let helper = (contract.functions.iter()).find(|f| f.name == *callee);
+                    compiled.extend(helper.filter(|helper| !helper.is_imported()));
+                }
+                _ => {}
+            }
+            Ok(())
+        });
+    }
+    span
+}

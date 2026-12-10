@@ -83,7 +83,7 @@ pub fn compile_sources_with_diagnostics(
     let options = crate::CompileOptions {
         optimize: optimize.unwrap_or(true),
     };
-    let analysis = sources::analyze(entry, &files, false);
+    let analysis = pipeline::analyze(entry, &files, false);
     let mut diagnostics = analysis.diagnostics();
     let (mut artifact, mut debug, mut contracts, mut contracts_debug) = (None, None, None, None);
     let failed = diagnostics
@@ -138,7 +138,7 @@ pub fn check_sources(entry: &str, files: &str, optimize: Option<bool>) -> Result
     let options = crate::CompileOptions {
         optimize: optimize.unwrap_or(true),
     };
-    let analysis = sources::analyze(entry, &files, false);
+    let analysis = pipeline::analyze(entry, &files, false);
     let mut index = HashMap::new();
     let diagnostics: Vec<_> = analysis
         .check(options)
@@ -161,7 +161,7 @@ fn compile_project(
     let options = crate::CompileOptions {
         optimize: optimize.unwrap_or(true),
     };
-    sources::compile_sources(entry, &files, options)
+    pipeline::compile_sources(entry, &files, options)
 }
 
 /// The analysis of `entry`, made relative, in the `files` JSON, kept while both stay the same.
