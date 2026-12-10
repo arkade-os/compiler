@@ -24,8 +24,6 @@ const LAYERS: &[(&str, usize)] = &[
 
 /// Imports against the layering that the restructuring has yet to remove.
 const PENDING: &[(&str, &str)] = &[
-    ("back", "error"),
-    ("back", "products"),
     ("front", "back"),
     ("front", "products"),
     ("products", "error"),

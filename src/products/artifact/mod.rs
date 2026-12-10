@@ -5,6 +5,7 @@ pub(crate) mod check;
 pub(crate) mod cost;
 pub(crate) mod hash;
 pub(crate) mod source_map;
+pub(crate) mod spend_groups;
 
 use std::collections::BTreeMap;
 

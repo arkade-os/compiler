@@ -20,6 +20,7 @@ use crate::products::artifact::check;
 use crate::products::artifact::cost::most_executions;
 use crate::products::artifact::hash::{canonical, sha256, used_structs};
 use crate::products::artifact::source_map::{require_messages, source_map};
+use crate::products::artifact::spend_groups;
 use crate::products::artifact::{
     ArkadeScript, CompilerInfo, ContractJson, Cost, FunctionInput, SourceBundle,
     ARTIFACT_FORMAT_VERSION,
@@ -173,7 +174,7 @@ pub(crate) fn emit(
         );
     }
 
-    json.functions = tapscript::build_function_groups(contract, leaves, scripts)?;
+    json.functions = spend_groups::build_function_groups(contract, leaves, scripts)?;
     json.structs = used_structs(&json, &contract.structs);
 
     let output_issues = check::validate_output(&json);
