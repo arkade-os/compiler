@@ -4,6 +4,7 @@
 // to a bignum if contracts fold such constants.
 
 use super::Literal;
+use crate::opcodes::assembly::Op;
 use crate::opcodes::Opcode;
 
 pub(crate) fn eval(opcode: Opcode, args: &[Literal]) -> Option<Literal> {
@@ -98,6 +99,19 @@ pub(crate) fn truth(literal: &Literal) -> Option<bool> {
 
 fn boolean(value: bool) -> Literal {
     Literal::Int(i128::from(value).to_string())
+}
+
+/// The bytes a push of `literal` takes in a script.
+pub(crate) fn push_size(literal: &Literal) -> usize {
+    let op = match literal {
+        Literal::Int(number) => Op::Push(number.clone()),
+        Literal::Bytes(bytes) if bytes.is_empty() => return 1,
+        Literal::Bytes(bytes) => {
+            let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            Op::Push(format!("0x{hex}"))
+        }
+    };
+    op.min_size(&|_| 0)
 }
 
 fn number(literal: &Literal) -> Option<i128> {

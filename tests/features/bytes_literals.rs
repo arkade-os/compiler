@@ -144,8 +144,12 @@ fn bytes_literals_work_through_expressions_and_named_operands() {
     "#;
     let out = compile(source).expect("byte expressions compile");
     let asm = arkade_asm_tokens(&out, "spend");
-    // Optimization folds every concatenation here, as all its operands are literals.
-    assert!(asm.iter().any(|token| token == "0x68656c6c6f21"), "{asm:?}");
+    // Appending "!" to a copy of the pushed "hello" is shorter than pushing "hello!".
+    assert!(
+        !asm.iter().any(|token| token == "0x68656c6c6f21"),
+        "{asm:?}"
+    );
+    assert!(asm.iter().any(|token| token == "0x21"), "{asm:?}");
     let unoptimized = compile_unoptimized(source).expect("byte expressions compile");
     assert!(arkade_asm_tokens(&unoptimized, "spend")
         .iter()

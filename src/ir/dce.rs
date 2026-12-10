@@ -1,12 +1,14 @@
 //! Drops instructions whose results nothing uses and that cannot fail, and the results of an `if`
 //! nothing reads, with what each arm yields for them. An opcode may fail, as
 //! `OP_ADD` does on an operand over four bytes, so it stays: dropping it would let a spend through
-//! that the source rejects. A select or insert cannot fail once lowering has checked its index.
+//! that the source rejects, unless it computes from constants, which `eval` folds only when it
+//! cannot fail. A select or insert cannot fail once lowering has checked its index.
 
 use std::collections::{HashMap, HashSet};
 
+use super::eval::eval;
 use super::rebuild::{Rebuild, Rewrite};
-use super::{Function, InstId, InstKind, Module, RegionId, ValueId};
+use super::{Function, InstId, InstKind, Literal, Module, RegionId, ValueId};
 
 impl Module {
     pub(crate) fn dce(&self) -> Module {
@@ -20,8 +22,10 @@ impl Module {
             for &value in args.chain(yields) {
                 *uses.entry(value).or_insert(0usize) += 1;
             }
+            let mut constants = HashMap::new();
+            evaluate(function, function.body, &mut constants);
             let mut dead = Dead::default();
-            sweep(function, function.body, &mut uses, &mut dead);
+            sweep(function, function.body, &constants, &mut uses, &mut dead);
             function.rebuild(&mut dead)
         })
     }
@@ -31,6 +35,7 @@ impl Module {
 fn sweep(
     function: &Function,
     region: RegionId,
+    constants: &HashMap<ValueId, Literal>,
     uses: &mut HashMap<ValueId, usize>,
     dead: &mut Dead,
 ) {
@@ -48,20 +53,47 @@ fn sweep(
                 }
                 dead.results.insert(id, kept);
             }
-            sweep(function, otherwise, uses, dead);
-            sweep(function, then, uses, dead);
+            sweep(function, otherwise, constants, uses, dead);
+            sweep(function, then, constants, uses, dead);
             continue;
         }
         let unused = inst
             .results
             .iter()
             .all(|value| uses.get(value).is_none_or(|&n| n == 0));
-        if unused && cannot_fail(&inst.kind) {
+        let constant = || matches!(&inst.results[..], [value] if constants.contains_key(value));
+        if unused && (cannot_fail(&inst.kind) || constant()) {
             dead.insts.insert(id);
             for arg in &inst.args {
                 *uses.get_mut(arg).expect("an argument is a use") -= 1;
             }
         }
+    }
+}
+
+/// The values `region` computes from constants alone.
+fn evaluate(function: &Function, region: RegionId, constants: &mut HashMap<ValueId, Literal>) {
+    for &id in &function.regions[region].insts {
+        let inst = &function.insts[id];
+        let known: Option<Vec<Literal>> = inst
+            .args
+            .iter()
+            .map(|arg| constants.get(arg).cloned())
+            .collect();
+        let value = match (&inst.kind, known, &inst.results[..]) {
+            (InstKind::If { then, otherwise }, ..) => {
+                evaluate(function, *then, constants);
+                evaluate(function, *otherwise, constants);
+                continue;
+            }
+            (InstKind::Const(literal), _, [result]) => (*result, literal.clone()),
+            (InstKind::Op(opcode), Some(literals), [result]) => match eval(*opcode, &literals) {
+                Some(literal) => (*result, literal),
+                None => continue,
+            },
+            _ => continue,
+        };
+        constants.insert(value.0, value.1);
     }
 }
 

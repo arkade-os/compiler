@@ -1,10 +1,11 @@
 //! Sparse conditional constant propagation. Without loops the regions form a tree, so one pass
 //! in order reaches the fixed point: an instruction on constants becomes a constant, a check of
-//! a true constant goes, and an `if` on a constant becomes the arm it takes.
+//! a true constant goes, and an `if` on a constant becomes the arm it takes. A result that takes
+//! more bytes to push than to compute stays computed, though later instructions still fold it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use super::eval::{eval, truth};
+use super::eval::{eval, push_size, truth};
 use super::rebuild::{Rebuild, Rewrite};
 use super::{Check, Def, InstId, InstKind, Literal, Module, Origin, RegionId, ValueId};
 use crate::opcodes::Opcode;
@@ -30,6 +31,10 @@ struct Folder {
     /// The copy's values known to be constants.
     constants: HashMap<ValueId, Literal>,
     failed: Option<(Check, Literal, Origin)>,
+    /// The bytes producing each constant takes: its push, or its computation if it stays one.
+    cost: HashMap<ValueId, usize>,
+    /// The constants pushed so far; another push of one is about a one-byte copy.
+    pushed: HashSet<Literal>,
 }
 
 impl Rewrite for Folder {
@@ -57,8 +62,24 @@ impl Rewrite for Folder {
                             let failed = (check.clone(), literals[0].clone(), inst.origin);
                             self.failed.get_or_insert(failed);
                         }
-                        let constant = InstKind::Const(literal.clone());
-                        let results = ir.push(id, constant, Vec::new(), into);
+                        let cost = |(value, literal)| match self.cost.get(value) {
+                            Some(&cost) => cost,
+                            None => push_size(literal),
+                        };
+                        let computed = 1 + args.iter().zip(&literals).map(cost).sum::<usize>();
+                        let results = match self.push_cost(&literal) <= computed {
+                            true => {
+                                let constant = InstKind::Const(literal.clone());
+                                let results = ir.push(id, constant, Vec::new(), into);
+                                self.pushed(results[0], &literal);
+                                results
+                            }
+                            false => {
+                                let results = ir.keep(self, id, into);
+                                self.cost.insert(results[0], computed);
+                                results
+                            }
+                        };
                         self.constants.insert(results[0], literal);
                         results
                     }
@@ -67,12 +88,16 @@ impl Rewrite for Folder {
             }
             (InstKind::Cast, Some(literals)) => {
                 let results = ir.keep(self, id, into);
+                if let Some(&cost) = self.cost.get(&args[0]) {
+                    self.cost.insert(results[0], cost);
+                }
                 self.constants.insert(results[0], literals[0].clone());
                 results
             }
             (InstKind::Const(literal), _) => {
                 let literal = literal.clone();
                 let results = ir.keep(self, id, into);
+                self.pushed(results[0], &literal);
                 self.constants.insert(results[0], literal);
                 results
             }
@@ -82,6 +107,18 @@ impl Rewrite for Folder {
 }
 
 impl Folder {
+    fn push_cost(&self, literal: &Literal) -> usize {
+        match self.pushed.contains(literal) {
+            true => 1,
+            false => push_size(literal),
+        }
+    }
+
+    fn pushed(&mut self, value: ValueId, literal: &Literal) {
+        self.cost.insert(value, self.push_cost(literal));
+        self.pushed.insert(literal.clone());
+    }
+
     /// An `if` copied with its arms, a result both arms yield as one constant being that constant.
     fn branch(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId) -> Vec<ValueId> {
         let mut results = ir.keep(self, id, into);

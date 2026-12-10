@@ -959,3 +959,13 @@ fn an_unrolled_counter_reads_a_constructor_array_one_leaf_at_a_time() {
         "{lowered}"
     );
 }
+
+#[test]
+fn dce_keeps_a_check_on_constants_and_drops_an_unused_opcode_on_them() {
+    let source = r#"contract C() {
+        const bytes32 Z = 0x0000000000000000000000000000000000000000000000000000000000000000;
+        function spend(bytes y) { let unused = Z + Z; require(y == "hello"); } }"#;
+    let optimized = parse(source).inline().fold().dce().print();
+    assert_eq!(optimized.matches("OP_VERIFY").count(), 1, "{optimized}");
+    assert_eq!(optimized.matches("OP_CAT").count(), 0, "{optimized}");
+}

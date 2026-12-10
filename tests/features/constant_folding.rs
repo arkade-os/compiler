@@ -233,10 +233,11 @@ fn int2bytes_preserves_sign_padding_and_boundaries() {
     }
     let source = "contract C() { function spend(bytes expected) { require(int2bytes(-1, 520) == expected); } }";
     let tokens = asm(source);
-    let literal = tokens.iter().find(|token| token.starts_with("0x")).unwrap();
-    assert_eq!(literal.len(), 1042);
-    assert!(literal.starts_with("0x01"));
-    assert!(literal.ends_with("80"));
+    assert!(
+        tokens.iter().any(|token| token == "OP_NUM2BIN"),
+        "{tokens:?}"
+    );
+    assert_eq!(tokens, ["OP_1NEGATE", "520", "OP_NUM2BIN", "OP_EQUAL"]);
 }
 
 #[test]
@@ -800,6 +801,21 @@ fn bytes_cheaper_to_compute_than_to_push_are_computed() {
     let source = "contract C() { const bytes32 FREE = 0x0000000000000000000000000000000000000000000000000000000000000000;
         function spend(bytes state) { require(state == FREE + FREE + FREE + FREE); } }";
     let tokens = arkade_asm_tokens(&compile(source).unwrap(), "spend");
-    assert!(tokens.iter().all(|token| token.len() <= 2 + 64), "{tokens:?}");
-    assert_eq!(tokens.iter().filter(|token| *token == "OP_CAT").count(), 3, "{tokens:?}");
+    assert!(
+        tokens.iter().all(|token| token.len() <= 2 + 64),
+        "{tokens:?}"
+    );
+    assert_eq!(
+        tokens.iter().filter(|token| *token == "OP_CAT").count(),
+        3,
+        "{tokens:?}"
+    );
+}
+
+#[test]
+fn bytes_kept_computed_go_once_their_use_folds() {
+    let source = "contract C() { const bytes32 FREE = 0x0000000000000000000000000000000000000000000000000000000000000000;
+        function spend(int a) { require(FREE + FREE + FREE + FREE == FREE + FREE + FREE + FREE); require(a == 1); } }";
+    let tokens = arkade_asm_tokens(&compile(source).unwrap(), "spend");
+    assert!(!tokens.iter().any(|token| token == "OP_CAT"), "{tokens:?}");
 }
