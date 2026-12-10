@@ -19,11 +19,11 @@ use crate::CompileOptions;
 #[cfg(test)]
 pub(crate) use simulate::equivalent;
 
-/// The Arkade Script for `function`, checked against it: the shortest order after peephole, or
-/// without `optimize` the one order that follows the source.
 /// The error of a function whose every schedule holds more than `MAX_STACK_ITEMS` at once.
 pub(crate) const OVERFLOW: &str = "every schedule overflows the stack";
 
+/// The Arkade Script for `function`, checked against it: the shortest order after peephole, or
+/// without `optimize` the one order that follows the source.
 pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Script, String> {
     let block = match options.optimize {
         true => match schedule::schedule(function, false) {

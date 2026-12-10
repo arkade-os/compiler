@@ -1,5 +1,5 @@
-//! The opcode rewrite table, applied to each straight run of the tree. Its rules are proven
-//! in `tools/superopt`, so their output is not validated again.
+//! The opcode rewrite table, applied to each straight run of the tree. `compile` validates the
+//! rewritten script against the function, so a wrong rule fails compilation, not a spend.
 
 use super::{Block, Item, Push};
 use crate::ir::Literal;
