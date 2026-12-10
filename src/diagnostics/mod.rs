@@ -3,9 +3,10 @@
 
 use std::iter;
 
-use crate::errors::ErrorCode;
+use crate::diagnostics::codes::ErrorCode;
 use lints::Lint;
 
+pub mod codes;
 pub(crate) mod lints;
 
 /// A byte-offset range into one file's source text.
@@ -141,7 +142,7 @@ pub enum Severity {
 #[non_exhaustive]
 pub struct Diagnostic {
     pub severity: Severity,
-    /// A lint's id, an error code's id such as `"unknown-name"` (see [`crate::errors::ErrorCode`]),
+    /// A lint's id, an error code's id such as `"unknown-name"` (see [`crate::diagnostics::codes::ErrorCode`]),
     /// or else the pass that raised this: `"validation"` (semantic checks), `"type"` (type
     /// checker), `"emission"` (code generation) or `"internal"` (a compiler bug). `None` for file,
     /// pragma, syntax and import errors, and for a library or abstract contract compiled as the entry.

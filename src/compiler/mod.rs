@@ -15,9 +15,9 @@ use crate::models::{
     LocatedStatement, Parameter, Path, SourceBundle, SourceRange, Statement, StructDefinition,
     TypeName, ARTIFACT_FORMAT_VERSION, RESERVED_PLACEHOLDERS,
 };
-use crate::opcodes::assembly::{Op, Spanned};
-use crate::opcodes::Opcode;
 use crate::validator;
+use crate::vm::assembly::{Op, Spanned};
+use crate::vm::Opcode;
 use crate::{backend, hir, imports, ir, types};
 use error::{CompileError, CompileErrorKind, InternalError};
 
@@ -27,7 +27,7 @@ type Result<T, E = CompileError> = result::Result<T, E>;
 
 pub(crate) mod constants;
 pub(crate) mod error;
-use crate::opcodes::limits::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
+use crate::vm::limits::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
 pub(crate) use constants::{fold as fold_constants, resolve as resolve_constants};
 pub(crate) mod leaf;
 

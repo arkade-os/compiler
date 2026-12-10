@@ -7,9 +7,9 @@ use pest::iterators::Pair;
 
 use super::error::{ParseError, Result};
 use super::{expr, Rule};
-use crate::builtins;
 use crate::compiler::error::CompileError;
 use crate::diagnostics::Span;
+use crate::language::builtins;
 use crate::models::{
     ExprKind, Expression, HashFn, NamedTapscript, TapCheck, TapKey, TapRequire, TimeUnit,
 };

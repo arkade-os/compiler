@@ -4,15 +4,15 @@
 use std::collections::HashMap;
 
 use super::DefId;
-use crate::arena::{Arena, Idx};
-use crate::builtins::Builtin;
 use crate::diagnostics::Span;
-use crate::models::{AssetLookupSource, GroupIOSource, HashFn, Path, Segment, TimeUnit, TypeName};
-use crate::operators::{BinaryOperator, UnaryOperator};
-use crate::properties::{
+use crate::language::builtins::Builtin;
+use crate::language::operators::{BinaryOperator, UnaryOperator};
+use crate::language::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
     TxProperty,
 };
+use crate::models::{AssetLookupSource, GroupIOSource, HashFn, Path, Segment, TimeUnit, TypeName};
+use crate::support::arena::{Arena, Idx};
 
 pub(crate) type ExprId = Idx<Expr>;
 pub(crate) type StmtId = Idx<Stmt>;

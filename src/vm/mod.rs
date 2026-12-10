@@ -289,8 +289,8 @@ impl Opcode {
 
 #[cfg(test)]
 mod tests {
-    use crate::builtins::{Lowering, BUILTINS};
-    use crate::operators::{BinaryOperator, UnaryOperator};
+    use crate::language::builtins::{Lowering, BUILTINS};
+    use crate::language::operators::{BinaryOperator, UnaryOperator};
 
     #[test]
     fn every_table_opcode_has_a_stack_effect() {

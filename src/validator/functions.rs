@@ -9,19 +9,19 @@ use super::body::{self, Checker};
 use super::declarations::Declarations;
 use super::error::{Declared, ValueContext};
 use super::{locate, ValidationError, ValidationIssue};
-use crate::builtins::BUILTINS;
+use crate::diagnostics::codes;
 use crate::diagnostics::Span;
-use crate::errors;
 use crate::hir::body::{access_root, Body, Expr, ExprId, LocalId, Res, Stmt, StmtId, Target};
 use crate::hir::ty::Ty;
 use crate::hir::{DefId, DefKind, FileId, Instance, Program};
+use crate::language::builtins::BUILTINS;
 use crate::language::limits::{
     BRACKET, MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS, MAX_NESTING,
 };
+use crate::language::operators::{BinaryOperator, OperatorClass};
 use crate::language::types::{resolved, ArkType};
 use crate::models::{builtin_struct_fields, TypeName};
-use crate::opcodes::limits::MAX_STACK_ITEMS;
-use crate::operators::{BinaryOperator, OperatorClass};
+use crate::vm::limits::MAX_STACK_ITEMS;
 
 pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<ValidationIssue>) {
     let Some(owner) = program.files[file].contract else {
@@ -317,7 +317,7 @@ impl Checker<'_> {
                         end: start + name.len(),
                     };
                     let candidates: Vec<_> = own.into_iter().chain(builtins).collect();
-                    let suggestion = errors::closest(name, candidates.iter().map(String::as_str));
+                    let suggestion = codes::closest(name, candidates.iter().map(String::as_str));
                     issues.push(match suggestion {
                         Some(candidate) => issue.suggest(candidate, Some(span)),
                         None => issue,

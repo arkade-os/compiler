@@ -6,8 +6,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::{env, fs, iter, process};
 
+use arkade_compiler::diagnostics::codes::ErrorCode;
 use arkade_compiler::diagnostics::Lines;
-use arkade_compiler::errors::ErrorCode;
 use arkade_compiler::lint::{Level, Levels, Lint};
 use arkade_compiler::models::ContractJson;
 use arkade_compiler::{

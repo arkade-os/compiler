@@ -1,6 +1,6 @@
 use crate::common;
 use crate::common::compile_unoptimized as compile;
-use arkade_compiler::opcodes::{
+use arkade_compiler::vm::{
     OP_0, OP_1, OP_BOOLAND, OP_CHECKSIG, OP_CHECKSIGFROMSTACK, OP_EQUAL, OP_EQUALVERIFY,
     OP_GREATERTHAN, OP_GREATERTHANOREQUAL, OP_IF, OP_LESSTHAN, OP_LESSTHANOREQUAL, OP_NOT,
     OP_NUMEQUAL, OP_NUMEQUALVERIFY, OP_NUMNOTEQUAL, OP_PICK, OP_PUSHCURRENTINPUTINDEX, OP_ROLL,

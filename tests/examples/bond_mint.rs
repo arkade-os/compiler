@@ -1,6 +1,6 @@
 use crate::common;
 use arkade_compiler::compile_file;
-use arkade_compiler::opcodes::{
+use arkade_compiler::vm::{
     OP_CHECKSEQUENCEVERIFY, OP_CHECKSIG, OP_CHECKTIME, OP_INSPECTASSETGROUPSUM,
     OP_INSPECTINASSETLOOKUP, OP_INSPECTOUTPUTSCRIPTPUBKEY, OP_INSPECTOUTPUTVALUE, OP_NOT,
 };
@@ -208,7 +208,7 @@ fn test_roll_is_borrower_authorized_prematurity_pool_cospent() {
 fn test_unilateral_exit_is_csv_timelocked() {
     // The shared unilateral exit leaf must be CSV-timelocked, avoid Arkade Script
     // introspection, and require only the borrower's signature.
-    use arkade_compiler::opcodes::OP_DROP;
+    use arkade_compiler::vm::OP_DROP;
     let output = compile_file(PATH).expect("compilation failed");
     let asm = common::leaf_asm(&output, "unilateral", "unilateral");
     assert!(

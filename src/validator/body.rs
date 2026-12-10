@@ -11,9 +11,8 @@ use std::mem;
 
 use super::error::ValueContext;
 use super::{locate, operands, ValidationError, ValidationIssue};
-use crate::builtins;
+use crate::diagnostics::codes;
 use crate::diagnostics::Span;
-use crate::errors;
 use crate::hir::body::{
     access_root, Body, BodySourceMap, Expr, ExprId, LocalId, Place, Res, Stmt, StmtId, Target,
 };
@@ -21,12 +20,13 @@ use crate::hir::consts;
 use crate::hir::ty::Ty;
 use crate::hir::typeck::{self, Types};
 use crate::hir::{self, DefId, DefKind, FileId, Instance, Program};
+use crate::language::builtins;
 use crate::language::constants::ConstantError;
+use crate::language::operators::{BinaryOperator, OperatorClass, UnaryOperator};
+use crate::language::properties::{GroupIoProperty, GroupProperty};
 use crate::language::types::{resolved, ArkType};
 use crate::models::{self, group_io_source, GroupIOSource, Path, Segment, TypeName};
-use crate::opcodes::assembly::Op;
-use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
-use crate::properties::{GroupIoProperty, GroupProperty};
+use crate::vm::assembly::Op;
 
 /// Where a binding comes from, which decides whether an assignment may change it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -745,7 +745,7 @@ impl<'a> Checker<'a> {
                     name: name.to_string(),
                 });
                 let visible = self.visible();
-                let suggestion = errors::closest(name, visible.iter().map(String::as_str));
+                let suggestion = codes::closest(name, visible.iter().map(String::as_str));
                 issues.push(match suggestion.filter(|_| label == "binding") {
                     Some(candidate) => issue.suggest(candidate, None),
                     None => issue,

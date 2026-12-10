@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::result;
 
 use super::{Def, Function, InstKind, Literal, Module, RegionId, Ty, ValueId};
-use crate::opcodes::Opcode;
+use crate::vm::Opcode;
 
 impl Module {
     /// `inlined` asks that no calls are left.

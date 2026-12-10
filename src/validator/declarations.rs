@@ -6,12 +6,12 @@ use std::collections::HashSet;
 
 use super::error::Declared;
 use super::{locate, validate_source_identifier, ValidationError, ValidationIssue};
-use crate::arena::Arena;
 use crate::diagnostics::Span;
 use crate::hir::body::{Body, BodySourceMap, Local, LocalId, Res, Root, Stmt, StmtId, Type};
 use crate::hir::{DefId, DefKind, FileId, Program};
 use crate::models::{self, TypeName, RESERVED_NAMES};
 use crate::parser;
+use crate::support::arena::Arena;
 
 pub(super) struct Declarations<'a> {
     program: &'a Program,

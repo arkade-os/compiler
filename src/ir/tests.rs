@@ -654,7 +654,7 @@ fn a_conjunction_of_values_that_may_not_be_0_or_1_is_checked_whole() {
 #[test]
 fn the_evaluator_folds_as_the_source_folder_does() {
     use crate::language::constants::binary;
-    use crate::operators::BinaryOperator::*;
+    use crate::language::operators::BinaryOperator::*;
     let pairs = [
         (Add, Opcode::Add),
         (Sub, Opcode::Sub),

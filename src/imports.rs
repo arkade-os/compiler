@@ -9,6 +9,7 @@ use std::path::{self, Component, Path, PathBuf};
 use std::{error, fmt, fs, iter, mem};
 
 use crate::compiler::error::{CompileError, InternalError};
+use crate::diagnostics::codes;
 use crate::diagnostics::{self, Diagnostic, Severity, Span};
 use crate::language::types::ArkType;
 use crate::lint::{Level, Levels, Lints};
@@ -17,7 +18,7 @@ use crate::models::{
 };
 use crate::parser::ParseError;
 use crate::symbols::Symbols;
-use crate::{compiler, errors, hir, parser, validator};
+use crate::{compiler, hir, parser, validator};
 
 mod inheritance;
 mod instance;
@@ -1329,7 +1330,7 @@ fn load(
                                         let error = LoadError::UnknownImport {
                                             name: name.name.clone(),
                                             import: import.clone(),
-                                            suggestion: errors::closest(&name.name, declared)
+                                            suggestion: codes::closest(&name.name, declared)
                                                 .map(str::to_string),
                                         };
                                         return Err(CompileError::from(error).at(name.span).into());

@@ -1,7 +1,7 @@
 use crate::common::{
     arkade_asm_tokens, compile_unoptimized as compile, opcode_count_in_arkade, project,
 };
-use arkade_compiler::opcodes::*;
+use arkade_compiler::vm::*;
 
 #[test]
 fn script_binds_program_and_version_from_one_inspection() {

@@ -1,5 +1,5 @@
 use crate::common::compile_unoptimized as compile;
-use arkade_compiler::opcodes::{
+use arkade_compiler::vm::{
     OP_2, OP_3, OP_5, OP_CHECKSIG, OP_CHECKSIGADD, OP_GREATERTHANOREQUAL, OP_NUMEQUAL,
 };
 use serde_json::Value;

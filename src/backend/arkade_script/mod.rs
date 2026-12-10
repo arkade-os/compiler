@@ -10,10 +10,10 @@ mod tests;
 use crate::diagnostics::Span;
 use crate::hir::FileId;
 use crate::ir::{Function, Literal, Origin};
-use crate::opcodes::assembly::Op;
-use crate::opcodes::limits::MAX_STACK_ITEMS;
-use crate::opcodes::Opcode;
-use crate::properties::GroupIoProperty;
+use crate::language::properties::GroupIoProperty;
+use crate::vm::assembly::Op;
+use crate::vm::limits::MAX_STACK_ITEMS;
+use crate::vm::Opcode;
 use crate::CompileOptions;
 
 #[cfg(test)]

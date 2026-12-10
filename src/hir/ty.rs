@@ -5,9 +5,9 @@ use std::collections::HashMap;
 
 use super::body::{ArrayLen, LocalId, Operator, Place, Res, Type};
 use super::{DefId, DefKind, FileId, Program};
+use crate::language::properties::GroupProperty;
 use crate::language::types::ArkType;
 use crate::models::{self, group_io_source, ArraySize, Segment, TypeName};
-use crate::properties::GroupProperty;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ty {

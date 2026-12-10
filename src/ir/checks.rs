@@ -6,8 +6,8 @@ use std::collections::{HashMap, HashSet};
 
 use super::rebuild::{Rebuild, Rewrite};
 use super::{Def, Function, InstId, InstKind, Module, RegionId, ValueId};
-use crate::opcodes::rewrites::BOOLEAN_RESULTS;
-use crate::opcodes::Opcode;
+use crate::vm::rewrites::BOOLEAN_RESULTS;
+use crate::vm::Opcode;
 
 impl Module {
     pub(crate) fn split_checks(&self) -> Module {

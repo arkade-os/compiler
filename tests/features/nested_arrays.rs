@@ -3,7 +3,7 @@ use crate::common::{
     opcode_count_in_arkade, witness_names,
 };
 use arkade_compiler::models::Parameter;
-use arkade_compiler::opcodes::{OP_GREATERTHAN, OP_PUT};
+use arkade_compiler::vm::{OP_GREATERTHAN, OP_PUT};
 
 fn contains_tokens(asm: &[String], expected: &[&str]) -> bool {
     asm.windows(expected.len()).any(|window| {

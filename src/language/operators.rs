@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use crate::opcodes::Opcode;
+use crate::vm::Opcode;
 
 /// What an operator takes and gives, which decides how it is checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

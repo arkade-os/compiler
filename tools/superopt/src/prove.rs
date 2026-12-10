@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use arkade_compiler::opcodes::Opcode;
+use arkade_compiler::vm::Opcode;
 use num_bigint::BigInt;
 
 use crate::search::{Domain, MAX_DEPTH};

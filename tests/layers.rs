@@ -6,14 +6,10 @@ use std::path::Path;
 
 /// Each top-level module's layer, from the bottom.
 const LAYERS: &[(&str, usize)] = &[
-    ("arena", 0),
+    ("support", 0),
     ("diagnostics", 0),
-    ("errors", 0),
-    ("options", 0),
-    ("opcodes", 1),
-    ("builtins", 2),
-    ("operators", 2),
-    ("properties", 2),
+    ("session", 0),
+    ("vm", 1),
     ("language", 2),
     ("models", 3),
     ("parser", 3),

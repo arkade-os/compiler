@@ -1,6 +1,6 @@
 use crate::common;
 use arkade_compiler::compile_file;
-use arkade_compiler::opcodes::{
+use arkade_compiler::vm::{
     OP_CHECKLOCKTIMEVERIFY, OP_CHECKSEQUENCEVERIFY, OP_CHECKSIG, OP_GREATERTHANOREQUAL, OP_HASH160,
     OP_INSPECTINPUTVALUE, OP_INSPECTOUTPUTVALUE,
 };

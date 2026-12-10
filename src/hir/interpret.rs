@@ -11,10 +11,10 @@ use super::body::{Body, Expr, ExprId, LocalId, Place, Res, Stmt, StmtId, Target}
 use super::ty::Ty;
 use super::typeck::Types;
 use super::{DefId, DefKind, Program};
-use crate::builtins::Builtin;
+use crate::language::builtins::Builtin;
+use crate::language::operators::{BinaryOperator, UnaryOperator};
+use crate::language::properties::{InputProperty, OutputProperty, ThisProperty, TxProperty};
 use crate::models::{self, Segment};
-use crate::operators::{BinaryOperator, UnaryOperator};
-use crate::properties::{InputProperty, OutputProperty, ThisProperty, TxProperty};
 
 const MAX_ELEMENT: usize = 520;
 /// Unix times the operator's clock is past and not yet at, 2023 and 2100.

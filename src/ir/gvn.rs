@@ -7,8 +7,8 @@ use std::collections::HashMap;
 
 use super::rebuild::{Rebuild, Rewrite};
 use super::{InstId, InstKind, Module, RegionId, Ty, ValueId};
-use crate::opcodes::rewrites::COMMUTATIVE;
-use crate::opcodes::Opcode;
+use crate::vm::rewrites::COMMUTATIVE;
+use crate::vm::Opcode;
 
 type Key = (InstKind, Vec<ValueId>, Vec<Ty>);
 

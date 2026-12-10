@@ -4,15 +4,15 @@
 
 use std::collections::HashMap;
 
-use crate::builtins;
+use crate::language::builtins;
+use crate::language::operators::{BinaryOperator, OperatorClass, UnaryOperator};
+use crate::language::properties::{GroupIoProperty, GroupProperty};
 use crate::language::types::{bytes_of_width, resolved, ArkType};
 use crate::models::{
     self, group_io_source, AssignmentTarget, Contract, ExprKind, Expression, LocatedStatement,
     Parameter, Path, Statement, StructDefinition, TypeName,
 };
-use crate::opcodes::limits::MAX_STACK_ITEMS;
-use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
-use crate::properties::{GroupIoProperty, GroupProperty};
+use crate::vm::limits::MAX_STACK_ITEMS;
 
 pub type Scope = HashMap<String, ArkType>;
 

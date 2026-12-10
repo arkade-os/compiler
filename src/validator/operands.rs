@@ -2,7 +2,7 @@
 //! Types use source syntax; `T[]` is an array of `T` whose length every `[]` operand of a call
 //! shares. Builtins with a non-positional check (`cast`, `tunnel`) are validated by hand.
 
-use crate::builtins;
+use crate::language::builtins;
 use crate::models::OperandDomainError;
 
 pub(crate) const BUILTIN_SIGNATURES: &[(&str, &[&str])] = &[

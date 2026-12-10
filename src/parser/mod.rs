@@ -11,10 +11,10 @@ use pest::iterators::{Pair, Pairs};
 use pest::Parser;
 use pest_derive::Parser;
 
-use crate::builtins;
 use crate::compiler;
 use crate::compiler::error::{CompileError, CompileErrorKind};
 use crate::diagnostics::{Diagnostic, Span};
+use crate::language::builtins;
 use crate::language::constants::ConstantError;
 use crate::language::limits::{BRACKET, MAX_NESTING};
 use crate::models::{
@@ -1159,11 +1159,11 @@ mod tests {
     use super::{parse, ParseError};
     use crate::compiler::error::{CompileError, CompileErrorKind};
     use crate::diagnostics::Span;
+    use crate::language::operators::UnaryOperator;
+    use crate::language::properties::TxProperty;
     use crate::models::{
         self, AssignmentTarget, Attribute, AttributeArg, ExprKind, Expression, Function, Statement,
     };
-    use crate::operators::UnaryOperator;
-    use crate::properties::TxProperty;
 
     #[test]
     fn require_renewal_errors_are_typed() {

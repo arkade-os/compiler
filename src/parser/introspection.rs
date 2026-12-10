@@ -8,15 +8,15 @@ use pest::iterators::Pair;
 use super::error::{ParseError, Result};
 use super::expr::{self, Suffix};
 use super::Rule;
-use crate::builtins;
 use crate::compiler::error::CompileError;
 use crate::diagnostics::Span;
-use crate::models::{group_io_source, AssetLookupSource, ExprKind, Expression, Path};
-use crate::operators::BinaryOperator;
-use crate::properties::{
+use crate::language::builtins;
+use crate::language::operators::BinaryOperator;
+use crate::language::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
     TxProperty,
 };
+use crate::models::{group_io_source, AssetLookupSource, ExprKind, Expression, Path};
 
 use Suffix::{Call, Field, Index};
 

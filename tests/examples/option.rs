@@ -1,6 +1,6 @@
 use arkade_compiler::compile_file;
 use arkade_compiler::models::ContractJson;
-use arkade_compiler::opcodes::{
+use arkade_compiler::vm::{
     OP_CAT, OP_CHECKSEQUENCEVERIFY, OP_CHECKSIG, OP_CHECKSIGFROMSTACK, OP_CHECKTIME, OP_DIV,
     OP_EQUAL, OP_INSPECTINPUTSCRIPTPUBKEY, OP_INSPECTNUMINPUTS, OP_MUL, OP_NOT, OP_NUM2BIN,
     OP_PUSHCURRENTINPUTINDEX, OP_SHA256,

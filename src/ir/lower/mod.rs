@@ -13,10 +13,10 @@ use crate::hir::body::{StmtId, Target};
 use crate::hir::ty::Ty as HirTy;
 use crate::hir::typeck::Types;
 use crate::hir::{consts, Binding, DefId, DefKind, FileId, Instance, Program};
+use crate::language::operators::{BinaryOperator, OperatorClass, UnaryOperator};
+use crate::language::properties::{GroupIoProperty, GroupProperty};
 use crate::models::{self, group_io_source, GroupIOSource, Segment};
-use crate::opcodes::Opcode;
-use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
-use crate::properties::{GroupIoProperty, GroupProperty};
+use crate::vm::Opcode;
 
 /// A value split into its leaves, or the types of one.
 #[derive(Debug, Clone, PartialEq, Eq)]

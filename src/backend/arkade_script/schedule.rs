@@ -8,10 +8,10 @@ use std::{mem, result};
 use super::peephole::peephole;
 use super::{Block, Item, Push, OVERFLOW};
 use crate::ir::{Def, Function, InstId, InstKind, Literal, RegionId, ValueId};
-use crate::opcodes::limits::MAX_STACK_ITEMS;
-use crate::opcodes::rewrites::COMMUTATIVE;
-use crate::opcodes::Opcode;
-use crate::properties::GroupIoProperty;
+use crate::language::properties::GroupIoProperty;
+use crate::vm::limits::MAX_STACK_ITEMS;
+use crate::vm::rewrites::COMMUTATIVE;
+use crate::vm::Opcode;
 
 type Result<T = ()> = result::Result<T, String>;
 

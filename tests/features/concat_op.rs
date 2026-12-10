@@ -1,6 +1,6 @@
 use crate::common;
 use arkade_compiler::compile;
-use arkade_compiler::opcodes::{OP_ADD, OP_CAT, OP_NUM2BIN, OP_SHA256};
+use arkade_compiler::vm::{OP_ADD, OP_CAT, OP_NUM2BIN, OP_SHA256};
 
 // `+` between bytes-like values should compile to OP_CAT, not OP_ADD.
 // An int operand carries no width of its own, so the contract states one with

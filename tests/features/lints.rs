@@ -1,5 +1,5 @@
 use crate::common;
-use arkade_compiler::errors::ErrorCode;
+use arkade_compiler::diagnostics::codes::ErrorCode;
 use arkade_compiler::lint::{Level, Levels, Lint};
 use arkade_compiler::{analyze, Diagnostic, Severity};
 use std::collections::BTreeMap;

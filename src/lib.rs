@@ -3,12 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{error, fmt};
-mod arena;
 mod backend;
-mod builtins;
 mod compiler;
 pub mod diagnostics;
-pub mod errors;
 mod hir;
 mod imports;
 #[cfg_attr(
@@ -19,14 +16,13 @@ mod ir;
 mod language;
 pub mod lint;
 pub mod models;
-pub mod opcodes;
-mod operators;
-mod options;
 mod parser;
-mod properties;
+mod session;
+mod support;
 pub mod symbols;
 mod types;
 mod validator;
+pub mod vm;
 
 #[cfg(feature = "wasm")]
 pub mod wasm;
@@ -37,10 +33,10 @@ pub use language::types::ArkType;
 pub use models::{
     Contract, ContractJson, Expression, Function, Parameter, StructDefinition, WitnessElement,
 };
+pub use session::CompileOptions;
 /// The optimizer's peephole rewrites, exposed so that `tools/superopt` can prove them.
 #[doc(hidden)]
-pub use opcodes::rewrites::{BOOLEAN_RESULTS, REWRITES};
-pub use options::CompileOptions;
+pub use vm::rewrites::{BOOLEAN_RESULTS, REWRITES};
 
 /// A failed `compile*` call, which displays the error located in its file.
 #[derive(Clone)]
@@ -173,5 +169,5 @@ pub fn check(entry: &str, files: &BTreeMap<String, String>) -> Vec<Diagnostic> {
 /// Every builtin function and `tx`/`this` member as JSON: its parameters, its result or type,
 /// and its docs. Builtins and properties come from the tables the compiler itself reads.
 pub fn builtin_docs() -> String {
-    builtins::docs()
+    language::builtins::docs()
 }

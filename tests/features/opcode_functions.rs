@@ -1,6 +1,6 @@
 use crate::common;
 use crate::common::compile_unoptimized as compile;
-use arkade_compiler::opcodes::{
+use arkade_compiler::vm::{
     OP_0, OP_1, OP_ADD, OP_CAT, OP_CHECKSIGFROMSTACK, OP_DIGEST, OP_ECADD, OP_ECMUL,
     OP_ECMULSCALARVERIFY, OP_ECPAIRING, OP_MODEXP, OP_NEGATE, OP_ROLL, OP_SHA256FINALIZE,
     OP_SHA256INITIALIZE, OP_SHA256UPDATE, OP_SIGHASH, OP_SUB, OP_TWEAKVERIFY,

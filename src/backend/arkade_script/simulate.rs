@@ -5,12 +5,12 @@ use std::collections::{BTreeSet, HashMap};
 use std::result;
 
 use super::{Item, Push};
-use crate::arena::{Arena, Idx};
 use crate::ir::eval::{canonical, eval, truth};
 use crate::ir::{Function, InstKind, Literal, RegionId, ValueId};
-use crate::opcodes::rewrites::{BOOLEAN_RESULTS, COMMUTATIVE};
-use crate::opcodes::Opcode;
-use crate::properties::GroupIoProperty;
+use crate::language::properties::GroupIoProperty;
+use crate::support::arena::{Arena, Idx};
+use crate::vm::rewrites::{BOOLEAN_RESULTS, COMMUTATIVE};
+use crate::vm::Opcode;
 
 pub(super) type TermId = Idx<Term>;
 

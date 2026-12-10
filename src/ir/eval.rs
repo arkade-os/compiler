@@ -4,8 +4,8 @@
 // to a bignum if contracts fold such constants.
 
 use super::Literal;
-use crate::opcodes::assembly::Op;
-use crate::opcodes::Opcode;
+use crate::vm::assembly::Op;
+use crate::vm::Opcode;
 
 pub(crate) fn eval(opcode: Opcode, args: &[Literal]) -> Option<Literal> {
     use Opcode::{

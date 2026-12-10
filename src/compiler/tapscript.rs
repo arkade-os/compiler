@@ -14,12 +14,12 @@ use crate::models::{
     NamedTapscript, Parameter, Path, TapItem, TapOperand, TimeUnit, WitnessElement, OPERATOR,
     OPERATOR_EXIT_DELAY,
 };
-use crate::opcodes::limits::MAX_STACK_ITEMS;
-use crate::opcodes::{
+use crate::types;
+use crate::vm::limits::MAX_STACK_ITEMS;
+use crate::vm::{
     OP_CHECKLOCKTIMEVERIFY, OP_CHECKSEQUENCEVERIFY, OP_CHECKSIG, OP_CHECKSIGVERIFY, OP_DROP,
     OP_EQUAL, OP_EQUALVERIFY, OP_SIZE, OP_VERIFY,
 };
-use crate::types;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TapscriptError {
@@ -1973,7 +1973,7 @@ mod tests {
         );
     }
 
-    use crate::opcodes::{
+    use crate::vm::{
         OP_CHECKLOCKTIMEVERIFY, OP_CHECKSEQUENCEVERIFY, OP_CHECKSIG, OP_DROP, OP_EQUAL, OP_HASH160,
         OP_VERIFY,
     };

@@ -3,7 +3,7 @@ use super::simulate::{checked_peak, trace_script, validate, Term, Terms};
 use super::{asm, compile, print, Block, Item, Push};
 use crate::hir::{Program, SourceFile};
 use crate::ir::{lower, Function, InstKind, Literal, Module};
-use crate::opcodes::Opcode::{self, *};
+use crate::vm::Opcode::{self, *};
 use crate::{imports, parser, CompileOptions};
 use std::fs;
 use std::time::{Duration, Instant};

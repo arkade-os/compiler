@@ -3,11 +3,11 @@
 
 use serde_json::{json, Map, Value};
 
-use crate::opcodes::Opcode;
-use crate::properties::{
+use crate::language::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
     TxProperty,
 };
+use crate::vm::Opcode;
 
 #[derive(Debug)]
 pub struct Builtin {

@@ -31,7 +31,7 @@ macro_rules! errors {
             /// What the error means and how to fix it, in Markdown.
             pub fn explanation(self) -> &'static str {
                 match self {
-                    $(ErrorCode::$variant => include_str!(concat!("docs/", $id, ".md"))),*
+                    $(ErrorCode::$variant => include_str!(concat!("explanations/", $id, ".md"))),*
                 }
             }
         }

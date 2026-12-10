@@ -14,11 +14,11 @@ mod rebuild;
 mod tests;
 mod verify;
 
-use crate::arena::{Arena, Idx};
 use crate::diagnostics::Span;
 use crate::hir::FileId;
-use crate::opcodes::Opcode;
-use crate::properties::GroupIoProperty;
+use crate::language::properties::GroupIoProperty;
+use crate::support::arena::{Arena, Idx};
+use crate::vm::Opcode;
 use crate::CompileOptions;
 
 /// The file and span of the statement an instruction or asm token comes from.

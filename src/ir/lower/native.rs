@@ -1,17 +1,17 @@
 //! Lowers introspection, asset and builtin expressions onto the opcodes that compute them.
 
 use super::{layout, unsupported, Lowerer, Result, Tree};
-use crate::builtins::{Builtin, Lowering};
 use crate::hir::body::{Expr, ExprId, Res};
 use crate::hir::ty::Ty as HirTy;
 use crate::hir::{consts, DefKind};
 use crate::ir::{Check, InstKind, Literal, RegionId, Ty, ValueId};
-use crate::models::{AssetLookupSource, GroupIOSource};
-use crate::opcodes::Opcode;
-use crate::properties::{
+use crate::language::builtins::{Builtin, Lowering};
+use crate::language::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
     TxProperty,
 };
+use crate::models::{AssetLookupSource, GroupIOSource};
+use crate::vm::Opcode;
 
 impl Lowerer<'_, '_> {
     /// The value of `expr` when it is one of the expressions this module lowers.

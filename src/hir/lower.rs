@@ -8,13 +8,13 @@ use super::body::{
     Stmt, StmtId, TapBody, TapCheck, TapRequire, Target, Type,
 };
 use super::{DefId, DefKind, FileId, Program};
-use crate::arena::Arena;
 use crate::diagnostics::Span;
 use crate::models::{
     self, ArraySize, AssignmentTarget, ExprKind, Expression, Function, LocatedStatement,
     NamedTapscript, Parameter, Path, Segment, Statement, TapKey, TypeName, OPERATOR,
     OPERATOR_EXIT_DELAY,
 };
+use crate::support::arena::Arena;
 
 /// The body of `function`, a member of `owner` in `file`.
 pub(super) fn function(

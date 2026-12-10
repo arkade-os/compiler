@@ -2,8 +2,8 @@
 
 use std::{error, fmt, result};
 
+use crate::language::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::language::types::TypeName;
-use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 
 type Result<T, E = ConstantError> = result::Result<T, E>;
 

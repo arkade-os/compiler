@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use super::body::{Body, Expr, ExprId, LocalId, Place, Res, Root, Stmt, StmtId, Target};
 use super::ty::Ty;
 use super::{DefId, Program};
+use crate::language::operators::{BinaryOperator, OperatorClass, UnaryOperator};
+use crate::language::properties::GroupIoProperty;
 use crate::models::{group_io_source, GroupIOSource, Segment};
-use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
-use crate::properties::GroupIoProperty;
 
 #[derive(Default)]
 pub(crate) struct Types {
