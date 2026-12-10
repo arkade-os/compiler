@@ -16,6 +16,7 @@ use crate::compiler;
 use crate::compiler::error::{CompileError, CompileErrorKind};
 use crate::diagnostics::{Diagnostic, Span};
 use crate::language::constants::ConstantError;
+use crate::language::limits::{BRACKET, MAX_NESTING};
 use crate::models::{
     ArraySize, AssignmentTarget, Attribute, AttributeArg, Base, Constant, Contract, ExprKind,
     Expression, Function, LocatedStatement, NamedTapscript, Parameter, Statement, StructDefinition,
@@ -178,13 +179,6 @@ fn satisfies(operator: &str, wanted: [u64; 3], version: [u64; 3]) -> bool {
 pub(crate) fn parse_main(source: &str) -> Result<Pairs<'_, Rule>> {
     try_parse(source).map_err(|error| ParseError::Syntax(Box::new(error)))
 }
-
-/// How deep the AST may nest, as building it and every later pass recurse once per level. A
-/// bracket or block costs `BRACKET` and each operator of a chain one, the cost on the stack of
-/// a level of each: either at the limit takes under 1.5 MiB in a release build, within a
-/// thread's default 2 MiB.
-const MAX_NESTING: usize = 1200;
-const BRACKET: usize = 6;
 
 fn too_deep() -> ErrorVariant<Rule> {
     let levels = MAX_NESTING / BRACKET;

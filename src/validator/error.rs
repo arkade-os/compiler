@@ -5,7 +5,9 @@ use std::{error, fmt};
 use crate::diagnostics::Span;
 use crate::errors::ErrorCode;
 use crate::language::constants::ConstantError;
-use crate::language::limits::{MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS};
+use crate::language::limits::{
+    MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS, MAX_NESTING,
+};
 use crate::models::{LayoutError, LoopRangeError, OperandDomainError, Path, TypeName};
 use crate::opcodes::limits::MAX_STACK_ITEMS;
 use crate::operators::{BinaryOperator, OperatorClass, UnaryOperator};
@@ -110,6 +112,10 @@ pub(crate) enum ValidationError {
     },
     CallDepthLimit {
         function: String,
+    },
+    NestingLimit {
+        function: String,
+        depth: usize,
     },
     RecursiveCall {
         cycle: Vec<String>,
@@ -631,6 +637,11 @@ impl fmt::Display for ValidationError {
                 f,
                 "static function '{function}' cannot reference constructor parameter \
                  '{parameter}'"
+            ),
+            ValidationError::NestingLimit { function, depth } => write!(
+                f,
+                "function '{function}' nests {depth} levels deep once its helpers are inlined, \
+                 past the limit of {MAX_NESTING}"
             ),
             ValidationError::CallDepthLimit { function } => write!(
                 f,

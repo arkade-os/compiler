@@ -15,7 +15,9 @@ use crate::errors;
 use crate::hir::body::{access_root, Body, Expr, ExprId, LocalId, Res, Stmt, StmtId, Target};
 use crate::hir::ty::Ty;
 use crate::hir::{DefId, DefKind, FileId, Instance, Program};
-use crate::language::limits::{MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS};
+use crate::language::limits::{
+    BRACKET, MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS, MAX_NESTING,
+};
 use crate::language::types::{resolved, ArkType};
 use crate::models::{builtin_struct_fields, TypeName};
 use crate::opcodes::limits::MAX_STACK_ITEMS;
@@ -84,6 +86,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
         instance,
         guarantees: HashMap::new(),
         depths: HashMap::new(),
+        nesting: HashMap::new(),
         unrolled: HashMap::new(),
         expanded: HashMap::new(),
         counters: HashSet::new(),
@@ -437,6 +440,8 @@ struct Flows<'a> {
     guarantees: HashMap<DefId, bool>,
     /// The longest chain of nested calls from each function, itself counted.
     depths: HashMap<DefId, usize>,
+    /// How deep each function nests once its helpers are inlined, in `MAX_NESTING`'s units.
+    nesting: HashMap<DefId, usize>,
     /// The iterations each function unrolls along its deepest nest of loops.
     unrolled: HashMap<DefId, usize>,
     /// The expressions each function has once its loops unroll and its helpers inline.
@@ -513,10 +518,94 @@ impl<'a> Flows<'a> {
             return Err(ValidationError::CallDepthLimit { function });
         }
         self.depths.insert(function, depth);
+        let nesting = self.nesting(body, statements);
+        if nesting > MAX_NESTING {
+            let function = self.name(visiting[0]);
+            return Err(ValidationError::NestingLimit {
+                function,
+                depth: nesting,
+            });
+        }
+        self.nesting.insert(function, nesting);
         let flow = self.block(body, statements, Paths::UNENFORCED);
         self.guarantees.insert(function, !flow.has_unenforced());
         visiting.pop();
         Ok(())
+    }
+
+    /// The deepest level of `statements`, each call as deep as its callee's body below it.
+    fn nesting(&self, body: &Body, statements: &[StmtId]) -> usize {
+        enum Node {
+            Stmt(StmtId),
+            Expr(ExprId),
+        }
+        let mut most = 0;
+        let mut pending: Vec<(Node, usize)> =
+            statements.iter().map(|&s| (Node::Stmt(s), 0)).collect();
+        while let Some((node, depth)) = pending.pop() {
+            most = most.max(depth);
+            let (exprs, blocks): (Vec<ExprId>, Vec<&Vec<StmtId>>) = match node {
+                Node::Expr(id) => {
+                    let expr = &body.exprs[id];
+                    let step = match expr {
+                        Expr::Call { .. }
+                        | Expr::Builtin { .. }
+                        | Expr::ContractInstance { .. }
+                        | Expr::ArrayLiteral(_)
+                        | Expr::StructLiteral { .. }
+                        | Expr::Tunnel { .. } => BRACKET,
+                        _ => 1,
+                    };
+                    if let Expr::Call {
+                        function: Res::Def(callee),
+                        name,
+                        ..
+                    } = expr
+                    {
+                        let callee = self.program.dispatch(self.instance, *callee, name);
+                        // Lowering an inlined call takes about two levels' stack (2 MiB over
+                        // ~1000 calls against 1.5 MiB over `MAX_NESTING`), not a bracket's.
+                        let inlined = self.nesting.get(&callee).copied().unwrap_or(0);
+                        most = most.max(depth + 2 + inlined);
+                    }
+                    let children = expr.children().into_iter();
+                    pending.extend(children.map(|child| (Node::Expr(child), depth + step)));
+                    continue;
+                }
+                Node::Stmt(id) => match &body.stmts[id] {
+                    Stmt::Call(e) | Stmt::Return(Some(e)) => (vec![*e], vec![]),
+                    Stmt::Require { condition, .. } => (vec![*condition], vec![]),
+                    Stmt::Let { value, .. } => (vec![*value], vec![]),
+                    Stmt::Assign { target, value } => match target {
+                        Target::ArrayIndex { index, .. } => (vec![*index, *value], vec![]),
+                        Target::Access(access) => (vec![*access, *value], vec![]),
+                        Target::Place(_) => (vec![*value], vec![]),
+                    },
+                    Stmt::If {
+                        condition,
+                        then,
+                        otherwise,
+                    } => (
+                        vec![*condition],
+                        [Some(then), otherwise.as_ref()]
+                            .into_iter()
+                            .flatten()
+                            .collect(),
+                    ),
+                    Stmt::ForIn { iterable, body, .. } => (vec![*iterable], vec![body]),
+                    Stmt::ForCount { count, body } => (vec![*count], vec![body]),
+                    Stmt::ForRange {
+                        start, end, body, ..
+                    } => (vec![*start, *end], vec![body]),
+                    Stmt::Declare { .. } | Stmt::Return(None) => (vec![], vec![]),
+                },
+            };
+            pending.extend(exprs.into_iter().map(|e| (Node::Expr(e), depth)));
+            for block in blocks {
+                pending.extend(block.iter().map(|&s| (Node::Stmt(s), depth + BRACKET)));
+            }
+        }
+        most
     }
 
     fn enforces(&self, body: &Body, expr: ExprId) -> bool {
