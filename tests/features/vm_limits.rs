@@ -630,3 +630,34 @@ fn a_type_nested_past_64_levels_is_counted_whole() {
     assert!(error.contains("above the VM limit"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(5));
 }
+
+/// `depth` helpers, each adding 1 a thousand times to the one below, called by `spend`.
+fn deep_helpers(depth: usize) -> String {
+    let ones = " + 1".repeat(1000);
+    let mut helpers = format!("private function h0(int x) int {{ return x{ones}; }}\n");
+    for i in 1..depth {
+        helpers += &format!(
+            "private function h{i}(int x) int {{ return h{}(x){ones}; }}\n",
+            i - 1
+        );
+    }
+    let top = depth - 1;
+    format!("contract C(pubkey owner) {{ {helpers} function spend(signature s, int a) {{ require(h{top}(a) > 0); require(checkSig(s, owner)); }} }}")
+}
+
+#[test]
+fn nesting_counts_the_helpers_a_function_inlines() {
+    let stack = if cfg!(debug_assertions) { 16 } else { 2 } << 20;
+    let run = move || {
+        assert!(
+            compile(&deep_helpers(1)).is_ok(),
+            "one deep helper compiles"
+        );
+        for depth in [2, 20] {
+            let error = compile_error(&deep_helpers(depth));
+            assert!(error.contains("once its helpers are inlined"), "{error}");
+        }
+    };
+    let thread = thread::Builder::new().stack_size(stack).spawn(run);
+    thread.expect("a thread").join().expect("no panic");
+}
