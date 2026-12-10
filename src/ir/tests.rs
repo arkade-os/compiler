@@ -894,7 +894,7 @@ fn a_constant_read_of_a_constructor_array_lowers_only_the_leaf_it_reads() {
         50,
         "{lowered}"
     );
-    assert_eq!(lowered.matches("= constructor ps.").count(), 2, "{lowered}");
+    assert_eq!(lowered.matches("= constructor ps.").count(), 1, "{lowered}");
 }
 
 #[test]
