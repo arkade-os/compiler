@@ -2,6 +2,7 @@
 
 pub(crate) mod constants;
 pub mod lints;
+pub(crate) mod prepare;
 pub(crate) mod program;
 pub(crate) mod rules;
 pub(crate) mod sources;

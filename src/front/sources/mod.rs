@@ -14,6 +14,7 @@ use crate::diagnostics::{self, Diagnostic, Severity, Span};
 use crate::error::{CompileError, InternalError};
 use crate::front::constants::legacy_ast_folding;
 use crate::front::lints::{Level, Levels, Lints};
+use crate::front::prepare;
 use crate::front::program;
 use crate::front::rules;
 use crate::front::syntax::ast;
@@ -385,7 +386,7 @@ impl Module {
     }
 }
 
-/// `load()`'s failure: one error, or the diagnostics `pipeline::prepare` collected for one
+/// `load()`'s failure: one error, or the diagnostics `prepare::prepare` collected for one
 /// file, which may be in the files it inherits from.
 pub(crate) enum LoadFailure {
     Message(CompileError),
@@ -1575,7 +1576,7 @@ fn load(
         }
         let require_entrypoint = path == entry && !contract.is_library && !contract.is_abstract;
         let checked = (&collected.program, hir_file);
-        let prepared = pipeline::prepare(&mut contract, checked, require_entrypoint, path);
+        let prepared = prepare::prepare(&mut contract, checked, require_entrypoint, path);
         // ponytail: a local typed by a stand-in, such as `let made = S.mk(a);`, keeps the stand-in
         // as its symbol's type, so hover shows `Policy#2` and completion offers no fields; give
         // symbols the readable name and its struct's fields if editors need them.
