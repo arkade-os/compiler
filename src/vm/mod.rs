@@ -2,6 +2,7 @@
 //! Arkade Script generator models the stack from these.
 
 pub(crate) mod assembly;
+pub(crate) mod eval;
 pub(crate) mod limits;
 pub mod rewrites;
 

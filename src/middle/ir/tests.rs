@@ -5,8 +5,9 @@ use super::*;
 use crate::back::arkade_script;
 use crate::front::program::{Program, SourceFile};
 use crate::front::syntax::parser;
-use crate::middle::{lowering, optimizations};
+use crate::middle::lowering;
 use crate::pipeline;
+use crate::vm::eval;
 use crate::CompileOptions;
 
 fn int(function: &mut Function, region: RegionId, number: &str) -> ValueId {
@@ -701,11 +702,10 @@ fn the_evaluator_folds_as_the_source_folder_does() {
         for &b in &numbers {
             for (op, opcode) in pairs {
                 let args = [Literal::Int(a.to_string()), Literal::Int(b.to_string())];
-                let folded =
-                    optimizations::eval::eval(opcode, &args).map(|literal| match literal {
-                        Literal::Int(number) => number,
-                        Literal::Bytes(_) => unreachable!("numbers fold to numbers"),
-                    });
+                let folded = eval::eval(opcode, &args).map(|literal| match literal {
+                    Literal::Int(number) => number,
+                    Literal::Bytes(_) => unreachable!("numbers fold to numbers"),
+                });
                 let expected = binary(a.to_string(), op, b.to_string()).ok();
                 let expected = expected.map(|value| match value.as_str() {
                     "true" => "1".to_string(),
@@ -723,7 +723,7 @@ fn the_evaluator_folds_as_the_source_folder_does() {
 
 #[test]
 fn the_evaluator_reads_items_as_the_vm_does() {
-    use crate::middle::optimizations::eval::eval;
+    use crate::vm::eval::eval;
     let int = |n: &str| Literal::Int(n.to_string());
     let bytes = |b: &[u8]| Literal::Bytes(b.to_vec());
     let equal = |a, b| eval(Opcode::Equal, &[a, b]);

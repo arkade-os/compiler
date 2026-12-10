@@ -3,7 +3,7 @@
 // LIMITATION: numbers outside i128 are not folded, though the VM allows 520-byte numbers; widen
 // to a bignum if contracts fold such constants.
 
-use crate::vm::assembly::Op;
+use super::assembly::Op;
 use crate::vm::Literal;
 use crate::vm::Opcode;
 

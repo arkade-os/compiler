@@ -6,9 +6,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::eval::eval;
 use crate::middle::ir::rebuild::{Rebuild, Rewrite};
 use crate::middle::ir::{Function, InstId, InstKind, Module, RegionId, ValueId};
+use crate::vm::eval::eval;
 use crate::vm::Literal;
 
 impl Module {

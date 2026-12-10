@@ -1,7 +1,6 @@
 //! Rewrites of IR into IR that keep what each function accepts, applied in the order below.
 
 mod dce;
-pub(crate) mod eval;
 mod fold;
 mod gvn;
 mod split_checks;
