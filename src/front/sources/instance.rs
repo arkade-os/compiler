@@ -9,7 +9,7 @@ use super::{rename_function, renames, visit_statements, Declaration, Loaded};
 use crate::compiler::error::CompileError;
 use crate::front::constants::legacy_ast_folding::fold_statements;
 use crate::front::program::{Binding, DefId, DefKind, Program};
-use crate::models::{
+use crate::front::syntax::ast::{
     AssignmentTarget, Constant, Contract, ExprKind, KeyExpr, LocatedStatement, Path, Statement,
     TapItem, TapOperand,
 };

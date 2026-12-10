@@ -9,10 +9,9 @@ pub mod diagnostics;
 mod front;
 mod language;
 mod middle;
-pub mod models;
+mod products;
 mod session;
 mod support;
-pub mod symbols;
 pub mod vm;
 
 #[cfg(feature = "wasm")]
@@ -21,13 +20,15 @@ pub mod wasm;
 use front::sources;
 
 pub use front::lints;
+pub use front::syntax::ast;
+pub use products::artifact;
+pub use products::editor::symbols;
 
 pub use diagnostics::{Diagnostic, Severity, Span};
 pub use front::sources::Analysis;
+pub use front::syntax::ast::{Contract, Expression, Function, Parameter, StructDefinition};
 pub use language::types::ArkType;
-pub use models::{
-    Contract, ContractJson, Expression, Function, Parameter, StructDefinition, WitnessElement,
-};
+pub use products::artifact::{ContractJson, WitnessElement};
 pub use session::CompileOptions;
 /// The optimizer's peephole rewrites, exposed so that `tools/superopt` can prove them.
 #[doc(hidden)]

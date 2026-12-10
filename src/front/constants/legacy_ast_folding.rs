@@ -7,11 +7,13 @@ use std::result;
 use crate::compiler::error::CompileError;
 use crate::diagnostics::Span;
 use crate::front::constants::legacy_ast_evaluation::evaluate;
-use crate::language::constants::{binary_kind, fits, kind, unary_kind, ConstantError};
-use crate::models::{
-    self, ArraySize, AssignmentTarget, Constant, Contract, ExprKind, Expression, LocatedStatement,
-    Path, Statement, TypeName, RESERVED_NAMES, RESERVED_PLACEHOLDERS,
+use crate::front::syntax::ast;
+use crate::front::syntax::ast::{
+    AssignmentTarget, Constant, Contract, ExprKind, Expression, LocatedStatement, Path, Statement,
+    RESERVED_NAMES, RESERVED_PLACEHOLDERS,
 };
+use crate::language::constants::{binary_kind, fits, kind, unary_kind, ConstantError};
+use crate::language::types::{ArraySize, TypeName};
 
 type Result<T, E = ConstantError> = result::Result<T, E>;
 
@@ -305,7 +307,7 @@ fn fold_expression(expression: &mut Expression, values: &HashMap<String, String>
             }
         }
     }
-    for child in models::child_exprs_mut(expression) {
+    for child in ast::child_exprs_mut(expression) {
         fold_expression(child, values);
     }
 }

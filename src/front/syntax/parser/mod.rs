@@ -14,14 +14,14 @@ use pest_derive::Parser;
 use crate::compiler;
 use crate::compiler::error::{CompileError, CompileErrorKind};
 use crate::diagnostics::{Diagnostic, Span};
+use crate::front::syntax::ast::{
+    AssignmentTarget, Attribute, AttributeArg, Base, Constant, Contract, ExprKind, Expression,
+    Function, LocatedStatement, NamedTapscript, Parameter, Statement, StructDefinition,
+};
 use crate::language::builtins;
 use crate::language::constants::ConstantError;
 use crate::language::limits::{BRACKET, MAX_NESTING};
-use crate::models::{
-    ArraySize, AssignmentTarget, Attribute, AttributeArg, Base, Constant, Contract, ExprKind,
-    Expression, Function, LocatedStatement, NamedTapscript, Parameter, Statement, StructDefinition,
-    TypeName,
-};
+use crate::language::types::{ArraySize, TypeName};
 
 #[derive(Parser)]
 #[grammar = "front/syntax/parser/grammar.pest"]
@@ -1161,11 +1161,12 @@ mod tests {
     use super::{parse, ParseError};
     use crate::compiler::error::{CompileError, CompileErrorKind};
     use crate::diagnostics::Span;
+    use crate::front::syntax::ast;
+    use crate::front::syntax::ast::{
+        AssignmentTarget, Attribute, AttributeArg, ExprKind, Expression, Function, Statement,
+    };
     use crate::language::operators::UnaryOperator;
     use crate::language::properties::TxProperty;
-    use crate::models::{
-        self, AssignmentTarget, Attribute, AttributeArg, ExprKind, Expression, Function, Statement,
-    };
 
     #[test]
     fn require_renewal_errors_are_typed() {
@@ -1638,7 +1639,7 @@ mod tests {
         let text = |e: &Expression| &source[e.span.start..e.span.end];
         fn walk<'a>(e: &'a Expression, out: &mut Vec<&'a Expression>) {
             out.push(e);
-            for child in models::child_exprs(e) {
+            for child in ast::child_exprs(e) {
                 assert!(
                     e.span.start <= child.span.start && child.span.end <= e.span.end,
                     "{child:?} escapes {e:?}"
@@ -1866,7 +1867,7 @@ contract C(pubkey k, int unused) {
 
     #[test]
     fn nested_array_types_list_sizes_outermost_first() {
-        use crate::models::{ArraySize, TypeName};
+        use crate::language::types::{ArraySize, TypeName};
         let array =
             |element, size: &str| TypeName::Array(Box::new(element), ArraySize::parse(size));
         let int = || TypeName::Named("int".into());
@@ -1937,7 +1938,7 @@ contract C(pubkey k, int unused) {
 
     #[test]
     fn parses_private_visibility_return_types_and_call_arguments() {
-        use crate::models::{ExprKind, Expression};
+        use crate::front::syntax::ast::{ExprKind, Expression};
         let contract = parse(
             r#"contract C() {
             function spend(int amount) { check(amount + 1 * 2); }
@@ -2586,7 +2587,7 @@ contract Demo(pubkey first, pubkey second) {{
                 override function u() { require(true); }
             }";
         let contract = parse(source).unwrap();
-        let names = |list: &[models::Base]| list.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
+        let names = |list: &[ast::Base]| list.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
         let [f, g, u] = &contract.functions[..] else {
             panic!("three functions");
         };

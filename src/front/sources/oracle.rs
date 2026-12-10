@@ -7,8 +7,9 @@ use std::fmt::{self, Write as _};
 use super::Loaded;
 use crate::diagnostics::Span;
 use crate::front::program;
+use crate::front::syntax::ast;
+use crate::front::syntax::ast::{ExprKind, Expression, LocatedStatement, Statement};
 use crate::language::types::ArkType;
-use crate::models::{self, ExprKind, Expression, LocatedStatement, Statement};
 
 impl Loaded {
     /// Panics unless `program` names what the loader does and resolves every name.
@@ -73,11 +74,7 @@ impl Loaded {
                         let kind = variant(&e.kind);
                         typed.entry((e.span, kind)).or_default().push(e.ty.clone());
                     }
-                    stack.extend(
-                        models::child_exprs(e)
-                            .into_iter()
-                            .map(|c| (c, Some(e.span))),
-                    );
+                    stack.extend(ast::child_exprs(e).into_iter().map(|c| (c, Some(e.span))));
                 }
             });
             let (body, map) = &program.bodies[&def];

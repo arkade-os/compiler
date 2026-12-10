@@ -4,14 +4,16 @@
 
 use std::collections::HashMap;
 
+use crate::front::syntax::ast;
+use crate::front::syntax::ast::{
+    group_io_source, AssignmentTarget, Contract, ExprKind, Expression, LocatedStatement, Parameter,
+    Path, Statement, StructDefinition,
+};
 use crate::language::builtins;
 use crate::language::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::language::properties::{GroupIoProperty, GroupProperty};
+use crate::language::types::TypeName;
 use crate::language::types::{bytes_of_width, resolved, ArkType};
-use crate::models::{
-    self, group_io_source, AssignmentTarget, Contract, ExprKind, Expression, LocatedStatement,
-    Parameter, Path, Statement, StructDefinition, TypeName,
-};
 use crate::vm::limits::MAX_STACK_ITEMS;
 
 pub type Scope = HashMap<String, ArkType>;
@@ -42,7 +44,7 @@ fn items<'a>(
     }
     let type_name = declared_type.name().unwrap_or_default();
     let depth = visiting.len();
-    let fields: Vec<TypeName> = match models::builtin_struct_fields(type_name) {
+    let fields: Vec<TypeName> = match ast::builtin_struct_fields(type_name) {
         Some(fields) => fields.iter().map(|(_, ty)| TypeName::parse(ty)).collect(),
         None => match structs.iter().find(|s| s.name == type_name) {
             Some(_) if visiting.contains(&type_name) => return 1,
@@ -90,7 +92,7 @@ fn insert_type_bindings(
         return;
     }
     let type_name = declared_type.name().unwrap_or_default();
-    if let Some(fields) = models::builtin_struct_fields(type_name) {
+    if let Some(fields) = ast::builtin_struct_fields(type_name) {
         scope.insert(name.to_string(), ArkType::Struct(type_name.to_string()));
         for (field_name, field_type) in fields {
             insert_type_bindings(
@@ -300,7 +302,7 @@ impl Typing<'_> {
     }
 
     fn expression(&self, expression: &mut Expression, scope: &Scope) {
-        for child in models::child_exprs_mut(expression) {
+        for child in ast::child_exprs_mut(expression) {
             self.expression(child, scope);
         }
         if let ExprKind::BinaryOp { left, op, right } = &mut expression.kind {

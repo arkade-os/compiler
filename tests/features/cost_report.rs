@@ -1,5 +1,5 @@
+use arkade_compiler::artifact::Cost;
 use arkade_compiler::compile;
-use arkade_compiler::models::Cost;
 use std::fs;
 use std::process::Command;
 

@@ -10,7 +10,7 @@ use crate::front::program::body::{
     Body, BodySourceMap, Expr, ExprId, LocalId, Root, Stmt, StmtId, Target,
 };
 use crate::front::program::{DefId, DefKind, FileId, Program};
-use crate::models::Path;
+use crate::front::syntax::ast::Path;
 
 pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<ValidationIssue>) {
     let Some(owner) = program.files[file].contract else {

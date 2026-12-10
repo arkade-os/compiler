@@ -5,13 +5,13 @@ use crate::front::constants;
 use crate::front::program::body::{Expr, ExprId, Res};
 use crate::front::program::ty::Ty as HirTy;
 use crate::front::program::DefKind;
+use crate::front::syntax::ast::{AssetLookupSource, GroupIOSource};
 use crate::language::builtins::{Builtin, Lowering};
 use crate::language::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
     TxProperty,
 };
 use crate::middle::ir::{Check, InstKind, Literal, RegionId, Ty, ValueId};
-use crate::models::{AssetLookupSource, GroupIOSource};
 use crate::vm::Opcode;
 
 impl Lowerer<'_, '_> {

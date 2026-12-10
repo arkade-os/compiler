@@ -15,6 +15,8 @@ use crate::front::program::body::{
 use crate::front::program::body::{StmtId, Target};
 use crate::front::program::ty::Ty as HirTy;
 use crate::front::program::{Binding, DefId, DefKind, FileId, Instance, Program};
+use crate::front::syntax::ast;
+use crate::front::syntax::ast::{group_io_source, GroupIOSource, Segment};
 use crate::front::types::typeck::Types;
 use crate::language::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::language::properties::{GroupIoProperty, GroupProperty};
@@ -22,7 +24,6 @@ use crate::middle::ir;
 use crate::middle::ir::{
     FuncId, Function, InstId, InstKind, Literal, Module, RegionId, Ty, ValueId,
 };
-use crate::models::{self, group_io_source, GroupIOSource, Segment};
 use crate::vm::Opcode;
 
 /// A value split into its leaves, or the types of one.
@@ -1366,7 +1367,7 @@ pub(crate) fn layout(program: &Program, ty: &HirTy) -> Result<Tree<Ty>> {
                 })
                 .collect::<Result<_>>()?,
         ),
-        HirTy::Builtin(name) => match models::builtin_struct_fields(name) {
+        HirTy::Builtin(name) => match ast::builtin_struct_fields(name) {
             Some(fields) => Tree::Fields(
                 (fields.iter())
                     .map(|(name, ty)| {

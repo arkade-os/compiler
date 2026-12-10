@@ -3,7 +3,7 @@
 use super::ValidationError;
 use crate::diagnostics::lints::AttributeKind as Kind;
 use crate::diagnostics::Span;
-use crate::models::{Attribute, AttributeArg};
+use crate::front::syntax::ast::{Attribute, AttributeArg};
 
 /// Why `attribute` is malformed: an unknown attribute, no lint, or text other than one closing
 /// reason, which `@allow` and `@expect` require.

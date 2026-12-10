@@ -11,12 +11,11 @@ const LAYERS: &[(&str, usize)] = &[
     ("session", 0),
     ("vm", 1),
     ("language", 2),
-    ("models", 3),
     ("front", 4),
     ("middle", 6),
     ("back", 7),
-    ("compiler", 8),
-    ("symbols", 9),
+    ("compiler", 9),
+    ("products", 8),
     ("lib", 10),
     ("main", 10),
     ("wasm", 10),
@@ -25,9 +24,10 @@ const LAYERS: &[(&str, usize)] = &[
 /// Imports against the layering that the restructuring has yet to remove.
 const PENDING: &[(&str, &str)] = &[
     ("back", "compiler"),
+    ("back", "products"),
     ("front", "back"),
     ("front", "compiler"),
-    ("front", "symbols"),
+    ("front", "products"),
 ];
 
 fn layer(module: &str) -> usize {

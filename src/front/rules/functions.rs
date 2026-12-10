@@ -21,8 +21,8 @@ use crate::language::limits::{
     BRACKET, MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS, MAX_NESTING,
 };
 use crate::language::operators::{BinaryOperator, OperatorClass};
+use crate::language::types::{builtin_struct_fields, TypeName};
 use crate::language::types::{resolved, ArkType};
-use crate::models::{builtin_struct_fields, TypeName};
 use crate::vm::limits::MAX_STACK_ITEMS;
 
 pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<ValidationIssue>) {

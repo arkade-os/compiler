@@ -5,5 +5,5 @@ pub mod lints;
 pub(crate) mod program;
 pub(crate) mod rules;
 pub(crate) mod sources;
-pub(crate) mod syntax;
+pub mod syntax;
 pub(crate) mod types;

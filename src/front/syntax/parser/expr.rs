@@ -8,9 +8,9 @@ use pest::iterators::Pair;
 use super::error::{ParseError, Result};
 use super::{casts, introspection, Rule};
 use crate::diagnostics::Span;
+use crate::front::syntax::ast::{ExprKind, Expression, Path};
 use crate::language::builtins;
 use crate::language::operators::{BinaryOperator, UnaryOperator};
-use crate::models::{ExprKind, Expression, Path};
 
 pub(crate) fn is_operator_level(rule: Rule) -> bool {
     matches!(

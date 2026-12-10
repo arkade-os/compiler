@@ -9,10 +9,10 @@ use super::error::{ParseError, Result};
 use super::{expr, Rule};
 use crate::compiler::error::CompileError;
 use crate::diagnostics::Span;
-use crate::language::builtins;
-use crate::models::{
+use crate::front::syntax::ast::{
     ExprKind, Expression, HashFn, NamedTapscript, TapCheck, TapKey, TapRequire, TimeUnit,
 };
+use crate::language::builtins;
 
 pub(crate) fn function_pair_is_tapscript(pair: &Pair<Rule>) -> bool {
     pair.clone()
@@ -362,8 +362,8 @@ fn parse_tap_key(pair: Pair<Rule>) -> Result<TapKey> {
 mod tests {
     //! Parser-level tests for the `tapscript` modifier: AST routing, not ABI output.
     use crate::compiler::error::CompileErrorKind;
+    use crate::front::syntax::ast::{Contract, HashFn, KeyExpr, Path, TapItem, TapOperand};
     use crate::front::syntax::parser::ParseError;
-    use crate::models::{Contract, HashFn, KeyExpr, Path, TapItem, TapOperand};
 
     fn parse(src: &str) -> Contract {
         super::super::parse(src).expect("parse should succeed")

@@ -1,7 +1,7 @@
 use crate::common;
+use arkade_compiler::artifact::{ContractJson, SourceRange};
 use arkade_compiler::compile_sources_with_options;
 use arkade_compiler::diagnostics::offset;
-use arkade_compiler::models::{ContractJson, SourceRange};
 use std::collections::BTreeMap;
 
 const FEES: &str =

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Parameter, StructDefinition};
+use crate::front::syntax::ast::{Parameter, StructDefinition};
 
 fn is_false(value: &bool) -> bool {
     !*value

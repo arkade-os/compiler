@@ -2,8 +2,8 @@
 //! Types use source syntax; `T[]` is an array of `T` whose length every `[]` operand of a call
 //! shares. Builtins with a non-positional check (`cast`, `tunnel`) are validated by hand.
 
+use crate::front::syntax::ast::OperandDomainError;
 use crate::language::builtins;
-use crate::models::OperandDomainError;
 
 pub(crate) const BUILTIN_SIGNATURES: &[(&str, &[&str])] = &[
     ("tx.packet", &["int"]),
@@ -80,8 +80,8 @@ pub(crate) fn find(name: &str) -> Option<Vec<&'static str>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::language::types;
     use crate::language::types::ArkType;
-    use crate::models;
 
     #[test]
     fn every_signature_is_unique_with_known_types() {
@@ -97,7 +97,7 @@ mod tests {
             for declared in *params {
                 let element = declared.strip_suffix("[]").unwrap_or(declared);
                 let known = match ArkType::parse(element) {
-                    ArkType::Struct(name) => models::builtin_struct_fields(&name).is_some(),
+                    ArkType::Struct(name) => types::builtin_struct_fields(&name).is_some(),
                     parsed => parsed != ArkType::Unknown,
                 };
                 assert!(known, "{name}: unknown type '{declared}'");

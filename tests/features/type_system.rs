@@ -13,8 +13,8 @@
 //! Type errors are fatal; `ContractJson.warnings` carries only non-type issues.
 
 use crate::common;
+use arkade_compiler::artifact::ContractJson;
 use arkade_compiler::compile;
-use arkade_compiler::models::ContractJson;
 use std::collections::BTreeMap;
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────

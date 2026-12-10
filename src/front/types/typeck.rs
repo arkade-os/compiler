@@ -8,9 +8,9 @@ use crate::front::program::body::{
 };
 use crate::front::program::ty::Ty;
 use crate::front::program::{DefId, Program};
+use crate::front::syntax::ast::{group_io_source, GroupIOSource, Segment};
 use crate::language::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::language::properties::GroupIoProperty;
-use crate::models::{group_io_source, GroupIOSource, Segment};
 
 #[derive(Default)]
 pub(crate) struct Types {

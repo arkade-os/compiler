@@ -10,13 +10,14 @@ use std::{error, fmt};
 use crate::compiler::error::{CompileError, CompileErrorKind, InternalError};
 use crate::diagnostics::Span;
 use crate::front::program::{DefId, DefKind, Program};
+use crate::front::syntax::ast;
+use crate::front::syntax::ast::{
+    digest_accepts, Contract, HashFn, KeyExpr, NamedTapscript, Parameter, Path, TapItem,
+    TapOperand, TimeUnit, OPERATOR, OPERATOR_EXIT_DELAY,
+};
 use crate::front::types::legacy_ast;
 use crate::language::types::{bytes_of_width, ArkType};
-use crate::models::{
-    self, digest_accepts, AbiFunctionGroup, AbiLeaf, ArkadeScript, Contract, HashFn, KeyExpr,
-    NamedTapscript, Parameter, Path, TapItem, TapOperand, TimeUnit, WitnessElement, OPERATOR,
-    OPERATOR_EXIT_DELAY,
-};
+use crate::products::artifact::{AbiFunctionGroup, AbiLeaf, ArkadeScript, WitnessElement};
 use crate::vm::limits::MAX_STACK_ITEMS;
 use crate::vm::{
     OP_CHECKLOCKTIMEVERIFY, OP_CHECKSEQUENCEVERIFY, OP_CHECKSIG, OP_CHECKSIGVERIFY, OP_DROP,
@@ -1176,7 +1177,7 @@ fn resolve_constructor_field_placeholders(
         .iter()
         .map(|parameter| {
             let access = Path::new(&parameter.name);
-            models::flatten_value(&access, &parameter.param_type, &contract.structs)
+            ast::flatten_value(&access, &parameter.param_type, &contract.structs)
         })
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
@@ -1221,7 +1222,7 @@ mod tests {
     use super::*;
     use crate::compiler::compile;
     use crate::diagnostics::Span;
-    use crate::models::{Contract, Function, Parameter, Path};
+    use crate::front::syntax::ast::{Contract, Function, Parameter, Path};
 
     fn ts(items: Vec<TapItem>) -> NamedTapscript {
         NamedTapscript {

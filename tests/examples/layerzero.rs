@@ -1,5 +1,5 @@
+use arkade_compiler::artifact::ContractJson;
 use arkade_compiler::compile_sources;
-use arkade_compiler::models::ContractJson;
 use arkade_compiler::vm::{
     OP_CHECKSIG, OP_CHECKSIGFROMSTACK, OP_EQUALVERIFY, OP_FINDASSETGROUPBYASSETID,
     OP_INSPECTASSETGROUPSUM, OP_INSPECTINASSETLOOKUP, OP_INSPECTINPUTARKADESCRIPTHASH,

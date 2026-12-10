@@ -4,12 +4,13 @@ use std::{error, fmt};
 
 use crate::diagnostics::codes::ErrorCode;
 use crate::diagnostics::Span;
+use crate::front::syntax::ast::{LayoutError, LoopRangeError, OperandDomainError, Path};
 use crate::language::constants::ConstantError;
 use crate::language::limits::{
     MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS, MAX_NESTING,
 };
 use crate::language::operators::{BinaryOperator, OperatorClass, UnaryOperator};
-use crate::models::{LayoutError, LoopRangeError, OperandDomainError, Path, TypeName};
+use crate::language::types::TypeName;
 use crate::vm::limits::MAX_STACK_ITEMS;
 
 use super::ValidationIssue;

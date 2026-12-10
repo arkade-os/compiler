@@ -11,7 +11,7 @@ use std::result;
 use crate::front::program::body::{Body, Expr, ExprId, Res, Root, Type};
 use crate::front::program::{Binding, DefId, DefKind, Instance, Program};
 use crate::language::constants::{self, ConstantError};
-use crate::models::TypeName;
+use crate::language::types::TypeName;
 
 type Result<T> = result::Result<T, ConstantError>;
 

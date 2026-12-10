@@ -6,7 +6,7 @@
 use crate::diagnostics::{Diagnostic, Span};
 use crate::front::program;
 use crate::front::rules::body::Checker;
-use crate::models::{Contract, NamedTapscript, TapItem, TapOperand};
+use crate::front::syntax::ast::{Contract, NamedTapscript, TapItem, TapOperand};
 
 pub(crate) mod attributes;
 mod expressions;

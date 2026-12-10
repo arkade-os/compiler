@@ -6,8 +6,8 @@ use std::fmt;
 
 use crate::diagnostics::Span;
 use crate::front::program;
+use crate::front::syntax::ast::{group_io_source, RESERVED_PLACEHOLDERS};
 use crate::language::types::ArkType;
-use crate::models::{group_io_source, RESERVED_PLACEHOLDERS};
 
 mod assets;
 mod attributes;
@@ -263,13 +263,15 @@ mod tests {
 
     use super::*;
     use crate::diagnostics::Span;
+    use crate::front::syntax::ast;
+    use crate::front::syntax::ast::ExprKind;
+    use crate::front::syntax::ast::{Contract, Function, Parameter};
+    use crate::front::syntax::ast::{LocatedStatement, Statement};
     use crate::front::syntax::parser;
     use crate::language::builtins;
-    use crate::models::ContractJson;
-    use crate::models::ExprKind;
-    use crate::models::{self, ARTIFACT_FORMAT_VERSION};
-    use crate::models::{AbiFunctionGroup, AbiLeaf, Contract, Function, Parameter, WitnessElement};
-    use crate::models::{LocatedStatement, Statement};
+    use crate::products::artifact::ContractJson;
+    use crate::products::artifact::ARTIFACT_FORMAT_VERSION;
+    use crate::products::artifact::{AbiFunctionGroup, AbiLeaf, WitnessElement};
 
     #[test]
     fn output_validation_checks_constructor_placeholders() {
@@ -512,8 +514,8 @@ contract Demo() {
                     ExprKind::Builtin {
                         builtin: builtins::find("checkSig").unwrap(),
                         args: vec![
-                            ExprKind::Name(models::Path::from_key("ownerSig")).into(),
-                            ExprKind::Name(models::Path::from_key("owner")).into(),
+                            ExprKind::Name(ast::Path::from_key("ownerSig")).into(),
+                            ExprKind::Name(ast::Path::from_key("owner")).into(),
                         ],
                     }
                     .into(),
@@ -549,13 +551,13 @@ contract Demo() {
         // Without an else, the false path has no require() and the spend trivially passes.
         let mut contract = make_contract("BarePath");
         contract.functions[0].statements = vec![located(Statement::IfElse {
-            condition: ExprKind::Name(models::Path::from_key("flag")).into(),
+            condition: ExprKind::Name(ast::Path::from_key("flag")).into(),
             then_body: vec![located(Statement::Require(
                 ExprKind::Builtin {
                     builtin: builtins::find("checkSig").unwrap(),
                     args: vec![
-                        ExprKind::Name(models::Path::from_key("ownerSig")).into(),
-                        ExprKind::Name(models::Path::from_key("owner")).into(),
+                        ExprKind::Name(ast::Path::from_key("ownerSig")).into(),
+                        ExprKind::Name(ast::Path::from_key("owner")).into(),
                     ],
                 }
                 .into(),
@@ -577,15 +579,15 @@ contract Demo() {
                 ExprKind::Builtin {
                     builtin: builtins::find("checkSig").unwrap(),
                     args: vec![
-                        ExprKind::Name(models::Path::from_key("ownerSig")).into(),
-                        ExprKind::Name(models::Path::from_key("owner")).into(),
+                        ExprKind::Name(ast::Path::from_key("ownerSig")).into(),
+                        ExprKind::Name(ast::Path::from_key("owner")).into(),
                     ],
                 }
                 .into(),
             ))
         };
         contract.functions[0].statements = vec![located(Statement::IfElse {
-            condition: ExprKind::Name(models::Path::from_key("flag")).into(),
+            condition: ExprKind::Name(ast::Path::from_key("flag")).into(),
             then_body: vec![req()],
             else_body: Some(vec![req()]),
         })];
@@ -698,7 +700,7 @@ contract Demo() {
                     if *expression.ty() == ArkType::Unknown {
                         found.push(expression.span);
                     }
-                    pending.extend(models::child_exprs(expression));
+                    pending.extend(ast::child_exprs(expression));
                 }
                 match &located.statement {
                     Statement::IfElse {

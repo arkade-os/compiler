@@ -1,6 +1,6 @@
 use crate::common;
-use arkade_compiler::models::ExprKind;
-use arkade_compiler::models::Statement;
+use arkade_compiler::ast::ExprKind;
+use arkade_compiler::ast::Statement;
 use arkade_compiler::{analyze, compile_sources_with_options, CompileOptions, Severity};
 use std::collections::BTreeMap;
 use std::error::Error;

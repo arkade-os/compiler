@@ -5,7 +5,7 @@ use pest::iterators::Pair;
 use super::error::Result;
 use super::{expr, Rule};
 use crate::diagnostics::Span;
-use crate::models::{ExprKind, Expression};
+use crate::front::syntax::ast::{ExprKind, Expression};
 
 /// Whether a one-argument call of `name` is a cast; no function can be named after a cast type.
 pub(crate) fn is_cast(name: &str) -> bool {

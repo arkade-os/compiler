@@ -9,7 +9,7 @@ use crate::front::program::body::{Body, BodySourceMap, ExprId, Local, LocalId, S
 use crate::front::syntax::parser;
 use crate::front::types::typeck::Types;
 use crate::language::types::ArkType;
-use crate::models::TypeName;
+use crate::language::types::TypeName;
 use crate::support::arena::Arena;
 
 /// What a [`Definition`] declares.

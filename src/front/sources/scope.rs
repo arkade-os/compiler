@@ -9,9 +9,10 @@ use crate::compiler::error::CompileError;
 use crate::diagnostics::Span;
 use crate::front::program::body::{Body, BodySourceMap, Expr, ExprId, Res, Stmt, StmtId};
 use crate::front::program::{DefId, DefKind, FileId, Program};
+use crate::front::syntax::ast;
 use crate::front::types::typeck::Types;
 use crate::language::types::ArkType;
-use crate::models::{self, TypeName};
+use crate::language::types::TypeName;
 
 type Result<T = (), E = CompileError> = result::Result<T, E>;
 
@@ -162,7 +163,7 @@ impl Scope<'_> {
         let declared = self
             .named(base)
             .is_some_and(|def| self.program.defs[def].kind == DefKind::Struct);
-        if models::is_builtin_type(base) || models::is_builtin_struct(base) || declared {
+        if ast::is_builtin_type(base) || ast::is_builtin_struct(base) || declared {
             return Ok(());
         }
         let import = self.unlisted.get(base).cloned();
@@ -258,7 +259,7 @@ impl Scope<'_> {
                 name: Some(name), ..
             } => {
                 self.known_type(&TypeName::Named(name.clone()))?;
-                if models::is_builtin_type(name) {
+                if ast::is_builtin_type(name) {
                     return Err(LoadError::NotStructType { name: name.clone() });
                 }
             }

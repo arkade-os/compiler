@@ -5,9 +5,10 @@ use super::{Finding, FindingKind};
 use crate::front::program::body::{Expr, ExprId, Res};
 use crate::front::program::{DefKind, FileId, Program};
 use crate::front::rules::body::{checkers, Checker};
+use crate::front::syntax::ast::{Contract, HashFn, KeyExpr, TapItem};
 use crate::language::operators::BinaryOperator;
 use crate::language::types::ArkType;
-use crate::models::{Contract, HashFn, KeyExpr, TapItem, TypeName};
+use crate::language::types::TypeName;
 
 pub(super) fn check(
     contract: &Contract,

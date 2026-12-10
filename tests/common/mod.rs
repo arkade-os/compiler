@@ -9,9 +9,9 @@
     reason = "each test binary compiles its own copy and uses only some helpers"
 )]
 
+use arkade_compiler::artifact::{AbiFunctionGroup, AbiLeaf, ContractJson};
 use arkade_compiler::lints::Category;
 use arkade_compiler::lints::Lint;
-use arkade_compiler::models::{AbiFunctionGroup, AbiLeaf, ContractJson};
 
 /// Settings with `optimize` set, built as a crate outside the compiler must build them.
 pub fn options(optimize: bool) -> arkade_compiler::CompileOptions {

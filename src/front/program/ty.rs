@@ -5,9 +5,11 @@ use std::collections::HashMap;
 
 use super::body::{ArrayLen, LocalId, Operator, Place, Res, Type};
 use super::{DefId, DefKind, FileId, Program};
+use crate::front::syntax::ast;
+use crate::front::syntax::ast::{group_io_source, Segment};
 use crate::language::properties::GroupProperty;
 use crate::language::types::ArkType;
-use crate::models::{self, group_io_source, ArraySize, Segment, TypeName};
+use crate::language::types::{ArraySize, TypeName};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ty {
@@ -47,7 +49,7 @@ impl Ty {
                 "int" => Ty::Int,
                 "bool" => Ty::Bool,
                 "AssetGroup" => Ty::AssetGroup,
-                name if models::is_builtin_struct(name) => Ty::Builtin(name.to_string()),
+                name if ast::is_builtin_struct(name) => Ty::Builtin(name.to_string()),
                 _ => Ty::Unknown,
             },
         }
@@ -127,7 +129,7 @@ impl Program {
                 let field = self.member(*def, DefKind::Field, field);
                 field.map_or(Ty::Unknown, |field| self.def_ty(field))
             }
-            Ty::Builtin(name) => models::builtin_struct_fields(name)
+            Ty::Builtin(name) => ast::builtin_struct_fields(name)
                 .and_then(|fields| fields.iter().find(|(name, _)| *name == field))
                 .map_or(Ty::Unknown, |(_, ty)| Ty::parse(ty)),
             _ => Ty::Unknown,

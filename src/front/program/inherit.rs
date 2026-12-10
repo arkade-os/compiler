@@ -8,7 +8,8 @@ use super::body::{Body, BodySourceMap, Expr, Place, Res, Root};
 use super::{lower, DefId, DefKind, FileId, Program, SourceFile};
 use crate::diagnostics::Span;
 use crate::front::constants;
-use crate::models::{self, Expression, TapCheck, TapKey};
+use crate::front::syntax::ast;
+use crate::front::syntax::ast::{Expression, TapCheck, TapKey};
 
 /// An entry of a contract's `is` clause.
 pub(crate) struct Base {
@@ -47,7 +48,7 @@ impl Program {
             return;
         };
         let scope = &self.files[file].scope;
-        let resolve = |bases: &[models::Base]| -> Vec<Base> {
+        let resolve = |bases: &[ast::Base]| -> Vec<Base> {
             let bases = bases.iter().map(|base| Base {
                 name: base.name.clone(),
                 span: base.span,

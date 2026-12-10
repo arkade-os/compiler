@@ -19,13 +19,15 @@ use crate::front::program::body::{
 };
 use crate::front::program::ty::Ty;
 use crate::front::program::{self, DefId, DefKind, FileId, Instance, Program};
+use crate::front::syntax::ast;
+use crate::front::syntax::ast::{group_io_source, GroupIOSource, Path, Segment};
 use crate::front::types::typeck::{self, Types};
 use crate::language::builtins;
 use crate::language::constants::ConstantError;
 use crate::language::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::language::properties::{GroupIoProperty, GroupProperty};
+use crate::language::types::TypeName;
 use crate::language::types::{resolved, ArkType};
-use crate::models::{self, group_io_source, GroupIOSource, Path, Segment, TypeName};
 use crate::vm::assembly::Op;
 
 /// Where a binding comes from, which decides whether an assignment may change it.
@@ -430,9 +432,9 @@ impl<'a> Checker<'a> {
                     _ => None,
                 };
                 let error = match range {
-                    None => Some(models::LoopRangeError::NotConstant),
+                    None => Some(ast::LoopRangeError::NotConstant),
                     Some((start, end)) if start > end => {
-                        Some(models::LoopRangeError::Reversed { start, end })
+                        Some(ast::LoopRangeError::Reversed { start, end })
                     }
                     Some(_) => None,
                 };
@@ -519,7 +521,7 @@ impl<'a> Checker<'a> {
             Expr::OutputIntrospection { property, .. } => Some(property.value_type()),
             _ => None,
         };
-        result.filter(|result| models::builtin_struct_fields(result).is_some())
+        result.filter(|result| ast::builtin_struct_fields(result).is_some())
     }
 
     fn assign(
@@ -1797,7 +1799,7 @@ impl<'a> Checker<'a> {
         context: ValueContext,
         issues: &mut Vec<ValidationIssue>,
     ) {
-        let declared: Option<Vec<(String, TypeName)>> = match models::builtin_struct_fields(name) {
+        let declared: Option<Vec<(String, TypeName)>> = match ast::builtin_struct_fields(name) {
             Some(native) => Some(
                 (native.iter())
                     .map(|(name, ty)| (name.to_string(), TypeName::parse(ty)))

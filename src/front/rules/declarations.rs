@@ -11,8 +11,10 @@ use crate::front::program::body::{
     Body, BodySourceMap, Local, LocalId, Res, Root, Stmt, StmtId, Type,
 };
 use crate::front::program::{DefId, DefKind, FileId, Program};
+use crate::front::syntax::ast;
+use crate::front::syntax::ast::RESERVED_NAMES;
 use crate::front::syntax::parser;
-use crate::models::{self, TypeName, RESERVED_NAMES};
+use crate::language::types::TypeName;
 use crate::support::arena::Arena;
 
 pub(super) struct Declarations<'a> {
@@ -72,7 +74,7 @@ impl<'a> Declarations<'a> {
         let mut names = HashSet::new();
         for &definition in structs {
             let name = self.name(definition);
-            if models::is_builtin_type(name) || models::is_builtin_struct(name) {
+            if ast::is_builtin_type(name) || ast::is_builtin_struct(name) {
                 let name = name.clone();
                 let span = self.span(definition);
                 issues.push(ValidationError::StructCollidesWithBuiltin { name }.at(span));
@@ -407,5 +409,5 @@ impl<'a> Input<'a> {
 }
 
 fn builtin(name: &str) -> bool {
-    models::is_builtin_type(name) || models::is_builtin_struct(name)
+    ast::is_builtin_type(name) || ast::is_builtin_struct(name)
 }

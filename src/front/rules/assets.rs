@@ -6,7 +6,7 @@ use super::error::ValueContext;
 use super::{locate, ValidationIssue};
 use crate::front::program::body::{Expr, ExprId, StmtId};
 use crate::front::program::{FileId, Program};
-use crate::models::TypeName;
+use crate::language::types::TypeName;
 
 /// Catches at compile time what the operator's `popAssetID` check would reject when the script
 /// runs.

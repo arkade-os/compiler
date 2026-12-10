@@ -7,7 +7,7 @@ use serde_json::{json, Value as Json};
 
 use super::*;
 use crate::front::sources::{self, Analysis};
-use crate::models::ContractJson;
+use crate::products::artifact::ContractJson;
 use crate::CompileOptions;
 
 /// Test keys the VM side derives as `fixedPrivateKey(KEY_BASE + n)`.

@@ -11,10 +11,11 @@ use super::body::{Body, Expr, ExprId, LocalId, Place, Res, Stmt, StmtId, Target}
 use super::ty::Ty;
 use super::typeck::Types;
 use super::{DefId, DefKind, Program};
+use crate::front::syntax::ast;
+use crate::front::syntax::ast::Segment;
 use crate::language::builtins::Builtin;
 use crate::language::operators::{BinaryOperator, UnaryOperator};
 use crate::language::properties::{InputProperty, OutputProperty, ThisProperty, TxProperty};
-use crate::models::{self, Segment};
 
 const MAX_ELEMENT: usize = 520;
 /// Unix times the operator's clock is past and not yet at, 2023 and 2100.
@@ -141,7 +142,7 @@ fn fields(program: &Program, ty: &Ty) -> Option<Vec<(String, Ty)>> {
             Some(fields.collect())
         }
         Ty::Builtin(name) => {
-            let fields = models::builtin_struct_fields(name)?.iter();
+            let fields = ast::builtin_struct_fields(name)?.iter();
             Some(fields.map(|(n, t)| (n.to_string(), Ty::parse(t))).collect())
         }
         _ => None,

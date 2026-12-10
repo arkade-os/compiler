@@ -29,7 +29,7 @@ This is a Cargo workspace whose only member is the compiler crate at the reposit
 
 - `src/front/syntax/parser/grammar.pest` defines the language grammar.
 - `src/front/syntax/parser/` maps source text into the AST.
-- `src/models/mod.rs` contains AST and public artifact models.
+- `src/front/syntax/ast.rs` contains the AST; `src/products/artifact/` the public artifact models.
 - `src/compiler/` emits Arkade Script and tapscript assembly.
 - `src/front/types/` types every expression once; `src/front/rules/` enforces semantic and artifact invariants.
 - `src/main.rs`, `src/lib.rs`, and `src/wasm.rs` expose the CLI, Rust API, and optional WASM API.
@@ -47,7 +47,7 @@ Language changes commonly cross the grammar, parser, models, types or validator,
 
 PEG alternative order changes parsing behavior. Review nearby alternatives and add focused parser coverage when editing `src/front/syntax/parser/grammar.pest`.
 
-Treat public artifact shapes in `src/models/mod.rs`, assembly generation in `src/compiler/`, dependencies in `Cargo.toml`, and deployment workflows as high-risk interfaces. Check downstream consumers and compatibility before changing them.
+Treat public artifact shapes in `src/products/artifact/`, assembly generation in `src/compiler/`, dependencies in `Cargo.toml`, and deployment workflows as high-risk interfaces. Check downstream consumers and compatibility before changing them.
 
 Keep the compiler's public APIs aligned: a change to the Rust API in `src/lib.rs`, the WASM bindings in `src/wasm.rs`, or the npm wrapper in `npm/src/` must update the other layers, the playground, and their tests in the same change.
 

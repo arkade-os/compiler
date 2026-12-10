@@ -4,7 +4,7 @@ use std::fmt;
 use std::ops::Deref;
 use std::vec;
 
-use super::{Parameter, StructDefinition, TypeName};
+pub use super::declarations::*;
 use crate::diagnostics::Span;
 use crate::language::builtins::Builtin;
 use crate::language::operators::{BinaryOperator, UnaryOperator};
@@ -975,7 +975,7 @@ pub fn expression_result_struct(expression: &Expression) -> Option<&'static str>
         ExprKind::OutputIntrospection { property, .. } => Some(property.value_type()),
         _ => None,
     }
-    .filter(|result| super::builtin_struct_fields(result).is_some())
+    .filter(|result| builtin_struct_fields(result).is_some())
 }
 
 /// Generates the shared and mutable traversals from one list of each variant's

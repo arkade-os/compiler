@@ -14,13 +14,18 @@ use crate::front::lints::{self, Lints};
 use crate::front::program;
 use crate::front::rules;
 use crate::front::sources;
+use crate::front::syntax::ast;
+use crate::front::syntax::ast::{
+    Contract, Function, LocatedStatement, Parameter, Path, Statement, StructDefinition,
+    RESERVED_PLACEHOLDERS,
+};
 use crate::front::types::legacy_ast;
 use crate::language::types::ArkType;
+use crate::language::types::TypeName;
 use crate::middle::{ir, lowering};
-use crate::models::{
-    self, ArkadeScript, CompilerInfo, Contract, ContractJson, Cost, Function, FunctionInput,
-    LocatedStatement, Parameter, Path, SourceBundle, SourceRange, Statement, StructDefinition,
-    TypeName, ARTIFACT_FORMAT_VERSION, RESERVED_PLACEHOLDERS,
+use crate::products::artifact::{
+    ArkadeScript, CompilerInfo, ContractJson, Cost, FunctionInput, SourceBundle, SourceRange,
+    ARTIFACT_FORMAT_VERSION,
 };
 use crate::vm::assembly::{Op, Spanned};
 use crate::vm::Opcode;
@@ -501,8 +506,7 @@ fn arkade_script_for(
     let peak = script.peak;
     let mut widths = HashMap::new();
     for parameter in constructor_parameters {
-        for leaf in
-            models::flatten_value(&Path::new(&parameter.name), &parameter.param_type, structs)?
+        for leaf in ast::flatten_value(&Path::new(&parameter.name), &parameter.param_type, structs)?
         {
             let width = match leaf.leaf_type.ark_type() {
                 ArkType::Signature => 64,
@@ -672,7 +676,7 @@ fn for_each_expanded_param(
     structs: &[StructDefinition],
     mut f: impl FnMut(String, Path, TypeName),
 ) -> Result<()> {
-    for leaf in models::flatten_value(&Path::new(&param.name), &param.param_type, structs)? {
+    for leaf in ast::flatten_value(&Path::new(&param.name), &param.param_type, structs)? {
         f(leaf.emitted_name, leaf.access, leaf.leaf_type);
     }
     Ok(())

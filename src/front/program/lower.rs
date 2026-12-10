@@ -9,11 +9,12 @@ use super::body::{
 };
 use super::{DefId, DefKind, FileId, Program};
 use crate::diagnostics::Span;
-use crate::models::{
-    self, ArraySize, AssignmentTarget, ExprKind, Expression, Function, LocatedStatement,
-    NamedTapscript, Parameter, Path, Segment, Statement, TapKey, TypeName, OPERATOR,
-    OPERATOR_EXIT_DELAY,
+use crate::front::syntax::ast;
+use crate::front::syntax::ast::{
+    AssignmentTarget, ExprKind, Expression, Function, LocatedStatement, NamedTapscript, Parameter,
+    Path, Segment, Statement, TapKey, OPERATOR, OPERATOR_EXIT_DELAY,
 };
+use crate::language::types::{ArraySize, TypeName};
 use crate::support::arena::Arena;
 
 /// The body of `function`, a member of `owner` in `file`.
@@ -459,9 +460,7 @@ impl<'a> Lowerer<'a> {
 
     fn ty(&mut self, ty: &TypeName) -> Type {
         match ty {
-            TypeName::Named(name)
-                if models::is_builtin_type(name) || models::is_builtin_struct(name) =>
-            {
+            TypeName::Named(name) if ast::is_builtin_type(name) || ast::is_builtin_struct(name) => {
                 Type::Builtin(name.clone())
             }
             TypeName::Named(name) => Type::Struct(self.global(name)),
@@ -527,9 +526,9 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn check(&mut self, check: &models::TapCheck) -> TapCheck {
+    fn check(&mut self, check: &ast::TapCheck) -> TapCheck {
         match check {
-            models::TapCheck::Hash {
+            ast::TapCheck::Hash {
                 hash_fn,
                 preimage,
                 hash,
@@ -538,7 +537,7 @@ impl<'a> Lowerer<'a> {
                 preimage: self.expr(preimage),
                 hash: self.expr(hash),
             },
-            models::TapCheck::Timelock {
+            ast::TapCheck::Timelock {
                 relative,
                 value,
                 unit,
@@ -547,7 +546,7 @@ impl<'a> Lowerer<'a> {
                 value: self.expr(value),
                 unit: *unit,
             },
-            models::TapCheck::Sig { keys, sigs } => TapCheck::Sig {
+            ast::TapCheck::Sig { keys, sigs } => TapCheck::Sig {
                 keys: keys.iter().map(|key| self.key(key)).collect(),
                 sigs: self.exprs(sigs),
             },

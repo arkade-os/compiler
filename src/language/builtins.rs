@@ -788,12 +788,12 @@ fn documented() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::language::types;
     use crate::language::types::ArkType;
-    use crate::models;
 
     fn known(ty: &str) -> bool {
         match ArkType::parse(ty) {
-            ArkType::Struct(name) => models::builtin_struct_fields(&name).is_some(),
+            ArkType::Struct(name) => types::builtin_struct_fields(&name).is_some(),
             parsed => parsed != ArkType::Unknown,
         }
     }

@@ -1,5 +1,5 @@
+use arkade_compiler::artifact::ContractJson;
 use arkade_compiler::compile_file;
-use arkade_compiler::models::ContractJson;
 use arkade_compiler::vm::{
     OP_CHECKSEQUENCEVERIFY, OP_CHECKSIG, OP_CHECKSIGFROMSTACK, OP_CHECKTIME, OP_INSPECTLOCKTIME,
     OP_INSPECTNUMINPUTS, OP_INSPECTOUTPUTSCRIPTPUBKEY, OP_SHA256,

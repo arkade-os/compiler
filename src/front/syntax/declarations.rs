@@ -1,18 +1,14 @@
-//! The AST and artifact models, declared type names, and the flattening of a typed value
-//! into its scalar leaves.
+//! Declarations the syntax tree and the artifact share, and the flattening of a typed value into
+//! its scalar leaves.
 
 use serde::{Deserialize, Serialize};
 
+use super::ast::{LayoutError, Path};
 use crate::diagnostics::Span;
-
-mod artifact;
-mod ast;
 
 pub use crate::language::types::{
     builtin_struct_fields, is_builtin_struct, is_builtin_type, ArraySize, TypeName,
 };
-pub use artifact::*;
-pub use ast::*;
 
 /// Parameter in a contract or function
 #[derive(Serialize, Deserialize, Debug, Clone)]

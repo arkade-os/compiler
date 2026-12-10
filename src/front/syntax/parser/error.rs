@@ -5,8 +5,8 @@ use std::{error, fmt, result};
 use pest::error::Error as PestError;
 
 use super::Rule;
+use crate::front::syntax::ast::Path;
 use crate::language::properties::InputProperty;
-use crate::models::Path;
 
 pub(crate) type Result<T, E = ParseError> = result::Result<T, E>;
 

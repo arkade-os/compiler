@@ -1,6 +1,6 @@
 use crate::common;
 use crate::common::compile_unoptimized as compile;
-use arkade_compiler::models::ContractJson;
+use arkade_compiler::artifact::ContractJson;
 use arkade_compiler::vm::OP_CHECKSIG;
 use arkade_compiler::vm::{
     OP_ADD, OP_CAT, OP_CHECKSIGFROMSTACK, OP_NUMNOTEQUAL, OP_PUT, OP_VERIFY, OP_WITHIN,

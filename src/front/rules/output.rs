@@ -4,7 +4,9 @@
 use std::collections::HashSet;
 
 use super::ValidationError;
-use crate::models::{self, ContractJson, Path};
+use crate::front::syntax::ast;
+use crate::front::syntax::ast::Path;
+use crate::products::artifact::ContractJson;
 
 pub(crate) fn validate_output(output: &ContractJson) -> Vec<ValidationError> {
     let mut issues = Vec::new();
@@ -18,7 +20,7 @@ pub(crate) fn validate_output(output: &ContractJson) -> Vec<ValidationError> {
     let placeholders: Result<HashSet<_>, _> = output
         .parameters
         .iter()
-        .map(|p| models::flatten_value(&Path::new(&p.name), &p.param_type, &output.structs))
+        .map(|p| ast::flatten_value(&Path::new(&p.name), &p.param_type, &output.structs))
         .flat_map(|leaves| match leaves {
             Ok(leaves) => leaves
                 .into_iter()

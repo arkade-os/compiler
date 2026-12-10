@@ -5,13 +5,16 @@ use std::collections::HashMap;
 
 use super::DefId;
 use crate::diagnostics::Span;
+use crate::front::syntax::ast::{
+    AssetLookupSource, GroupIOSource, HashFn, Path, Segment, TimeUnit,
+};
 use crate::language::builtins::Builtin;
 use crate::language::operators::{BinaryOperator, UnaryOperator};
 use crate::language::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
     TxProperty,
 };
-use crate::models::{AssetLookupSource, GroupIOSource, HashFn, Path, Segment, TimeUnit, TypeName};
+use crate::language::types::TypeName;
 use crate::support::arena::{Arena, Idx};
 
 pub(crate) type ExprId = Idx<Expr>;
@@ -152,7 +155,7 @@ pub(crate) enum Target {
     Access(ExprId),
 }
 
-/// The AST's expressions, each name resolved; see [`crate::models::ExprKind`] for each one's
+/// The AST's expressions, each name resolved; see [`crate::front::syntax::ast::ExprKind`] for each one's
 /// meaning.
 #[derive(Debug)]
 pub(crate) enum Expr {
@@ -298,7 +301,7 @@ pub(crate) struct TapRequire {
     pub(crate) message: Option<String>,
 }
 
-/// See [`crate::models::TapCheck`].
+/// See [`crate::front::syntax::ast::TapCheck`].
 pub(crate) enum TapCheck {
     Hash {
         hash_fn: HashFn,

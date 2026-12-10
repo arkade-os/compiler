@@ -16,12 +16,12 @@ use crate::diagnostics::{self, Diagnostic, Severity, Span};
 use crate::front::lints::{Level, Levels, Lints};
 use crate::front::program;
 use crate::front::rules;
+use crate::front::syntax::ast;
+use crate::front::syntax::ast::{Contract, ExprKind, Expression, LocatedStatement, Statement};
 use crate::front::syntax::parser;
 use crate::front::syntax::parser::ParseError;
 use crate::language::types::ArkType;
-use crate::models::{
-    self, Contract, ContractJson, ExprKind, Expression, LocatedStatement, SourceBundle, Statement,
-};
+use crate::products::artifact::{ContractJson, SourceBundle};
 use crate::symbols::Symbols;
 
 mod inheritance;
@@ -158,7 +158,7 @@ pub(crate) enum LoadError {
     ConstructorArgumentType {
         contract: String,
         parameter: String,
-        expected: models::TypeName,
+        expected: ast::TypeName,
         got: String,
     },
     Inheritance(inheritance::InheritanceError),
@@ -1484,7 +1484,7 @@ fn load(
                 } = &expression.kind
                 {
                     // Only a bare name can be a library; other groups stay asset groups.
-                    let ExprKind::Name(models::Path {
+                    let ExprKind::Name(ast::Path {
                         root: group,
                         segments,
                     }) = &library.as_ref().kind
@@ -1779,8 +1779,8 @@ fn declare(
     names: &mut BTreeMap<String, Declaration>,
     locals: &mut HashMap<Declaration, String>,
 ) -> Result<(), CompileError> {
-    if models::is_builtin_type(&contract.name)
-        || models::is_builtin_struct(&contract.name)
+    if ast::is_builtin_type(&contract.name)
+        || ast::is_builtin_struct(&contract.name)
         || matches!(contract.name.as_str(), "tx" | "this")
     {
         let name = contract.name.clone();
@@ -1809,21 +1809,21 @@ fn declare(
 
 /// Whether no struct, contract or library can be imported under `alias`.
 fn reserved(alias: &str) -> bool {
-    models::is_builtin_type(alias)
-        || models::is_builtin_struct(alias)
-        || models::RESERVED_PLACEHOLDERS.contains(&alias)
+    ast::is_builtin_type(alias)
+        || ast::is_builtin_struct(alias)
+        || ast::RESERVED_PLACEHOLDERS.contains(&alias)
         || rules::is_reserved_word(alias)
 }
 
 /// Rename the struct in `ty` by `names`.
-fn rename_type(ty: &mut models::TypeName, names: &HashMap<String, String>) {
+fn rename_type(ty: &mut ast::TypeName, names: &HashMap<String, String>) {
     match ty {
-        models::TypeName::Named(name) => {
+        ast::TypeName::Named(name) => {
             if let Some(local) = names.get(name) {
                 *name = local.clone();
             }
         }
-        models::TypeName::Array(element, _) => rename_type(element, names),
+        ast::TypeName::Array(element, _) => rename_type(element, names),
     }
 }
 
@@ -1844,7 +1844,7 @@ fn rename_ark_type(ty: &mut ArkType, names: &HashMap<String, String>) {
 /// another file, names: in its types, struct literals, `new`, `Owner.member` calls and its own
 /// name.
 fn rename_function(
-    function: &mut models::Function,
+    function: &mut ast::Function,
     names: &HashMap<String, String>,
 ) -> Result<(), CompileError> {
     if names.is_empty() {
@@ -1929,8 +1929,8 @@ fn visit_statements(
             | Statement::Require(expr)
             | Statement::LetBinding { value: expr, .. } => visit_expression(expr, visit)?,
             Statement::VarAssign { target, value } => {
-                if let models::AssignmentTarget::ArrayIndex { index, .. }
-                | models::AssignmentTarget::Access(index) = target
+                if let ast::AssignmentTarget::ArrayIndex { index, .. }
+                | ast::AssignmentTarget::Access(index) = target
                 {
                     visit_expression(index, visit)?;
                 }
@@ -1972,7 +1972,7 @@ fn visit_expression(
     expr: &mut Expression,
     visit: &mut impl FnMut(&mut Expression) -> Result<(), LoadError>,
 ) -> Result<(), CompileError> {
-    for child in models::child_exprs_mut(expr) {
+    for child in ast::child_exprs_mut(expr) {
         visit_expression(child, visit)?;
     }
     let span = expr.span;

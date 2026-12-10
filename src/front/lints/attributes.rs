@@ -8,7 +8,7 @@ use super::{Finding, FindingKind, Level, Lint};
 use crate::diagnostics::lints::AttributeKind as Kind;
 use crate::diagnostics::Span;
 use crate::front::program;
-use crate::models::AttributeArg;
+use crate::front::syntax::ast::AttributeArg;
 
 /// One lint an attribute names, in force over `scope`.
 struct Entry {
