@@ -22,18 +22,17 @@ pub(crate) fn cost(block: Block) -> usize {
 /// without `optimize` the one order that follows the source.
 pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Script, String> {
     let block = match options.optimize {
-        true => match stack_layout::schedule(function, false, &cost) {
-            Err(error) if error == OVERFLOW => stack_layout::schedule(function, true, &cost),
+        true => match cheapest(function, false) {
+            Err(error) if error == OVERFLOW => cheapest(function, true),
             block => block,
-        }
-        .map(peephole::peephole)?,
+        }?,
         false => stack_layout::schedule_in(function, stack_layout::Order::SOURCE, &cost)?,
     };
     let peak = validation::checked_peak(function, &block)?;
     if options.optimize && peak > MAX_STACK_ITEMS {
-        let block = match stack_layout::schedule(function, true, &cost) {
+        let block = match cheapest(function, true) {
             Err(error) if error == OVERFLOW => return Ok(Script { block, peak }),
-            repushed => peephole::peephole(repushed?),
+            repushed => repushed?,
         };
         let repushed = validation::checked_peak(function, &block)?;
         if repushed < peak {
@@ -44,6 +43,24 @@ pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Sc
         }
     }
     Ok(Script { block, peak })
+}
+
+/// The block of the order that is shortest after peephole, peepholed, or [`OVERFLOW`] if every
+/// order overflows.
+pub(crate) fn cheapest(function: &Function, repush: bool) -> Result<Block, String> {
+    let mut best: Option<(usize, Block)> = None;
+    for order in stack_layout::orders(repush) {
+        let block = match stack_layout::schedule_in(function, order, &cost) {
+            Err(error) if error == OVERFLOW => continue,
+            block => peephole::peephole(block?),
+        };
+        let size = stack_layout::bytes(&block);
+        if best.as_ref().is_none_or(|(least, _)| size < *least) {
+            best = Some((size, block));
+        }
+    }
+    best.map(|(_, block)| block)
+        .ok_or_else(|| OVERFLOW.to_string())
 }
 
 pub(crate) struct Script {

@@ -1,4 +1,4 @@
-use super::{compile, cost};
+use super::{cheapest, compile, cost};
 use crate::back::stack_machine::assembly::{asm, print};
 use crate::back::stack_machine::stack_layout::{bytes, orders, schedule_in, Order};
 use crate::back::stack_machine::validation::{checked_peak, trace_script, validate, Term, Terms};
@@ -225,7 +225,7 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
                 .expect("lowers")
                 .passes(CompileOptions::default());
             for (_, function) in module.functions.iter() {
-                let Ok(script) = stack_layout::schedule(function, false, &cost) else {
+                let Ok(script) = cheapest(function, false) else {
                     continue;
                 };
                 let result = validate(function, &script);
@@ -285,7 +285,7 @@ fn scheduled_scripts_validate_where_operands_repeat_or_constants_are_large() {
     ];
     for source in sources {
         let module = module(source);
-        let script = stack_layout::schedule(spend(&module), false, &cost).expect("schedules");
+        let script = cheapest(spend(&module), false).expect("schedules");
         assert_eq!(
             validate(spend(&module), &script),
             Ok(()),
@@ -301,10 +301,10 @@ fn the_arms_of_an_if_meet_on_the_cheaper_layout() {
         int x = a; if (b > 1) { x = b; } require(x < 9);
     } }";
     let module = module(source);
-    let script = stack_layout::schedule(spend(&module), false, &cost).expect("schedules");
+    let script = cheapest(spend(&module), false).expect("schedules");
     assert_eq!(validate(spend(&module), &script), Ok(()));
     let expected =
-        "OP_1 OP_PICK OP_1 OP_GREATERTHAN OP_IF OP_DROP OP_ELSE OP_NIP OP_ENDIF OP_9 OP_LESSTHAN";
+        "OP_OVER OP_1 OP_GREATERTHAN OP_IF OP_DROP OP_ELSE OP_NIP OP_ENDIF OP_9 OP_LESSTHAN";
     assert_eq!(print(&script), expected);
 }
 
@@ -321,7 +321,7 @@ fn a_large_constant_used_in_more_than_one_place_is_pushed_once() {
             }}"
         );
         let module = module(&source);
-        let script = stack_layout::schedule(spend(&module), false, &cost).expect("schedules");
+        let script = cheapest(spend(&module), false).expect("schedules");
         assert_eq!(validate(spend(&module), &script), Ok(()));
         assert_eq!(
             print(&script).matches("<k>").count(),
@@ -634,11 +634,11 @@ fn an_if_on_a_negated_flag_takes_the_other_arm() {
         require(r < 9);
     } }";
     let flagged = module(source);
-    let script = stack_layout::schedule(spend(&flagged), false, &cost).unwrap();
+    let script = cheapest(spend(&flagged), false).unwrap();
     assert_eq!(validate(spend(&flagged), &negate_ifs(script)), Ok(()));
     let raw = "contract C() { function spend(int a, int b) { if (a + b) { require(a > 1); } } }";
     let raw = inlined(raw);
-    let script = stack_layout::schedule(spend(&raw), false, &cost).unwrap();
+    let script = cheapest(spend(&raw), false).unwrap();
     let error = validate(spend(&raw), &negate_ifs(script)).unwrap_err();
     assert!(
         error.contains("not apply [OP_ADD(in0, in1)] OP_VERIFY"),
@@ -656,7 +656,7 @@ fn counted_opcodes_take_their_count_as_an_operand() {
     }";
     let module = module(source);
     for (_, function) in module.functions.iter() {
-        let script = stack_layout::schedule(function, false, &cost).unwrap();
+        let script = cheapest(function, false).unwrap();
         assert_eq!(validate(function, &script), Ok(()), "{}", function.name);
         let mut miscounted = script.clone();
         let counted = |item: &Item| matches!(item, Item::Op(Tunnel | EcPairing));
@@ -699,7 +699,7 @@ fn an_array_read_and_written_at_a_runtime_index_validates() {
     assert_eq!(printed.matches("OP_WITHIN").count(), 1, "{printed}");
     assert!(!printed.contains("OP_NUMEQUAL OP_"), "{printed}");
     assert!(printed.contains("OP_PUT"), "{printed}");
-    let mut unchecked = stack_layout::schedule(spend(&module), false, &cost).unwrap();
+    let mut unchecked = cheapest(spend(&module), false).unwrap();
     let within = unchecked.iter().position(|item| *item == Item::Op(Within));
     let verify = unchecked
         .iter()
