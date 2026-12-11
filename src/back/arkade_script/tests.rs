@@ -1115,6 +1115,23 @@ fn the_peak_counts_both_stacks_and_a_group_records_size_check() {
 }
 
 #[test]
+fn a_select_validates_when_a_tighter_check_on_its_index_runs_first() {
+    let source = "contract C(int a0, int a1, int a2) { function spend(int s0, int index) {
+        require([a0, a1, a2][index] == 21); require([a0, s0][index] == 1);
+    } }";
+    let module = module(source);
+    for strategy in strategies(false) {
+        let block = schedule(spend(&module), strategy, &size_after_peephole).expect("schedules");
+        assert_eq!(
+            validate(spend(&module), &block),
+            Ok(()),
+            "{}",
+            print(&block)
+        );
+    }
+}
+
+#[test]
 fn a_copy_comes_from_the_nearest_item_even_an_operand_already_brought() {
     let source = "contract C() { function spend(int a, bool f) { require(a > 1); require(!f); } }";
     let module = module(source);
