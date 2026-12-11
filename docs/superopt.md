@@ -41,6 +41,10 @@ a line, and leaves out a rewrite whose left side the file already holds. `learn`
 with `--prove`, and `harvest` only proves the rewrites it matched. `tools/superopt/rewrites.txt`
 is such a file, kept from runs over the example contracts.
 
+`emit FILE` proves each rewrite of such a file again and prints it as a whole `rules!` table.
+A rewrite the peephole cannot apply anywhere is commented with why, and one whose left side the
+compiler's tables hold is left out, so a reviewed rule moves to those tables by hand.
+
 A script is opcodes and pushes, spelled as the compiler's assembly spells them: a number in
 decimal, other bytes as `0x` and hex digits. A push of an item that an opcode pushes is that
 opcode, as the VM requires. A rewrite saves bytes, so a push costs its length and the one to
