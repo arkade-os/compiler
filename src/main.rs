@@ -327,7 +327,7 @@ fn print_diagnostics(
         if let Some((line, column)) = d
             .span
             .zip(lines)
-            .and_then(|(span, lines)| lines.position(span.start))
+            .and_then(|(span, lines)| lines.char_position(span.start))
         {
             location.push_str(&format!(":{line}:{column}"));
         }

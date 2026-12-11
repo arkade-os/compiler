@@ -85,13 +85,16 @@ impl<'a> Lines<'a> {
         Some((line, before.encode_utf16().count() + 1))
     }
 
+    /// As [`Lines::position`], the column counted in characters, as text for a reader is.
+    pub fn char_position(&self, offset: usize) -> Option<(usize, usize)> {
+        let (line, before) = self.split(offset)?;
+        Some((line, before.chars().count() + 1))
+    }
+
     /// `message` prefixed with the line and column of `span`'s start, columns in characters.
     pub(crate) fn located(&self, message: &str, span: Option<Span>) -> String {
-        match span.and_then(|span| self.split(span.start)) {
-            Some((line, before)) => {
-                let column = before.chars().count() + 1;
-                format!("line {line}, column {column}: {message}")
-            }
+        match span.and_then(|span| self.char_position(span.start)) {
+            Some((line, column)) => format!("line {line}, column {column}: {message}"),
             None => message.to_string(),
         }
     }
