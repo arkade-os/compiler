@@ -7,7 +7,6 @@ use std::collections::HashMap;
 
 use crate::middle::ir::rebuild::{Rebuild, Rewrite};
 use crate::middle::ir::{InstId, InstKind, Module, RegionId, Ty, ValueId};
-use crate::vm::rewrites::COMMUTATIVE;
 use crate::vm::Opcode;
 
 type Key = (InstKind, Vec<ValueId>, Vec<Ty>);
@@ -48,7 +47,7 @@ impl Rewrite for Numbering {
         }
         let args = ir.args(id);
         let mut operands = args.clone();
-        if matches!(kind, InstKind::Op(opcode) if COMMUTATIVE.contains(opcode)) {
+        if matches!(kind, InstKind::Op(opcode) if opcode.is_commutative()) {
             operands.sort_by_key(|value| value.index());
         }
         let key = (kind.clone(), operands, ir.from.types(&inst.results));

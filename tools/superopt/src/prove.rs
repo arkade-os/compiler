@@ -1522,7 +1522,7 @@ mod tests {
         if !solver() {
             return;
         }
-        let dropped = arkade_compiler::BOOLEAN_RESULTS.map(|op| {
+        let dropped = Opcode::ALL.iter().filter(|op| op.pushes_bool()).map(|&op| {
             (
                 vec![op, NotEqual0],
                 vec![op],

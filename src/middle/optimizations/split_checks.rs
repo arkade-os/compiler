@@ -6,7 +6,6 @@ use std::collections::{HashMap, HashSet};
 
 use crate::middle::ir::rebuild::{Rebuild, Rewrite};
 use crate::middle::ir::{Def, Function, InstId, InstKind, Module, RegionId, ValueId};
-use crate::vm::rewrites::BOOLEAN_RESULTS;
 use crate::vm::Opcode;
 
 impl Module {
@@ -73,7 +72,7 @@ impl Splitter<'_> {
         let boolean = |&arg: &ValueId| match self.from.values[arg].def {
             Def::Result(def, 0) => matches!(
                 self.from.insts[def].kind,
-                InstKind::Op(opcode) if BOOLEAN_RESULTS.contains(&opcode)
+                InstKind::Op(opcode) if opcode.pushes_bool()
             ),
             Def::Param(..) | Def::Result(..) => false,
         };

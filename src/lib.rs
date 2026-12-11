@@ -34,7 +34,6 @@ pub use language::types::ArkType;
 pub use pipeline::Analysis;
 pub use products::artifact::{ContractJson, WitnessElement};
 pub use session::CompileOptions;
-pub use vm::rewrites::BOOLEAN_RESULTS;
 
 /// A failed `compile*` call, which displays the error located in its file.
 #[derive(Clone)]

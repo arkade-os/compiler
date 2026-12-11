@@ -6,7 +6,6 @@ use std::mem;
 use super::{int, push_bytes, Result, Scheduler, Slot};
 use crate::back::stack_machine::{Block, Item, Push};
 use crate::middle::ir::{Def, InstId, InstKind, ValueId};
-use crate::vm::rewrites::COMMUTATIVE;
 use crate::vm::Opcode;
 
 impl Scheduler<'_> {
@@ -176,7 +175,7 @@ impl Scheduler<'_> {
         args: &[ValueId],
     ) -> Result<Vec<ValueId>> {
         let reversed: Vec<ValueId> = args.iter().rev().copied().collect();
-        if !COMMUTATIVE.contains(&opcode) || self.estimating {
+        if !opcode.is_commutative() || self.estimating {
             return Ok(args.to_vec());
         }
         Ok(match self.estimate(&reversed)? < self.estimate(args)? {

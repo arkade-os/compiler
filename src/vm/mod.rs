@@ -4,7 +4,6 @@
 pub(crate) mod assembly;
 pub(crate) mod eval;
 pub(crate) mod limits;
-pub mod rewrites;
 
 /// A value a script pushes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -31,14 +30,30 @@ const fn fixed(pops: usize, pushes: usize) -> Effect {
     Effect::Fixed { pops, pushes }
 }
 
+/// An entry's optional facts: `bool`, it leaves a minimal 0 or 1, which `OP_0NOTEQUAL` returns
+/// unchanged; `commutative`, its result does not depend on the order of its operands.
 macro_rules! opcodes {
-    ($($variant:ident = $name:ident => $effect:expr),* $(,)?) => {
+    (@known bool) => {};
+    (@known commutative) => {};
+    (@bool) => { false };
+    (@bool bool $($rest:ident)*) => { true };
+    (@bool $other:ident $($rest:ident)*) => { opcodes!(@bool $($rest)*) };
+    (@commutative) => { false };
+    (@commutative commutative $($rest:ident)*) => { true };
+    (@commutative $other:ident $($rest:ident)*) => { opcodes!(@commutative $($rest)*) };
+    ($($variant:ident = $name:ident $([$($fact:ident),+])? => $effect:expr),* $(,)?) => {
+        $($($(opcodes!(@known $fact);)+)?)*
+
         $(pub const $name: &str = stringify!($name);)*
 
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[non_exhaustive]
         pub enum Opcode {
             $($variant),*
+        }
+
+        impl Opcode {
+            pub const ALL: &[Opcode] = &[$(Opcode::$variant),*];
         }
 
         /// Each opcode by its assembly spelling, as rewrite rules name them.
@@ -58,6 +73,18 @@ macro_rules! opcodes {
                 use Effect::{Control, Operand};
                 match self {
                     $(Self::$variant => $effect),*
+                }
+            }
+
+            pub const fn pushes_bool(self) -> bool {
+                match self {
+                    $(Self::$variant => opcodes!(@bool $($($fact)+)?)),*
+                }
+            }
+
+            pub(crate) const fn is_commutative(self) -> bool {
+                match self {
+                    $(Self::$variant => opcodes!(@commutative $($($fact)+)?)),*
                 }
             }
         }
@@ -96,20 +123,20 @@ opcodes! {
 
     // Signature verification
     CheckMultiSig = OP_CHECKMULTISIG => Operand,
-    CheckSig = OP_CHECKSIG => fixed(2, 1),
+    CheckSig = OP_CHECKSIG [bool] => fixed(2, 1),
     CheckSigVerify = OP_CHECKSIGVERIFY => fixed(2, 0),
-    CheckSigFromStack = OP_CHECKSIGFROMSTACK => fixed(3, 1),
+    CheckSigFromStack = OP_CHECKSIGFROMSTACK [bool] => fixed(3, 1),
     CheckSigAdd = OP_CHECKSIGADD => fixed(3, 1),
     SigHash = OP_SIGHASH => fixed(1, 1),
 
     // Comparisons
-    Equal = OP_EQUAL => fixed(2, 1),
-    NumEqual = OP_NUMEQUAL => fixed(2, 1),
-    NumNotEqual = OP_NUMNOTEQUAL => fixed(2, 1),
-    GreaterThanOrEqual = OP_GREATERTHANOREQUAL => fixed(2, 1),
-    LessThanOrEqual = OP_LESSTHANOREQUAL => fixed(2, 1),
-    GreaterThan = OP_GREATERTHAN => fixed(2, 1),
-    LessThan = OP_LESSTHAN => fixed(2, 1),
+    Equal = OP_EQUAL [bool, commutative] => fixed(2, 1),
+    NumEqual = OP_NUMEQUAL [bool, commutative] => fixed(2, 1),
+    NumNotEqual = OP_NUMNOTEQUAL [bool, commutative] => fixed(2, 1),
+    GreaterThanOrEqual = OP_GREATERTHANOREQUAL [bool] => fixed(2, 1),
+    LessThanOrEqual = OP_LESSTHANOREQUAL [bool] => fixed(2, 1),
+    GreaterThan = OP_GREATERTHAN [bool] => fixed(2, 1),
+    LessThan = OP_LESSTHAN [bool] => fixed(2, 1),
 
     // Cryptography
     Sha256 = OP_SHA256 => fixed(1, 1),
@@ -139,8 +166,8 @@ opcodes! {
     TweakVerify = OP_TWEAKVERIFY => fixed(3, 0),
 
     // Boolean logic and flow control
-    BoolAnd = OP_BOOLAND => fixed(2, 1),
-    Not = OP_NOT => fixed(1, 1),
+    BoolAnd = OP_BOOLAND [bool, commutative] => fixed(2, 1),
+    Not = OP_NOT [bool] => fixed(1, 1),
     False = OP_FALSE => fixed(0, 1),
     // The only opcode that opens a branch: an `OP_NOTIF` added here must also open one in the
     // generator's stack model and in `most_executions`.
@@ -156,27 +183,27 @@ opcodes! {
     Sub1 = OP_1SUB => fixed(1, 1),
     Negate = OP_NEGATE => fixed(1, 1),
     Abs = OP_ABS => fixed(1, 1),
-    NotEqual0 = OP_0NOTEQUAL => fixed(1, 1),
-    Add = OP_ADD => fixed(2, 1),
+    NotEqual0 = OP_0NOTEQUAL [bool] => fixed(1, 1),
+    Add = OP_ADD [commutative] => fixed(2, 1),
     Sub = OP_SUB => fixed(2, 1),
-    Mul = OP_MUL => fixed(2, 1),
+    Mul = OP_MUL [commutative] => fixed(2, 1),
     Div = OP_DIV => fixed(2, 1),
     Mod = OP_MOD => fixed(2, 1),
     LShift = OP_LSHIFT => fixed(2, 1),
     RShift = OP_RSHIFT => fixed(2, 1),
     Mul2 = OP_2MUL => fixed(1, 1),
     Div2 = OP_2DIV => fixed(1, 1),
-    Min = OP_MIN => fixed(2, 1),
-    Max = OP_MAX => fixed(2, 1),
+    Min = OP_MIN [commutative] => fixed(2, 1),
+    Max = OP_MAX [commutative] => fixed(2, 1),
     Within = OP_WITHIN => fixed(3, 1),
     ModExp = OP_MODEXP => fixed(3, 1),
 
     // Verify variants
-    EqualVerify = OP_EQUALVERIFY => fixed(2, 0),
-    NumEqualVerify = OP_NUMEQUALVERIFY => fixed(2, 0),
+    EqualVerify = OP_EQUALVERIFY [commutative] => fixed(2, 0),
+    NumEqualVerify = OP_NUMEQUALVERIFY [commutative] => fixed(2, 0),
 
     // Boolean logic
-    BoolOr = OP_BOOLOR => fixed(2, 1),
+    BoolOr = OP_BOOLOR [bool, commutative] => fixed(2, 1),
 
     // Numeric push
     Negate1 = OP_1NEGATE => fixed(0, 1),
@@ -206,9 +233,9 @@ opcodes! {
 
     // Bitwise (introspector extensions)
     Invert = OP_INVERT => fixed(1, 1),
-    And = OP_AND => fixed(2, 1),
-    Or = OP_OR => fixed(2, 1),
-    Xor = OP_XOR => fixed(2, 1),
+    And = OP_AND [commutative] => fixed(2, 1),
+    Or = OP_OR [commutative] => fixed(2, 1),
+    Xor = OP_XOR [commutative] => fixed(2, 1),
 
     // Numeric conversion (introspector extensions)
     Bin2Num = OP_BIN2NUM => fixed(1, 1),

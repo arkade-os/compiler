@@ -10,7 +10,6 @@ use crate::language::properties::GroupIoProperty;
 use crate::middle::ir::{Function, InstKind, RegionId, ValueId};
 use crate::support::arena::{Arena, Idx};
 use crate::vm::eval::{canonical, eval, truth};
-use crate::vm::rewrites::{BOOLEAN_RESULTS, COMMUTATIVE};
 use crate::vm::Literal;
 use crate::vm::Opcode;
 
@@ -71,7 +70,7 @@ impl Terms {
             let one = self.intern(Term::Push(Push::Literal(Literal::Int("1".into()))));
             return self.apply(stepped, vec![args[0], one]);
         }
-        if COMMUTATIVE.contains(&opcode) {
+        if opcode.is_commutative() {
             args.sort_by_key(|term| term.index());
         }
         self.intern(Term::Apply(opcode, args))
@@ -288,7 +287,7 @@ impl Terms {
         match self.terms[term] {
             Term::Out(applied, 0) => matches!(
                 self.terms[applied],
-                Term::Apply(opcode, _) if BOOLEAN_RESULTS.contains(&opcode)
+                Term::Apply(opcode, _) if opcode.pushes_bool()
             ),
             Term::Push(Push::Literal(ref literal)) => truth(literal).is_some(),
             Term::Phi(_, then, otherwise) => self.boolean(then) && self.boolean(otherwise),

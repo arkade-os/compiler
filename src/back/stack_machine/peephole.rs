@@ -2,7 +2,6 @@
 //! rewritten script against the function, so a wrong rule fails compilation, not a spend.
 
 use super::{Block, Item, Push};
-use crate::vm::rewrites::BOOLEAN_RESULTS;
 use crate::vm::Literal;
 use crate::vm::Opcode;
 
@@ -111,7 +110,9 @@ fn simplify_end<T>(
         let len = items.len();
         if len >= 2
             && is(&items[len - 1], Opcode::NotEqual0)
-            && BOOLEAN_RESULTS.iter().any(|&op| is(&items[len - 2], op))
+            && Opcode::ALL
+                .iter()
+                .any(|&op| op.pushes_bool() && is(&items[len - 2], op))
         {
             items.pop();
             continue;
