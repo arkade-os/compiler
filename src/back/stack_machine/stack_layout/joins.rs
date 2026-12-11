@@ -9,7 +9,7 @@ use std::rc::Rc;
 use super::count_uses;
 use super::{push_bytes, push_int, size, Result, Scheduler, Slot};
 use crate::back::stack_machine::{Block, Item};
-use crate::middle::ir::{InstId, RegionId, ValueId};
+use crate::middle::ir::{InstId, InstKind, RegionId, ValueId};
 use crate::vm::Opcode;
 
 /// A slot of the layout both arms of an `if` end on.
@@ -96,6 +96,22 @@ impl Scheduler<'_> {
             .collect();
         shared.sort_by_key(|value| value.index());
         shared.dedup();
+        // A table an arm selects from goes first element nearest the top, to be read in place.
+        for arm in [then, otherwise] {
+            for &inst in &self.function.regions[arm].insts {
+                let inst = &self.function.insts[inst];
+                if inst.kind != InstKind::Select {
+                    continue;
+                }
+                let at: Vec<usize> = (shared.iter().enumerate())
+                    .filter(|(_, value)| inst.args[1..].contains(value))
+                    .map(|(at, _)| at)
+                    .collect();
+                for k in 0..at.len() / 2 {
+                    shared.swap(at[k], at[at.len() - 1 - k]);
+                }
+            }
+        }
         for value in shared {
             if let Some(push) = self
                 .reusable_push(value)
