@@ -1317,3 +1317,18 @@ fn a_struct_of_constants_at_a_runtime_index_is_read_as_one_row() {
     // A select per field took 465 bytes.
     assert!(size(&block) <= 405, "{} B: {}", size(&block), print(&block));
 }
+
+#[test]
+fn an_element_written_in_one_arm_is_overwritten_where_it_lies() {
+    let source = r#"contract K() { function spend(bytes[4] xs, bool[4] keep) {
+            bytes[4] acc = ["", "", "", ""]; int c = 0;
+            for (i, x) in xs { if (keep[i]) { acc[c] = x; c = c + 1; } }
+            require(acc[1] == xs[1]); require(c > 0);
+        } }"#;
+    let module = module(source);
+    let block = compile(spend(&module), CompileOptions::default())
+        .unwrap()
+        .block;
+    // Writing a copy and moving it back at the join took 139 bytes.
+    assert!(size(&block) <= 118, "{} B: {}", size(&block), print(&block));
+}
