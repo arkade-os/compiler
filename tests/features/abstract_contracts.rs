@@ -835,7 +835,7 @@ contract M(pubkey k) is A {
     ])
     .unwrap_err();
     assert!(
-        error.contains("mid.ark") && error.contains("has a spend path with no require()"),
+        error.contains("mid.ark") && error.contains("has a spending path with no require()"),
         "{error}"
     );
 }
@@ -937,12 +937,12 @@ fn a_private_function_has_its_own_script_where_a_kept_tapscript_tweaks_it() {
         (
             tweaked,
             "override private function g(signature s) { if (tx.numInputs == 1) { require(checkSig(s, o)); } }",
-            "function 'g' has a spend path with no require()",
+            "function 'g' has a spending path with no require()",
         ),
         (
             declared,
             "override private function g(signature s) { if (tx.numInputs == 1) { require(checkSig(s, o)); } }",
-            "function 'g' has a spend path with no require()",
+            "function 'g' has a spending path with no require()",
         ),
         (
             tweaked,
@@ -1091,7 +1091,7 @@ fn a_qualified_call_runs_the_body_it_names() {
 }}"
         )
     };
-    let unenforced = "function 'f' has a spend path with no require()";
+    let unenforced = "function 'f' has a spending path with no require()";
     let error = compile(&[("main.ark", &main("A.s(x);")), ("a.ark", a)]).unwrap_err();
     assert!(error.contains(unenforced), "{error}");
     let output = compile(&[("main.ark", &main("s(x); A.s(x);")), ("a.ark", a)]).unwrap();
@@ -1962,7 +1962,7 @@ fn an_abstract_contract_judges_a_final_body_it_inherits() {
     assert!(
         errors.iter().any(|e| e.file == "d.ark"
             && e.message
-                .contains("function 'f' has a spend path with no require()")),
+                .contains("function 'f' has a spending path with no require()")),
         "{errors:?}"
     );
 }

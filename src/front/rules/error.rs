@@ -657,7 +657,7 @@ impl fmt::Display for ValidationError {
             ),
             ValidationError::UnenforcedPath { function } => write!(
                 f,
-                "function '{function}' has a spend path with no require(); every branch must \
+                "function '{function}' has a spending path with no require(); every branch must \
                  enforce at least one condition"
             ),
             ValidationError::ReturnInEntrypoint { function } => write!(

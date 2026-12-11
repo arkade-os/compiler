@@ -248,7 +248,7 @@ contract AlwaysPass(pubkey owner) {
 }"#;
     let err = compile(source).expect_err("bare-path function must be rejected");
     assert!(
-        err.to_string().contains("spend path with no require()"),
+        err.to_string().contains("spending path with no require()"),
         "unexpected error: {err}"
     );
 }
@@ -267,7 +267,7 @@ contract Guarded(pubkey owner) {
 }"#;
     let err = compile(source).expect_err("single-branch require must be rejected");
     assert!(
-        err.to_string().contains("spend path with no require()"),
+        err.to_string().contains("spending path with no require()"),
         "unexpected error: {err}"
     );
 }

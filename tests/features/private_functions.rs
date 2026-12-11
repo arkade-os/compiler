@@ -170,7 +170,7 @@ contract Guards() {{
         let source =
             format!("contract C() {{ function spend(bool skip) {{ checked(skip); }} {helper} }}");
         let error = compile(&source).expect_err("unguarded return").to_string();
-        assert!(error.contains("spend path with no require"), "{error}");
+        assert!(error.contains("spending path with no require"), "{error}");
     }
 }
 
@@ -347,7 +347,7 @@ fn invalid_tweaks_to_private_functions_are_rejected() {
         ),
         (
             format!("private function f(int x) {{ if (x > 5) {{ require(x < limit); }} }} {leaf}"),
-            "line 1, column 42: function 'f' has a spend path with no require()",
+            "line 1, column 42: function 'f' has a spending path with no require()",
         ),
     ] {
         let source = format!("contract C(int limit) {{ {body} }}");
