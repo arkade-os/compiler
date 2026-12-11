@@ -59,6 +59,8 @@ These are context for prioritization, not a requirement that reporters assign th
 - Social engineering, physical access, or a report that requires an already compromised device or credential, unless the compromise exposes an upstream weakness.
 - Public disclosure of new, undisclosed technical details before we have coordinated a fix and disclosure date. A vulnerability that is already public is still reportable when it affects supported code, releases, or deployments.
 - Spam, automated low-signal reports, leaked secrets unrelated to this repository, and requests for payment in exchange for withholding disclosure.
+- Unchecked constructor arguments. The script pushes each constructor value as the deployer encoded it, so a `bool` other than empty or `0x01`, a `bytes20` or `bytes32` of another length, a `pubkey` that is not 32 bytes (or 34 for an extended ECDSA key in Arkade Script), or a non-minimal `int` is a deployer error. The SDK that encodes constructor arguments must reject such values, and a counterparty verifies a contract by rebuilding its address from canonically encoded arguments.
+- Function inputs without an entry check. Only `bool` (empty or `0x01`), `bytes20` and `bytes32` inputs are checked when a function starts. The VM rejects a non-minimal `int` or `AssetGroup` wherever it is read as a number, a public key or non-empty signature of the wrong width fails the spend, and `bytes` has no fixed width.
 
 We will not treat an inference or an undocumented assumption about a deployment as an accepted risk. A known limitation becomes an accepted risk only after review and documentation by the repository owner.
 
