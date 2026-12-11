@@ -456,7 +456,7 @@ fn a_fused_equality_takes_its_operands_in_either_order() {
     let module = module(source);
     let printed = print(&fixed_order(spend(&module)));
     assert!(
-        printed.starts_with("OP_OVER OP_0NOTEQUAL OP_2 OP_PICK OP_EQUALVERIFY"),
+        printed.starts_with("OP_OVER OP_DUP OP_0NOTEQUAL OP_EQUALVERIFY"),
         "{printed}"
     );
 }

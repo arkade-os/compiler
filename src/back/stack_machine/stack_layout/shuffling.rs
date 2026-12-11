@@ -248,7 +248,12 @@ impl Scheduler<'_> {
         let skipped = taken + self.protected;
         let mut below = self.stack.iter().rev().skip(skipped);
         match below.position(|&slot| slot == Slot::Value(value)) {
-            Some(depth) => self.pick_or_roll(depth + skipped, !last, out),
+            Some(depth) if last => self.pick_or_roll(depth + skipped, false, out),
+            // A copy moves nothing, so it may come from an operand already taken.
+            Some(_) => {
+                let nearest = self.depth(value, self.stack.len()).expect("found below");
+                self.pick_or_roll(nearest, true, out);
+            }
             None if self.depth(value, skipped).is_some() => {
                 let depth = self.depth(value, skipped).expect("found above");
                 self.pick_or_roll(depth, true, out);
