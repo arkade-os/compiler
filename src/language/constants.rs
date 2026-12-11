@@ -171,13 +171,10 @@ fn integer(text: &str) -> Result<i128> {
 
 /// The kind of `op` applied to a constant of kind `value`.
 pub(crate) fn unary_kind(op: UnaryOperator, value: &str) -> Result<&'static str> {
-    let expected = match op {
-        UnaryOperator::Invert => {
-            return Err(ConstantError::UnsupportedOperator { op: op.symbol() })
-        }
-        UnaryOperator::Not => "bool",
-        UnaryOperator::Neg => "int",
-    };
+    if op == UnaryOperator::Invert {
+        return Err(ConstantError::UnsupportedOperator { op: op.symbol() });
+    }
+    let expected = op.operand_type();
     if value != expected {
         return Err(if expected == "bool" {
             ConstantError::NotRequiresBool
