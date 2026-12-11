@@ -17,6 +17,7 @@ pub(crate) const RULES: &[Rule] = rules! {
     bytes: OP_OVER OP_OVER => OP_2DUP;
     bytes: OP_DUP OP_2 OP_PICK => OP_2DUP OP_SWAP;
     bytes: OP_2 OP_PICK OP_OVER => OP_3DUP OP_NIP;
+    bytes: OP_3 OP_PICK OP_3 OP_PICK => OP_2OVER;
     bytes: OP_2 OP_PICK OP_4 OP_PICK => OP_2OVER OP_SWAP;
     bytes: OP_ROT OP_SWAP OP_ROT => OP_SWAP;
     bytes: OP_ROT OP_3 OP_ROLL => OP_2SWAP OP_SWAP;
