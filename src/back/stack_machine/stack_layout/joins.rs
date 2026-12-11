@@ -9,7 +9,7 @@ use std::rc::Rc;
 use super::count_uses;
 use super::{push_bytes, push_int, size, Result, Scheduler, Slot};
 use crate::back::stack_machine::{Block, Item};
-use crate::middle::ir::{InstId, InstKind, RegionId, ValueId};
+use crate::middle::ir::{Def, InstId, InstKind, RegionId, ValueId};
 use crate::vm::Opcode;
 
 /// A slot of the layout both arms of an `if` end on.
@@ -167,8 +167,18 @@ impl Scheduler<'_> {
             }
             if keeps && !empty(arm) {
                 let other = if arm == then { otherwise } else { then };
-                for &value in &self.function.regions[other].yields {
-                    if on_entry.contains(&Slot::Value(value)) {
+                let function = self.function;
+                let yields = &function.regions[arm].yields;
+                // An element an insert here overwrites with the value joined in its place.
+                let replaced = |at: usize, value: ValueId| match function.values[yields[at]].def {
+                    Def::Result(def, k) => {
+                        let inst = &function.insts[def];
+                        inst.kind == InstKind::Insert && inst.args[2 + k] == value
+                    }
+                    Def::Param(..) => false,
+                };
+                for (at, &value) in function.regions[other].yields.iter().enumerate() {
+                    if on_entry.contains(&Slot::Value(value)) && !replaced(at, value) {
                         *self.remaining.entry(value).or_default() += 1;
                     }
                 }
