@@ -23,4 +23,9 @@ pub(crate) const RULES: &[Rule] = rules! {
     bytes: OP_ROT OP_3 OP_ROLL => OP_2SWAP OP_SWAP;
     bytes: OP_3 OP_ROLL OP_3 OP_ROLL => OP_2SWAP;
     bytes: OP_4 OP_ROLL OP_5 OP_ROLL => OP_2ROT OP_SWAP;
+    bytes: OP_5 OP_ROLL OP_5 OP_ROLL => OP_2ROT;
+    bytes: OP_2 OP_PICK OP_2 OP_PICK => OP_3DUP OP_DROP;
+    // `OP_2 OP_ROLL` is `OP_ROT` by the time the pair's second removal ends.
+    bytes: OP_ROT OP_DROP OP_ROT OP_DROP => OP_2SWAP OP_2DROP;
+    bytes: OP_4 OP_ROLL OP_DROP OP_4 OP_ROLL OP_DROP => OP_2ROT OP_2DROP;
 };

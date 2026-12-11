@@ -1,8 +1,8 @@
-use super::{cheapest, compile, size_after_peephole};
+use super::{cheapest, compile, rules, size_after_peephole};
 use crate::back::stack_machine::assembly::{print, tokens_and_runs};
 use crate::back::stack_machine::stack_layout::{schedule, size, strategies, Strategy};
 use crate::back::stack_machine::validation::{checked_peak, trace_script, validate, Term, Terms};
-use crate::back::stack_machine::{stack_layout, Block, Item, Push};
+use crate::back::stack_machine::{peephole::peephole, stack_layout, Block, Item, Push};
 use crate::front::program::{Program, SourceFile};
 use crate::front::syntax::parser;
 use crate::middle::ir::{Function, InstKind, Module};
@@ -1101,6 +1101,15 @@ fn the_peak_counts_both_stacks_and_a_group_records_size_check() {
         require(tx.assetGroups[g].inputs[i].amount > 0);
     } }";
     assert_eq!(peak(record), 5);
+}
+
+#[test]
+fn the_peak_counts_an_item_a_shorter_shuffle_holds_for_a_moment() {
+    let picks = vec![int("2"), Item::Op(Pick), int("2"), Item::Op(Pick)];
+    let shorter = peephole(picks, rules::TABLES);
+    assert_eq!(shorter, ops(&[Dup3, Drop]));
+    let trace = trace_script(&shorter, 3, &mut Terms::default()).expect("runs");
+    assert_eq!((trace.stack.len(), trace.peak), (5, 6));
 }
 
 #[test]
