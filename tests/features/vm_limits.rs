@@ -656,6 +656,7 @@ fn nesting_counts_the_helpers_a_function_inlines() {
         for depth in [2, 20] {
             let error = compile_error(&deep_helpers(depth));
             assert!(error.contains("once its helpers are inlined"), "{error}");
+            assert!(error.contains("past 200 brackets and blocks"), "{error}");
         }
     };
     let thread = thread::Builder::new().stack_size(stack).spawn(run);
