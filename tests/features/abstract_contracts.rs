@@ -2029,3 +2029,32 @@ contract Main(pubkey k, int n) {
         "{spend}"
     );
 }
+
+#[test]
+fn an_imported_helper_calls_a_helper_its_contract_inherited() {
+    let base =
+        "abstract contract Base() { virtual static function f(int a) int { return a + 7; } }";
+    let child = "import \"base.ark\";
+contract Child(pubkey k) is Base {
+  static function g(int a) int { return f(a); }
+  function spend(signature s) { require(checkSig(s, k)); }
+}";
+    let main = "import \"child.ark\";
+contract Main(pubkey k, int n) {
+  function spend(signature s) { require(Child.g(n) == 9); require(checkSig(s, k)); }
+}";
+    let sources =
+        |child: &str| compile(&[("main.ark", main), ("child.ark", child), ("base.ark", base)]);
+    let plain = arkade_asm(&sources(child).unwrap(), "spend");
+    assert!(plain.contains("OP_7 OP_ADD"), "{plain}");
+    // The extender's override is the body the import calls.
+    let overriding = child.replace(
+        "  static function g",
+        "  override static function f(int a) int { return a + 5; }\n  static function g",
+    );
+    let spend = arkade_asm(&sources(&overriding).unwrap(), "spend");
+    assert!(
+        spend.contains("OP_5 OP_ADD") && !spend.contains("OP_7"),
+        "{spend}"
+    );
+}
