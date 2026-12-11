@@ -99,6 +99,14 @@ fn security_lints_report_unauthorized_and_half_constrained_spends() {
             &["ambiguous-hash-concat"],
         ),
         (
+            "function f(signature s, bytes a, bytes b) { require(checkSig(s, owner)); require(size(sha1(a + b)) == 20); }",
+            &["ambiguous-hash-concat"],
+        ),
+        (
+            "function f(signature s, bytes a, bytes b) { require(checkSig(s, owner)); require(digest(a + b, 1) == hash); }",
+            &["ambiguous-hash-concat"],
+        ),
+        (
             "function f(signature s) { let ok = checkSig(s, owner); if (ok) { require(checkTime(100)); } else { require(checkSig(s, oracle)); } }",
             &["signature-may-fail"],
         ),
