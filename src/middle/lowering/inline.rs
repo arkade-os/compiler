@@ -12,7 +12,7 @@ impl Module {
         let mut inlined: Vec<Function> = Vec::new();
         let mut called = HashSet::new();
         for (_, function) in self.functions.iter() {
-            let copy = function.rebuild(&mut Copier { callees: &inlined });
+            let copy = function.rebuild(&mut Inliner { callees: &inlined });
             for (_, inst) in function.insts.iter() {
                 if let InstKind::Call(callee) = inst.kind {
                     called.insert(callee.index());
@@ -30,11 +30,11 @@ impl Module {
     }
 }
 
-struct Copier<'a> {
+struct Inliner<'a> {
     callees: &'a [Function],
 }
 
-impl Rewrite for Copier<'_> {
+impl Rewrite for Inliner<'_> {
     fn inst(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId) -> Vec<ValueId> {
         let InstKind::Call(callee) = ir.from.insts[id].kind else {
             return ir.keep(self, id, into);

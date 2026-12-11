@@ -89,7 +89,7 @@ fn unsupported<T>(what: impl Into<String>) -> Result<T> {
 pub(crate) fn lower(program: &Program, file: FileId) -> Result<Module> {
     let mut context = Context {
         program,
-        entry: file,
+        entry_file: file,
         module: Module::default(),
         functions: HashMap::new(),
     };
@@ -101,7 +101,7 @@ pub(crate) fn lower(program: &Program, file: FileId) -> Result<Module> {
     let functions = program.children(contract, DefKind::Function);
     for function in functions.chain(inherited.into_iter().flatten()) {
         if program.has_own_script(instance, function) {
-            Lowerer::function(&mut context, function, contract, true)?;
+            Lowerer::lower_function(&mut context, function, contract, true)?;
         }
     }
     Ok(context.module)
@@ -109,7 +109,7 @@ pub(crate) fn lower(program: &Program, file: FileId) -> Result<Module> {
 
 struct Context<'a> {
     program: &'a Program,
-    entry: FileId,
+    entry_file: FileId,
     module: Module,
     /// Each function lowered, by its definition and the contract its calls dispatch in.
     functions: HashMap<(DefId, DefId), FuncId>,
@@ -125,7 +125,7 @@ enum Var {
 }
 
 impl Var {
-    fn order(self) -> (u8, usize) {
+    fn sort_key(self) -> (u8, usize) {
         match self {
             Var::Local(local) => (0, local.index()),
             Var::Returned => (1, 0),
@@ -138,7 +138,7 @@ struct Lowerer<'a, 'c> {
     context: &'c mut Context<'a>,
     program: &'a Program,
     body: &'a Body,
-    map: &'a BodySourceMap,
+    source_map: &'a BodySourceMap,
     types: &'a Types,
     file: FileId,
     /// The contract whose overrides the body's calls run and whose bindings its inherited
@@ -157,7 +157,7 @@ struct Lowerer<'a, 'c> {
 impl<'a, 'c> Lowerer<'a, 'c> {
     /// The IR function `def` lowers to, lowering it on first use. An entry checks its witness
     /// and is never shared with calls, which a private function with its own script may have.
-    fn function(
+    fn lower_function(
         context: &mut Context<'a>,
         def: DefId,
         contract: DefId,
@@ -170,11 +170,11 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         let (body, map) = &program.bodies[&def];
         let types = &program.typeck[&def];
         let layouts = (body.params.iter())
-            .map(|&param| layout(program, &types.locals[&param]))
+            .map(|&param| leaf_types(program, &types.locals[&param]))
             .collect::<Result<Vec<_>>>()?;
         let params: Vec<Ty> = layouts.iter().flat_map(Tree::leaves).collect();
         let result = match program.types.contains_key(&def) {
-            true => Some(layout(program, &program.def_ty(def))?),
+            true => Some(leaf_types(program, &program.def_ty(def))?),
             false => None,
         };
         let results = result.as_ref().map(Tree::leaves).unwrap_or_default();
@@ -185,7 +185,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             context,
             program,
             body,
-            map,
+            source_map: map,
             types,
             file: program.defs[def].file,
             contract,
@@ -263,7 +263,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     fn statements(&mut self, region: RegionId, statements: &[StmtId]) -> Result<()> {
         for (position, &statement) in statements.iter().enumerate() {
             self.origin = self
-                .map
+                .source_map
                 .stmts
                 .get(&statement)
                 .map(|&span| (self.file, span));
@@ -279,14 +279,15 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             } = &self.body.stmts[statement]
             {
                 let otherwise = otherwise.as_deref().unwrap_or_default();
-                if !rest.is_empty() && (self.returns(then) || self.returns(otherwise)) {
-                    let (after_then, after_else) = match self.returns(then) {
+                if !rest.is_empty() && (self.always_returns(then) || self.always_returns(otherwise))
+                {
+                    let (after_then, after_else) = match self.always_returns(then) {
                         true => (&[][..], rest),
                         false => (rest, &[][..]),
                     };
-                    self.at(*condition);
+                    self.locate(*condition);
                     let condition = self.scalar(region, *condition)?;
-                    return self.branch(
+                    return self.lower_if(
                         region,
                         condition,
                         |this, arm| {
@@ -309,7 +310,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     }
 
     /// Whether every path through `statements` returns.
-    fn returns(&self, statements: &[StmtId]) -> bool {
+    fn always_returns(&self, statements: &[StmtId]) -> bool {
         statements
             .iter()
             .any(|&statement| match &self.body.stmts[statement] {
@@ -318,7 +319,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                     then,
                     otherwise: Some(otherwise),
                     ..
-                } => self.returns(then) && self.returns(otherwise),
+                } => self.always_returns(then) && self.always_returns(otherwise),
                 _ => false,
             })
     }
@@ -332,7 +333,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         let Some(Some(Tree::Leaf(returned))) = self.vars.get(&Var::Returned).cloned() else {
             return lower(self, region);
         };
-        self.branch(
+        self.lower_if(
             region,
             returned,
             |_, _| Ok(()),
@@ -371,16 +372,16 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 then,
                 otherwise,
             } => {
-                self.at(*condition);
+                self.locate(*condition);
                 let condition = self.scalar(region, *condition)?;
                 let otherwise = otherwise.as_deref().unwrap_or_default();
                 let then = |this: &mut Self, arm| this.scoped(arm, then);
-                self.branch(region, condition, then, |this, arm| {
+                self.lower_if(region, condition, then, |this, arm| {
                     this.scoped(arm, otherwise)
                 })?;
             }
             Stmt::ForCount { count, body } => {
-                for _ in 0..self.constant_index(*count)? {
+                for _ in 0..self.const_eval_index(*count)? {
                     self.unless_returned(region, |this, region| this.scoped(region, body))?;
                 }
             }
@@ -390,7 +391,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 end,
                 body,
             } => {
-                for i in self.constant_index(*start)?..self.constant_index(*end)? {
+                for i in self.const_eval_index(*start)?..self.const_eval_index(*end)? {
                     self.unless_returned(region, |this, region| {
                         let i = this.int(region, i);
                         this.vars.insert(Var::Local(*index), Some(Tree::Leaf(i)));
@@ -404,13 +405,13 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 iterable,
                 body,
             } => {
-                self.at(*iterable);
+                self.locate(*iterable);
                 let Tree::Elements(elements) = self.expr(region, *iterable)? else {
                     return unsupported("iterating over a value that is not an array");
                 };
                 // Over a local, `value` names the element in place: each use reads it again and
                 // sees the body's writes. The read above checks the indexes at entry.
-                let in_place = self.local_place(*iterable);
+                let in_place = self.is_local_place(*iterable);
                 for (i, element) in elements.into_iter().enumerate() {
                     self.unless_returned(region, |this, region| {
                         if in_place {
@@ -439,21 +440,21 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         Ok(())
     }
 
-    fn local_place(&self, expr: ExprId) -> bool {
+    fn is_local_place(&self, expr: ExprId) -> bool {
         match &self.body.exprs[expr] {
             Expr::Path(place) | Expr::ArrayIndex { array: place, .. } => {
                 matches!(place.res, Res::Local(_))
             }
             Expr::IndexAccess { value, .. } | Expr::FieldAccess { value, .. } => {
-                self.local_place(*value)
+                self.is_local_place(*value)
             }
             _ => false,
         }
     }
 
     /// Maps what follows to `expr`, as an `if` maps its branch to its condition.
-    fn at(&mut self, expr: ExprId) {
-        if let Some(&span) = self.map.exprs.get(&expr) {
+    fn locate(&mut self, expr: ExprId) {
+        if let Some(&span) = self.source_map.exprs.get(&expr) {
             self.origin = Some((self.file, span));
         }
     }
@@ -468,7 +469,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     }
 
     /// An `if` whose results are the variables either arm assigns, each arm yielding its values.
-    fn branch(
+    fn lower_if(
         &mut self,
         region: RegionId,
         condition: ValueId,
@@ -481,19 +482,21 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         let mut after_then = mem::replace(&mut self.vars, before.clone());
         otherwise(self, else_region)?;
         let mut after_else = mem::replace(&mut self.vars, before.clone());
-        let both_returned = self.returned(&after_then) && self.returned(&after_else);
+        let both_returned = self.all_returned(&after_then) && self.all_returned(&after_else);
         if both_returned {
             after_then.remove(&Var::Returned);
             after_else.remove(&Var::Returned);
         }
-        let (then_returned, else_returned) =
-            (self.returned(&after_then), self.returned(&after_else));
+        let (then_returned, else_returned) = (
+            self.all_returned(&after_then),
+            self.all_returned(&after_else),
+        );
         let mut filled: Vec<Var> = after_then
             .keys()
             .chain(after_else.keys())
             .copied()
             .collect();
-        filled.sort_by_key(|var| var.order());
+        filled.sort_by_key(|var| var.sort_key());
         filled.dedup();
         for var in filled {
             if !before.contains_key(&var) && matches!(var, Var::Local(_)) {
@@ -501,15 +504,15 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             }
             let local = matches!(var, Var::Local(_));
             if !local || then_returned {
-                self.fill(var, then_region, &mut after_then, &after_else);
+                self.fill_placeholder(var, then_region, &mut after_then, &after_else);
             }
             if !local || else_returned {
-                self.fill(var, else_region, &mut after_else, &after_then);
+                self.fill_placeholder(var, else_region, &mut after_else, &after_then);
             }
         }
 
         let mut joined: Vec<Var> = after_then.keys().copied().collect();
-        joined.sort_by_key(|var| var.order());
+        joined.sort_by_key(|var| var.sort_key());
         joined.retain(|var| {
             let (a, b) = (&after_then[var], after_else.get(var).unwrap_or(&None));
             let before = before.get(var).unwrap_or(&None);
@@ -545,7 +548,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     }
 
     /// Whether `vars` hold that every path has returned, which no `if` then needs to carry.
-    fn returned(&self, vars: &HashMap<Var, Option<Tree<ValueId>>>) -> bool {
+    fn all_returned(&self, vars: &HashMap<Var, Option<Tree<ValueId>>>) -> bool {
         let Some(Some(Tree::Leaf(value))) = vars.get(&Var::Returned) else {
             return false;
         };
@@ -557,7 +560,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
 
     /// Gives `arm` a value of `var` when only the other arm assigned it: not returned, or a
     /// placeholder no path that returns reads.
-    fn fill(
+    fn fill_placeholder(
         &mut self,
         var: Var,
         arm: RegionId,
@@ -600,21 +603,21 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 let root = self.vars[&Var::Local(local)]
                     .clone()
                     .expect("an assigned array");
-                let Tree::Elements(elements) = at(&root, &array.segments)? else {
+                let Tree::Elements(elements) = subtree(&root, &array.segments)? else {
                     return unsupported("indexing a value that is not an array");
                 };
                 let updated = self.insert(region, elements, *index, value)?;
                 let updated = replace(&root, &array.segments, updated)?;
                 self.vars.insert(Var::Local(local), Some(updated));
             }
-            Target::Access(access) => self.write(region, *access, value)?,
+            Target::Access(access) => self.store(region, *access, value)?,
         }
         Ok(())
     }
 
     /// Stores `value` at `access`, a chain of fields and indexes, by rebuilding each value along
     /// it. Each index is lowered again for the store; GVN merges the copies.
-    fn write(&mut self, region: RegionId, access: ExprId, value: Tree<ValueId>) -> Result<()> {
+    fn store(&mut self, region: RegionId, access: ExprId, value: Tree<ValueId>) -> Result<()> {
         let (base, updated) = match &self.body.exprs[access] {
             Expr::Path(place) => return self.assign(region, &Target::Place(place.clone()), value),
             Expr::ArrayIndex { array, index } => {
@@ -636,7 +639,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             }
             _ => return unsupported("assigning to a value that is not stored"),
         };
-        self.write(region, base, updated)
+        self.store(region, base, updated)
     }
 
     /// `elements` with the one at `index` replaced by `value`.
@@ -647,7 +650,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         index: ExprId,
         value: Tree<ValueId>,
     ) -> Result<Tree<ValueId>> {
-        if let Some(index) = self.static_index(index, elements.len()) {
+        if let Some(index) = self.known_index(index, elements.len()) {
             let mut elements = elements.to_vec();
             let Some(slot) = elements.get_mut(index) else {
                 return unsupported("a constant index past the end");
@@ -685,7 +688,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         Ok(match &self.body.exprs[expr] {
             Expr::Literal(text) => Tree::Leaf(self.literal(region, text, expr)?),
             Expr::Path(place) => self.place(region, place)?,
-            Expr::ArrayIndex { array, index } => match self.records(region, array)? {
+            Expr::ArrayIndex { array, index } => match self.group_io(region, array)? {
                 Some((group, source)) => {
                     self.record(region, group, &source, (expr, *index), None)?
                 }
@@ -706,7 +709,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                     return self.field(region, *value, field);
                 };
                 let (array, index) = (array.clone(), *index);
-                match self.records(region, &array)? {
+                match self.group_io(region, &array)? {
                     Some((group, source)) => {
                         let txid = Some(GroupIoProperty::Txid);
                         self.record(region, group, &source, (*value, index), txid)?
@@ -722,7 +725,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             ),
             Expr::StructLiteral { fields, .. } => {
                 let ty = self.types.exprs[&expr].clone();
-                let layout = layout(self.program, &ty)?;
+                let layout = leaf_types(self.program, &ty)?;
                 let Tree::Fields(order) = layout else {
                     return unsupported("a struct literal of a type that is not a struct");
                 };
@@ -768,12 +771,12 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                     true => self.contract,
                     false => owner,
                 };
-                let callee = Lowerer::function(self.context, *def, contract, false)?;
+                let callee = Lowerer::lower_function(self.context, *def, contract, false)?;
                 let results = self.context.module.functions[callee].results.clone();
                 let inst = self.push(region, InstKind::Call(callee), operands, &results);
                 let values = self.function.insts[inst].results.clone();
                 match self.program.types.contains_key(def) {
-                    true => layout(self.program, &self.program.def_ty(*def))?
+                    true => leaf_types(self.program, &self.program.def_ty(*def))?
                         .refill(&mut values.into_iter()),
                     false => Tree::Elements(Vec::new()),
                 }
@@ -810,7 +813,11 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         if let (Tree::Leaf(left), Tree::Leaf(right)) = (&left, &right) {
             let (left, right) = (*left, *right);
             let numeric = |v: ValueId| matches!(self.function.values[v].ty, Ty::Int | Ty::Bool);
-            let ty = self.types.exprs.get(&expr).map_or(Ok(Ty::Bool), scalar)?;
+            let ty = self
+                .types
+                .exprs
+                .get(&expr)
+                .map_or(Ok(Ty::Bool), scalar_ty)?;
             if op == BinaryOperator::Add && !(numeric(left) && numeric(right)) {
                 return Ok(self.op(region, Opcode::Cat, &[left, right], ty));
             }
@@ -865,17 +872,17 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                     let def = match bound {
                         Some(Binding::Parameter(own)) => *own,
                         Some(Binding::Value(value)) => {
-                            let ty = scalar(&self.program.def_ty(def))?;
+                            let ty = scalar_ty(&self.program.def_ty(def))?;
                             return Ok(Tree::Leaf(self.constant(region, value, ty)?));
                         }
                         None => def,
                     };
-                    let (leaves, used) = self.constructor(region, def, &place.segments)?;
+                    let (leaves, used) = self.constructor_leaves(region, def, &place.segments)?;
                     projected = used;
                     leaves
                 }
                 DefKind::Constant => {
-                    let ty = scalar(&self.program.def_ty(def))?;
+                    let ty = scalar_ty(&self.program.def_ty(def))?;
                     let Some(Ok(value)) = self.program.constants.get(&def) else {
                         return unsupported("a constant without a value");
                     };
@@ -1001,7 +1008,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     }
 
     /// The group and source when `array` names a group's input or output records.
-    fn records(
+    fn group_io(
         &mut self,
         region: RegionId,
         array: &Place,
@@ -1033,7 +1040,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         property: Option<GroupIoProperty>,
     ) -> Result<Tree<ValueId>> {
         let index = self.scalar(region, index)?;
-        let whole = layout(self.program, &self.types.exprs[&record])?;
+        let whole = leaf_types(self.program, &self.types.exprs[&record])?;
         self.group_record(region, vec![group, index], source, property, whole)
     }
 
@@ -1051,7 +1058,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 let Some(property) = GroupProperty::from_name(field) else {
                     return unsupported(format!("the asset group property `{field}`"));
                 };
-                let layout = layout(self.program, &member_ty)?;
+                let layout = leaf_types(self.program, &member_ty)?;
                 self.group_property(region, *group, property, layout)?
             }
             (Tree::Elements(elements), _) if field == "length" => {
@@ -1071,14 +1078,14 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     /// The leaves of a constructor parameter, each named as the deployed contract fills it in,
     /// under the constant indexes and fields `segments` start with, and how many of those it
     /// follows. Only the leaves read are made, so `n` reads of `n` leaves add `n` values.
-    fn constructor(
+    fn constructor_leaves(
         &mut self,
         region: RegionId,
         def: DefId,
         segments: &[Segment],
     ) -> Result<(Tree<ValueId>, usize)> {
-        let layout = layout(self.program, &self.program.def_ty(def))?;
-        let names = names(&self.program.defs[def].name, &layout);
+        let layout = leaf_types(self.program, &self.program.def_ty(def))?;
+        let names = leaf_names(&self.program.defs[def].name, &layout);
         let types = layout.leaves();
         let positions = layout.refill(&mut (0..));
         let mut selected = &positions;
@@ -1111,7 +1118,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         let Tree::Elements(elements) = value else {
             return unsupported("indexing a value that is not an array");
         };
-        if let Some(index) = self.static_index(index, elements.len()) {
+        if let Some(index) = self.known_index(index, elements.len()) {
             return match elements.get(index) {
                 Some(element) => Ok(element.clone()),
                 None => unsupported("a constant index past the end"),
@@ -1144,18 +1151,22 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     ) -> Result<ValueId> {
         let at = (
             self.file,
-            self.map.exprs.get(&index).copied().unwrap_or_default(),
+            self.source_map
+                .exprs
+                .get(&index)
+                .copied()
+                .unwrap_or_default(),
         );
         let value = self.scalar(region, index)?;
         let (zero, end) = (self.int(region, 0), self.int(region, len));
         let within = self.op(region, Opcode::Within, &[value, zero, end], Ty::Bool);
-        self.checked(within, ir::Check::Index { len, array, at });
+        self.tag_check(within, ir::Check::Index { len, array, at });
         self.check(region, Opcode::Verify, &[within]);
         Ok(value)
     }
 
     /// Marks the `WITHIN` that defines `within` as `check`.
-    pub(super) fn checked(&mut self, within: ValueId, check: ir::Check) {
+    pub(super) fn tag_check(&mut self, within: ValueId, check: ir::Check) {
         if let ir::Def::Result(inst, _) = self.function.values[within].def {
             self.function.insts[inst].check = Some(check);
         }
@@ -1164,7 +1175,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     /// The index `expr` names before any instruction is lowered: a number literal, or a local
     /// that holds a constant below `len`, as an unrolled loop's counter does. Indexing by value
     /// instead costs instructions in the array's length at every access.
-    fn static_index(&self, expr: ExprId, len: usize) -> Option<usize> {
+    fn known_index(&self, expr: ExprId, len: usize) -> Option<usize> {
         if let Some(index) = self.literal_index(expr) {
             return Some(index);
         }
@@ -1218,7 +1229,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             return Some(at);
         }
         match self.program.place_ty(&self.types.locals, array) {
-            HirTy::Array(_, len) => self.static_index(index, len),
+            HirTy::Array(_, len) => self.known_index(index, len),
             _ => None,
         }
     }
@@ -1231,7 +1242,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         }
     }
 
-    fn constant_index(&self, expr: ExprId) -> Result<usize> {
+    fn const_eval_index(&self, expr: ExprId) -> Result<usize> {
         let value = constants::evaluate_in(self.program, self.instance(), self.body, expr);
         match value.ok().and_then(|value| value.parse().ok()) {
             Some(index) => Ok(index),
@@ -1240,7 +1251,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     }
 
     fn literal(&mut self, region: RegionId, text: &str, expr: ExprId) -> Result<ValueId> {
-        let ty = scalar(&self.types.exprs[&expr])?;
+        let ty = scalar_ty(&self.types.exprs[&expr])?;
         self.constant(region, text, ty)
     }
 
@@ -1312,7 +1323,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     }
 }
 
-fn at<'t, T>(tree: &'t Tree<T>, segments: &[Segment]) -> Result<&'t Tree<T>>
+fn subtree<'t, T>(tree: &'t Tree<T>, segments: &[Segment]) -> Result<&'t Tree<T>>
 where
     T: Clone,
 {
@@ -1352,17 +1363,17 @@ fn replace<T: Clone>(tree: &Tree<T>, segments: &[Segment], value: Tree<T>) -> Re
 }
 
 /// The leaves of a value of type `ty`.
-pub(crate) fn layout(program: &Program, ty: &HirTy) -> Result<Tree<Ty>> {
+pub(super) fn leaf_types(program: &Program, ty: &HirTy) -> Result<Tree<Ty>> {
     Ok(match ty {
         HirTy::Array(element, len) => {
-            let element = layout(program, element)?;
+            let element = leaf_types(program, element)?;
             Tree::Elements(vec![element; *len])
         }
         HirTy::Struct(def) => Tree::Fields(
             (program.children(*def, DefKind::Field))
                 .map(|field| {
                     let name = program.defs[field].name.clone();
-                    layout(program, &program.def_ty(field)).map(|layout| (name, layout))
+                    leaf_types(program, &program.def_ty(field)).map(|layout| (name, layout))
                 })
                 .collect::<Result<_>>()?,
         ),
@@ -1370,17 +1381,17 @@ pub(crate) fn layout(program: &Program, ty: &HirTy) -> Result<Tree<Ty>> {
             Some(fields) => Tree::Fields(
                 (fields.iter())
                     .map(|(name, ty)| {
-                        layout(program, &HirTy::parse(ty)).map(|l| (name.to_string(), l))
+                        leaf_types(program, &HirTy::parse(ty)).map(|l| (name.to_string(), l))
                     })
                     .collect::<Result<_>>()?,
             ),
             None => return unsupported(format!("the type `{name}`")),
         },
-        ty => Tree::Leaf(scalar(ty)?),
+        ty => Tree::Leaf(scalar_ty(ty)?),
     })
 }
 
-fn scalar(ty: &HirTy) -> Result<Ty> {
+fn scalar_ty(ty: &HirTy) -> Result<Ty> {
     Ok(match ty {
         HirTy::Int | HirTy::AssetGroup => Ty::Int,
         HirTy::Bool => Ty::Bool,
@@ -1394,14 +1405,14 @@ fn scalar(ty: &HirTy) -> Result<Ty> {
 }
 
 /// Each leaf's name under `root`, as the artifact spells constructor inputs: `ps.0.x`.
-fn names(root: &str, layout: &Tree<Ty>) -> Vec<String> {
+fn leaf_names(root: &str, layout: &Tree<Ty>) -> Vec<String> {
     match layout {
         Tree::Leaf(_) => vec![root.to_string()],
         Tree::Fields(fields) => (fields.iter())
-            .flat_map(|(name, field)| names(&format!("{root}.{name}"), field))
+            .flat_map(|(name, field)| leaf_names(&format!("{root}.{name}"), field))
             .collect(),
         Tree::Elements(elements) => (elements.iter().enumerate())
-            .flat_map(|(index, element)| names(&format!("{root}.{index}"), element))
+            .flat_map(|(index, element)| leaf_names(&format!("{root}.{index}"), element))
             .collect(),
     }
 }
