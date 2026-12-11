@@ -1139,7 +1139,17 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             ir::Def::Result(..) => None,
         };
         let at: Option<Vec<usize>> = leaves.iter().map(param).collect();
-        let in_order = at.is_some_and(|at| at.windows(2).all(|pair| pair[1] == pair[0] + 1));
+        let pushed = leaves
+            .iter()
+            .all(|&leaf| match self.function.values[leaf].def {
+                ir::Def::Result(def, _) => matches!(
+                    self.function.insts[def].kind,
+                    InstKind::Const(_) | InstKind::Constructor(_)
+                ),
+                ir::Def::Param(..) => false,
+            });
+        let in_order =
+            pushed || at.is_some_and(|at| at.windows(2).all(|pair| pair[1] == pair[0] + 1));
         // Rows are read in place only where they lie in order, as parameters do; elsewhere each
         // column is gathered or read on its own.
         let step = if in_order { width } else { 1 };

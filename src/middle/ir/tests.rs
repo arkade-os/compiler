@@ -430,8 +430,7 @@ fn a_store_through_fields_and_indexes_rebuilds_each_value_along_it() {
     } }";
     let lowered = lowered(source);
     let expected = [
-        "v9: int = select v0, [v2, v4]",
-        "v10: int = select v0, [v3, v5]",
+        "v9: int, v10: int = select v0, [v2, v3, v4, v5]",
         "v14: int, v15: int = insert v0, v9, [v2, v4]",
         "v16: int, v17: int = insert v0, v1, [v3, v5]",
         "OP_NUMEQUAL v17, v1",
