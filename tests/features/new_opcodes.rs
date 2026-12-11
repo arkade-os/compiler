@@ -377,11 +377,11 @@ fn tunnel_exceptions_accept_bound_native_and_helper_asset_ids() {
     )
     .unwrap();
     let asm = arkade_asm(&output, "spend");
+    assert!(asm.contains("OP_SWAP OP_SIZE 32 OP_EQUALVERIFY"), "{asm}");
     assert!(
-        asm.starts_with("OP_SWAP OP_SIZE 32 OP_EQUALVERIFY OP_0 OP_0 OP_INSPECTINASSETAT OP_DROP"),
+        asm.contains("OP_7 OP_2OVER OP_SWAP OP_2ROT OP_SWAP OP_0 OP_0 OP_INSPECTINASSETAT OP_DROP OP_3 OP_TUNNEL"),
         "{asm}"
     );
-    assert!(asm.contains("OP_3 OP_TUNNEL OP_VERIFY"), "{asm}");
     assert_eq!(arkade_inputs(&output, "spend"), ["outputIndex", "feeAsset"]);
     assert!(!asm.contains("$call"), "{asm}");
 }

@@ -309,11 +309,17 @@ impl Scheduler<'_> {
         }
         for (taken, &arg) in args.iter().enumerate() {
             match self.function.values[arg].def {
+                Def::Result(def, 1..) if self.nested.contains(&def) => {}
                 Def::Result(def, _) if self.nested.contains(&def) => {
                     self.protected += taken;
                     self.inst(def, out)?;
                     self.protected -= taken;
-                    self.spend(arg)?;
+                    let function = self.function;
+                    for &result in &function.insts[def].results {
+                        if self.remaining.get(&result).is_some_and(|&left| left > 0) {
+                            self.spend(result)?;
+                        }
+                    }
                 }
                 _ => self.bring(arg, taken, out)?,
             }

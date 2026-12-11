@@ -50,7 +50,7 @@ pub(crate) fn strategies(repush: bool) -> impl Iterator<Item = Strategy> {
     fixed.chain(greedy)
 }
 
-/// Single-result opcodes whose result one opcode in the same region uses once.
+/// Opcodes whose used results one opcode in the same region takes once, in order and in a row.
 pub(super) fn nestable(function: &Function, uses: &HashMap<ValueId, usize>) -> HashSet<InstId> {
     let mut nested = HashSet::new();
     for (_, user) in function.insts.iter() {
@@ -59,12 +59,13 @@ pub(super) fn nestable(function: &Function, uses: &HashMap<ValueId, usize>) -> H
         if !matches!(user.kind, InstKind::Op(op) if op != Opcode::Size) {
             continue;
         }
-        for &arg in &user.args {
+        for (at, &arg) in user.args.iter().enumerate() {
             let Def::Result(def, 0) = function.values[arg].def else {
                 continue;
             };
             let inst = &function.insts[def];
-            let single = inst.results.len() == 1 && uses.get(&arg) == Some(&1);
+            let single = nested_results(function, def, uses)
+                .is_some_and(|taken| user.args[at..].starts_with(&inst.results[..taken]));
             let leaves_none = matches!(inst.kind, InstKind::Op(op) if op != Opcode::Size);
             if single && leaves_none && inst.region == user.region {
                 nested.insert(def);
@@ -73,6 +74,19 @@ pub(super) fn nestable(function: &Function, uses: &HashMap<ValueId, usize>) -> H
     }
     cut_deep_nests(function, &mut nested);
     nested
+}
+
+/// How many leading results of `def` are used once each, if none after them is used.
+fn nested_results(
+    function: &Function,
+    def: InstId,
+    uses: &HashMap<ValueId, usize>,
+) -> Option<usize> {
+    let results = &function.insts[def].results;
+    let used = |value: &ValueId| uses.get(value).copied().unwrap_or(0);
+    let taken = results.iter().take_while(|value| used(value) == 1).count();
+    let rest_unused = results[taken..].iter().all(|value| used(value) == 0);
+    (taken > 0 && rest_unused).then_some(taken)
 }
 
 /// The deepest nest scheduled inside its user: scheduling recurses once per level, and pricing
