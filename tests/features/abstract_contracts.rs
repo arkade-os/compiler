@@ -2058,3 +2058,33 @@ contract Main(pubkey k, int n) {
         "{spend}"
     );
 }
+
+#[test]
+fn a_base_parameter_passed_to_a_child_contract_takes_the_extender_binding() {
+    let p2pk = "contract P2PK(pubkey owner) { function spend(signature s) { require(checkSig(s, owner)); } }";
+    let base = "import \"p2pk.ark\";
+abstract contract Base(pubkey ownerPk) {
+  function cancel(signature s) { require(checkSig(s, ownerPk)); require(tx.outputs[0].script == new P2PK(ownerPk)); }
+}";
+    let key = "0x0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    for (child, filled) in [
+        (
+            "contract Child(pubkey sellerPk) is Base(sellerPk) {}",
+            "<sellerPk>",
+        ),
+        (&*format!("contract Child() is Base({key}) {{}}"), key),
+    ] {
+        let child = format!("import \"base.ark\";\n{child}");
+        let sources = [
+            ("child.ark", &*child),
+            ("base.ark", base),
+            ("p2pk.ark", p2pk),
+        ];
+        let out = compile(&sources).unwrap_or_else(|error| panic!("{child}: {error}"));
+        let cancel = arkade_asm(&out, "cancel");
+        assert!(
+            cancel.contains(&format!("<CONTRACT:P2PK({filled})>")),
+            "{cancel}"
+        );
+    }
+}
