@@ -932,7 +932,8 @@ fn arkade_script_for(
     let mut executions = most_executions(&ops, &mut 0);
     // Conditional opcodes execute even inside skipped branches.
     for (op, _) in &ops {
-        if let Op::Opcode(opcode @ (Opcode::If | Opcode::Else | Opcode::EndIf)) = op {
+        if let Op::Opcode(opcode @ (Opcode::If | Opcode::NotIf | Opcode::Else | Opcode::EndIf)) = op
+        {
             *executions.entry(*opcode).or_default() += 1;
         }
     }
@@ -1010,7 +1011,7 @@ fn most_executions(ops: &[Spanned], position: &mut usize) -> HashMap<Opcode, usi
     while let Some((op, _)) = ops.get(*position) {
         match op {
             Op::Opcode(Opcode::Else | Opcode::EndIf) => break,
-            Op::Opcode(Opcode::If) => {
+            Op::Opcode(Opcode::If | Opcode::NotIf) => {
                 *position += 1;
                 let mut branch = most_executions(ops, position);
                 if matches!(ops.get(*position), Some((Op::Opcode(Opcode::Else), _))) {
