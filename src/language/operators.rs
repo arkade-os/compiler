@@ -88,22 +88,22 @@ impl BinaryOperator {
         self.describe().1
     }
 
-    pub(crate) fn opcodes(self) -> &'static [Opcode] {
+    fn table_opcodes(self) -> &'static [Opcode] {
         self.describe().2
     }
 
     /// The opcodes applying the operator; `numeric` operands are compared as numbers, since
     /// `OP_EQUAL` compares bytes and so accepts a non-minimal encoding of an equal number.
-    pub(crate) fn opcodes_for(self, numeric: bool) -> &'static [Opcode] {
+    pub(crate) fn opcodes(self, numeric: bool) -> &'static [Opcode] {
         match self {
             Self::Eq if numeric => &[Opcode::NumEqual],
             Self::Ne if numeric => &[Opcode::NumNotEqual],
-            _ => self.opcodes(),
+            _ => self.table_opcodes(),
         }
     }
 
     /// Whether the result is a `bool` comparing its operands.
-    pub(crate) fn compares(self) -> bool {
+    pub(crate) fn is_comparison(self) -> bool {
         matches!(
             self.class(),
             OperatorClass::Ordering | OperatorClass::Equality
@@ -144,7 +144,7 @@ mod tests {
         for &op in BinaryOperator::ALL {
             assert_eq!(BinaryOperator::from_symbol(op.symbol()), Some(op));
             assert_eq!(
-                op.opcodes().is_empty(),
+                op.table_opcodes().is_empty(),
                 op.class() == OperatorClass::Logical,
                 "{op}"
             );

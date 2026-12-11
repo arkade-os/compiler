@@ -12,7 +12,7 @@ use crate::front::syntax::ast::{
     RESERVED_NAMES, RESERVED_PLACEHOLDERS,
 };
 use crate::front::Error;
-use crate::language::constants::{binary_kind, fits, kind, unary_kind, ConstantError};
+use crate::language::constants::{binary_type, fits, literal_type, unary_type, ConstantError};
 use crate::language::types::{ArraySize, TypeName};
 
 type Result<T, E = ConstantError> = result::Result<T, E>;
@@ -178,12 +178,12 @@ fn validate_expression(
     resolve: &mut impl FnMut(&Path) -> Result<String>,
 ) -> Result<&'static str> {
     match &expression.kind {
-        ExprKind::Literal(text) => Ok(kind(text)),
-        ExprKind::Name(path) => Ok(kind(&resolve(path)?)),
-        ExprKind::Unary { op, value } => unary_kind(*op, validate_expression(value, resolve)?),
+        ExprKind::Literal(text) => Ok(literal_type(text)),
+        ExprKind::Name(path) => Ok(literal_type(&resolve(path)?)),
+        ExprKind::Unary { op, value } => unary_type(*op, validate_expression(value, resolve)?),
         ExprKind::BinaryOp { left, op, right } => {
             let left = validate_expression(left, resolve)?;
-            binary_kind(left, *op, validate_expression(right, resolve)?)
+            binary_type(left, *op, validate_expression(right, resolve)?)
         }
         _ => Err(ConstantError::NotConstantExpression),
     }

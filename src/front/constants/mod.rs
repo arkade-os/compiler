@@ -58,7 +58,7 @@ pub(crate) fn evaluate_in(
         error @ (ConstantError::RequiresBool { .. }
         | ConstantError::RequiresSameType { .. }
         | ConstantError::ExpectedInteger),
-    ) = evaluator.kind(body, expr)
+    ) = evaluator.expr_type(body, expr)
     {
         return Err(error);
     }
@@ -107,7 +107,7 @@ impl Evaluator<'_> {
         self.active.push(constant);
         // A nested failure already names the constant it came from; keep that one name.
         let result = self
-            .kind(body, value)
+            .expr_type(body, value)
             .and_then(|_| self.evaluate(body, value))
             .map_err(|error| match error {
                 ConstantError::InConstant { .. } | ConstantError::InvalidLiteral { .. } => error,
@@ -168,14 +168,14 @@ impl Evaluator<'_> {
     }
 
     /// Type-check the operands `evaluate` short-circuits past, without evaluating arithmetic.
-    fn kind(&mut self, body: &Body, expr: ExprId) -> Result<&'static str> {
+    fn expr_type(&mut self, body: &Body, expr: ExprId) -> Result<&'static str> {
         match &body.exprs[expr] {
-            Expr::Literal(text) => Ok(constants::kind(text)),
-            Expr::Path(_) => Ok(constants::kind(&self.read(body, expr)?)),
-            Expr::Unary { op, value } => constants::unary_kind(*op, self.kind(body, *value)?),
+            Expr::Literal(text) => Ok(constants::literal_type(text)),
+            Expr::Path(_) => Ok(constants::literal_type(&self.read(body, expr)?)),
+            Expr::Unary { op, value } => constants::unary_type(*op, self.expr_type(body, *value)?),
             Expr::BinaryOp { left, op, right } => {
-                let left = self.kind(body, *left)?;
-                constants::binary_kind(left, *op, self.kind(body, *right)?)
+                let left = self.expr_type(body, *left)?;
+                constants::binary_type(left, *op, self.expr_type(body, *right)?)
             }
             _ => Err(ConstantError::NotConstantExpression),
         }
@@ -185,12 +185,12 @@ impl Evaluator<'_> {
         match &body.exprs[expr] {
             Expr::Literal(text) => Ok(text.clone()),
             Expr::Path(_) => self.read(body, expr),
-            Expr::Unary { op, value } => constants::unary(*op, self.evaluate(body, *value)?),
+            Expr::Unary { op, value } => constants::fold_unary(*op, self.evaluate(body, *value)?),
             Expr::BinaryOp { left, op, right } => {
                 let left = self.evaluate(body, *left)?;
                 match constants::short_circuit(&left, *op) {
                     Some(value) => value,
-                    None => constants::binary(left, *op, self.evaluate(body, *right)?),
+                    None => constants::fold_binary(left, *op, self.evaluate(body, *right)?),
                 }
             }
             _ => Err(ConstantError::NotConstantExpression),

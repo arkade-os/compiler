@@ -814,7 +814,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             if op == BinaryOperator::Add && !(numeric(left) && numeric(right)) {
                 return Ok(self.op(region, Opcode::Cat, &[left, right], ty));
             }
-            let opcodes = op.opcodes_for(numeric(left) && numeric(right));
+            let opcodes = op.opcodes(numeric(left) && numeric(right));
             let mut value = self.op(region, opcodes[0], &[left, right], ty);
             for &opcode in &opcodes[1..] {
                 value = self.op(region, opcode, &[value], ty);

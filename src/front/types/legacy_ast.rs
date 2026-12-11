@@ -13,7 +13,7 @@ use crate::language::builtins;
 use crate::language::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::language::properties::{GroupIoProperty, GroupProperty};
 use crate::language::types::TypeName;
-use crate::language::types::{bytes_of_width, resolved, ArkType};
+use crate::language::types::{bytes_of_width, is_resolved, ArkType};
 use crate::vm::limits::MAX_STACK_ITEMS;
 
 pub type Scope = HashMap<String, ArkType>;
@@ -390,7 +390,7 @@ impl Typing<'_> {
                 for value in elements.iter_mut() {
                     self.expect(value, element);
                 }
-                if !resolved(&value.ty) {
+                if !is_resolved(&value.ty) {
                     value.ty = ArkType::Array(element.clone(), elements.len());
                 }
             }
@@ -433,7 +433,7 @@ impl Typing<'_> {
             )
         };
         let typed_by = |value: &Expression, peer: &Expression| match (&value.kind, &peer.ty) {
-            _ if literal(peer) || !resolved(&peer.ty) => None,
+            _ if literal(peer) || !is_resolved(&peer.ty) => None,
             (ExprKind::ArrayLiteral(elements), ArkType::Array(element, _)) => {
                 Some(ArkType::Array(element.clone(), elements.len()))
             }

@@ -657,7 +657,7 @@ fn a_conjunction_of_values_that_may_not_be_0_or_1_is_checked_whole() {
 
 #[test]
 fn the_evaluator_folds_as_the_source_folder_does() {
-    use crate::language::constants::binary;
+    use crate::language::constants::fold_binary;
     use crate::language::operators::BinaryOperator::*;
     let pairs = [
         (Add, Opcode::Add),
@@ -706,7 +706,7 @@ fn the_evaluator_folds_as_the_source_folder_does() {
                     Literal::Int(number) => number,
                     Literal::Bytes(_) => unreachable!("numbers fold to numbers"),
                 });
-                let expected = binary(a.to_string(), op, b.to_string()).ok();
+                let expected = fold_binary(a.to_string(), op, b.to_string()).ok();
                 let expected = expected.map(|value| match value.as_str() {
                     "true" => "1".to_string(),
                     "false" => "0".to_string(),

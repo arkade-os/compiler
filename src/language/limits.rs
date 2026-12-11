@@ -10,8 +10,8 @@ pub(crate) const MAX_EXPANDED_EXPRESSIONS: usize = 100_000;
 /// release build compiles this depth within a thread's default 2 MiB and overflows it near 1000.
 pub(crate) const MAX_CALL_DEPTH: usize = 256;
 /// How deep a function may nest once its helpers are inlined, as building the AST and every
-/// later pass recurse once per level. A bracket or block costs `BRACKET` and each operator of a
+/// later pass recurse once per level. A bracket or block costs `BRACKET_COST` and each operator of a
 /// chain one, the cost on the stack of a level of each: either at the limit takes under 1.5 MiB
 /// in a release build, within a thread's default 2 MiB.
-pub(crate) const MAX_NESTING: usize = 1200;
-pub(crate) const BRACKET: usize = 6;
+pub(crate) const MAX_NESTING_COST: usize = 1200;
+pub(crate) const BRACKET_COST: usize = 6;

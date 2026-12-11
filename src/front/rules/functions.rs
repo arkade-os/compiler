@@ -18,11 +18,11 @@ use crate::front::program::ty::Ty;
 use crate::front::program::{DefId, DefKind, FileId, Instance, Program};
 use crate::language::builtins::BUILTINS;
 use crate::language::limits::{
-    BRACKET, MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS, MAX_NESTING,
+    BRACKET_COST, MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS, MAX_NESTING_COST,
 };
 use crate::language::operators::{BinaryOperator, OperatorClass};
 use crate::language::types::{builtin_struct_fields, TypeName};
-use crate::language::types::{resolved, ArkType};
+use crate::language::types::{is_resolved, ArkType};
 use crate::vm::limits::MAX_STACK_ITEMS;
 
 pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<ValidationIssue>) {
@@ -264,7 +264,7 @@ impl Checker<'_> {
     fn calls(&self, expr: ExprId, value_position: bool, issues: &mut Vec<ValidationIssue>) {
         let first = issues.len();
         if let Expr::BinaryOp { left, op, right } = self.node(expr) {
-            if op.compares() {
+            if op.is_comparison() {
                 self.comparison_literals(*left, *right, issues);
             }
         }
@@ -422,7 +422,7 @@ impl Checker<'_> {
             );
             let other = self.ty(other);
             let composite = matches!(other, ArkType::Array(..) | ArkType::Struct(_));
-            if literal && composite && resolved(&other) {
+            if literal && composite && is_resolved(&other) {
                 let function = self.function_name();
                 let context = ValueContext::Comparison { function };
                 self.literal(&TypeName::from(&other), value, context, issues);
@@ -442,7 +442,7 @@ struct Flows<'a> {
     guarantees: HashMap<DefId, bool>,
     /// The longest chain of nested calls from each function, itself counted.
     depths: HashMap<DefId, usize>,
-    /// How deep each function nests once its helpers are inlined, in `MAX_NESTING`'s units.
+    /// How deep each function nests once its helpers are inlined, in `MAX_NESTING_COST`'s units.
     nesting: HashMap<DefId, usize>,
     /// The iterations each function unrolls along its deepest nest of loops.
     unrolled: HashMap<DefId, usize>,
@@ -521,7 +521,7 @@ impl<'a> Flows<'a> {
         }
         self.depths.insert(function, depth);
         let nesting = self.nesting(body, statements);
-        if nesting > MAX_NESTING {
+        if nesting > MAX_NESTING_COST {
             let function = self.name(visiting[0]);
             return Err(ValidationError::NestingLimit { function });
         }
@@ -552,7 +552,7 @@ impl<'a> Flows<'a> {
                         | Expr::ContractInstance { .. }
                         | Expr::ArrayLiteral(_)
                         | Expr::StructLiteral { .. }
-                        | Expr::Tunnel { .. } => BRACKET,
+                        | Expr::Tunnel { .. } => BRACKET_COST,
                         _ => 1,
                     };
                     if let Expr::Call {
@@ -563,7 +563,7 @@ impl<'a> Flows<'a> {
                     {
                         let callee = self.program.dispatch(self.instance, *callee, name);
                         // Lowering an inlined call takes about two levels' stack (2 MiB over
-                        // ~1000 calls against 1.5 MiB over `MAX_NESTING`), not a bracket's.
+                        // ~1000 calls against 1.5 MiB over `MAX_NESTING_COST`), not a bracket's.
                         let inlined = self.nesting.get(&callee).copied().unwrap_or(0);
                         most = most.max(depth + 2 + inlined);
                     }
@@ -601,7 +601,7 @@ impl<'a> Flows<'a> {
             };
             pending.extend(exprs.into_iter().map(|e| (Node::Expr(e), depth)));
             for block in blocks {
-                pending.extend(block.iter().map(|&s| (Node::Stmt(s), depth + BRACKET)));
+                pending.extend(block.iter().map(|&s| (Node::Stmt(s), depth + BRACKET_COST)));
             }
         }
         most

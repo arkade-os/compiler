@@ -49,7 +49,7 @@ pub(crate) enum ConstantError {
     UnsupportedOperator {
         op: &'static str,
     },
-    NotRequiresBool,
+    LogicalNotRequiresBool,
     RequiresBool {
         op: BinaryOperator,
     },
@@ -59,12 +59,9 @@ pub(crate) enum ConstantError {
     NotConstantExpression,
     Overflow,
     DivisionByZero,
-    ModuloByZero,
+    RemainderByZero,
     NegativeShift,
     ShiftTooWide,
-    UnsupportedConstantOperator {
-        op: BinaryOperator,
-    },
     ArraySizeNotPositive {
         written: String,
     },
@@ -106,7 +103,9 @@ impl fmt::Display for ConstantError {
                     "operator '{op}' is not supported in constant expressions"
                 )
             }
-            ConstantError::NotRequiresBool => f.write_str("operator '!' requires a bool constant"),
+            ConstantError::LogicalNotRequiresBool => {
+                f.write_str("operator '!' requires a bool constant")
+            }
             ConstantError::RequiresBool { op } => {
                 write!(f, "operator '{op}' requires bool constants")
             }
@@ -118,14 +117,11 @@ impl fmt::Display for ConstantError {
             }
             ConstantError::Overflow => f.write_str("integer overflow in constant expression"),
             ConstantError::DivisionByZero => f.write_str("division by zero in constant expression"),
-            ConstantError::ModuloByZero => f.write_str("modulo by zero in constant expression"),
+            ConstantError::RemainderByZero => f.write_str("modulo by zero in constant expression"),
             ConstantError::NegativeShift => {
                 f.write_str("negative shift count in constant expression")
             }
             ConstantError::ShiftTooWide => f.write_str("shift count exceeds 4-byte script number"),
-            ConstantError::UnsupportedConstantOperator { op } => {
-                write!(f, "unsupported constant operator '{op}'")
-            }
             ConstantError::ArraySizeNotPositive { written } => write!(
                 f,
                 "array size '{written}' must be a positive integer literal or int constant"
@@ -143,12 +139,12 @@ pub(crate) fn fits(declared: Option<&str>, value: &str) -> bool {
         Some("bytes20") => width == Some(20),
         Some("bytes32") => width == Some(32),
         Some("pubkey") => width.is_some_and(|width| width > 0),
-        declared => declared == Some(kind(value)),
+        declared => declared == Some(literal_type(value)),
     }
 }
 
 /// The declared type a folded value belongs to.
-pub(crate) fn kind(value: &str) -> &'static str {
+pub(crate) fn literal_type(value: &str) -> &'static str {
     match value {
         "true" | "false" => "bool",
         _ if value.starts_with("0x") => "bytes",
@@ -159,7 +155,7 @@ pub(crate) fn kind(value: &str) -> &'static str {
 // LIMITATION: literals, negation and equality are unbounded like BigNum, but arithmetic and
 // ordering fold in i128, so larger operands are rejected; use a bignum if contracts need them.
 fn integer(text: &str) -> Result<i128> {
-    if kind(text) != "int" {
+    if literal_type(text) != "int" {
         return Err(ConstantError::ExpectedIntegerGot {
             value: text.to_string(),
         });
@@ -169,15 +165,15 @@ fn integer(text: &str) -> Result<i128> {
     })
 }
 
-/// The kind of `op` applied to a constant of kind `value`.
-pub(crate) fn unary_kind(op: UnaryOperator, value: &str) -> Result<&'static str> {
+/// The kind of `op` applied to a constant of kind `operand`.
+pub(crate) fn unary_type(op: UnaryOperator, operand: &str) -> Result<&'static str> {
     if op == UnaryOperator::Invert {
         return Err(ConstantError::UnsupportedOperator { op: op.symbol() });
     }
     let expected = op.operand_type();
-    if value != expected {
+    if operand != expected {
         return Err(if expected == "bool" {
-            ConstantError::NotRequiresBool
+            ConstantError::LogicalNotRequiresBool
         } else {
             ConstantError::ExpectedInteger
         });
@@ -186,7 +182,7 @@ pub(crate) fn unary_kind(op: UnaryOperator, value: &str) -> Result<&'static str>
 }
 
 /// The kind of `left op right`, constants of kinds `left` and `right`.
-pub(crate) fn binary_kind(left: &str, op: BinaryOperator, right: &str) -> Result<&'static str> {
+pub(crate) fn binary_type(left: &str, op: BinaryOperator, right: &str) -> Result<&'static str> {
     let valid = match op.class() {
         OperatorClass::Logical => left == "bool" && right == "bool",
         OperatorClass::Equality => left == right,
@@ -214,10 +210,10 @@ pub(crate) fn binary_kind(left: &str, op: BinaryOperator, right: &str) -> Result
 }
 
 /// `op` applied to the constant `value`.
-pub(crate) fn unary(op: UnaryOperator, value: String) -> Result<String> {
+pub(crate) fn fold_unary(op: UnaryOperator, value: String) -> Result<String> {
     match op {
         UnaryOperator::Neg => {
-            if kind(&value) != "int" {
+            if literal_type(&value) != "int" {
                 return Err(ConstantError::ExpectedIntegerGot { value });
             }
             Ok(match value.strip_prefix('-') {
@@ -229,7 +225,7 @@ pub(crate) fn unary(op: UnaryOperator, value: String) -> Result<String> {
         UnaryOperator::Not => match value.as_str() {
             "true" => Ok("false".to_string()),
             "false" => Ok("true".to_string()),
-            _ => Err(ConstantError::NotRequiresBool),
+            _ => Err(ConstantError::LogicalNotRequiresBool),
         },
         UnaryOperator::Invert => Err(ConstantError::NotConstantExpression),
     }
@@ -243,15 +239,15 @@ pub(crate) fn short_circuit(left: &str, op: BinaryOperator) -> Option<Result<Str
 }
 
 /// `left op right`, two constants; a logical `op` gives the right operand.
-pub(crate) fn binary(left: String, op: BinaryOperator, right: String) -> Result<String> {
+pub(crate) fn fold_binary(left: String, op: BinaryOperator, right: String) -> Result<String> {
     if op.class() == OperatorClass::Logical {
-        if kind(&left) != "bool" || kind(&right) != "bool" {
+        if literal_type(&left) != "bool" || literal_type(&right) != "bool" {
             return Err(ConstantError::RequiresBool { op });
         }
         return Ok(right);
     }
     if op.class() == OperatorClass::Equality {
-        if kind(&left) != kind(&right) {
+        if literal_type(&left) != literal_type(&right) {
             return Err(ConstantError::RequiresSameType { op });
         }
         return Ok(((left == right) == (op == BinaryOperator::Eq)).to_string());
@@ -263,7 +259,7 @@ pub(crate) fn binary(left: String, op: BinaryOperator, right: String) -> Result<
         BinaryOperator::Mul => left.checked_mul(right),
         BinaryOperator::Div if right == 0 => return Err(ConstantError::DivisionByZero),
         BinaryOperator::Div => left.checked_div(right),
-        BinaryOperator::Rem if right == 0 => return Err(ConstantError::ModuloByZero),
+        BinaryOperator::Rem if right == 0 => return Err(ConstantError::RemainderByZero),
         BinaryOperator::Rem => Some(left.wrapping_rem(right)),
         BinaryOperator::Shl | BinaryOperator::Shr if right < 0 => {
             return Err(ConstantError::NegativeShift)
@@ -285,7 +281,7 @@ pub(crate) fn binary(left: String, op: BinaryOperator, right: String) -> Result<
         BinaryOperator::Le => return Ok((left <= right).to_string()),
         BinaryOperator::Gt => return Ok((left > right).to_string()),
         BinaryOperator::Ge => return Ok((left >= right).to_string()),
-        _ => return Err(ConstantError::UnsupportedConstantOperator { op }),
+        _ => return Err(ConstantError::UnsupportedOperator { op: op.symbol() }),
     };
     Ok(value.ok_or(ConstantError::Overflow)?.to_string())
 }

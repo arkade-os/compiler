@@ -58,7 +58,7 @@ impl Visitor for Expressions<'_> {
         let span = at.span(expr);
         match at.node(expr) {
             Expr::BinaryOp { left, op, right } => {
-                if (op.compares() || matches!(op, BinaryOperator::And | BinaryOperator::Or))
+                if (op.is_comparison() || matches!(op, BinaryOperator::And | BinaryOperator::Or))
                     && same(at, *left, *right)
                 {
                     self.findings

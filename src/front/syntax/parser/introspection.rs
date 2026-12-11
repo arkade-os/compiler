@@ -448,7 +448,7 @@ pub(crate) fn parse_renewal(args: &[Pair<Rule>], span: Span) -> Result<[Expressi
         Some(window) => expr::parse_general_expression(window.clone())?,
         None => at(ExprKind::Literal(DEFAULT_RENEWAL_WINDOW.to_string())),
     };
-    let (builtin, written) = (&builtins::RENEWAL_WINDOW, window.span);
+    let (builtin, written) = (&builtins::REQUIRE_RENEWAL, window.span);
     let window = Expression::new(
         ExprKind::Builtin {
             builtin,

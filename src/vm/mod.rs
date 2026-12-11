@@ -360,7 +360,9 @@ mod tests {
                 Lowering::Opcodes(opcodes) | Lowering::Check(opcodes) => Some(opcodes),
                 _ => None,
             });
-        let binary = BinaryOperator::ALL.iter().map(|op| op.opcodes());
+        let binary = BinaryOperator::ALL
+            .iter()
+            .flat_map(|op| [op.opcodes(false), op.opcodes(true)]);
         let unary = UnaryOperator::ALL.iter().map(|op| op.opcode());
         for opcode in builtins.chain(binary).flatten().copied().chain(unary) {
             assert!(opcode.stack_effect().is_some(), "{opcode}");

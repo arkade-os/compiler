@@ -367,7 +367,7 @@ impl Visitor for Facts {
                 }
             }
             Expr::TxIntrospection(TxProperty::NumInputs) => facts.bounds_inputs = true,
-            Expr::BinaryOp { left, op, right } if op.compares() => {
+            Expr::BinaryOp { left, op, right } if op.is_comparison() => {
                 facts.bounds_inputs |= [left, right].iter().any(|&&side| is_active_input(at, side))
             }
             Expr::InputIntrospection { property, .. } => {

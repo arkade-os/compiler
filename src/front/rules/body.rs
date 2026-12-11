@@ -27,7 +27,7 @@ use crate::language::constants::ConstantError;
 use crate::language::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::language::properties::{GroupIoProperty, GroupProperty};
 use crate::language::types::TypeName;
-use crate::language::types::{resolved, ArkType};
+use crate::language::types::{is_resolved, ArkType};
 use crate::vm::assembly::Op;
 
 /// Where a binding comes from, which decides whether an assignment may change it.
@@ -673,7 +673,7 @@ impl<'a> Checker<'a> {
             // so `[{ x: 1 }, p]` is rejected; join all element types if such literals need to
             // iterate.
             ArkType::Array(element, _) if matches!(self.node(iterable), Expr::ArrayLiteral(_)) => {
-                if resolved(&element) {
+                if is_resolved(&element) {
                     let function = self.function_name();
                     let context = ValueContext::LoopIterable { function };
                     let ty = TypeName::from(&self.ty(iterable));
@@ -1016,7 +1016,7 @@ impl<'a> Checker<'a> {
         // Operands are checked first, and an expression over an invalid one reports nothing
         // more; comparisons and accesses check their own operands.
         let node = self.node(expr);
-        let compares = matches!(node, Expr::BinaryOp { op, .. } if op.compares());
+        let compares = matches!(node, Expr::BinaryOp { op, .. } if op.is_comparison());
         if !compares && !matches!(node, Expr::FieldAccess { .. } | Expr::IndexAccess { .. }) {
             self.operands(expr, issues);
         }
@@ -1108,7 +1108,7 @@ impl<'a> Checker<'a> {
                     issues.push(ValidationError::NegativeShift.at(self.span(*right)));
                 }
             }
-            Expr::BinaryOp { left, op, right } if op.compares() => {
+            Expr::BinaryOp { left, op, right } if op.is_comparison() => {
                 self.comparison(*left, *op, *right, span, issues);
             }
             Expr::Unary { op, value } => {
@@ -1560,7 +1560,7 @@ impl<'a> Checker<'a> {
             class if composite && class != OperatorClass::Equality => false,
             _ if issues.len() != before => return,
             _ if matches!((left, right), (ArkType::Array(..), ArkType::Array(..)))
-                && !(resolved(left) && resolved(right)) =>
+                && !(is_resolved(left) && is_resolved(right)) =>
             {
                 issues.push(ValidationError::UntypedComparedLiterals.at(span));
                 return;

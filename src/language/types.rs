@@ -210,7 +210,7 @@ impl ArkType {
         TypeName::parse(s).ark_type()
     }
 
-    pub(crate) fn named(s: &str) -> ArkType {
+    pub(crate) fn from_name(s: &str) -> ArkType {
         match s {
             "signature" => ArkType::Signature,
             "bytes" | "pubkey" => ArkType::Bytes,
@@ -272,7 +272,7 @@ impl From<&ArkType> for TypeName {
 impl TypeName {
     pub fn ark_type(&self) -> ArkType {
         match self {
-            TypeName::Named(name) => ArkType::named(name),
+            TypeName::Named(name) => ArkType::from_name(name),
             TypeName::Array(element, ArraySize::Fixed(length)) => {
                 ArkType::Array(Box::new(element.ark_type()), *length)
             }
@@ -282,9 +282,9 @@ impl TypeName {
 }
 
 /// Whether the type is known down to its array elements.
-pub(crate) fn resolved(ty: &ArkType) -> bool {
+pub(crate) fn is_resolved(ty: &ArkType) -> bool {
     match ty {
-        ArkType::Array(element, _) => resolved(element),
+        ArkType::Array(element, _) => is_resolved(element),
         ty => *ty != ArkType::Unknown,
     }
 }

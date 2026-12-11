@@ -20,7 +20,7 @@ use crate::front::syntax::ast::{
 use crate::front::{Error, ErrorKind};
 use crate::language::builtins;
 use crate::language::constants::ConstantError;
-use crate::language::limits::{BRACKET, MAX_NESTING};
+use crate::language::limits::{BRACKET_COST, MAX_NESTING_COST};
 use crate::language::types::{ArraySize, TypeName};
 
 #[derive(Parser)]
@@ -181,15 +181,15 @@ pub(crate) fn parse_main(source: &str) -> Result<Pairs<'_, Rule>> {
 }
 
 fn too_deep() -> ErrorVariant<Rule> {
-    let levels = MAX_NESTING / BRACKET;
+    let levels = MAX_NESTING_COST / BRACKET_COST;
     let message = format!(
         "nested too deeply: past {levels} brackets and blocks, the enclosing ones included, \
-         or {BRACKET} chained operators to a bracket"
+         or {BRACKET_COST} chained operators to a bracket"
     );
     ErrorVariant::CustomError { message }
 }
 
-/// Rejects brackets nested past `MAX_NESTING` before pest, whose recursive descent would
+/// Rejects brackets nested past `MAX_NESTING_COST` before pest, whose recursive descent would
 /// otherwise fail on them with a message naming no cause.
 fn check_brackets(source: &str) -> result::Result<(), PestError<Rule>> {
     let (mut depth, mut rest) = (0usize, source);
@@ -213,16 +213,16 @@ fn check_brackets(source: &str) -> result::Result<(), PestError<Rule>> {
             '/' if rest.starts_with("//") => rest.find('\n').unwrap_or(rest.len()),
             '/' if rest.starts_with("/*") => rest.find("*/").map_or(rest.len(), |end| end + 2),
             '(' | '[' | '{' => {
-                depth += BRACKET;
+                depth += BRACKET_COST;
                 1
             }
             ')' | ']' | '}' => {
-                depth = depth.saturating_sub(BRACKET);
+                depth = depth.saturating_sub(BRACKET_COST);
                 1
             }
             _ => c.len_utf8(),
         };
-        if depth > MAX_NESTING {
+        if depth > MAX_NESTING_COST {
             let at =
                 pest::Position::new(source, source.len() - rest.len()).expect("a char boundary");
             return Err(PestError::new_from_pos(too_deep(), at));
@@ -232,7 +232,7 @@ fn check_brackets(source: &str) -> result::Result<(), PestError<Rule>> {
     Ok(())
 }
 
-/// Rejects source whose AST would nest past `MAX_NESTING`, walking the parse without recursion
+/// Rejects source whose AST would nest past `MAX_NESTING_COST`, walking the parse without recursion
 /// so that any depth is reported rather than overflowing the stack.
 fn check_nesting(pairs: &Pairs<'_, Rule>) -> result::Result<(), PestError<Rule>> {
     let mut pending: Vec<(Pair<Rule>, usize)> = pairs.clone().map(|pair| (pair, 0)).collect();
@@ -247,11 +247,11 @@ fn check_nesting(pairs: &Pairs<'_, Rule>) -> result::Result<(), PestError<Rule>>
             | Rule::call_args
             | Rule::array_literal
             | Rule::if_stmt
-            | Rule::for_stmt => BRACKET,
+            | Rule::for_stmt => BRACKET_COST,
             _ => 0,
         };
         let depth = depth + levels;
-        if depth > MAX_NESTING {
+        if depth > MAX_NESTING_COST {
             return Err(PestError::new_from_span(too_deep(), pair.as_span()));
         }
         pending.extend(inner.map(|pair| (pair, depth)));

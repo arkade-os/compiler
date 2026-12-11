@@ -110,7 +110,7 @@ builtins! {
         /// `checkTime(this.expiry - requireRenewal(window))`, so the window's domain is checked
         /// wherever its value becomes known.
         RequireRenewal = "requireRenewal" => builtin(&[("window", "int")], "int", &[], "")
-            as RENEWAL_WINDOW,
+            as REQUIRE_RENEWAL,
     }
 
     Substr = "substr" => builtin(
@@ -394,14 +394,16 @@ pub(crate) fn find(name: &str) -> Option<&'static Builtin> {
 
 /// Parameter names of the tapscript-only call `name`, such as `older`.
 pub(crate) fn tapscript_params(name: &str) -> Option<Vec<&'static str>> {
-    let spelled = SPELLED.iter().find(|s| s.tapscript && s.name == name)?;
+    let spelled = SPECIAL_FORMS
+        .iter()
+        .find(|s| s.tapscript && s.name == name)?;
     let name = |param: &&'static str| param.split_once(' ').map_or(*param, |(_, name)| name);
     Some(spelled.params?.iter().map(name).collect())
 }
 
 /// A call or member the parser resolves by its own rule, so neither BUILTINS nor
 /// the properties describe it.
-struct Spelled {
+struct SpecialForm {
     name: &'static str,
     /// `type name`, with a trailing `?` when optional; None for a property.
     params: Option<&'static [&'static str]>,
@@ -413,8 +415,8 @@ struct Spelled {
     doc: &'static str,
 }
 
-const fn property(name: &'static str, ty: &'static str, doc: &'static str) -> Spelled {
-    Spelled {
+const fn property(name: &'static str, ty: &'static str, doc: &'static str) -> SpecialForm {
+    SpecialForm {
         name,
         params: None,
         ty: Some(ty),
@@ -429,8 +431,8 @@ const fn method(
     params: &'static [&'static str],
     result: &'static str,
     doc: &'static str,
-) -> Spelled {
-    Spelled {
+) -> SpecialForm {
+    SpecialForm {
         name,
         params: Some(params),
         ty: Some(result),
@@ -440,8 +442,8 @@ const fn method(
     }
 }
 
-const SPELLED: &[Spelled] = &[
-    Spelled {
+const SPECIAL_FORMS: &[SpecialForm] = &[
+    SpecialForm {
         tapscript: true,
         ..method(
             "tweak",
@@ -452,7 +454,7 @@ const SPELLED: &[Spelled] = &[
              expression inside checkSig or checkMultisig.",
         )
     },
-    Spelled {
+    SpecialForm {
         name: "older",
         params: Some(&["int sequence"]),
         ty: None,
@@ -461,7 +463,7 @@ const SPELLED: &[Spelled] = &[
         doc: "Relative timelock (CSV). Wrap a literal in blocks(n) or seconds(n) to state its \
               unit; a bare value is a raw BIP-68 sequence. Tapscript only.",
     },
-    Spelled {
+    SpecialForm {
         name: "after",
         params: Some(&["int locktime"]),
         ty: None,
@@ -470,7 +472,7 @@ const SPELLED: &[Spelled] = &[
         doc: "Absolute timelock (CLTV): a block height with blocks(n), or a Unix timestamp with \
               seconds(n). Tapscript only.",
     },
-    Spelled {
+    SpecialForm {
         name: "blocks",
         params: Some(&["int count"]),
         ty: Some("int"),
@@ -478,7 +480,7 @@ const SPELLED: &[Spelled] = &[
         tapscript: true,
         doc: "A timelock in blocks, for older or after.",
     },
-    Spelled {
+    SpecialForm {
         name: "seconds",
         params: Some(&["int count"]),
         ty: Some("int"),
@@ -487,7 +489,7 @@ const SPELLED: &[Spelled] = &[
         doc: "A timelock in seconds, for older or after. Relative delays are multiples of 512 \
               seconds.",
     },
-    Spelled {
+    SpecialForm {
         name: "tx.inputs",
         params: None,
         ty: Some("Input[]"),
@@ -495,7 +497,7 @@ const SPELLED: &[Spelled] = &[
         tapscript: false,
         doc: "Transaction inputs.",
     },
-    Spelled {
+    SpecialForm {
         name: "tx.outputs",
         params: None,
         ty: Some("Output[]"),
@@ -513,7 +515,7 @@ const SPELLED: &[Spelled] = &[
         "int",
         "Number of transaction outputs, the same as tx.numOutputs.",
     ),
-    Spelled {
+    SpecialForm {
         name: "tx.input",
         params: None,
         ty: None,
@@ -528,7 +530,7 @@ const SPELLED: &[Spelled] = &[
         "Asset groups of the transaction's asset packet. Asset group and asset members fail the \
          spend when the transaction has no asset packet.",
     ),
-    Spelled {
+    SpecialForm {
         name: "tx.proof",
         params: None,
         ty: None,
@@ -635,7 +637,7 @@ const SPELLED: &[Spelled] = &[
         "int",
         "Number of asset groups. Fails the spend without an asset packet.",
     ),
-    Spelled {
+    SpecialForm {
         name: "tx.assetGroups[].inputs",
         params: None,
         ty: Some("AssetGroupInput[]"),
@@ -643,7 +645,7 @@ const SPELLED: &[Spelled] = &[
         tapscript: false,
         doc: "The group's input records.",
     },
-    Spelled {
+    SpecialForm {
         name: "tx.assetGroups[].outputs",
         params: None,
         ty: Some("AssetGroupOutput[]"),
@@ -679,7 +681,7 @@ const SPELLED: &[Spelled] = &[
          the policy selects, apart from the excepted assets; otherwise fails the spend. Only in \
          Arkade Script functions.",
     ),
-    Spelled {
+    SpecialForm {
         name: "requireRenewal",
         params: Some(&["int window?", "TunnelPolicy policy?", "AssetId[] except?"]),
         ty: None,
@@ -697,7 +699,7 @@ const SPELLED: &[Spelled] = &[
 /// Every builtin function and `tx`/`this` member as pretty JSON: calls under
 /// `functions`, dotted names under `members`.
 pub(crate) fn docs() -> String {
-    serde_json::to_string_pretty(&documented()).expect("a JSON value serializes")
+    serde_json::to_string_pretty(&docs_json()).expect("a JSON value serializes")
 }
 
 /// The names documented directly under `owner`, a member path with indexes written `[]`.
@@ -705,7 +707,7 @@ pub(crate) fn members_of(owner: &str) -> Vec<String> {
     // LIMITATION: output assets reuse the members documented on input assets; document them
     // separately if the two ever differ.
     let owner = owner.replace("tx.outputs[].assets", "tx.inputs[].assets");
-    let documented = documented();
+    let documented = docs_json();
     let members = documented["members"]
         .as_object()
         .expect("members are a map");
@@ -717,7 +719,7 @@ pub(crate) fn members_of(owner: &str) -> Vec<String> {
         .collect()
 }
 
-fn documented() -> Value {
+fn docs_json() -> Value {
     let mut functions = Map::new();
     for builtin in BUILTINS {
         let mut params: Vec<String> = builtin
@@ -762,7 +764,7 @@ fn documented() -> Value {
     for &p in AssetProperty::ALL {
         property("tx.inputs[].assets[]", p.describe());
     }
-    for spelled in SPELLED {
+    for spelled in SPECIAL_FORMS {
         let (result, ty) = match spelled.params {
             Some(_) => (spelled.ty, None),
             None => (None, spelled.ty),
@@ -825,7 +827,7 @@ mod tests {
             if let Lowering::Check(_) = builtin.lowering {
                 for (_, ty) in builtin.params {
                     assert!(
-                        !matches!(ArkType::named(ty), ArkType::Struct(_)),
+                        !matches!(ArkType::from_name(ty), ArkType::Struct(_)),
                         "{}: check parameter '{ty}' is not one item",
                         builtin.name
                     );
@@ -834,11 +836,11 @@ mod tests {
         }
         assert_eq!(
             BuiltinId::RequireRenewal.builtin().name,
-            RENEWAL_WINDOW.name
+            REQUIRE_RENEWAL.name
         );
     }
 
-    /// Members the parser resolves by their own rules are described only in SPELLED, so each
+    /// Members the parser resolves by their own rules are described only in SPECIAL_FORMS, so each
     /// documented one is compiled as declared: called with its parameters, returning its type.
     #[test]
     fn every_documented_member_compiles_as_declared() {

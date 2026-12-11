@@ -76,7 +76,7 @@ impl Visitor for Results {
                 op: BinaryOperator::And,
                 ..
             } => branches,
-            Expr::BinaryOp { op, .. } => *op == BinaryOperator::Or || op.compares(),
+            Expr::BinaryOp { op, .. } => *op == BinaryOperator::Or || op.is_comparison(),
             Expr::Unary {
                 op: UnaryOperator::Not,
                 ..

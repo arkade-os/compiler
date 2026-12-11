@@ -7,7 +7,7 @@ use crate::diagnostics::Span;
 use crate::front::syntax::ast::{LayoutError, LoopRangeError, OperandDomainError, Path};
 use crate::language::constants::ConstantError;
 use crate::language::limits::{
-    BRACKET, MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS, MAX_NESTING,
+    BRACKET_COST, MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS, MAX_NESTING_COST,
 };
 use crate::language::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::language::types::TypeName;
@@ -641,8 +641,8 @@ impl fmt::Display for ValidationError {
             ValidationError::NestingLimit { function } => write!(
                 f,
                 "function '{function}' nests too deeply once its helpers are inlined: past {} \
-                 brackets and blocks, or {BRACKET} chained operators to a bracket",
-                MAX_NESTING / BRACKET
+                 brackets and blocks, or {BRACKET_COST} chained operators to a bracket",
+                MAX_NESTING_COST / BRACKET_COST
             ),
             ValidationError::CallDepthLimit { function } => write!(
                 f,
