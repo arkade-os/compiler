@@ -1288,3 +1288,18 @@ fn a_single_field_at_a_runtime_index_is_read_where_its_table_lies() {
     // `master` read both in place in 315 bytes.
     assert!(size(&block) <= 315, "{} B: {}", size(&block), print(&block));
 }
+
+#[test]
+fn a_table_shared_by_arms_lies_first_element_on_top() {
+    let source = "contract K(pubkey[4] s) {
+        function spend(int[4] who, signature[4] sigs, int count) {
+            for (i, w) in who { if (i < count) { require(checkSig(sigs[i], s[w])); } }
+            require(count > 0);
+        } }";
+    let module = module(source);
+    let block = compile(spend(&module), CompileOptions::default())
+        .unwrap()
+        .block;
+    // Gathering the table in each arm took 257 bytes.
+    assert!(size(&block) <= 225, "{} B: {}", size(&block), print(&block));
+}
