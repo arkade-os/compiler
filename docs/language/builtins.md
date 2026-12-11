@@ -298,7 +298,6 @@ So the spend fails unless the operator's clock is within `window` seconds of `th
 - Renewal is only available in Arkade Script functions and the helpers and library functions they call.
 - The no-onchain-output check covers the whole proof, so a proof that also exits an unrelated output onchain is rejected. A proof whose `onchain_output_indexes` is `null` fails it too, since the VM treats null as a missing field: a Go client must send an empty slice, not nil, as arkd's client library already does.
 - It does not bound the fee: a policy that leaves out `value` needs a check of its own, such as the fee check above.
-- The function checks no signature, so the [`unsigned-spend-path` lint](../lints.md) reports it.
 
 ## Arithmetic and curves
 

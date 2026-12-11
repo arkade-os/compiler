@@ -12,7 +12,6 @@ Lints report code that compiles but is likely unsafe or wrong. Each lint has:
 
 | Lint | Category | Default | Reports |
 |---|---|---|---|
-| `unsigned-spend-path` | security | warn | An Arkade Script function with a spending path that checks no transaction signature (`checkSig`, `checkMultisig`). Such a path can still be sound, as a hash lock or a stateful covenant is, but its other conditions alone authorize the spend; introspection, a hash preimage and a `checkSigFromStack` message do not count as a signature. |
 | `output-script-unchecked` | security | warn | An unsigned function that checks the value of `tx.outputs[N]` but not its `scriptPubKey`, so the value can be paid to any script |
 | `output-value-unchecked` | security | warn | An unsigned function that checks the `scriptPubKey` of `tx.outputs[N]`, including one kept as `tx.input.current.script`, but not its value or assets |
 | `oracle-message-unbound` | security | warn | A `checkSigFromStack` message that is a witness parameter used nowhere else, so one signed message authorizes any spend |
@@ -45,7 +44,7 @@ contract Vault(pubkey owner) {
   @allow(outputs-shared-across-inputs, "the control asset is a singleton")
   function receive() { ... }
 
-  @expect(unsigned-spend-path, "a public puzzle")
+  @expect(output-script-unchecked, "the solver chooses where the prize goes")
   function solve(bytes32 answer) { ... }
 }
 ```

@@ -19,7 +19,6 @@ contract ConstantProductExit(
     require(script == new ConstantProductPool(quoteId, lpId, lpLedgId, ctrlId, feeBps), "pool");
   }
 
-  @allow(unsigned-spend-path, "the pool at input 0 is the counterparty, and output 1 pays the exiting LP")
   function fill() {
     require(tx.numInputs == 2, "one step");
     require(tx.numOutputs == 4, "outputs");
@@ -42,7 +41,6 @@ contract ConstantProductExit(
     CpMath.payout(quoteId, partBase, partQuote);
   }
 
-  @allow(unsigned-spend-path, "anyone may return the unburned LP tokens, and output 0 pays the LP")
   function refund() {
     require(tx.numInputs == 1, "one input");
     require(this.activeInputIndex == 0, "order input");

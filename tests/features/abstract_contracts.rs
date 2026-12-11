@@ -22,7 +22,6 @@ const MUTUAL_EXIT: &str = r#"abstract contract MutualExit(pubkey keyA, pubkey ke
 
 const TIMEOUT_REFUND: &str = r#"abstract contract TimeoutRefund(ScriptPubKey refundScript, int timeoutAt) {
   virtual function complete(bytes32 oracleMsg, signature oracleSig);
-  @allow(unsigned-spend-path, "anyone may refund after the timeout, and output 0 pays the refund script")
   function cancel() {
     require(tx.numInputs == 1, "single-input spend required");
     require(checkTime(timeoutAt), "timeout not reached");
@@ -38,7 +37,6 @@ contract Escrow(
   pubkey partyAPk, pubkey partyBPk, pubkey oraclePk, bytes32 oracleMessageHash,
   ScriptPubKey partyAScript, ScriptPubKey partyBScript, int amount, int timeoutAt
 ) is MutualExit(partyAPk, partyBPk), TimeoutRefund(partyAScript, timeoutAt) {
-  @allow(unsigned-spend-path, "the oracle attestation authorizes the release, and output 0 pays party B")
   override function complete(bytes32 oracleMsg, signature oracleSig) {
     require(sha256(oracleMsg) == oracleMessageHash, "unexpected attestation");
     require(checkSigFromStack(oracleSig, oraclePk, oracleMsg), "invalid oracle signature");
@@ -114,12 +112,6 @@ fn escrow_inherits_its_spend_paths_in_walk_order() {
     for base in ["keyA", "keyB", "refundScript"] {
         assert!(!json.contains(&format!("<{base}")), "{base}: {json}");
     }
-    // The inherited `cancel` keeps its own `@allow`.
-    assert!(
-        output.warnings.iter().all(|w| !w.contains("'cancel'")),
-        "{:?}",
-        output.warnings
-    );
 }
 
 #[test]
@@ -476,7 +468,6 @@ fn no_diagnostic_shows_how_inherited_names_are_kept_apart() {
 #[test]
 fn a_base_argument_meets_the_checks_of_the_builtins_it_reaches() {
     let renewal = "abstract contract B(int window) {
-  @allow(unsigned-spend-path, \"renewal\")
   function renew() { requireRenewal(window); }
 }";
     let main = "import \"b.ark\"; contract M() is B(0) {}";
@@ -844,7 +835,7 @@ contract M(pubkey k) is A {
 fn a_lint_does_not_judge_a_helper_without_a_body() {
     let guarded = "abstract contract G() {
   virtual private function authorized(signature s) bool;
-  function spend(signature sig) { require(authorized(sig)); }
+  function spend(signature sig) { require(authorized(sig)); require(tx.outputs[0].value >= 1); }
 }";
     let main = "import \"g.ark\";
 contract M(pubkey owner) is G {
@@ -859,8 +850,8 @@ contract M(pubkey owner) is G {
     let unsigned = main.replace("return checkSig(s, owner);", "return size(s) == 64;");
     let sources = files(&[("main.ark", &unsigned), ("g.ark", guarded)]);
     let lints = check("main.ark", &sources);
-    let unsigned = |d: &&Diagnostic| d.code.as_deref() == Some("unsigned-spend-path");
-    assert_eq!(lints.iter().filter(unsigned).count(), 1, "{lints:?}");
+    let unpinned = |d: &&Diagnostic| d.code.as_deref() == Some("output-script-unchecked");
+    assert_eq!(lints.iter().filter(unpinned).count(), 1, "{lints:?}");
 }
 
 #[test]
@@ -981,7 +972,6 @@ fn a_private_function_has_its_own_script_where_a_kept_tapscript_tweaks_it() {
 
 #[test]
 fn overrides_declarations_and_bindings_follow_the_rules() {
-    let allow = "  @allow(unsigned-spend-path, \"the oracle attestation authorizes the release, and output 0 pays party B\")\n";
     for (from, to, message) in [
         (
             "override function complete(",
@@ -1024,13 +1014,13 @@ fn overrides_declarations_and_bindings_follow_the_rules() {
             "base 'MutualExit' argument 'keyB' must be a constructor parameter, a constant or a literal",
         ),
         (
-            allow,
-            "  const int cancel = 1;\n",
+            "override function complete(",
+            "const int cancel = 1;\n  override function complete(",
             "constant 'cancel' collides with function 'cancel' in 'TimeoutRefund'",
         ),
         (
-            allow,
-            "  private function cancel() bool { return true; }\n",
+            "override function complete(",
+            "private function cancel() bool { return true; }\n  override function complete(",
             "'cancel' is both a function in 'TimeoutRefund' and a private function in 'Escrow'",
         ),
         (

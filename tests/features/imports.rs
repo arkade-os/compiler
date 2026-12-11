@@ -1170,8 +1170,8 @@ fn instantiated_contracts_must_compile_as_entries() {
         ),
         // The child's own attributes decide its lints, as when it is the entry.
         (
-            "@deny(unsigned-spend-path)\ncontract Other(pubkey owner) { function spend() { require(tx.numOutputs == 1); } }",
-            "other.ark: error[unsigned-spend-path]: line 2, column 41:",
+            "@deny(self-comparison)\ncontract Other(pubkey owner) { function spend() { require(owner == owner); } }",
+            "other.ark: error[self-comparison]: line 2, column 59:",
         ),
         (
             &push,

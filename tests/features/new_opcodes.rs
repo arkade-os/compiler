@@ -535,14 +535,6 @@ fn renew_defaults_to_a_day_and_keeps_its_checks_out_of_the_leaf() {
         witness_names(&output, "renew", &renew.leaves[0].name),
         ["operatorSig"]
     );
-    assert!(
-        output
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("unsigned-spend-path")),
-        "{:?}",
-        output.warnings
-    );
 }
 
 #[test]
