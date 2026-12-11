@@ -1152,6 +1152,20 @@ fn a_select_that_differs_in_a_choice_its_index_reaches_is_rejected() {
 }
 
 #[test]
+fn a_struct_at_a_runtime_index_is_read_where_it_lies() {
+    let source = "struct P { ECPoint[2] g1; G2Point[2] g2; }
+        contract C() { function spend(P[2] proofs, int index) {
+            require(ecPairing(proofs[index].g1, proofs[index].g2, 2));
+        } }";
+    let module = module(source);
+    let block = compile(spend(&module), CompileOptions::default())
+        .unwrap()
+        .block;
+    // `master` read the twelve fields in place in 130 bytes.
+    assert!(size(&block) <= 130, "{} B: {}", size(&block), print(&block));
+}
+
+#[test]
 fn a_copy_comes_from_the_nearest_item_even_an_operand_already_brought() {
     let source = "contract C() { function spend(int a, bool f) { require(a > 1); require(!f); } }";
     let module = module(source);
