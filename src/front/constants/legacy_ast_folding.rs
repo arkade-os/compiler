@@ -18,7 +18,7 @@ use crate::language::types::{ArraySize, TypeName};
 type Result<T, E = ConstantError> = result::Result<T, E>;
 
 /// A resolver for expressions that may name no constant.
-pub(crate) fn no_names(path: &Path) -> Result<String> {
+pub(crate) fn no_constants(path: &Path) -> Result<String> {
     Err(ConstantError::unknown(path))
 }
 
@@ -119,7 +119,7 @@ fn collect(contract: &Contract) -> Result<HashMap<String, String>, Error> {
 }
 
 /// Threshold parsing and import exports need evaluated declarations.
-pub(crate) fn resolve(contract: &mut Contract) -> Result<(), Error> {
+pub(crate) fn evaluate_declarations(contract: &mut Contract) -> Result<(), Error> {
     let values = collect(contract)?;
     for constant in &mut contract.constants {
         constant.value.kind = ExprKind::Literal(values[&constant.name].clone());
@@ -275,7 +275,7 @@ pub(crate) fn fold_statements(
 
 fn fold_count(count: &mut Expression, values: &HashMap<String, String>) {
     fold_expression(count, values);
-    if let Ok(value) = evaluate(count, &mut no_names) {
+    if let Ok(value) = evaluate(count, &mut no_constants) {
         count.kind = ExprKind::Literal(value);
     }
 }

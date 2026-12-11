@@ -121,7 +121,7 @@ fn reads<'a>(program: &Program, body: &'a Body, expr: ExprId, names: &mut HashSe
     if let Expr::Path(place) | Expr::ArrayIndex { array: place, .. } = &body.exprs[expr] {
         names.insert(&place.written.root);
     }
-    for child in constants::operands(program, body, expr) {
+    for child in constants::evaluated_operands(program, body, expr) {
         reads(program, body, child, names);
     }
 }

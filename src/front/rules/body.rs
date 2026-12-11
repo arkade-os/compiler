@@ -1384,7 +1384,7 @@ impl<'a> Checker<'a> {
                 | Expr::GroupControlIs { .. }
         );
         let value_position = !matches!(node, Expr::ContractInstance { .. });
-        for child in constants::operands(self.program, self.body, expr) {
+        for child in constants::evaluated_operands(self.program, self.body, expr) {
             if whole {
                 self.value(child, issues);
             } else {

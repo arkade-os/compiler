@@ -43,7 +43,7 @@ use error::Result;
 #[cfg(test)]
 pub fn parse(source: &str) -> Result<Contract, Error> {
     let mut contract = build_ast(parse_main(source)?, &[])?;
-    legacy_ast_folding::resolve(&mut contract)?;
+    legacy_ast_folding::evaluate_declarations(&mut contract)?;
     leaf::fill_tap_items(&mut contract)?;
     Ok(contract)
 }
@@ -673,7 +673,7 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Error
     // ponytail: the values of the constants after the first that reads such a name are then
     // checked only after the bases; resolve each on its own if a base argument reading one needs
     // its error first.
-    if let Err(error) = legacy_ast_folding::resolve(&mut contract.clone()) {
+    if let Err(error) = legacy_ast_folding::evaluate_declarations(&mut contract.clone()) {
         let unknown = match &error.kind {
             ErrorKind::Constant(ConstantError::InConstant { error, .. }) => {
                 matches!(**error, ConstantError::UnknownConstant { .. })

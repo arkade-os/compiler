@@ -711,7 +711,7 @@ fn load(
         let inherited_constants = inherited.len();
         let parsed = parsed.and_then(|mut contract| {
             contract.constants.splice(0..0, inherited);
-            legacy_ast_folding::resolve(&mut contract)?;
+            legacy_ast_folding::evaluate_declarations(&mut contract)?;
             leaf::fill_tap_items(&mut contract)?;
             Ok(contract)
         });
