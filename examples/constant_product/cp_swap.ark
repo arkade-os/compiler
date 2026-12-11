@@ -20,7 +20,6 @@ contract ConstantProductSwap(
     require(script == new ConstantProductPool(quoteId, lpId, lpLedgId, ctrlId, feeBps), "pool");
   }
 
-  @allow(unsigned-spend-path, "the pool at input 0 is the counterparty, and output 1 pays the trader at least minOut")
   function fill() {
     require(minOut > 0, "min out");
     require(tx.numInputs == 2, "one step");
@@ -54,7 +53,6 @@ contract ConstantProductSwap(
     }
   }
 
-  @allow(unsigned-spend-path, "anyone may return the unsold funds, and output 0 pays the trader")
   function refund() {
     require(tx.numInputs == 1, "one input");
     require(this.activeInputIndex == 0, "order input");

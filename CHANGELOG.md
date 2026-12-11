@@ -10,6 +10,7 @@ All notable changes to the Arkade Compiler are documented here. The format follo
 
 **Breaking**
 
+- The `unsigned-spend-path` lint is removed, since many sound spending paths check no transaction signature. An attribute naming it reports `unknown-lint`, and `--allow`, `--warn` or `--deny unsigned-spend-path` is an error.
 - `abstract`, `is`, `override`, `super` and `virtual` are reserved, so a contract, struct, field, constant, function, tapscript, parameter, local, loop variable, tapscript input or import alias can no longer take one of these names.
 
 ## [0.2.0] - 2026-12-04
