@@ -1303,3 +1303,17 @@ fn a_table_shared_by_arms_lies_first_element_on_top() {
     // Gathering the table in each arm took 257 bytes.
     assert!(size(&block) <= 225, "{} B: {}", size(&block), print(&block));
 }
+
+#[test]
+fn a_struct_of_constants_at_a_runtime_index_is_read_as_one_row() {
+    let source = "contract K(ScriptPubKey[4] s) { function spend(int[4] who, int count) {
+            for (i, w) in who { if (i < count) { require(tx.outputs[i].script == s[w]); } }
+            require(count > 0);
+        } }";
+    let module = module(source);
+    let block = compile(spend(&module), CompileOptions::default())
+        .unwrap()
+        .block;
+    // A select per field took 465 bytes.
+    assert!(size(&block) <= 405, "{} B: {}", size(&block), print(&block));
+}
