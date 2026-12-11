@@ -1,5 +1,5 @@
 //! The lints a compiler run can report: each one's id, category, default level and
-//! explanation, and the levels a caller sets. The lints themselves run in `lint`.
+//! explanation, and the levels a caller sets. The lints themselves run in `front::lints`.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -179,7 +179,7 @@ impl Levels {
 
 /// A lint attribute: `@allow`, `@warn`, `@deny` or `@expect`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AttributeKind {
+pub(crate) enum LintAttribute {
     Allow,
     Warn,
     Deny,
@@ -187,13 +187,13 @@ pub(crate) enum AttributeKind {
     Expect,
 }
 
-impl AttributeKind {
-    pub(crate) fn named(name: &str) -> Option<AttributeKind> {
+impl LintAttribute {
+    pub(crate) fn from_name(name: &str) -> Option<LintAttribute> {
         Some(match name {
-            "allow" => AttributeKind::Allow,
-            "warn" => AttributeKind::Warn,
-            "deny" => AttributeKind::Deny,
-            "expect" => AttributeKind::Expect,
+            "allow" => LintAttribute::Allow,
+            "warn" => LintAttribute::Warn,
+            "deny" => LintAttribute::Deny,
+            "expect" => LintAttribute::Expect,
             _ => return None,
         })
     }

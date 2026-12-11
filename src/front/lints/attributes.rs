@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 
 use super::{Finding, FindingKind, Level, Lint};
-use crate::diagnostics::lints::AttributeKind as Kind;
+use crate::diagnostics::lints::LintAttribute as Kind;
 use crate::diagnostics::Span;
 use crate::front::program;
 use crate::front::syntax::ast::AttributeArg;
@@ -73,7 +73,7 @@ fn entries(file: &program::File) -> (Vec<Entry>, Vec<Finding>) {
             end: declaration.end,
         };
         for attribute in attributes {
-            let kind = Kind::named(&attribute.name).expect("validated attribute");
+            let kind = Kind::from_name(&attribute.name).expect("validated attribute");
             for arg in &attribute.args {
                 let AttributeArg::Name(name, name_span) = arg else {
                     continue;

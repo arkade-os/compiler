@@ -11,8 +11,7 @@ use std::mem;
 
 use super::error::ValueContext;
 use super::{locate, operands, ValidationError, ValidationIssue};
-use crate::diagnostics::codes;
-use crate::diagnostics::Span;
+use crate::diagnostics::{self, Span};
 use crate::front::constants;
 use crate::front::program::body::{
     access_root, Body, BodySourceMap, Expr, ExprId, LocalId, Place, Res, Stmt, StmtId, Target,
@@ -747,7 +746,8 @@ impl<'a> Checker<'a> {
                     name: name.to_string(),
                 });
                 let visible = self.visible();
-                let suggestion = codes::closest(name, visible.iter().map(String::as_str));
+                let suggestion =
+                    diagnostics::closest_name(name, visible.iter().map(String::as_str));
                 issues.push(match suggestion.filter(|_| label == "binding") {
                     Some(candidate) => issue.suggest(candidate, None),
                     None => issue,

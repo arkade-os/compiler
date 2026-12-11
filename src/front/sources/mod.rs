@@ -8,7 +8,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::{error, fmt, iter, mem};
 
-use crate::diagnostics::codes;
 use crate::diagnostics::{self, Diagnostic, Span};
 use crate::front::constants::{leaf, legacy_ast_folding};
 use crate::front::lints::{Level, Levels, Lints};
@@ -618,8 +617,10 @@ fn load(
                                         let error = LoadError::UnknownImport {
                                             name: name.name.clone(),
                                             import: import.clone(),
-                                            suggestion: codes::closest(&name.name, declared)
-                                                .map(str::to_string),
+                                            suggestion: diagnostics::closest_name(
+                                                &name.name, declared,
+                                            )
+                                            .map(str::to_string),
                                         };
                                         return Err(Error::from(error).at(name.span).into());
                                     }

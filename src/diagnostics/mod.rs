@@ -73,7 +73,7 @@ impl<'a> Lines<'a> {
     }
 
     /// The 1-based line of `offset` and the text of that line before it.
-    fn split(&self, offset: usize) -> Option<(usize, &'a str)> {
+    fn line_and_prefix(&self, offset: usize) -> Option<(usize, &'a str)> {
         self.source.get(..offset)?;
         let line = self.starts.partition_point(|&start| start <= offset);
         Some((line, &self.source[self.starts[line - 1]..offset]))
@@ -81,13 +81,13 @@ impl<'a> Lines<'a> {
 
     /// As [`position`].
     pub fn position(&self, offset: usize) -> Option<(usize, usize)> {
-        let (line, before) = self.split(offset)?;
+        let (line, before) = self.line_and_prefix(offset)?;
         Some((line, before.encode_utf16().count() + 1))
     }
 
     /// As [`Lines::position`], the column counted in characters, as text for a reader is.
     pub fn char_position(&self, offset: usize) -> Option<(usize, usize)> {
-        let (line, before) = self.split(offset)?;
+        let (line, before) = self.line_and_prefix(offset)?;
         Some((line, before.chars().count() + 1))
     }
 
@@ -279,9 +279,54 @@ pub(crate) fn located(message: &str, span: Option<Span>, source: &str) -> String
     Lines::new(source).located(message, span)
 }
 
+/// The candidate closest to `name`, when one is within a third of the name's length in edits,
+/// so names under three characters get none.
+pub(crate) fn closest_name<'a>(
+    name: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let limit = name.chars().count() / 3;
+    candidates
+        .into_iter()
+        .filter(|candidate| *candidate != name)
+        .map(|candidate| (edit_distance(name, candidate), candidate))
+        .filter(|(distance, _)| *distance <= limit)
+        .min()
+        .map(|(_, candidate)| candidate)
+}
+
+/// Edits (insert, delete, replace, swap two neighbours) that turn `a` into `b`.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut rows = vec![(0..=b.len()).collect::<Vec<_>>()];
+    for i in 1..=a.len() {
+        let mut row = vec![i; b.len() + 1];
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            row[j] = (rows[i - 1][j] + 1)
+                .min(row[j - 1] + 1)
+                .min(rows[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                row[j] = row[j].min(rows[i - 2][j - 2] + 1);
+            }
+        }
+        rows.push(row);
+    }
+    rows[a.len()][b.len()]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggests_only_close_names() {
+        assert_eq!(closest_name("ownr", ["owner", "exit"]), Some("owner"));
+        assert_eq!(closest_name("sha265", ["sha256", "sha1"]), Some("sha256"));
+        assert_eq!(closest_name("x", ["y"]), None);
+        assert_eq!(closest_name("amount", ["owner", "exit"]), None);
+        assert_eq!(closest_name("owner", ["owner"]), None);
+    }
 
     #[test]
     fn lines_locate_as_pest_does() {

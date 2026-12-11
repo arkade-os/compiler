@@ -1,7 +1,7 @@
 //! Whether each lint attribute is well formed; `lint` applies the levels they set.
 
 use super::ValidationError;
-use crate::diagnostics::lints::AttributeKind as Kind;
+use crate::diagnostics::lints::LintAttribute as Kind;
 use crate::diagnostics::Span;
 use crate::front::syntax::ast::{Attribute, AttributeArg};
 
@@ -9,7 +9,7 @@ use crate::front::syntax::ast::{Attribute, AttributeArg};
 /// reason, which `@allow` and `@expect` require.
 pub(crate) fn error(attribute: &Attribute) -> Option<(ValidationError, Span)> {
     let name = attribute.name.clone();
-    let Some(kind) = Kind::named(&name) else {
+    let Some(kind) = Kind::from_name(&name) else {
         let error = ValidationError::UnknownAttribute { name };
         return Some((error, attribute.name_span));
     };

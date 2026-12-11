@@ -9,8 +9,7 @@ use super::body::{self, Checker};
 use super::declarations::Declarations;
 use super::error::{Declared, ValueContext};
 use super::{locate, ValidationError, ValidationIssue};
-use crate::diagnostics::codes;
-use crate::diagnostics::Span;
+use crate::diagnostics::{self, Span};
 use crate::front::program::body::{
     access_root, Body, Expr, ExprId, LocalId, Res, Stmt, StmtId, Target,
 };
@@ -319,7 +318,8 @@ impl Checker<'_> {
                         end: start + name.len(),
                     };
                     let candidates: Vec<_> = own.into_iter().chain(builtins).collect();
-                    let suggestion = codes::closest(name, candidates.iter().map(String::as_str));
+                    let suggestion =
+                        diagnostics::closest_name(name, candidates.iter().map(String::as_str));
                     issues.push(match suggestion {
                         Some(candidate) => issue.suggest(candidate, Some(span)),
                         None => issue,
