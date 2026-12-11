@@ -58,7 +58,7 @@ func TestDifferentialFuzz(t *testing.T) {
 }
 
 // With ARKADE_FUZZ_CORPUS set, writes the same cases there as contracts for
-// scripts/check-output-version.sh instead of running them.
+// scripts/compare-output.sh instead of running them.
 func TestWriteFuzzCorpus(t *testing.T) {
 	dir := os.Getenv("ARKADE_FUZZ_CORPUS")
 	if dir == "" {
