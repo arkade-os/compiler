@@ -407,6 +407,18 @@ fn commutative_operands_are_taken_in_the_order_they_lie() {
 }
 
 #[test]
+fn commutative_operands_copied_as_a_pair_need_no_swap() {
+    let source = "contract C() { function spend(int a, int b, int c, int d) {
+        require(c + d > 0); require(a > b); require(c > d); } }";
+    let module = module(source);
+    let script = compile(spend(&module), CompileOptions::default())
+        .unwrap()
+        .block;
+    let printed = print(&script);
+    assert!(printed.starts_with("OP_2OVER OP_ADD"), "{printed}");
+}
+
+#[test]
 fn the_operand_of_op_size_is_moved_not_copied() {
     let source = "contract C() { function spend(bytes32 h, int a) { require(sha256(h) == h); } }";
     let module = module(source);
