@@ -617,10 +617,7 @@ pub(crate) fn resolve_binding(
 
 /// The one function this leaf tweaks a key to. A leaf joins one `leaves` array, so its tweaks may
 /// name only one function.
-pub(crate) fn shared_tweak_func(
-    ts_name: &str,
-    keys: &[KeyExpr],
-) -> Result<Option<String>, TapscriptError> {
+fn shared_tweak_func(ts_name: &str, keys: &[KeyExpr]) -> Result<Option<String>, TapscriptError> {
     let mut target: Option<String> = None;
     for key in keys {
         let KeyExpr::Tweak { func, .. } = key else {
@@ -642,7 +639,7 @@ pub(crate) fn shared_tweak_func(
 /// Whether `func` keeps its synthesized default leaf: it is not private, and no author-written
 /// non-CSV leaf joins its spend group. The default stays beside a CSV leaf and keeps the Arkade
 /// Script reachable offchain.
-pub(crate) fn keeps_default_leaf(contract: &Contract, func: &str) -> bool {
+fn keeps_default_leaf(contract: &Contract, func: &str) -> bool {
     let private = |f: &Function| f.is_private && f.name == func;
     !contract.functions.iter().any(private) && !has_offchain_leaf(contract, func)
 }
