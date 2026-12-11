@@ -1261,3 +1261,17 @@ fn the_scheduler_prices_a_literal_push_as_the_script_holds_it() {
         assert_eq!(size(&push), push_size(&literal), "{literal:?}");
     }
 }
+
+#[test]
+fn constant_tunnel_flags_go_below_the_asset_they_precede() {
+    let source = "contract C() { function spend(int outputIndex) {
+            require(this.tunnel(outputIndex, {script: true, value: true, assets: true},
+                [tx.inputs[0].assets[0].assetId]));
+        } }";
+    let module = module(source);
+    let block = compile(spend(&module), CompileOptions::default())
+        .unwrap()
+        .block;
+    // `master` pushed the flags before the asset id, in 7 bytes.
+    assert!(size(&block) <= 7, "{} B: {}", size(&block), print(&block));
+}
