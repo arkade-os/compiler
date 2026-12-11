@@ -45,7 +45,7 @@ impl Analysis {
             Ok(source)
         };
         let mut collect = |program: &program::Program, file, imports: &[_]| {
-            table.collect(program, file, imports);
+            table.record_file(program, file, imports);
         };
         let on_file: Option<OnFile> = match symbols {
             true => Some(&mut collect),
@@ -58,7 +58,7 @@ impl Analysis {
         let loaded = ModuleGraph::load(&entry, &mut record, &mut resolve, &mut collected);
         let program = collected.program;
         if symbols {
-            table.resolve(&program);
+            table.add_references(&program);
         }
         let loaded = loaded.map(|loaded| ModuleGraph { program, ..loaded });
         // TODO(ir): emission still reads the loader's AST, so debug builds check that the HIR

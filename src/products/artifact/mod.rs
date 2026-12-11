@@ -1,10 +1,10 @@
 //! The compiled contract as it is serialized to JSON: the public artifact format.
 
 pub(crate) mod abi;
-pub(crate) mod check;
 pub(crate) mod cost;
 mod error;
 pub(crate) mod hash;
+pub(crate) mod invariants;
 pub(crate) mod source_map;
 pub(crate) mod spend_groups;
 

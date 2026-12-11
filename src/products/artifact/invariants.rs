@@ -8,7 +8,7 @@ use crate::front::syntax::ast;
 use crate::front::syntax::ast::Path;
 use crate::products::artifact::ContractJson;
 
-pub(crate) fn validate_output(output: &ContractJson) -> Vec<ValidationError> {
+pub(crate) fn violations(output: &ContractJson) -> Vec<ValidationError> {
     let mut issues = Vec::new();
 
     if output.functions.is_empty() {
@@ -121,11 +121,7 @@ mod tests {
             let mut output = output.clone();
             let asm = &mut output.functions[0].arkade.as_mut().unwrap().asm;
             asm.splice(..2, placeholders.into_iter().map(String::from));
-            assert_eq!(
-                validate_output(&output).is_empty(),
-                valid,
-                "{placeholders:?}"
-            );
+            assert_eq!(violations(&output).is_empty(), valid, "{placeholders:?}");
         }
     }
 
@@ -163,7 +159,7 @@ mod tests {
     #[test]
     fn valid_output_has_no_errors() {
         let output = make_output("Simple");
-        let issues = validate_output(&output);
+        let issues = violations(&output);
         assert!(issues.is_empty());
     }
 
@@ -171,7 +167,7 @@ mod tests {
     fn empty_asm_is_output_error() {
         let mut output = make_output("Bad");
         output.functions[0].leaves[0].asm.clear();
-        let issues = validate_output(&output);
+        let issues = violations(&output);
         assert!(!issues.is_empty());
         assert!(issues
             .iter()
@@ -189,7 +185,7 @@ mod tests {
                 name: "sig".to_string(),
                 param_type: "pubkey".into(),
             }];
-            let issues = validate_output(&output);
+            let issues = violations(&output);
             assert!(
                 !issues.is_empty(),
                 "leaked placeholder {leaked} must be an output error"

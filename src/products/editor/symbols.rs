@@ -141,7 +141,7 @@ impl Symbols {
 
     /// Record the definitions of `file`, which imports the names each of `imports` selects from
     /// its dependency, under their aliases.
-    pub(crate) fn collect(
+    pub(crate) fn record_file(
         &mut self,
         program: &program::Program,
         file: program::FileId,
@@ -270,7 +270,7 @@ impl Symbols {
 
     /// Add a reference for each name `program` resolves to a recorded definition, then order
     /// every reference by its position.
-    pub(crate) fn resolve(&mut self, program: &program::Program) {
+    pub(crate) fn add_references(&mut self, program: &program::Program) {
         let definitions: HashMap<_, _> = (self.definitions.iter().enumerate())
             .map(|(id, definition)| ((definition.file.as_str(), definition.span), id))
             .collect();

@@ -1,6 +1,7 @@
 //! Semantic validation. [`check`] reads a file's HIR and reports the errors the grammar cannot
-//! express; [`validate_output`] self-checks the emitted `ContractJson`. Code that
-//! compiles but is likely wrong is a [`crate::front::lints`] warning instead.
+//! express; [`crate::products::artifact::invariants::violations`] self-checks the emitted
+//! `ContractJson`. Code that compiles but is likely wrong is a [`crate::front::lints`] warning
+//! instead.
 
 use std::fmt;
 
