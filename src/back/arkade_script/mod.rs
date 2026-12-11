@@ -15,7 +15,7 @@ use crate::CompileOptions;
 pub(crate) use crate::back::stack_machine::validation::equivalent;
 
 /// A block's size in Arkade Script: its bytes after peephole.
-pub(crate) fn cost(block: Block) -> usize {
+pub(crate) fn size_after_peephole(block: Block) -> usize {
     stack_layout::size(&peephole::peephole(block, rules::TABLES))
 }
 
@@ -27,7 +27,11 @@ pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Sc
             Err(error) if error == OVERFLOW => cheapest(function, true),
             block => block,
         }?,
-        false => stack_layout::schedule(function, stack_layout::Strategy::UNOPTIMIZED, &cost)?,
+        false => stack_layout::schedule(
+            function,
+            stack_layout::Strategy::UNOPTIMIZED,
+            &size_after_peephole,
+        )?,
     };
     let peak = validation::checked_peak(function, &block)?;
     if options.optimize && peak > MAX_STACK_ITEMS {
@@ -51,7 +55,7 @@ pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Sc
 pub(crate) fn cheapest(function: &Function, repush: bool) -> Result<Block, String> {
     let mut best: Option<(usize, Block)> = None;
     for strategy in stack_layout::strategies(repush) {
-        let block = match stack_layout::schedule(function, strategy, &cost) {
+        let block = match stack_layout::schedule(function, strategy, &size_after_peephole) {
             Err(error) if error == OVERFLOW => continue,
             block => peephole::peephole(block?, rules::TABLES),
         };

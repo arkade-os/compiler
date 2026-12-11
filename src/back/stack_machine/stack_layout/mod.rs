@@ -285,7 +285,7 @@ pub(crate) fn size(block: &[Item]) -> usize {
             Item::Push(push) => push_bytes(push),
             Item::Op(_) => 1,
             Item::Loc(_) => 0,
-            Item::GroupInput { field } => size(&super::group_input(*field)),
+            Item::GroupInput { field } => size(&super::expand_group_input(*field)),
             Item::If { then, otherwise } => {
                 let otherwise = match otherwise.is_empty() {
                     true => 0,

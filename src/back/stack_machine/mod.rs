@@ -25,7 +25,7 @@ pub(crate) enum Item {
         otherwise: Block,
     },
     /// Group `[group, index]`'s input record, `[type, index, amount]`, or only `field`, spelled
-    /// as `group_input` spells it.
+    /// as `expand_group_input` spells it.
     GroupInput {
         field: Option<GroupIoProperty>,
     },
@@ -45,7 +45,7 @@ pub(crate) enum Push {
 
 /// A proof input's record is `[type, txid, index, amount]` and a local one's `[type, index,
 /// amount]`: the txid is told apart by its size, 32, as the type is 1 or 2.
-pub(crate) fn group_input(field: Option<GroupIoProperty>) -> Block {
+pub(crate) fn expand_group_input(field: Option<GroupIoProperty>) -> Block {
     use GroupIoProperty::{Amount, Index, Txid, Type};
     use Opcode::{
         Drop, Drop2, EndIf, Equal, EqualVerify, FromAltStack, If, InspectAssetGroup, Int0, Nip,

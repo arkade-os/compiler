@@ -60,8 +60,8 @@ pub(crate) fn peephole(block: Block, tables: &[&[Rule]]) -> Block {
             item => item,
         };
         optimized.push(item);
-        simplify_end(&mut optimized, tables, is, |_, _, to| {
-            to.iter().map(|&opcode| emit(opcode)).collect()
+        simplify_end(&mut optimized, tables, is_opcode, |_, _, to| {
+            to.iter().map(|&opcode| opcode_item(opcode)).collect()
         });
         // Marks are in order, so those past a shortened end are the last ones.
         while marks.last().is_some_and(|&(at, _)| at >= optimized.len()) {
@@ -80,7 +80,7 @@ pub(crate) fn peephole(block: Block, tables: &[&[Rule]]) -> Block {
 }
 
 /// Whether `item` is `opcode`, a small number's push being its opcode.
-fn is(item: &Item, opcode: Opcode) -> bool {
+fn is_opcode(item: &Item, opcode: Opcode) -> bool {
     match item {
         Item::Op(op) => *op == opcode,
         Item::Push(Push::Literal(Literal::Int(number))) => opcode
@@ -90,7 +90,7 @@ fn is(item: &Item, opcode: Opcode) -> bool {
     }
 }
 
-fn emit(opcode: Opcode) -> Item {
+fn opcode_item(opcode: Opcode) -> Item {
     match opcode.small_int_value() {
         Some(number) => Item::Push(Push::Literal(Literal::Int(number.to_string()))),
         None => Item::Op(opcode),

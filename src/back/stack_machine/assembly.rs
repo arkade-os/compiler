@@ -1,6 +1,6 @@
 //! A block as the artifact's assembly: its tokens, and the statement each run of them comes from.
 
-use super::{group_input, Item, Push};
+use super::{expand_group_input, Item, Push};
 use crate::diagnostics::Span;
 use crate::front::program::FileId;
 use crate::middle::ir::Origin;
@@ -8,17 +8,17 @@ use crate::vm::assembly::Op;
 use crate::vm::{Literal, Opcode};
 
 /// A run of asm tokens, `[first, past last]`, and the statement they come from.
-pub(crate) type Run = ([usize; 2], (FileId, Span));
+pub(crate) type SourceRun = ([usize; 2], (FileId, Span));
 
 /// `block` as assembly tokens, spelled as the artifact holds them.
 pub(crate) fn print(block: &[Item]) -> String {
-    asm(block).0.join(" ")
+    tokens_and_runs(block).0.join(" ")
 }
 
 /// `block`'s tokens and their runs.
-pub(crate) fn asm(block: &[Item]) -> (Vec<String>, Vec<Run>) {
+pub(crate) fn tokens_and_runs(block: &[Item]) -> (Vec<String>, Vec<SourceRun>) {
     let ops = ops(block);
-    let mut runs: Vec<Run> = Vec::new();
+    let mut runs: Vec<SourceRun> = Vec::new();
     for (index, (_, origin)) in ops.iter().enumerate() {
         let Some(origin) = *origin else {
             continue;
@@ -72,7 +72,7 @@ impl Asm {
                 }),
                 Item::Op(opcode) => self.op(*opcode),
                 Item::Loc(origin) => self.at = *origin,
-                Item::GroupInput { field } => self.block(&group_input(*field)),
+                Item::GroupInput { field } => self.block(&expand_group_input(*field)),
                 Item::If { then, otherwise } => {
                     let at = self.at;
                     self.op(Opcode::If);

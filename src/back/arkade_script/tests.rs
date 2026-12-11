@@ -1,5 +1,5 @@
-use super::{cheapest, compile, cost};
-use crate::back::stack_machine::assembly::{asm, print};
+use super::{cheapest, compile, size_after_peephole};
+use crate::back::stack_machine::assembly::{print, tokens_and_runs};
 use crate::back::stack_machine::stack_layout::{schedule, size, strategies, Strategy};
 use crate::back::stack_machine::validation::{checked_peak, trace_script, validate, Term, Terms};
 use crate::back::stack_machine::{stack_layout, Block, Item, Push};
@@ -115,7 +115,7 @@ fn every_shuffle_moves_items_as_bitcoin_script_specifies() {
         let mut terms = Terms::default();
         let trace = trace_script(&script, 6, &mut terms).expect("runs");
         let letters = trace.stack.iter().map(|&t| match terms.term(t) {
-            Term::Input(i) => char::from(b"abcdef"[*i]),
+            Term::Param(i) => char::from(b"abcdef"[*i]),
             other => panic!("{other:?}"),
         });
         let letters: String = letters.collect();
@@ -263,7 +263,7 @@ fn source_order_wins_where_dfs_moves_a_read_before_another() {
             dfs,
             ..Strategy::default()
         };
-        cost(schedule(spend(&module), strategy, &cost).unwrap())
+        size_after_peephole(schedule(spend(&module), strategy, &size_after_peephole).unwrap())
     };
     assert!(size(false) < size(true), "{} {}", size(false), size(true));
 }
@@ -867,9 +867,11 @@ fn each_statement_maps_its_run_of_tokens_and_the_cleanup_none() {
         require(b > 2);
     } }";
     let module = module(source);
-    let (tokens, runs) = asm(&compile(spend(&module), CompileOptions::default())
-        .unwrap()
-        .block);
+    let (tokens, runs) = tokens_and_runs(
+        &compile(spend(&module), CompileOptions::default())
+            .unwrap()
+            .block,
+    );
     let lines: Vec<usize> = runs.iter().map(|(_, (_, span))| span.start).collect();
     let first = source.find("require(a").unwrap();
     let second = source.find("require(b").unwrap();
@@ -889,7 +891,7 @@ fn the_size_of_a_value_computed_once_schedules_in_every_order() {
         } }",
     );
     for strategy in strategies(false) {
-        let script = schedule(spend(&module), strategy, &cost).expect("schedules");
+        let script = schedule(spend(&module), strategy, &size_after_peephole).expect("schedules");
         assert_eq!(validate(spend(&module), &script), Ok(()));
     }
 }
@@ -1133,7 +1135,7 @@ fn sequential_ifs_keep_the_stack_bounded_in_every_order() {
         format!("contract C() {{ function spend(int x) {{ int y = 0; {ifs}require(y > 0); }} }}");
     let module = module(&source);
     for strategy in strategies(false) {
-        let script = schedule(spend(&module), strategy, &cost).expect("schedules");
+        let script = schedule(spend(&module), strategy, &size_after_peephole).expect("schedules");
         let peak = checked_peak(spend(&module), &script).expect("validates");
         assert!(peak < 16, "{peak}");
     }
