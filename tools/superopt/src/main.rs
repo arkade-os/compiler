@@ -1,5 +1,6 @@
 //! Learns peephole rewrites for Arkade Script: `learn` lists every rewrite up to a length,
 //! `check` compares two scripts, `optimize` searches for a shorter equivalent of one.
+//! Bansal and Aiken, ASPLOS 2006: https://doi.org/10.1145/1168857.1168906
 
 mod assets;
 mod harvest;

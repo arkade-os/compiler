@@ -1,4 +1,6 @@
 //! The layout both arms of an `if` end on, and the instructions that bring each arm to it.
+//! The candidates and their costs follow solc:
+//! https://github.com/argotorg/solidity/blob/develop/libyul/backends/evm/StackLayoutGenerator.h
 
 use std::collections::{HashMap, HashSet};
 use std::mem;

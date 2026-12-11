@@ -1,4 +1,5 @@
 //! The order of the instructions, and which values are computed where they are used.
+//! Maierhofer and Ertl, CC 1998: https://doi.org/10.1007/BFb0026432
 
 use std::collections::{HashMap, HashSet};
 

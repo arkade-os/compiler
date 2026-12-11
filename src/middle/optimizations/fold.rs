@@ -2,6 +2,7 @@
 //! in order reaches the fixed point: an instruction on constants becomes a constant, a check of
 //! a true constant goes, and an `if` on a constant becomes the arm it takes. A result that takes
 //! more bytes to push than to compute stays computed, though later instructions still fold it.
+//! Wegman and Zadeck, TOPLAS 1991: https://doi.org/10.1145/103135.103136
 
 use std::collections::{HashMap, HashSet};
 

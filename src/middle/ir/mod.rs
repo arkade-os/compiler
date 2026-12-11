@@ -1,5 +1,6 @@
 //! The Arkade IR: each function is a tree of regions over SSA values. An `if` is one instruction
 //! that owns a region per arm and whose results are what the arms yield, so it is one `OP_IF`.
+//! The regions follow MLIR's `scf.if`: https://mlir.llvm.org/docs/Dialects/SCFDialect/
 
 #[cfg_attr(not(test), expect(dead_code, reason = "only tests print the IR"))]
 mod print;

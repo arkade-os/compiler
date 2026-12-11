@@ -1,5 +1,7 @@
 //! Translation validation: runs the IR and the scheduled script over symbolic terms and checks
 //! that each path applies the same operations and leaves the same result.
+//! Pnueli, Siegel and Singerman, TACAS 1998: https://doi.org/10.1007/BFb0054170
+//! Necula, PLDI 2000: https://doi.org/10.1145/349299.349314
 
 use std::collections::{BTreeSet, HashMap};
 use std::result;
