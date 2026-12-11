@@ -96,7 +96,7 @@ fn the_verifier_rejects_each_broken_invariant() {
     let escaped = problem(&|f, _, arm| {
         let inner = f.regions[arm].yields[0];
         f.regions[f.body].yields.push(inner);
-        f.results.push(Ty::Int);
+        f.result_types.push(Ty::Int);
     });
     assert!(escaped.contains("yielded out of its scope"), "{escaped}");
 
@@ -139,7 +139,7 @@ fn the_verifier_rejects_each_broken_invariant() {
     });
     assert!(numeric.contains("takes [Int]"), "{numeric}");
 
-    let unreturned = problem(&|f, _, _| f.results.push(Ty::Int));
+    let unreturned = problem(&|f, _, _| f.result_types.push(Ty::Int));
     assert!(unreturned.contains("not its results"), "{unreturned}");
 
     let moved = problem(&|f, _, arm| {
@@ -260,7 +260,7 @@ fn lowered_examples_verify() {
             if let Ok(module) = lowering::lower(program, file) {
                 let inlined = module.inline();
                 assert_eq!(inlined.verify(true), Ok(()), "{}", path.display());
-                let numbered = module.passes(CompileOptions::default());
+                let numbered = module.inline_and_optimize(CompileOptions::default());
                 assert_eq!(numbered.verify(true), Ok(()), "{}", path.display());
                 let pairs = inlined.functions.iter().zip(numbered.functions.iter());
                 for ((_, before), (_, after)) in pairs {

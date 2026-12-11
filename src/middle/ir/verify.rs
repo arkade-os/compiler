@@ -59,7 +59,7 @@ impl Verifier<'_> {
         }
         self.region(body, &mut scope)?;
         let yields = self.types(&self.function.regions[body].yields);
-        if !fits(&yields, &self.function.results) {
+        if !fits(&yields, &self.function.result_types) {
             return Err(format!("the body yields {yields:?}, not its results"));
         }
         Ok(())
@@ -122,7 +122,8 @@ impl Verifier<'_> {
                 args.len() >= 3 && (args.len() - 3).is_multiple_of(2) && results.len() == 1
             }
             InstKind::Op(opcode) => {
-                !moves_data(*opcode) && signature(*opcode) == Some((args.len(), results.len()))
+                !scheduler_only(*opcode)
+                    && stack_effect(*opcode) == Some((args.len(), results.len()))
             }
             InstKind::Cast => args.len() == 1 && results.len() == 1,
             InstKind::GroupInput { field } => {
@@ -156,7 +157,7 @@ impl Verifier<'_> {
                     return Err(format!("instruction #{} calls no function", id.index()));
                 };
                 let params = callee_params(callee);
-                fits(&args, &params) && fits(&callee.results, &results)
+                fits(&args, &params) && fits(&callee.result_types, &results)
             }
             InstKind::If { then, otherwise } => {
                 for arm in [*then, *otherwise] {
@@ -224,7 +225,7 @@ fn callee_params(callee: &Function) -> Vec<Ty> {
 }
 
 /// The values `opcode` takes and gives.
-fn signature(opcode: Opcode) -> Option<(usize, usize)> {
+fn stack_effect(opcode: Opcode) -> Option<(usize, usize)> {
     match opcode {
         Opcode::Size => Some((1, 1)),
         opcode => opcode.stack_effect(),
@@ -232,7 +233,7 @@ fn signature(opcode: Opcode) -> Option<(usize, usize)> {
 }
 
 /// Opcodes that only move, copy, push or branch, which the stack scheduler emits.
-fn moves_data(opcode: Opcode) -> bool {
+fn scheduler_only(opcode: Opcode) -> bool {
     use Opcode::{
         Depth, Drop, Drop2, Dup, Dup2, Dup3, Else, EndIf, False, FromAltStack, If, IfDup, Nip,
         Over, Over2, Pick, Put, Roll, Rot, Rot2, Swap, Swap2, ToAltStack, Tuck,

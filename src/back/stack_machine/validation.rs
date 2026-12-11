@@ -11,7 +11,7 @@ use crate::back::stack_machine::assembly;
 use crate::language::properties::GroupIoProperty;
 use crate::middle::ir::{Function, InstKind, RegionId, ValueId};
 use crate::support::arena::{Arena, Idx};
-use crate::vm::eval::{canonical, eval, truth};
+use crate::vm::eval::{as_bool, canonical, eval};
 use crate::vm::Literal;
 use crate::vm::Opcode;
 
@@ -174,7 +174,7 @@ impl Terms {
             }
         }
         if let (0, Term::Apply(Opcode::Equal, args)) = (index, &self.terms[application]) {
-            let one = |term| self.literal(term).and_then(|literal| truth(&literal)) == Some(true);
+            let one = |term| self.literal(term).and_then(|literal| as_bool(&literal)) == Some(true);
             match args[..] {
                 [same, other] if same == other => return self.one(),
                 [flag, other] | [other, flag] if self.packet_found(flag) && one(other) => {
@@ -205,7 +205,7 @@ impl Terms {
     fn cannot_fail(&self, application: TermId) -> bool {
         match &self.terms[application] {
             Term::Apply(Opcode::Verify, args) => {
-                self.literal(args[0]).and_then(|literal| truth(&literal)) == Some(true)
+                self.literal(args[0]).and_then(|literal| as_bool(&literal)) == Some(true)
             }
             Term::Apply(Opcode::Not, args) => self.boolean(args[0]),
             _ => self.evaluate(application).is_some(),
@@ -293,7 +293,7 @@ impl Terms {
                 self.terms[applied],
                 Term::Apply(opcode, _) if opcode.pushes_bool()
             ),
-            Term::Push(Push::Literal(ref literal)) => truth(literal).is_some(),
+            Term::Push(Push::Literal(ref literal)) => as_bool(literal).is_some(),
             Term::Phi(_, then, otherwise) => self.boolean(then) && self.boolean(otherwise),
             Term::Select(_, ref choices) => self.booleans(choices),
             _ => self.packet_found(term),
@@ -438,7 +438,7 @@ impl Terms {
     /// `c` for an `if` on `c ? 1 : 0`, whose truth is that of `c`.
     fn strip_bool_phi(&self, condition: TermId) -> TermId {
         let truths = |then, otherwise| {
-            let truth = |term| self.literal(term).as_ref().and_then(truth);
+            let truth = |term| self.literal(term).as_ref().and_then(as_bool);
             (truth(then), truth(otherwise)) == (Some(true), Some(false))
         };
         match self.terms[condition] {
@@ -691,7 +691,7 @@ impl ScriptTracer<'_> {
                 Item::If { then, otherwise } => {
                     let condition = self.pop()?;
                     let condition = self.terms.strip_bool_phi(condition);
-                    let known = self.terms.literal(condition).and_then(|c| truth(&c));
+                    let known = self.terms.literal(condition).and_then(|c| as_bool(&c));
                     if let Some(taken) = known {
                         return self.block(if taken { then } else { otherwise });
                     }
@@ -1033,7 +1033,7 @@ impl IrTracer<'_> {
                 }
                 InstKind::If { then, otherwise } => {
                     let condition = self.terms.strip_bool_phi(args[0]);
-                    let known = self.terms.literal(condition).and_then(|c| truth(&c));
+                    let known = self.terms.literal(condition).and_then(|c| as_bool(&c));
                     if let Some(taken) = known {
                         self.region(if taken { *then } else { *otherwise })?
                     } else {

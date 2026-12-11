@@ -26,14 +26,14 @@ impl Module {
             let mut constants = HashMap::new();
             evaluate(function, function.body, &mut constants);
             let mut dead = Dead::default();
-            sweep(function, function.body, &constants, &mut uses, &mut dead);
+            mark_dead(function, function.body, &constants, &mut uses, &mut dead);
             function.rebuild(&mut dead)
         })
     }
 }
 
 /// Marks `region`'s dead instructions, last first, so each is judged after all its uses.
-fn sweep(
+fn mark_dead(
     function: &Function,
     region: RegionId,
     constants: &HashMap<ValueId, Literal>,
@@ -52,10 +52,10 @@ fn sweep(
                         *uses.get_mut(value).expect("a yield is a use") -= 1;
                     }
                 }
-                dead.results.insert(id, kept);
+                dead.live_results.insert(id, kept);
             }
-            sweep(function, otherwise, constants, uses, dead);
-            sweep(function, then, constants, uses, dead);
+            mark_dead(function, otherwise, constants, uses, dead);
+            mark_dead(function, then, constants, uses, dead);
             continue;
         }
         let unused = inst
@@ -114,7 +114,7 @@ fn cannot_fail(kind: &InstKind) -> bool {
 struct Dead {
     insts: HashSet<InstId>,
     /// Which results of each `if` that loses some are read.
-    results: HashMap<InstId, Vec<bool>>,
+    live_results: HashMap<InstId, Vec<bool>>,
 }
 
 impl Rewrite for Dead {
@@ -122,9 +122,9 @@ impl Rewrite for Dead {
         if self.insts.contains(&id) {
             return Vec::new();
         }
-        match self.results.get(&id).cloned() {
-            Some(kept) => ir.keep_if(self, id, into, &kept),
-            None => ir.keep(self, id, into),
+        match self.live_results.get(&id).cloned() {
+            Some(kept) => ir.copy_pruned_if(self, id, into, &kept),
+            None => ir.copy(self, id, into),
         }
     }
 }

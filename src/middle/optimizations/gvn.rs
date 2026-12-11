@@ -43,7 +43,7 @@ impl Rewrite for Numbering {
         let kind = &inst.kind;
         let reread = matches!(kind, InstKind::Op(opcode) if REREAD.contains(opcode));
         if reread || matches!(kind, InstKind::If { .. }) {
-            return ir.keep(self, id, into);
+            return ir.copy(self, id, into);
         }
         let args = ir.args(id);
         let mut operands = args.clone();

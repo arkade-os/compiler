@@ -30,7 +30,7 @@ pub(crate) struct Module {
 
 pub(crate) struct Function {
     pub(crate) name: String,
-    pub(crate) results: Vec<Ty>,
+    pub(crate) result_types: Vec<Ty>,
     pub(crate) values: Arena<Value>,
     pub(crate) insts: Arena<Inst>,
     pub(crate) regions: Arena<Region>,
@@ -130,7 +130,7 @@ impl Function {
         let body = regions.alloc(Region::default());
         let mut function = Function {
             name: name.to_string(),
-            results,
+            result_types: results,
             values: Arena::default(),
             insts: Arena::default(),
             regions,

@@ -89,7 +89,7 @@ fn num2bin(n: i128, size: usize) -> Option<Literal> {
 }
 
 /// Whether `literal` is the 0 or 1 an `OP_IF` or `OP_VERIFY` takes without question.
-pub(crate) fn truth(literal: &Literal) -> Option<bool> {
+pub(crate) fn as_bool(literal: &Literal) -> Option<bool> {
     match number(literal)? {
         0 => Some(false),
         1 => Some(true),

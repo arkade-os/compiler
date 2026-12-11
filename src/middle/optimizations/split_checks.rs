@@ -43,7 +43,7 @@ impl Rewrite for Splitter<'_> {
             return Vec::new();
         }
         if inst.kind != InstKind::Op(Opcode::Verify) {
-            return ir.keep(self, id, into);
+            return ir.copy(self, id, into);
         }
         for part in self.parts(inst.args[0], inst.region) {
             let check = InstKind::Op(Opcode::Verify);

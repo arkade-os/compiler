@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::middle::ir::rebuild::{Rebuild, Rewrite};
 use crate::middle::ir::{Check, Def, InstId, InstKind, Module, Origin, RegionId, ValueId};
-use crate::vm::eval::{eval, push_size, truth};
+use crate::vm::eval::{as_bool, eval, push_size};
 use crate::vm::Literal;
 use crate::vm::Opcode;
 
@@ -34,7 +34,7 @@ struct Folder {
     constants: HashMap<ValueId, Literal>,
     failed: Option<(Check, Literal, Origin)>,
     /// The bytes producing each constant takes: its push, or its computation if it stays one.
-    cost: HashMap<ValueId, usize>,
+    produce_bytes: HashMap<ValueId, usize>,
     /// The constants pushed so far; another push of one is about a one-byte copy.
     pushed: HashSet<Literal>,
 }
@@ -43,7 +43,7 @@ impl Rewrite for Folder {
     fn inst(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId) -> Vec<ValueId> {
         let inst = &ir.from.insts[id];
         let args = ir.args(id);
-        if let Some(element) = self.indexed(&inst.kind, &args) {
+        if let Some(element) = self.fold_index(&inst.kind, &args) {
             return element;
         }
         let known: Option<Vec<Literal>> = args
@@ -51,20 +51,20 @@ impl Rewrite for Folder {
             .map(|arg| self.constants.get(arg).cloned())
             .collect();
         match (&inst.kind, known) {
-            (InstKind::If { then, otherwise }, Some(condition)) => match truth(&condition[0]) {
+            (InstKind::If { then, otherwise }, Some(condition)) => match as_bool(&condition[0]) {
                 Some(taken) => ir.region(self, if taken { *then } else { *otherwise }, into),
-                None => self.branch(ir, id, into),
+                None => self.fold_if(ir, id, into),
             },
-            (InstKind::If { .. }, None) => self.branch(ir, id, into),
+            (InstKind::If { .. }, None) => self.fold_if(ir, id, into),
             (InstKind::Op(opcode), Some(literals)) if holds(*opcode, &literals) => Vec::new(),
             (InstKind::Op(opcode), Some(literals)) if inst.results.len() == 1 => {
                 match eval(*opcode, &literals) {
                     Some(literal) => {
-                        if let (Some(check), Some(false)) = (&inst.check, truth(&literal)) {
+                        if let (Some(check), Some(false)) = (&inst.check, as_bool(&literal)) {
                             let failed = (check.clone(), literals[0].clone(), inst.origin);
                             self.failed.get_or_insert(failed);
                         }
-                        let cost = |(value, literal)| match self.cost.get(value) {
+                        let cost = |(value, literal)| match self.produce_bytes.get(value) {
                             Some(&cost) => cost,
                             None => push_size(literal),
                         };
@@ -73,37 +73,37 @@ impl Rewrite for Folder {
                             true => {
                                 let constant = InstKind::Const(literal.clone());
                                 let results = ir.push(id, constant, Vec::new(), into);
-                                self.pushed(results[0], &literal);
+                                self.record_push(results[0], &literal);
                                 results
                             }
                             false => {
-                                let results = ir.keep(self, id, into);
-                                self.cost.insert(results[0], computed);
+                                let results = ir.copy(self, id, into);
+                                self.produce_bytes.insert(results[0], computed);
                                 results
                             }
                         };
                         self.constants.insert(results[0], literal);
                         results
                     }
-                    None => ir.keep(self, id, into),
+                    None => ir.copy(self, id, into),
                 }
             }
             (InstKind::Cast, Some(literals)) => {
-                let results = ir.keep(self, id, into);
-                if let Some(&cost) = self.cost.get(&args[0]) {
-                    self.cost.insert(results[0], cost);
+                let results = ir.copy(self, id, into);
+                if let Some(&cost) = self.produce_bytes.get(&args[0]) {
+                    self.produce_bytes.insert(results[0], cost);
                 }
                 self.constants.insert(results[0], literals[0].clone());
                 results
             }
             (InstKind::Const(literal), _) => {
                 let literal = literal.clone();
-                let results = ir.keep(self, id, into);
-                self.pushed(results[0], &literal);
+                let results = ir.copy(self, id, into);
+                self.record_push(results[0], &literal);
                 self.constants.insert(results[0], literal);
                 results
             }
-            _ => ir.keep(self, id, into),
+            _ => ir.copy(self, id, into),
         }
     }
 }
@@ -116,14 +116,14 @@ impl Folder {
         }
     }
 
-    fn pushed(&mut self, value: ValueId, literal: &Literal) {
-        self.cost.insert(value, self.push_cost(literal));
+    fn record_push(&mut self, value: ValueId, literal: &Literal) {
+        self.produce_bytes.insert(value, self.push_cost(literal));
         self.pushed.insert(literal.clone());
     }
 
     /// An `if` copied with its arms, a result both arms yield as one constant being that constant.
-    fn branch(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId) -> Vec<ValueId> {
-        let mut results = ir.keep(self, id, into);
+    fn fold_if(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId) -> Vec<ValueId> {
+        let mut results = ir.copy(self, id, into);
         let Some(Def::Result(copy, _)) = results.first().map(|&v| ir.to.values[v].def) else {
             return results;
         };
@@ -139,7 +139,7 @@ impl Folder {
                 let literal = a.clone();
                 let ty = ir.to.values[*result].ty;
                 let constant = InstKind::Const(literal.clone());
-                *result = ir.emit(id, constant, Vec::new(), &[ty], into)[0];
+                *result = ir.push_typed(id, constant, Vec::new(), &[ty], into)[0];
                 self.constants.insert(*result, literal);
             }
         }
@@ -147,7 +147,7 @@ impl Folder {
     }
 
     /// What a select or insert at a constant index gives.
-    fn indexed(&self, kind: &InstKind, args: &[ValueId]) -> Option<Vec<ValueId>> {
+    fn fold_index(&self, kind: &InstKind, args: &[ValueId]) -> Option<Vec<ValueId>> {
         if !matches!(kind, InstKind::Select | InstKind::Insert) {
             return None;
         }
@@ -169,9 +169,9 @@ impl Folder {
 /// Whether `opcode` is a check that passes on `literals`.
 fn holds(opcode: Opcode, literals: &[Literal]) -> bool {
     let compared = match opcode {
-        Opcode::Verify => return truth(&literals[0]) == Some(true),
+        Opcode::Verify => return as_bool(&literals[0]) == Some(true),
         Opcode::EqualVerify => Opcode::Equal,
         _ => return false,
     };
-    eval(compared, literals).and_then(|result| truth(&result)) == Some(true)
+    eval(compared, literals).and_then(|result| as_bool(&result)) == Some(true)
 }

@@ -8,7 +8,7 @@ use super::{Function, InstId, InstKind, Module, Origin, RegionId, Ty, ValueId};
 pub(crate) trait Rewrite {
     /// The copy's values for `id`'s results.
     fn inst(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId) -> Vec<ValueId> {
-        ir.keep(self, id, into)
+        ir.copy(self, id, into)
     }
 
     fn enter(&mut self, _region: RegionId) {}
@@ -41,7 +41,11 @@ impl Function {
 
     /// A copy of this function with each instruction as `pass` rewrites it.
     pub(crate) fn rebuild(&self, pass: &mut impl Rewrite) -> Function {
-        let mut copy = Function::new(&self.name, &self.types(self.params()), self.results.clone());
+        let mut copy = Function::new(
+            &self.name,
+            &self.types(self.params()),
+            self.result_types.clone(),
+        );
         let renamed = self.params().iter().copied().zip(copy.params().to_vec());
         let body = copy.body;
         let mut ir = Rebuild {
@@ -81,7 +85,7 @@ impl Rebuild<'_> {
     }
 
     /// `id` copied as it is, an `if` with its arms rewritten by `pass`.
-    pub(crate) fn keep<P: Rewrite + ?Sized>(
+    pub(crate) fn copy<P: Rewrite + ?Sized>(
         &mut self,
         pass: &mut P,
         id: InstId,
@@ -104,7 +108,7 @@ impl Rebuild<'_> {
 
     /// The `if` `id` with only the results `kept` marks and what its arms yield for them. It maps
     /// the kept results itself and returns none, as nothing reads the others.
-    pub(crate) fn keep_if<P: Rewrite + ?Sized>(
+    pub(crate) fn copy_pruned_if<P: Rewrite + ?Sized>(
         &mut self,
         pass: &mut P,
         id: InstId,
@@ -149,11 +153,11 @@ impl Rebuild<'_> {
         into: RegionId,
     ) -> Vec<ValueId> {
         let types = self.from.types(&self.from.insts[id].results);
-        self.emit(id, kind, args, &types, into)
+        self.push_typed(id, kind, args, &types, into)
     }
 
     /// `kind` on `args` with results of `types` appended to `into`, with `id`'s origin.
-    pub(crate) fn emit(
+    pub(crate) fn push_typed(
         &mut self,
         id: InstId,
         kind: InstKind,

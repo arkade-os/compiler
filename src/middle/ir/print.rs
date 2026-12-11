@@ -35,7 +35,7 @@ impl Printer<'_> {
     fn function(&mut self) -> fmt::Result {
         let function = self.function;
         let params: Vec<_> = function.params().iter().map(|&v| self.typed(v)).collect();
-        let results: Vec<_> = function.results.iter().map(|ty| ty.name()).collect();
+        let results: Vec<_> = function.result_types.iter().map(|ty| ty.name()).collect();
         let (params, results) = (params.join(", "), results.join(", "));
         writeln!(self.out, "fn {}({params}) -> ({results}) {{", function.name)?;
         self.region(function.body, 1)?;

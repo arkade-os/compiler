@@ -223,7 +223,7 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
             };
             let module = lowering::lower(program, file)
                 .expect("lowers")
-                .passes(CompileOptions::default());
+                .inline_and_optimize(CompileOptions::default());
             for (_, function) in module.functions.iter() {
                 let Ok(script) = cheapest(function, false) else {
                     continue;
@@ -836,7 +836,7 @@ fn without_optimize_the_script_follows_the_source_and_still_validates() {
     let plain = CompileOptions { optimize: false };
     let lowered = lowering::lower(&program, file)
         .expect("lowers")
-        .passes(plain);
+        .inline_and_optimize(plain);
     let printed = print(&compile(spend(&lowered), plain).unwrap().block);
     assert!(printed.contains("OP_2 OP_3 OP_ADD"), "{printed}");
     let optimized = print(

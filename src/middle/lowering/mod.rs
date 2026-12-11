@@ -772,7 +772,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                     false => owner,
                 };
                 let callee = Lowerer::lower_function(self.context, *def, contract, false)?;
-                let results = self.context.module.functions[callee].results.clone();
+                let results = self.context.module.functions[callee].result_types.clone();
                 let inst = self.push(region, InstKind::Call(callee), operands, &results);
                 let values = self.function.insts[inst].results.clone();
                 match self.program.types.contains_key(def) {

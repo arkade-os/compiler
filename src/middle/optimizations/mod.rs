@@ -11,7 +11,7 @@ use crate::CompileOptions;
 impl Module {
     /// The entry functions, each with every call inlined and the passes `options` asks for.
     #[cfg(test)]
-    pub(crate) fn passes(&self, options: CompileOptions) -> Module {
+    pub(crate) fn inline_and_optimize(&self, options: CompileOptions) -> Module {
         self.inline().optimize(options)
     }
 

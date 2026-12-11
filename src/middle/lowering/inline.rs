@@ -37,7 +37,7 @@ struct Inliner<'a> {
 impl Rewrite for Inliner<'_> {
     fn inst(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId) -> Vec<ValueId> {
         let InstKind::Call(callee) = ir.from.insts[id].kind else {
-            return ir.keep(self, id, into);
+            return ir.copy(self, id, into);
         };
         let callee = &self.callees[callee.index()];
         let values = callee.params().iter().copied().zip(ir.args(id)).collect();

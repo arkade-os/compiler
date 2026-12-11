@@ -68,22 +68,22 @@ impl Op {
                     Ok(0x01..=0x10 | 0x81) => 1,
                     _ => 2,
                 },
-                Some(hex) => push_size(hex.len() / 2),
+                Some(hex) => data_push_size(hex.len() / 2),
                 None => match value.parse::<i64>() {
                     Ok(-1..=16) => 1,
                     Ok(number) => 1 + scriptnum_len(number),
                     // The element limit rejects a longer push, so counting stops just past it.
-                    Err(_) => push_size(decimal_scriptnum_len(value, MAX_ELEMENT_SIZE)),
+                    Err(_) => data_push_size(decimal_scriptnum_len(value, MAX_ELEMENT_SIZE)),
                 },
             },
-            Op::Param(name) => push_size(param_width(name)),
-            Op::Contract { .. } => push_size(32),
+            Op::Param(name) => data_push_size(param_width(name)),
+            Op::Contract { .. } => data_push_size(32),
         }
     }
 }
 
 /// A data push's size, counting a one-byte push as a possible `OP_1`…`OP_16`.
-fn push_size(len: usize) -> usize {
+fn data_push_size(len: usize) -> usize {
     match len {
         0 | 1 => 1,
         2..=75 => 1 + len,
