@@ -452,18 +452,6 @@ fn a_witness_past_the_vm_stack_limit_does_not_compile() {
 }
 
 #[test]
-fn an_array_indexed_past_the_vm_stack_limit_fails_before_scheduling() {
-    let elements = vec!["7"; 20000].join(", ");
-    let source = format!(
-        "contract C() {{ function spend(int a, int i) {{ int[20000] ks = [{elements}]; require(ks[i] == a); }} }}"
-    );
-    let started = Instant::now();
-    let error = compile_error(&source);
-    assert!(error.contains("can hold 20001 stack items"), "{error}");
-    assert!(started.elapsed() < Duration::from_secs(5));
-}
-
-#[test]
 fn a_constructor_parameter_past_the_vm_stack_limit_does_not_compile() {
     let source = "struct A { int[100] a; } struct B { A[100] b; }
         contract C(B big, pubkey owner) { function spend(signature s) { require(checkSig(s, owner)); } }";
@@ -472,34 +460,6 @@ fn a_constructor_parameter_past_the_vm_stack_limit_does_not_compile() {
         error.contains("'big' holds 10000 stack items, above the VM limit of 1000"),
         "{error}"
     );
-}
-
-#[test]
-fn a_struct_doubling_at_each_level_is_rejected_without_expanding_it() {
-    let mut source = String::from("struct S0 { int a; }\n");
-    for level in 1..40 {
-        let inner = level - 1;
-        source += &format!("struct S{level} {{ S{inner} a; S{inner} b; }}\n");
-    }
-    source += "contract C(pubkey owner) { function spend(S39 x, signature s) { require(checkSig(s, owner)); } }";
-    let started = Instant::now();
-    let error = compile_error(&source);
-    assert!(error.contains("witness of 549755813889 items"), "{error}");
-    assert!(started.elapsed() < Duration::from_secs(5));
-}
-
-#[test]
-fn a_thousand_sequential_ifs_compile_in_bounded_time() {
-    let ifs: String = (0..1000)
-        .map(|i| format!("if (x == {i}) {{ y = y + {i}; }} else {{ y = y - 1; }} "))
-        .collect();
-    let source = format!(
-        "contract C(pubkey owner) {{ function f(int x, signature s) {{ int y = 0; {ifs}require(y > 0); require(checkSig(s, owner)); }} }}"
-    );
-    let started = Instant::now();
-    let error = compile_error(&source);
-    assert!(error.contains("assembles to at least"), "{error}");
-    assert!(started.elapsed() < Duration::from_secs(5));
 }
 
 #[test]
@@ -527,42 +487,6 @@ fn helper_calls_nested_past_the_limit_do_not_compile() {
     };
     let thread = thread::Builder::new().stack_size(stack).spawn(run);
     thread.expect("a thread").join().expect("no panic");
-}
-
-#[test]
-fn indexing_by_value_counts_the_whole_array_toward_the_expansion_limit() {
-    let zeros = vec!["0"; 990].join(", ");
-    let source = |index: &str| {
-        format!("contract C(pubkey owner) {{ function spend(signature s, int a, int b) {{ int[990] v = [{zeros}]; for (j) in 0..10 {{ for (i) in 0..990 {{ v[{index}] = a + i; }} }} require(v[b] > 0); require(checkSig(s, owner)); }} }}")
-    };
-    let started = Instant::now();
-    let error = compile_error(&source("b"));
-    assert!(error.contains("once inlined and unrolled"), "{error}");
-    let error = compile_error(&source("i"));
-    assert!(!error.contains("once inlined and unrolled"), "{error}");
-    // Without optimizing too, the counter indexes as the expansion limit counted it.
-    let files = BTreeMap::from([("main.ark".to_string(), source("i"))]);
-    let unoptimized = common::options(false);
-    assert!(
-        arkade_compiler::compile_sources_with_options("main.ark", &files, unoptimized).is_err()
-    );
-    assert!(started.elapsed() < Duration::from_secs(20));
-}
-
-#[test]
-fn many_functions_beside_many_constants_check_in_bounded_time() {
-    let constants: String = (0..6000)
-        .map(|i| format!("const int K{i} = {i};\n"))
-        .collect();
-    let functions: String = (0..6000)
-        .map(|i| format!("function f{i}(int a) {{ require(a > K{i}); }}\n"))
-        .collect();
-    let source = format!("contract C() {{\n{constants}{functions}}}");
-    let started = Instant::now();
-    let files = BTreeMap::from([("main.ark".to_string(), source)]);
-    let diagnostics = arkade_compiler::check("main.ark", &files);
-    assert!(diagnostics.iter().all(|d| d.severity == Severity::Warning));
-    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 /// A leaf of `n` keys, the operator's among them, each signed by its own witness signature.
@@ -604,33 +528,6 @@ fn struct_chain(leaf: &str, depth: usize, twice: bool) -> String {
     structs
 }
 
-#[test]
-fn a_type_nested_past_64_levels_is_counted_whole() {
-    let deep = struct_chain("int[2000] x;", 70, false);
-    let parameter = format!(
-        "{deep}contract C(S70 x, pubkey owner) {{ function spend(signature s) {{ require(checkSig(s, owner)); }} }}"
-    );
-    let error = compile_error(&parameter);
-    assert!(error.contains("'x' holds 2000 stack items"), "{error}");
-    let witness = format!(
-        "{deep}contract C(pubkey owner) {{ function spend(S70 x, signature s) {{ require(checkSig(s, owner)); }} }}"
-    );
-    let error = compile_error(&witness);
-    assert!(error.contains("witness of 2001 items"), "{error}");
-    // Doubling 40 times below a deep wrapper is measured, not expanded.
-    let mut wide = struct_chain("int a;", 40, true);
-    wide += "struct T0 { S40 a; }\n";
-    for i in 1..=60 {
-        wide += &format!("struct T{i} {{ T{} a; }}\n", i - 1);
-    }
-    let started = Instant::now();
-    let error = compile_error(&format!(
-        "{wide}contract C(T60 big, pubkey owner) {{ function spend(signature s) {{ require(checkSig(s, owner)); }} }}"
-    ));
-    assert!(error.contains("above the VM limit"), "{error}");
-    assert!(started.elapsed() < Duration::from_secs(5));
-}
-
 /// `depth` helpers, each adding 1 a thousand times to the one below, called by `spend`.
 fn deep_helpers(depth: usize) -> String {
     let ones = " + 1".repeat(1000);
@@ -669,4 +566,112 @@ fn an_index_computed_from_unrolled_counters_counts_one_element() {
         for (j) in 0..10 { for (i) in 0..50 { require(ks[j * 50 + i] != a); } }
         require(checkSig(s, owner)); } }";
     compile(source).expect("one element per access");
+}
+
+// Wall-clock bounds: CI runs these alone, since a busy runner slows parallel tests.
+mod timed {
+    use super::*;
+
+    #[test]
+    fn a_struct_doubling_at_each_level_is_rejected_without_expanding_it() {
+        let mut source = String::from("struct S0 { int a; }\n");
+        for level in 1..40 {
+            let inner = level - 1;
+            source += &format!("struct S{level} {{ S{inner} a; S{inner} b; }}\n");
+        }
+        source += "contract C(pubkey owner) { function spend(S39 x, signature s) { require(checkSig(s, owner)); } }";
+        let started = Instant::now();
+        let error = compile_error(&source);
+        assert!(error.contains("witness of 549755813889 items"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_thousand_sequential_ifs_compile_in_bounded_time() {
+        let ifs: String = (0..1000)
+            .map(|i| format!("if (x == {i}) {{ y = y + {i}; }} else {{ y = y - 1; }} "))
+            .collect();
+        let source = format!(
+            "contract C(pubkey owner) {{ function f(int x, signature s) {{ int y = 0; {ifs}require(y > 0); require(checkSig(s, owner)); }} }}"
+        );
+        let started = Instant::now();
+        let error = compile_error(&source);
+        assert!(error.contains("assembles to at least"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_type_nested_past_64_levels_is_counted_whole() {
+        let deep = struct_chain("int[2000] x;", 70, false);
+        let parameter = format!(
+            "{deep}contract C(S70 x, pubkey owner) {{ function spend(signature s) {{ require(checkSig(s, owner)); }} }}"
+        );
+        let error = compile_error(&parameter);
+        assert!(error.contains("'x' holds 2000 stack items"), "{error}");
+        let witness = format!(
+            "{deep}contract C(pubkey owner) {{ function spend(S70 x, signature s) {{ require(checkSig(s, owner)); }} }}"
+        );
+        let error = compile_error(&witness);
+        assert!(error.contains("witness of 2001 items"), "{error}");
+        // Doubling 40 times below a deep wrapper is measured, not expanded.
+        let mut wide = struct_chain("int a;", 40, true);
+        wide += "struct T0 { S40 a; }\n";
+        for i in 1..=60 {
+            wide += &format!("struct T{i} {{ T{} a; }}\n", i - 1);
+        }
+        let started = Instant::now();
+        let error = compile_error(&format!(
+            "{wide}contract C(T60 big, pubkey owner) {{ function spend(signature s) {{ require(checkSig(s, owner)); }} }}"
+        ));
+        assert!(error.contains("above the VM limit"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn an_array_indexed_past_the_vm_stack_limit_fails_before_scheduling() {
+        let elements = vec!["7"; 20000].join(", ");
+        let source = format!(
+            "contract C() {{ function spend(int a, int i) {{ int[20000] ks = [{elements}]; require(ks[i] == a); }} }}"
+        );
+        let started = Instant::now();
+        let error = compile_error(&source);
+        assert!(error.contains("can hold 20001 stack items"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn indexing_by_value_counts_the_whole_array_toward_the_expansion_limit() {
+        let zeros = vec!["0"; 990].join(", ");
+        let source = |index: &str| {
+            format!("contract C(pubkey owner) {{ function spend(signature s, int a, int b) {{ int[990] v = [{zeros}]; for (j) in 0..10 {{ for (i) in 0..990 {{ v[{index}] = a + i; }} }} require(v[b] > 0); require(checkSig(s, owner)); }} }}")
+        };
+        let started = Instant::now();
+        let error = compile_error(&source("b"));
+        assert!(error.contains("once inlined and unrolled"), "{error}");
+        let error = compile_error(&source("i"));
+        assert!(!error.contains("once inlined and unrolled"), "{error}");
+        // Without optimizing too, the counter indexes as the expansion limit counted it.
+        let files = BTreeMap::from([("main.ark".to_string(), source("i"))]);
+        let unoptimized = common::options(false);
+        assert!(
+            arkade_compiler::compile_sources_with_options("main.ark", &files, unoptimized).is_err()
+        );
+        assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn many_functions_beside_many_constants_check_in_bounded_time() {
+        let constants: String = (0..6000)
+            .map(|i| format!("const int K{i} = {i};\n"))
+            .collect();
+        let functions: String = (0..6000)
+            .map(|i| format!("function f{i}(int a) {{ require(a > K{i}); }}\n"))
+            .collect();
+        let source = format!("contract C() {{\n{constants}{functions}}}");
+        let started = Instant::now();
+        let files = BTreeMap::from([("main.ark".to_string(), source)]);
+        let diagnostics = arkade_compiler::check("main.ark", &files);
+        assert!(diagnostics.iter().all(|d| d.severity == Severity::Warning));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
 }

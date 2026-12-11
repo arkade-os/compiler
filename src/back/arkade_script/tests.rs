@@ -799,19 +799,6 @@ fn a_script_is_validated_after_its_opcodes_are_rewritten() {
 }
 
 #[test]
-fn a_deep_expression_schedules_in_time_linear_in_its_depth() {
-    let sum = (0..10).fold("a".to_string(), |sum, i| {
-        format!("(b + ({sum} * {}))", i + 2)
-    });
-    let source =
-        format!("contract C() {{ function spend(int a, int b) {{ require({sum} > 0); }} }}");
-    let module = module(&source);
-    let started = Instant::now();
-    compile(spend(&module), CompileOptions::default()).unwrap();
-    assert!(started.elapsed() < Duration::from_secs(1));
-}
-
-#[test]
 fn arms_that_return_early_leave_the_stack_below_their_results_alike() {
     let source = "contract M() {
         private function median3(int a, int b, int c) int {
@@ -1210,19 +1197,6 @@ fn the_peak_counts_an_item_a_shorter_shuffle_holds_for_a_moment() {
 }
 
 #[test]
-fn a_long_chain_of_single_uses_schedules_in_bounded_stack_and_time() {
-    let source = "contract C(int k) { function spend(int a) {
-        int s = 0;
-        for (i) in 0..1500 { s = s + a * i; }
-        require(s == k);
-    } }";
-    let module = module(source);
-    let started = Instant::now();
-    compile(spend(&module), CompileOptions::default()).unwrap();
-    assert!(started.elapsed() < Duration::from_secs(20));
-}
-
-#[test]
 fn a_large_constant_repeated_after_another_operand_schedules() {
     for call in ["within(x, 128, 128)", "within(x, 4294967295, 4294967295)"] {
         let source = format!("contract C() {{ function spend(int x) {{ require({call}); }} }}");
@@ -1331,4 +1305,35 @@ fn an_element_written_in_one_arm_is_overwritten_where_it_lies() {
         .block;
     // Writing a copy and moving it back at the join took 139 bytes.
     assert!(size(&block) <= 118, "{} B: {}", size(&block), print(&block));
+}
+
+// Wall-clock bounds: CI runs these alone, since a busy runner slows parallel tests.
+mod timed {
+    use super::*;
+
+    #[test]
+    fn a_deep_expression_schedules_in_time_linear_in_its_depth() {
+        let sum = (0..10).fold("a".to_string(), |sum, i| {
+            format!("(b + ({sum} * {}))", i + 2)
+        });
+        let source =
+            format!("contract C() {{ function spend(int a, int b) {{ require({sum} > 0); }} }}");
+        let module = module(&source);
+        let started = Instant::now();
+        compile(spend(&module), CompileOptions::default()).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_long_chain_of_single_uses_schedules_in_bounded_stack_and_time() {
+        let source = "contract C(int k) { function spend(int a) {
+            int s = 0;
+            for (i) in 0..1500 { s = s + a * i; }
+            require(s == k);
+        } }";
+        let module = module(source);
+        let started = Instant::now();
+        compile(spend(&module), CompileOptions::default()).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(20));
+    }
 }
