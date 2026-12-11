@@ -1,6 +1,6 @@
 use super::{cheapest, compile, cost};
 use crate::back::stack_machine::assembly::{asm, print};
-use crate::back::stack_machine::stack_layout::{bytes, orders, schedule_in, Order};
+use crate::back::stack_machine::stack_layout::{schedule, size, strategies, Strategy};
 use crate::back::stack_machine::validation::{checked_peak, trace_script, validate, Term, Terms};
 use crate::back::stack_machine::{stack_layout, Block, Item, Push};
 use crate::front::program::{Program, SourceFile};
@@ -241,8 +241,8 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
                 assert_eq!(validate(function, &optimized), Ok(()), "{}", function.name);
                 let without = super::peephole::peephole(unmarked(&script), super::rules::TABLES);
                 assert_eq!(unmarked(&optimized), without, "{}", function.name);
-                let cost = |script| bytes(&super::peephole::peephole(script, super::rules::TABLES));
-                let costs = orders(false).map(|order| schedule_in(function, order, &cost));
+                let cost = |script| size(&super::peephole::peephole(script, super::rules::TABLES));
+                let costs = strategies(false).map(|strategy| schedule(function, strategy, &cost));
                 let costs = costs.map(|block| block.map(cost).expect("an order fails"));
                 assert_eq!(cost(script), costs.min().unwrap());
                 scheduled += 1;
@@ -259,11 +259,11 @@ fn source_order_wins_where_dfs_moves_a_read_before_another() {
     } }";
     let module = module(source);
     let size = |dfs| {
-        let order = Order {
+        let strategy = Strategy {
             dfs,
-            ..Order::default()
+            ..Strategy::default()
         };
-        cost(schedule_in(spend(&module), order, &cost).unwrap())
+        cost(schedule(spend(&module), strategy, &cost).unwrap())
     };
     assert!(size(false) < size(true), "{} {}", size(false), size(true));
 }
@@ -366,7 +366,7 @@ fn dfs_order_computes_each_value_just_before_its_first_use() {
     let sunk_module = module(source);
     let function = spend(&sunk_module);
     let opcodes = |dfs| {
-        let order = stack_layout::order(function, function.body, dfs);
+        let order = stack_layout::inst_order(function, function.body, dfs);
         let ops = order
             .iter()
             .filter_map(|&id| match function.insts[id].kind {
@@ -384,7 +384,7 @@ fn dfs_order_computes_each_value_just_before_its_first_use() {
     } }";
     let guarded = module(source);
     let function = spend(&guarded);
-    let order = stack_layout::order(function, function.body, true);
+    let order = stack_layout::inst_order(function, function.body, true);
     let kinds = order.iter().map(|&id| &function.insts[id].kind);
     let kinds: Vec<_> = kinds
         .filter(|kind| !matches!(kind, InstKind::Const(_)))
@@ -888,8 +888,8 @@ fn the_size_of_a_value_computed_once_schedules_in_every_order() {
             require(size(d) + n > 0);
         } }",
     );
-    for order in orders(false) {
-        let script = schedule_in(spend(&module), order, &cost).expect("schedules");
+    for strategy in strategies(false) {
+        let script = schedule(spend(&module), strategy, &cost).expect("schedules");
         assert_eq!(validate(spend(&module), &script), Ok(()));
     }
 }
@@ -1132,8 +1132,8 @@ fn sequential_ifs_keep_the_stack_bounded_in_every_order() {
     let source =
         format!("contract C() {{ function spend(int x) {{ int y = 0; {ifs}require(y > 0); }} }}");
     let module = module(&source);
-    for order in orders(false) {
-        let script = schedule_in(spend(&module), order, &cost).expect("schedules");
+    for strategy in strategies(false) {
+        let script = schedule(spend(&module), strategy, &cost).expect("schedules");
         let peak = checked_peak(spend(&module), &script).expect("validates");
         assert!(peak < 16, "{peak}");
     }
@@ -1150,6 +1150,6 @@ fn the_scheduler_prices_a_literal_push_as_the_script_holds_it() {
     ];
     for literal in literals {
         let push = [Item::Push(Push::Literal(literal.clone()))];
-        assert_eq!(bytes(&push), push_size(&literal), "{literal:?}");
+        assert_eq!(size(&push), push_size(&literal), "{literal:?}");
     }
 }

@@ -7,7 +7,7 @@ use std::mem;
 use std::rc::Rc;
 
 use super::count_uses;
-use super::{bytes, int, push_bytes, Result, Scheduler, Slot};
+use super::{push_bytes, push_int, size, Result, Scheduler, Slot};
 use crate::back::stack_machine::{Block, Item};
 use crate::middle::ir::{InstId, RegionId, ValueId};
 use crate::vm::Opcode;
@@ -16,7 +16,7 @@ use crate::vm::Opcode;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Joined {
     /// A value from before the `if` that is used after it.
-    Keep(ValueId),
+    LiveThrough(ValueId),
     /// The `if`'s result at this index.
     Result(usize),
     Junk,
@@ -25,7 +25,7 @@ pub(super) enum Joined {
 /// The value each slot of `target` holds, or `None` for junk.
 pub(super) fn wanted(yields: &[ValueId], target: &[Joined]) -> Vec<Option<ValueId>> {
     let value = |slot: &Joined| match *slot {
-        Joined::Keep(v) => Some(v),
+        Joined::LiveThrough(v) => Some(v),
         Joined::Result(i) => Some(yields[i]),
         Joined::Junk => None,
     };
@@ -34,7 +34,7 @@ pub(super) fn wanted(yields: &[ValueId], target: &[Joined]) -> Vec<Option<ValueI
 
 /// An arm's own end as a joined layout: each value used after the `if` once, each yield, and
 /// junk elsewhere; yields not on the stack go on top.
-pub(super) fn natural(
+pub(super) fn arm_layout(
     stack: &[Slot],
     yields: &[ValueId],
     live: &dyn Fn(ValueId) -> bool,
@@ -46,7 +46,7 @@ pub(super) fn natural(
         let joined = match slot {
             Slot::Value(v) if live(v) && !kept.contains(&v) => {
                 kept.insert(v);
-                Joined::Keep(v)
+                Joined::LiveThrough(v)
             }
             Slot::Value(v) => match (0..yields.len()).find(|&i| yields[i] == v && !placed[i]) {
                 Some(i) => {
@@ -68,7 +68,7 @@ pub(super) fn natural(
 }
 
 impl Scheduler<'_> {
-    pub(super) fn branch(
+    pub(super) fn schedule_if(
         &mut self,
         id: InstId,
         then: RegionId,
@@ -97,7 +97,10 @@ impl Scheduler<'_> {
         shared.sort_by_key(|value| value.index());
         shared.dedup();
         for value in shared {
-            if let Some(push) = self.shared(value).filter(|push| push_bytes(push) > 4) {
+            if let Some(push) = self
+                .reusable_push(value)
+                .filter(|push| push_bytes(push) > 4)
+            {
                 out.push(Item::Push(push));
                 self.stack.push(Slot::Value(value));
             }
@@ -137,7 +140,7 @@ impl Scheduler<'_> {
         for (arm, other) in [(then, &else_uses), (otherwise, &then_uses)] {
             self.stack = entry.clone();
             restore(&mut self.remaining, &without(&before, other));
-            if self.keep {
+            if self.hold_dying {
                 let count = |map: &HashMap<ValueId, usize>, v| map.get(&v).copied().unwrap_or(0);
                 let dying = before
                     .keys()
@@ -163,7 +166,7 @@ impl Scheduler<'_> {
         let live = |v: ValueId| self.remaining.get(&v).copied().unwrap_or(0) > 0;
         let mut candidates: Vec<Vec<Joined>> = Vec::new();
         for (_, stack, yields) in &arms {
-            let mut natural = natural(stack, yields, &live);
+            let mut natural = arm_layout(stack, yields, &live);
             while natural.last() == Some(&Joined::Junk) {
                 natural.pop();
             }
@@ -184,7 +187,7 @@ impl Scheduler<'_> {
             for (_, stack, yields) in &arms {
                 fits.push(self.fit(stack, yields, &target)?);
             }
-            let cost = fits.iter().map(|fit| bytes(fit)).sum::<usize>();
+            let cost = fits.iter().map(|fit| size(fit)).sum::<usize>();
             if best.as_ref().is_none_or(|(least, ..)| cost < *least) {
                 best = Some((cost, target, fits));
             }
@@ -203,7 +206,7 @@ impl Scheduler<'_> {
         self.stack = target
             .iter()
             .map(|slot| match *slot {
-                Joined::Keep(v) => Slot::Value(v),
+                Joined::LiveThrough(v) => Slot::Value(v),
                 Joined::Result(i) => Slot::Value(inst.results[i]),
                 Joined::Junk => Slot::Junk,
             })
@@ -222,7 +225,7 @@ impl Scheduler<'_> {
     ) -> Result<Block> {
         let rebuilt = self.rebuild(stack, yields, target)?;
         Ok(match self.put_in_place(stack, &wanted(yields, target)) {
-            Some(put) if bytes(&put) < bytes(&rebuilt) => put,
+            Some(put) if size(&put) < size(&rebuilt) => put,
             _ => rebuilt,
         })
     }
@@ -236,7 +239,7 @@ impl Scheduler<'_> {
         let wanted: Vec<Option<ValueId>> = target
             .iter()
             .map(|slot| match *slot {
-                Joined::Keep(v) => Some(v),
+                Joined::LiveThrough(v) => Some(v),
                 Joined::Result(i) => Some(yields[i]),
                 Joined::Junk => None,
             })
@@ -267,7 +270,7 @@ impl Scheduler<'_> {
             protected: 0,
             estimating: false,
             spent: Vec::new(),
-            keep: false,
+            hold_dying: false,
             repush: self.repush,
             cost: self.cost,
         };
@@ -298,15 +301,15 @@ impl Scheduler<'_> {
         let mut original = stack.len() - prefix;
         for (built, want) in rest.iter().enumerate() {
             let Some(v) = *want else {
-                out.push(int(0));
+                out.push(push_int(0));
                 fitter.stack.push(Slot::Junk);
                 continue;
             };
             if let Some(depth) = fitter.depth_below(v, built, original) {
-                fitter.reach(depth, false, &mut out);
+                fitter.pick_or_roll(depth, false, &mut out);
                 original -= 1;
             } else if let Some(depth) = fitter.depth(v, fitter.stack.len()) {
-                fitter.reach(depth, true, &mut out);
+                fitter.pick_or_roll(depth, true, &mut out);
             } else {
                 let push = self.push_of(v);
                 let push =
@@ -348,7 +351,7 @@ impl Scheduler<'_> {
                 .find(|&at| wanted[at].map(Slot::Value) == Some(top) && unwanted(stack[at]));
             match free {
                 Some(at) => {
-                    out.extend([int(stack.len() - 1 - at), Item::Op(Opcode::Put)]);
+                    out.extend([push_int(stack.len() - 1 - at), Item::Op(Opcode::Put)]);
                     stack[at] = top;
                 }
                 None => out.push(Item::Op(Opcode::Drop)),

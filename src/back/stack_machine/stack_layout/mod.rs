@@ -1,5 +1,5 @@
-//! Turns an inlined IR function into Arkade Script: each instruction's operands are copied or
-//! moved to the top of the stack, and the arms of each `if` meet on one layout.
+//! Turns an inlined IR function into a stack machine `Block`: each instruction's operands are
+//! copied or moved to the top of the stack, and the arms of each `if` meet on one layout.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -17,13 +17,13 @@ mod joins;
 mod ordering;
 mod shuffling;
 
-use ordering::{count_uses, used_once};
-pub(crate) use ordering::{order, orders, Order};
+use ordering::{count_uses, nestable};
+pub(crate) use ordering::{inst_order, strategies, Strategy};
 
 pub(super) type Result<T = ()> = result::Result<T, String>;
 
 /// What a schedule costs; the scheduler keeps the cheapest.
-pub(crate) type Cost<'a> = &'a dyn Fn(Block) -> usize;
+pub(crate) type SizeFn<'a> = &'a dyn Fn(Block) -> usize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Slot {
@@ -31,11 +31,11 @@ pub(super) enum Slot {
     Junk,
 }
 
-pub(crate) fn schedule_in(function: &Function, order: Order, cost: Cost) -> Result<Block> {
+pub(crate) fn schedule(function: &Function, strategy: Strategy, cost: SizeFn) -> Result<Block> {
     let mut uses = HashMap::new();
     count_uses(function, function.body, &mut uses);
-    let nested = match order.nested {
-        true => used_once(function, &uses),
+    let nested = match strategy.nested {
+        true => nestable(function, &uses),
         false => HashSet::new(),
     };
     let params = function
@@ -48,17 +48,17 @@ pub(crate) fn schedule_in(function: &Function, order: Order, cost: Cost) -> Resu
         function,
         remaining: uses,
         stack: params,
-        dfs: order.dfs,
+        dfs: strategy.dfs,
         nested: Rc::new(nested),
         protected: 0,
         estimating: false,
         spent: Vec::new(),
-        keep: order.keep,
-        repush: order.repush,
+        hold_dying: strategy.hold_dying,
+        repush: strategy.repush,
         cost,
     };
     let mut out = Block::new();
-    let insts = self::order(function, function.body, order.dfs);
+    let insts = inst_order(function, function.body, strategy.dfs);
     let (last, body) = match insts.split_last() {
         Some((&last, body)) => (Some(last), body),
         None => (None, &insts[..]),
@@ -69,10 +69,10 @@ pub(crate) fn schedule_in(function: &Function, order: Order, cost: Cost) -> Resu
         }
     }
     let mut endings = Vec::new();
-    for keep_result in [true, false] {
+    for end_on_check in [true, false] {
         let mut ending = scheduler.clone();
         let mut block = Block::new();
-        if ending.finish(last, keep_result, &mut block)? {
+        if ending.finish(last, end_on_check, &mut block)? {
             endings.push(block);
         }
     }
@@ -97,16 +97,21 @@ pub(super) struct Scheduler<'a> {
     estimating: bool,
     /// The uses spent while estimating, given back after.
     spent: Vec<ValueId>,
-    keep: bool,
+    hold_dying: bool,
     repush: bool,
-    cost: Cost<'a>,
+    cost: SizeFn<'a>,
 }
 
 impl Scheduler<'_> {
     /// Schedules the function's last instruction and empties the stack but for one true item:
-    /// the last check's result, or `OP_1` after it. False if `keep_result` does not apply.
-    fn finish(&mut self, last: Option<InstId>, keep_result: bool, out: &mut Block) -> Result<bool> {
-        if keep_result {
+    /// the last check's result, or `OP_1` after it. False if `end_on_check` does not apply.
+    fn finish(
+        &mut self,
+        last: Option<InstId>,
+        end_on_check: bool,
+        out: &mut Block,
+    ) -> Result<bool> {
+        if end_on_check {
             let Some(inst) = last.map(|last| &self.function.insts[last]) else {
                 return Ok(false);
             };
@@ -149,7 +154,7 @@ impl Scheduler<'_> {
     }
 
     fn region(&mut self, region: RegionId, out: &mut Block) -> Result {
-        for inst in order(self.function, region, self.dfs) {
+        for inst in inst_order(self.function, region, self.dfs) {
             if !self.nested.contains(&inst) {
                 self.inst(inst, out)?;
             }
@@ -175,7 +180,7 @@ impl Scheduler<'_> {
             InstKind::Op(opcode) => {
                 let args = self.cheaper_order(*opcode, &inst.args)?;
                 if *opcode == Opcode::Size {
-                    self.kept(args[0], out)?;
+                    self.bring_for_size(args[0], out)?;
                 } else {
                     self.operands(&args, out)?;
                 }
@@ -188,18 +193,18 @@ impl Scheduler<'_> {
                 };
                 self.stack.truncate(operand);
                 for slot in kept {
-                    self.stack.push(self.alive(slot));
+                    self.stack.push(self.or_junk(slot));
                 }
                 self.define(&inst.results, out);
                 Ok(())
             }
-            InstKind::If { then, otherwise } => self.branch(id, *then, *otherwise, out),
+            InstKind::If { then, otherwise } => self.schedule_if(id, *then, *otherwise, out),
             InstKind::Select | InstKind::Insert => self.indexed(id, out),
             InstKind::GroupInput { field } => {
                 self.operands(&inst.args, out)?;
                 self.stack.truncate(self.stack.len() - inst.args.len());
                 let used: Vec<usize> = (0..inst.results.len())
-                    .filter(|&i| self.alive(Slot::Value(inst.results[i])) != Slot::Junk)
+                    .filter(|&i| self.or_junk(Slot::Value(inst.results[i])) != Slot::Junk)
                     .collect();
                 // One field read alone has a shorter sequence than the whole record.
                 let (field, results) = match (field, &used[..]) {
@@ -228,7 +233,7 @@ impl Scheduler<'_> {
         self.drop_dead(out);
     }
 
-    fn alive(&self, slot: Slot) -> Slot {
+    fn or_junk(&self, slot: Slot) -> Slot {
         match slot {
             Slot::Value(v) if self.remaining.get(&v).copied().unwrap_or(0) > 0 => slot,
             _ => Slot::Junk,
@@ -237,7 +242,7 @@ impl Scheduler<'_> {
 
     fn drop_dead(&mut self, out: &mut Block) {
         while let Some(&top) = self.stack.last() {
-            if self.alive(top) != Slot::Junk {
+            if self.or_junk(top) != Slot::Junk {
                 break;
             }
             self.stack.pop();
@@ -250,9 +255,9 @@ impl Scheduler<'_> {
     /// pile them up.
     fn drop_dead_under(&mut self, out: &mut Block) {
         self.drop_dead(out);
-        while self.keep
+        while self.hold_dying
             && self.stack.len() > 1
-            && self.alive(self.stack[self.stack.len() - 2]) == Slot::Junk
+            && self.or_junk(self.stack[self.stack.len() - 2]) == Slot::Junk
         {
             self.stack.remove(self.stack.len() - 2);
             out.push(Item::Op(Opcode::Nip));
@@ -260,7 +265,7 @@ impl Scheduler<'_> {
     }
 }
 
-pub(super) fn int(number: usize) -> Item {
+pub(super) fn push_int(number: usize) -> Item {
     Item::Push(Push::Literal(Literal::Int(number.to_string())))
 }
 
@@ -273,20 +278,20 @@ pub(super) fn push_bytes(push: &Push) -> usize {
 }
 
 /// The bytes `block` takes in the script.
-pub(crate) fn bytes(block: &[Item]) -> usize {
+pub(crate) fn size(block: &[Item]) -> usize {
     block
         .iter()
         .map(|item| match item {
             Item::Push(push) => push_bytes(push),
             Item::Op(_) => 1,
             Item::Loc(_) => 0,
-            Item::GroupInput { field } => bytes(&super::group_input(*field)),
+            Item::GroupInput { field } => size(&super::group_input(*field)),
             Item::If { then, otherwise } => {
                 let otherwise = match otherwise.is_empty() {
                     true => 0,
-                    false => 1 + bytes(otherwise),
+                    false => 1 + size(otherwise),
                 };
-                2 + bytes(then) + otherwise
+                2 + size(then) + otherwise
             }
         })
         .sum()

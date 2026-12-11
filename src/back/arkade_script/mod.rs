@@ -16,7 +16,7 @@ pub(crate) use crate::back::stack_machine::validation::equivalent;
 
 /// A block's size in Arkade Script: its bytes after peephole.
 pub(crate) fn cost(block: Block) -> usize {
-    stack_layout::bytes(&peephole::peephole(block, rules::TABLES))
+    stack_layout::size(&peephole::peephole(block, rules::TABLES))
 }
 
 /// The Arkade Script for `function`, checked against it: the shortest order after peephole, or
@@ -27,7 +27,7 @@ pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Sc
             Err(error) if error == OVERFLOW => cheapest(function, true),
             block => block,
         }?,
-        false => stack_layout::schedule_in(function, stack_layout::Order::SOURCE, &cost)?,
+        false => stack_layout::schedule(function, stack_layout::Strategy::UNOPTIMIZED, &cost)?,
     };
     let peak = validation::checked_peak(function, &block)?;
     if options.optimize && peak > MAX_STACK_ITEMS {
@@ -50,12 +50,12 @@ pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Sc
 /// order overflows.
 pub(crate) fn cheapest(function: &Function, repush: bool) -> Result<Block, String> {
     let mut best: Option<(usize, Block)> = None;
-    for order in stack_layout::orders(repush) {
-        let block = match stack_layout::schedule_in(function, order, &cost) {
+    for strategy in stack_layout::strategies(repush) {
+        let block = match stack_layout::schedule(function, strategy, &cost) {
             Err(error) if error == OVERFLOW => continue,
             block => peephole::peephole(block?, rules::TABLES),
         };
-        let size = stack_layout::bytes(&block);
+        let size = stack_layout::size(&block);
         if best.as_ref().is_none_or(|(least, _)| size < *least) {
             best = Some((size, block));
         }

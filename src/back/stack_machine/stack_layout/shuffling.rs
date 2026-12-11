@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::mem;
 
-use super::{int, push_bytes, Result, Scheduler, Slot};
+use super::{push_bytes, push_int, Result, Scheduler, Slot};
 use crate::back::stack_machine::{Block, Item, Push};
 use crate::middle::ir::{Def, InstId, InstKind, ValueId};
 use crate::vm::Opcode;
@@ -13,7 +13,7 @@ impl Scheduler<'_> {
     /// top, whichever is shorter.
     pub(super) fn indexed(&mut self, id: InstId, out: &mut Block) -> Result {
         let mut gathered = (self.clone(), Block::new());
-        gathered.0.gathered(id, &mut gathered.1)?;
+        gathered.0.gather(id, &mut gathered.1)?;
         let mut placed = (self.clone(), Block::new());
         let cost = |block: &Block| (self.cost)(block.clone());
         if placed.0.in_place(id, &mut placed.1).is_ok() && cost(&placed.1) <= cost(&gathered.1) {
@@ -26,7 +26,7 @@ impl Scheduler<'_> {
 
     /// Gathers the elements with the first nearest the top under the index, which is then the
     /// depth.
-    pub(super) fn gathered(&mut self, id: InstId, out: &mut Block) -> Result {
+    pub(super) fn gather(&mut self, id: InstId, out: &mut Block) -> Result {
         let function = self.function;
         let inst = &function.insts[id];
         let select = inst.kind == InstKind::Select;
@@ -45,7 +45,7 @@ impl Scheduler<'_> {
         self.stack.pop();
         for depth in 0..elements.len() {
             let slot = self.stack.len() - 1 - depth;
-            self.stack[slot] = self.alive(self.stack[slot]);
+            self.stack[slot] = self.or_junk(self.stack[slot]);
         }
         self.define(&inst.results, out);
         while self.stack.len() >= 2 && self.stack[self.stack.len() - 2] == Slot::Junk {
@@ -83,14 +83,14 @@ impl Scheduler<'_> {
         let from = (0..self.stack.len()).find(|&from| lies(from));
         let from = from.ok_or("the elements do not lie in order")?;
         if from > 0 {
-            out.extend([int(from), Item::Op(Opcode::Add)]);
+            out.extend([push_int(from), Item::Op(Opcode::Add)]);
         }
         out.push(Item::Op(if select { Opcode::Pick } else { Opcode::Put }));
         self.stack.truncate(self.stack.len() - above);
         for (k, _) in elements.iter().enumerate() {
             let slot = self.stack.len() - 1 - from - k;
             self.stack[slot] = match select {
-                true => self.alive(self.stack[slot]),
+                true => self.or_junk(self.stack[slot]),
                 false => Slot::Value(inst.results[k]),
             };
         }
@@ -101,7 +101,7 @@ impl Scheduler<'_> {
     }
 
     /// The push of a constant worth keeping on the stack for its later uses.
-    pub(super) fn shared(&self, value: ValueId) -> Option<Push> {
+    pub(super) fn reusable_push(&self, value: ValueId) -> Option<Push> {
         let push = self.push_of(value)?;
         (!self.repush && push_bytes(&push) > 2).then_some(push)
     }
@@ -144,7 +144,7 @@ impl Scheduler<'_> {
             let kept = self.remaining.get(&arg).copied().unwrap_or(0) > uses;
             let free = self.protected == 0;
             if free && !first && kept && self.depth(arg, self.stack.len()).is_none() {
-                if let Some(push) = self.shared(arg) {
+                if let Some(push) = self.reusable_push(arg) {
                     out.push(Item::Push(push));
                     self.stack.push(Slot::Value(arg));
                 }
@@ -213,15 +213,15 @@ impl Scheduler<'_> {
     }
 
     /// Moves `value` to the top for an opcode that leaves it there, so it is never copied.
-    pub(super) fn kept(&mut self, value: ValueId, out: &mut Block) -> Result {
+    pub(super) fn bring_for_size(&mut self, value: ValueId, out: &mut Block) -> Result {
         self.spend(value)?;
         let mut below = self.stack.iter().rev().skip(self.protected);
         let below = below.position(|&slot| slot == Slot::Value(value));
         match below.map(|depth| depth + self.protected) {
-            Some(depth) => self.reach(depth, false, out),
+            Some(depth) => self.pick_or_roll(depth, false, out),
             None if self.depth(value, self.protected).is_some() => {
                 let depth = self.depth(value, self.protected).expect("found above");
-                self.reach(depth, true, out);
+                self.pick_or_roll(depth, true, out);
             }
             None => {
                 let push = self.push_of(value);
@@ -248,10 +248,10 @@ impl Scheduler<'_> {
         let skipped = taken + self.protected;
         let mut below = self.stack.iter().rev().skip(skipped);
         match below.position(|&slot| slot == Slot::Value(value)) {
-            Some(depth) => self.reach(depth + skipped, !last, out),
+            Some(depth) => self.pick_or_roll(depth + skipped, !last, out),
             None if self.depth(value, skipped).is_some() => {
                 let depth = self.depth(value, skipped).expect("found above");
-                self.reach(depth, true, out);
+                self.pick_or_roll(depth, true, out);
             }
             None => {
                 let push = push.ok_or_else(|| format!("v{} is not on the stack", value.index()))?;
@@ -259,7 +259,7 @@ impl Scheduler<'_> {
                 self.stack.push(Slot::Value(value));
                 // A copy kept for later uses would land among the operands already taken.
                 if !last && self.protected == 0 && taken == 0 {
-                    self.reach(0, true, out);
+                    self.pick_or_roll(0, true, out);
                 }
             }
         }
@@ -267,14 +267,14 @@ impl Scheduler<'_> {
     }
 
     /// Copies or moves the item at `depth` to the top.
-    pub(super) fn reach(&mut self, depth: usize, copy: bool, out: &mut Block) {
+    pub(super) fn pick_or_roll(&mut self, depth: usize, copy: bool, out: &mut Block) {
         let slot = self.stack.len() - 1 - depth;
         let item = match copy {
             true => self.stack[slot],
             false => self.stack.remove(slot),
         };
         if copy || depth > 0 {
-            out.push(int(depth));
+            out.push(push_int(depth));
             out.push(Item::Op(if copy { Opcode::Pick } else { Opcode::Roll }));
         }
         self.stack.push(item);
@@ -286,7 +286,11 @@ impl Scheduler<'_> {
             0 => out.push(Item::Op(Opcode::Drop)),
             1 => out.push(Item::Op(Opcode::Nip)),
             _ => {
-                out.extend([int(depth), Item::Op(Opcode::Roll), Item::Op(Opcode::Drop)]);
+                out.extend([
+                    push_int(depth),
+                    Item::Op(Opcode::Roll),
+                    Item::Op(Opcode::Drop),
+                ]);
             }
         }
         let slot = self.stack.len() - 1 - depth;

@@ -8,41 +8,42 @@ use crate::vm::Opcode;
 
 /// One way to schedule a function; no way is shortest on every function.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Order {
+pub(crate) struct Strategy {
     pub(crate) dfs: bool,
     /// A value one opcode uses once is computed when that opcode takes its operands.
     pub(crate) nested: bool,
     /// A value that dies in an `if` stays until the join rather than moving out in one arm, so
     /// the arms leave the stack below their results alike.
-    pub(crate) keep: bool,
+    pub(crate) hold_dying: bool,
     /// Every constant is pushed at each use, which no copy of it then holds the stack for.
     pub(crate) repush: bool,
 }
 
-impl Order {
-    /// Source order, keeping what dies in an `if` until the join, as the old emitter did.
-    pub(crate) const SOURCE: Order = Order {
+impl Strategy {
+    /// Source order, keeping what dies in an `if` until the join.
+    pub(crate) const UNOPTIMIZED: Strategy = Strategy {
         dfs: false,
         nested: false,
-        keep: true,
+        hold_dying: true,
         repush: false,
     };
 }
 
-pub(crate) fn orders(repush: bool) -> impl Iterator<Item = Order> {
-    (0..8).map(move |bits| Order {
+pub(crate) fn strategies(repush: bool) -> impl Iterator<Item = Strategy> {
+    (0..8).map(move |bits| Strategy {
         dfs: bits & 1 != 0,
         nested: bits & 2 != 0,
-        keep: bits & 4 != 0,
+        hold_dying: bits & 4 != 0,
         repush,
     })
 }
 
 /// Single-result opcodes whose result one opcode in the same region uses once.
-pub(super) fn used_once(function: &Function, uses: &HashMap<ValueId, usize>) -> HashSet<InstId> {
+pub(super) fn nestable(function: &Function, uses: &HashMap<ValueId, usize>) -> HashSet<InstId> {
     let mut nested = HashSet::new();
     for (_, user) in function.insts.iter() {
-        // `OP_SIZE` keeps its operand, which `kept` finds on the stack rather than computes.
+        // `OP_SIZE` keeps its operand, which `bring_for_size` finds on the stack rather than
+        // computes.
         if !matches!(user.kind, InstKind::Op(op) if op != Opcode::Size) {
             continue;
         }
@@ -127,7 +128,7 @@ pub(super) fn count_uses(
 
 /// `region`'s instructions in DFS postorder from what nothing else in it uses, in source order,
 /// then from its yields, so each value is computed just before its first use.
-pub(crate) fn order(function: &Function, region: RegionId, dfs: bool) -> Vec<InstId> {
+pub(crate) fn inst_order(function: &Function, region: RegionId, dfs: bool) -> Vec<InstId> {
     if !dfs {
         return function.regions[region].insts.clone();
     }
@@ -138,8 +139,8 @@ pub(crate) fn order(function: &Function, region: RegionId, dfs: bool) -> Vec<Ins
         let inst = &function.insts[id];
         let mut args = inst.args.clone();
         if let InstKind::If { then, otherwise } = inst.kind {
-            free_uses(function, then, &mut args);
-            free_uses(function, otherwise, &mut args);
+            free_values(function, then, &mut args);
+            free_values(function, otherwise, &mut args);
             // The condition is the `IF`'s operand, so it is computed last, on top.
             args.rotate_left(inst.args.len());
         }
@@ -185,7 +186,7 @@ pub(crate) fn order(function: &Function, region: RegionId, dfs: bool) -> Vec<Ins
 }
 
 /// Appends the values `region` and its arms use but do not define.
-pub(super) fn free_uses(function: &Function, region: RegionId, uses: &mut Vec<ValueId>) {
+pub(super) fn free_values(function: &Function, region: RegionId, uses: &mut Vec<ValueId>) {
     let mut inner = HashMap::new();
     count_uses(function, region, &mut inner);
     let mut free: Vec<ValueId> = inner
