@@ -55,7 +55,6 @@ macro_rules! lints {
 }
 
 lints! {
-    UnsignedSpendPath: "unsigned-spend-path", Security, Warn, "an Arkade Script function with a spending path that checks no transaction signature";
     OutputScriptUnchecked: "output-script-unchecked", Security, Warn, "an output whose value is checked but not its scriptPubKey";
     OutputValueUnchecked: "output-value-unchecked", Security, Warn, "an output whose scriptPubKey is checked but not its value or assets";
     OutputsSharedAcrossInputs: "outputs-shared-across-inputs", Security, Warn, "an unsigned function that constrains outputs by index without bounding the inputs, so one output can satisfy two";

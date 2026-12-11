@@ -7,9 +7,6 @@ use super::Lint;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FindingKind {
-    UnsignedSpendPath {
-        function: String,
-    },
     OutputScriptUnchecked {
         function: String,
         index: OutputIndex,
@@ -80,7 +77,6 @@ pub(crate) enum FindingKind {
 impl FindingKind {
     pub(crate) fn lint(&self) -> Lint {
         match self {
-            FindingKind::UnsignedSpendPath { .. } => Lint::UnsignedSpendPath,
             FindingKind::OutputScriptUnchecked { .. } => Lint::OutputScriptUnchecked,
             FindingKind::OutputValueUnchecked { .. } => Lint::OutputValueUnchecked,
             FindingKind::OutputsSharedAcrossInputs { .. } => Lint::OutputsSharedAcrossInputs,
@@ -109,11 +105,6 @@ impl FindingKind {
 impl fmt::Display for FindingKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FindingKind::UnsignedSpendPath { function } => write!(
-                f,
-                "function '{function}' has a spending path with no transaction signature, so its \
-                 other conditions alone authorize the spend"
-            ),
             FindingKind::OutputScriptUnchecked { function, index } => write!(
                 f,
                 "function '{function}' checks the value of tx.outputs[{index}] but not its \

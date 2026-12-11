@@ -37,7 +37,6 @@ contract ConstantProductPool(
 
   // Trader at input 1 sells either BTC (value above the carrier, no assets) or
   // quote (carrier only, one asset). The other side is paid on output 1.
-  @allow(unsigned-spend-path, "the standing order at input 1 is the trader, and this step keeps the pool on output 0")
   function swap() {
     oneCounterparty();
     CpMath.fee(feeBps);
@@ -83,7 +82,6 @@ contract ConstantProductPool(
   // LP at input 1 adds BTC and quote. An empty pool (full exit) is re-opened
   // at the depositor's ratio, minting one share per sat of BTC. A live pool
   // mints at the current ratio.
-  @allow(unsigned-spend-path, "the standing deposit at input 1 is the LP, and this step keeps the pool on output 0")
   function deposit() {
     oneCounterparty();
     CpMath.fee(feeBps);
@@ -124,7 +122,6 @@ contract ConstantProductPool(
   // LP at input 1 burns LP tokens for a pro-rata slice. A side that rounds to 0
   // is omitted. Burning the whole supply leaves the carrier and the control unit,
   // which a later deposit can re-open.
-  @allow(unsigned-spend-path, "the standing exit at input 1 is the LP, and this step keeps the pool on output 0")
   function withdraw() {
     oneCounterparty();
     CpMath.fee(feeBps);

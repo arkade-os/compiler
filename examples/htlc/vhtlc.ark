@@ -49,12 +49,10 @@ contract VHTLC(
     }
   }
 
-  @allow(unsigned-spend-path, "pays receiver covenant")
   private function payReceiver() {
     pay(receiverScript, minClaimValue, minAssetAmount);
   }
 
-  @allow(unsigned-spend-path, "pays sender covenant")
   private function paySender() {
     pay(senderScript, 0, 0);
   }
