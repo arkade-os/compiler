@@ -270,6 +270,76 @@ impl Terms {
         kept
     }
 
+    /// `applied` with each choice an index cannot reach, by a check on its path, cut: once the
+    /// check passes those choices are never taken, and when it fails the spend does anyway.
+    fn with_bounded_selects(&mut self, applied: &[(Path, TermId)]) -> Vec<(Path, TermId)> {
+        let mut checks = Vec::new();
+        for (path, term) in applied {
+            if let Term::Apply(Opcode::Verify, args) = &self.terms[*term] {
+                if let Some((index, length)) = self.within(args[0]) {
+                    checks.push((path.clone(), index, length));
+                }
+            }
+        }
+        let cut = |(path, term): &(Path, TermId)| {
+            let mut bounded = HashMap::new();
+            for (_, index, length) in checks.iter().filter(|(check, ..)| path.starts_with(check)) {
+                let tightest = bounded
+                    .get(index)
+                    .map_or(*length, |&old: &usize| old.min(*length));
+                bounded.insert(*index, tightest);
+            }
+            (path.clone(), self.cut_selects(*term, &bounded))
+        };
+        applied.iter().map(cut).collect()
+    }
+
+    /// `term` rebuilt bottom up with each select's choices past its index's bound cut; a loop
+    /// rather than recursion, since terms nest as deep as the script is long.
+    fn cut_selects(&mut self, term: TermId, bounded: &HashMap<TermId, usize>) -> TermId {
+        if bounded.is_empty() {
+            return term;
+        }
+        let mut cut: HashMap<TermId, TermId> = HashMap::new();
+        let mut work = vec![term];
+        while let Some(&next) = work.last() {
+            let inner = match &self.terms[next] {
+                Term::Param(_) | Term::Push(_) => vec![],
+                Term::Apply(_, args) => args.clone(),
+                Term::Result(applied, _) => vec![*applied],
+                Term::Phi(condition, then, otherwise) => vec![*condition, *then, *otherwise],
+                Term::Select(index, choices) => [&[*index][..], choices].concat(),
+            };
+            let pending: Vec<_> = inner.into_iter().filter(|t| !cut.contains_key(t)).collect();
+            if !pending.is_empty() {
+                work.extend(pending);
+                continue;
+            }
+            work.pop();
+            let rebuilt = match self.terms[next].clone() {
+                Term::Param(_) | Term::Push(_) => next,
+                Term::Apply(opcode, args) => {
+                    let args = args.iter().map(|arg| cut[arg]).collect();
+                    self.apply(opcode, args)
+                }
+                Term::Result(applied, index) => self.out(cut[&applied], index),
+                Term::Phi(condition, then, otherwise) => {
+                    self.phi(cut[&condition], cut[&then], cut[&otherwise])
+                }
+                Term::Select(index, choices) => {
+                    let reach = bounded
+                        .get(&index)
+                        .map_or(choices.len(), |&length| length.max(1));
+                    let choices = choices[..reach.min(choices.len())].iter();
+                    let choices = choices.map(|choice| cut[choice]).collect();
+                    self.select(cut[&index], choices)
+                }
+            };
+            cut.insert(next, rebuilt);
+        }
+        cut[&term]
+    }
+
     /// Whether `term` is the 0-or-1 flag a packet read leaves on top.
     fn packet_found(&self, term: TermId) -> bool {
         let Term::Result(applied, 1) = self.terms[term] else {
@@ -545,6 +615,10 @@ fn same_applications(
     let (expected, actual) = (
         terms.without_bounded_sums(&expected),
         terms.without_bounded_sums(&actual),
+    );
+    let (expected, actual) = (
+        terms.with_bounded_selects(&expected),
+        terms.with_bounded_selects(&actual),
     );
     let (expected_set, actual_set) = (undominated(&expected), undominated(&actual));
     if expected_set != actual_set {

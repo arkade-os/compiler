@@ -1132,6 +1132,26 @@ fn a_select_validates_when_a_tighter_check_on_its_index_runs_first() {
 }
 
 #[test]
+fn a_select_that_differs_in_a_choice_its_index_reaches_is_rejected() {
+    let read = |order: &str| {
+        module(&format!(
+            "contract C(int a0, int a1, int a2) {{ function spend(int s0, int index) {{
+                require([{order}][index] == 21); require([a0, s0][index] == 1);
+            }} }}"
+        ))
+    };
+    let (ours, swapped) = (read("a0, a1, a2"), read("a1, a0, a2"));
+    let block = compile(spend(&ours), CompileOptions::default())
+        .unwrap()
+        .block;
+    assert!(
+        validate(spend(&swapped), &block).is_err(),
+        "{}",
+        print(&block)
+    );
+}
+
+#[test]
 fn a_copy_comes_from_the_nearest_item_even_an_operand_already_brought() {
     let source = "contract C() { function spend(int a, bool f) { require(a > 1); require(!f); } }";
     let module = module(source);

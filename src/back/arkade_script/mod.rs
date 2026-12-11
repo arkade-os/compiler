@@ -50,23 +50,26 @@ pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Sc
     Ok(Script { block, peak })
 }
 
-/// The block of the order that is shortest after peephole, peepholed, or [`OVERFLOW`] if every
-/// order overflows.
+/// The shortest block after peephole that the validator accepts, peepholed, or [`OVERFLOW`] if
+/// every order overflows.
 pub(crate) fn cheapest(function: &Function, repush: bool) -> Result<Block, String> {
-    let mut best: Option<(usize, Block)> = None;
+    let mut blocks = Vec::new();
     let choice = stack_layout::greedy_applies(function);
     for strategy in stack_layout::strategies(repush).filter(|s| choice || !s.greedy) {
-        let block = match stack_layout::schedule(function, strategy, &size_after_peephole) {
+        match stack_layout::schedule(function, strategy, &size_after_peephole) {
             Err(error) if error == OVERFLOW => continue,
-            block => peephole::peephole(block?, rules::TABLES),
-        };
-        let size = stack_layout::size(&block);
-        if best.as_ref().is_none_or(|(least, _)| size < *least) {
-            best = Some((size, block));
+            block => blocks.push(peephole::peephole(block?, rules::TABLES)),
         }
     }
-    best.map(|(_, block)| block)
-        .ok_or_else(|| OVERFLOW.to_string())
+    blocks.sort_by_key(|block| stack_layout::size(block));
+    let mut rejected = None;
+    for block in blocks {
+        match validation::checked_peak(function, &block) {
+            Ok(_) => return Ok(block),
+            Err(error) => _ = rejected.get_or_insert(error),
+        }
+    }
+    Err(rejected.unwrap_or_else(|| OVERFLOW.to_string()))
 }
 
 pub(crate) struct Script {
