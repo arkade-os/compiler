@@ -31,7 +31,7 @@ impl Scheduler<'_> {
         let inst = &function.insts[id];
         let select = inst.kind == InstKind::Select;
         let (taken, elements) = inst.args.split_at(if select { 1 } else { 2 });
-        if select && inst.results.len() > 1 {
+        if select {
             return self.gather_rows(id, out);
         }
         let mut args: Vec<ValueId> = elements.iter().rev().copied().collect();
