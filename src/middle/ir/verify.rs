@@ -131,9 +131,10 @@ impl Verifier<'_> {
             }
             InstKind::Select => match args.split_first() {
                 Some((Ty::Int, elements)) => {
-                    !elements.is_empty()
-                        && results.len() == 1
-                        && elements.iter().all(|&ty| ty == results[0])
+                    !results.is_empty()
+                        && !elements.is_empty()
+                        && elements.len() % results.len() == 0
+                        && elements.chunks(results.len()).all(|row| row == results)
                 }
                 _ => false,
             },

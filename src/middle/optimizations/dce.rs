@@ -63,6 +63,15 @@ fn mark_dead(
             .iter()
             .all(|value| uses.get(value).is_none_or(|&n| n == 0));
         let constant = || matches!(&inst.results[..], [value] if constants.contains_key(value));
+        let read = |value: &ValueId| uses.get(value).is_some_and(|&n| n > 0);
+        if inst.kind == InstKind::Select && !unused && !inst.results.iter().all(read) {
+            let kept: Vec<bool> = inst.results.iter().map(read).collect();
+            let columns = inst.args[1..].iter().zip(kept.iter().cycle());
+            for (element, _) in columns.filter(|(_, &kept)| !kept) {
+                *uses.get_mut(element).expect("an argument is a use") -= 1;
+            }
+            dead.live_results.insert(id, kept);
+        }
         if unused && (cannot_fail(&inst.kind) || constant()) {
             dead.insts.insert(id);
             for arg in &inst.args {
@@ -113,7 +122,7 @@ fn cannot_fail(kind: &InstKind) -> bool {
 #[derive(Default)]
 struct Dead {
     insts: HashSet<InstId>,
-    /// Which results of each `if` that loses some are read.
+    /// Which results of each `if` or row select that loses some are read.
     live_results: HashMap<InstId, Vec<bool>>,
 }
 
@@ -123,6 +132,9 @@ impl Rewrite for Dead {
             return Vec::new();
         }
         match self.live_results.get(&id).cloned() {
+            Some(kept) if ir.from.insts[id].kind == InstKind::Select => {
+                ir.copy_pruned_select(id, into, &kept)
+            }
             Some(kept) => ir.copy_pruned_if(self, id, into, &kept),
             None => ir.copy(self, id, into),
         }

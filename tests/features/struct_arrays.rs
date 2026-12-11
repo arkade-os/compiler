@@ -31,8 +31,7 @@ contract C() {
     assert_eq!(
         arkade_asm(&output, "spend"),
         "OP_4 OP_ROLL OP_0 OP_ADD OP_0 OP_PICK OP_0 OP_2 OP_WITHIN OP_VERIFY \
-         OP_3 OP_ROLL OP_2 OP_ROLL OP_2 OP_PICK OP_PICK OP_DROP OP_DROP OP_DROP \
-         OP_PICK OP_3 OP_ROLL OP_NUMEQUAL OP_NIP OP_NIP"
+         OP_2 OP_MUL OP_1 OP_ADD OP_PICK OP_5 OP_ROLL OP_NUMEQUAL OP_NIP OP_NIP OP_NIP OP_NIP"
     );
 }
 

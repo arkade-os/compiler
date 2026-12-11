@@ -138,6 +138,29 @@ impl Rebuild<'_> {
         Vec::new()
     }
 
+    /// The row select `id` with only the columns `kept` marks. It maps the kept results itself
+    /// and returns none, as nothing reads the others.
+    pub(crate) fn copy_pruned_select(
+        &mut self,
+        id: InstId,
+        into: RegionId,
+        kept: &[bool],
+    ) -> Vec<ValueId> {
+        let only = |values: &[ValueId]| -> Vec<ValueId> {
+            let kept = values.iter().zip(kept).filter(|(_, &kept)| kept);
+            kept.map(|(&value, _)| value).collect()
+        };
+        let args = &self.from.insts[id].args;
+        let mut narrowed = vec![args[0]];
+        narrowed.extend(args[1..].chunks(kept.len()).flat_map(only));
+        let narrowed = narrowed.iter().map(|arg| self.values[arg]).collect();
+        let results = only(&self.from.insts[id].results);
+        let types = self.from.types(&results);
+        let copies = self.push_typed(id, InstKind::Select, narrowed, &types, into);
+        self.values.extend(results.into_iter().zip(copies));
+        Vec::new()
+    }
+
     /// `id`'s operands in the copy.
     pub(crate) fn args(&self, id: InstId) -> Vec<ValueId> {
         let args = self.from.insts[id].args.iter();

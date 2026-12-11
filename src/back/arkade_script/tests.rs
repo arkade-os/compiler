@@ -1166,6 +1166,26 @@ fn a_struct_at_a_runtime_index_is_read_where_it_lies() {
 }
 
 #[test]
+fn a_struct_at_a_runtime_index_validates_in_every_order_wherever_its_rows_lie() {
+    let source = "struct P { int a; int b; }
+        contract C() { function spend(int x, int i) {
+            P[2] ps = [{a: x + 1, b: 3}, {a: 5, b: x * 2}];
+            P q = ps[i];
+            require(q.a + q.b == 7); require(q.b > x);
+        } }";
+    let module = module(source);
+    for strategy in strategies(false) {
+        let block = schedule(spend(&module), strategy, &size_after_peephole).expect("schedules");
+        assert_eq!(
+            validate(spend(&module), &block),
+            Ok(()),
+            "{}",
+            print(&block)
+        );
+    }
+}
+
+#[test]
 fn a_copy_comes_from_the_nearest_item_even_an_operand_already_brought() {
     let source = "contract C() { function spend(int a, bool f) { require(a > 1); require(!f); } }";
     let module = module(source);

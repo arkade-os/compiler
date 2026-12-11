@@ -214,9 +214,13 @@ fn arkade_script_for(
     structs: &[StructDefinition],
     options: crate::CompileOptions,
 ) -> Result<(Vec<FunctionInput>, Vec<SpannedOp>, Vec<Cost>)> {
-    // An instruction's operands are on the stack at once, a bound found before scheduling,
-    // which takes time quadratic in the stack.
-    let operands = ir.insts.iter().map(|(_, inst)| inst.args.len()).max();
+    // An instruction's operands are on the stack at once, a row select's one column at a time:
+    // a bound found before scheduling, which takes time quadratic in the stack.
+    let operands = ir.insts.iter().map(|(_, inst)| match inst.kind {
+        ir::InstKind::Select => 1 + (inst.args.len() - 1) / inst.results.len(),
+        _ => inst.args.len(),
+    });
+    let operands = operands.max();
     if let Some(peak) = operands.filter(|&operands| operands > MAX_STACK_ITEMS) {
         let function = function.name.clone();
         return Err(CompileErrorKind::StackLimit { function, peak }.into());

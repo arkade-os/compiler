@@ -1126,8 +1126,13 @@ impl IrTracer<'_> {
                     }
                 }
                 InstKind::Select => {
-                    let reached = self.reachable_len(args[0], args.len() - 1);
-                    vec![self.terms.select(args[0], args[1..=reached].to_vec())]
+                    let width = inst.results.len();
+                    let reached = self.reachable_len(args[0], (args.len() - 1) / width);
+                    let rows: Vec<&[TermId]> = args[1..=reached * width].chunks(width).collect();
+                    let column = |at| rows.iter().map(|row: &&[TermId]| row[at]).collect();
+                    (0..width)
+                        .map(|at| self.terms.select(args[0], column(at)))
+                        .collect()
                 }
                 InstKind::GroupInput { field } => {
                     let (path, applied) = (&self.path, &mut self.applied);

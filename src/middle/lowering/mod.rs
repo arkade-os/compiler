@@ -1129,14 +1129,33 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             self.program.ark_type(self.file, &ty).as_str()
         });
         let index = self.bounded_index(region, index, elements.len(), array)?;
-        let columns: Vec<Vec<ValueId>> = elements.iter().map(Tree::leaves).collect();
+        let leaves: Vec<ValueId> = elements.iter().flat_map(Tree::leaves).collect();
+        let width = elements[0].leaves().len();
+        let types: Vec<Ty> = (leaves[..width].iter())
+            .map(|&leaf| self.function.values[leaf].ty)
+            .collect();
+        let param = |leaf: &ValueId| match self.function.values[*leaf].def {
+            ir::Def::Param(_, at) => Some(at),
+            ir::Def::Result(..) => None,
+        };
+        let at: Option<Vec<usize>> = leaves.iter().map(param).collect();
+        let in_order = at.is_some_and(|at| at.windows(2).all(|pair| pair[1] == pair[0] + 1));
+        // Rows are read in place only where they lie in order, as parameters do; elsewhere each
+        // column is gathered or read on its own.
+        let step = if in_order { width } else { 1 };
         let mut selected = Vec::new();
-        for leaf in 0..columns[0].len() {
-            let column: Vec<ValueId> = columns.iter().map(|leaves| leaves[leaf]).collect();
-            let ty = self.function.values[column[0]].ty;
+        for column in (0..width).step_by(step) {
             let mut args = vec![index];
-            args.extend(column);
-            selected.push(self.push_value(region, InstKind::Select, args, ty));
+            for row in leaves.chunks(width) {
+                args.extend(&row[column..column + step]);
+            }
+            let select = self.push(
+                region,
+                InstKind::Select,
+                args,
+                &types[column..column + step],
+            );
+            selected.extend(self.function.insts[select].results.clone());
         }
         Ok(elements[0].refill(&mut selected.into_iter()))
     }

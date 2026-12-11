@@ -31,6 +31,9 @@ impl Scheduler<'_> {
         let inst = &function.insts[id];
         let select = inst.kind == InstKind::Select;
         let (taken, elements) = inst.args.split_at(if select { 1 } else { 2 });
+        if select && inst.results.len() > 1 {
+            return self.gather_rows(id, out);
+        }
         let mut args: Vec<ValueId> = elements.iter().rev().copied().collect();
         args.extend(taken.iter().rev());
         self.operands(&args, out)?;
@@ -52,6 +55,135 @@ impl Scheduler<'_> {
             self.remove(1, out);
         }
         Ok(())
+    }
+
+    /// A row select one column at a time, each gathered or read where it lies, whichever is
+    /// shorter, on a copy of the index but the last.
+    fn gather_rows(&mut self, id: InstId, out: &mut Block) -> Result {
+        let inst = &self.function.insts[id];
+        let (index, elements) = inst.args.split_first().expect("an index");
+        let width = inst.results.len();
+        if let Def::Result(def, _) = self.function.values[*index].def {
+            if self.nested.contains(&def) && self.depth(*index, self.stack.len()).is_none() {
+                self.inst(def, out)?;
+            }
+        }
+        let live = self.live_columns(id);
+        for (read, &at) in live.iter().enumerate() {
+            let column: Vec<ValueId> = elements.iter().skip(at).step_by(width).copied().collect();
+            let last = read + 1 == live.len();
+            let mut gathered = (self.clone(), Block::new());
+            gathered.0.column(
+                *index,
+                &column,
+                inst.results[at],
+                last,
+                false,
+                &mut gathered.1,
+            )?;
+            let mut placed = (self.clone(), Block::new());
+            let cost = |block: &Block| (self.cost)(block.clone());
+            let lies =
+                placed
+                    .0
+                    .column(*index, &column, inst.results[at], last, true, &mut placed.1);
+            if lies.is_ok() && cost(&placed.1) <= cost(&gathered.1) {
+                gathered = placed;
+            }
+            *self = gathered.0;
+            out.extend(gathered.1);
+        }
+        Ok(())
+    }
+
+    /// One column of a row select, gathered on top or read where it lies.
+    fn column(
+        &mut self,
+        index: ValueId,
+        column: &[ValueId],
+        result: ValueId,
+        last: bool,
+        in_place: bool,
+        out: &mut Block,
+    ) -> Result {
+        if !in_place {
+            for &element in column.iter().rev() {
+                self.operands(&[element], out)?;
+                self.protected += 1;
+            }
+            self.protected -= column.len();
+        } else {
+            for &element in column {
+                self.spend(element)?;
+            }
+        }
+        let above = if in_place { 0 } else { column.len() };
+        if last {
+            self.bring(index, above, out)?;
+        } else {
+            match (self.depth(index, self.stack.len()), self.push_of(index)) {
+                (Some(depth), _) => self.pick_or_roll(depth, true, out),
+                (None, Some(push)) => {
+                    out.push(Item::Push(push));
+                    self.stack.push(Slot::Value(index));
+                }
+                (None, None) => return Err("a row's index is not on the stack".to_string()),
+            }
+        }
+        let from = match in_place {
+            false => 0,
+            true => {
+                let lies = |from: usize| {
+                    column.iter().enumerate().all(|(k, &element)| {
+                        let slot = self.stack.len().checked_sub(from + k + 2);
+                        slot.is_some_and(|slot| self.stack[slot] == Slot::Value(element))
+                    })
+                };
+                (0..self.stack.len())
+                    .find(|&from| lies(from))
+                    .ok_or("the column does not lie in order")?
+            }
+        };
+        if from > 0 {
+            out.extend([push_int(from), Item::Op(Opcode::Add)]);
+        }
+        out.push(Item::Op(Opcode::Pick));
+        self.stack.pop();
+        for k in 0..column.len() {
+            let slot = self.stack.len() - 1 - from - k;
+            self.stack[slot] = self.or_junk(self.stack[slot]);
+        }
+        self.define(&[result], out);
+        while !in_place && self.stack.len() >= 2 && self.stack[self.stack.len() - 2] == Slot::Junk {
+            self.remove(1, out);
+        }
+        Ok(())
+    }
+
+    /// The columns of row select `id` whose results are read, each element of the others spent
+    /// unread; the first column if none is, so the index is still taken. Nested elements are
+    /// never skipped, so whatever computing them checks still runs.
+    fn live_columns(&mut self, id: InstId) -> Vec<usize> {
+        let inst = &self.function.insts[id];
+        let width = inst.results.len();
+        let nested = |value: &ValueId| match self.function.values[*value].def {
+            Def::Result(def, _) => self.nested.contains(&def),
+            Def::Param(..) => false,
+        };
+        let skipped = |at: usize| {
+            self.remaining.get(&inst.results[at]).copied().unwrap_or(0) == 0
+                && !inst.args[1..].iter().skip(at).step_by(width).any(nested)
+        };
+        let mut live: Vec<usize> = (0..width).filter(|&at| !skipped(at)).collect();
+        if live.is_empty() {
+            live.push(0);
+        }
+        for at in (0..width).filter(|at| !live.contains(at)) {
+            for &element in inst.args[1..].iter().skip(at).step_by(width) {
+                self.spend(element).expect("counted");
+            }
+        }
+        live
     }
 
     /// Reads or writes the elements where they lie, at the index plus the first one's depth. An
@@ -82,10 +214,34 @@ impl Scheduler<'_> {
         };
         let from = (0..self.stack.len()).find(|&from| lies(from));
         let from = from.ok_or("the elements do not lie in order")?;
-        if from > 0 {
-            out.extend([push_int(from), Item::Op(Opcode::Add)]);
+        let width = if select { inst.results.len() } else { 1 };
+        if width > 1 {
+            out.extend([push_int(width), Item::Op(Opcode::Mul)]);
         }
-        out.push(Item::Op(if select { Opcode::Pick } else { Opcode::Put }));
+        let live: Vec<usize> = (0..width)
+            .filter(|&at| {
+                width == 1
+                    || self
+                        .remaining
+                        .get(&inst.results[at])
+                        .is_some_and(|&n| n > 0)
+            })
+            .collect();
+        let live = if live.is_empty() { vec![0] } else { live };
+        for (read, &column) in live.iter().enumerate() {
+            let last = read + 1 == live.len();
+            match last {
+                false => out.extend([push_int(read), Item::Op(Opcode::Pick)]),
+                true if read > 0 => out.extend([push_int(read), Item::Op(Opcode::Roll)]),
+                true => {}
+            }
+            // Above the elements: the scaled index unless taken, then the columns read so far.
+            let offset = from + column + read + usize::from(!last);
+            if offset > 0 {
+                out.extend([push_int(offset), Item::Op(Opcode::Add)]);
+            }
+            out.push(Item::Op(if select { Opcode::Pick } else { Opcode::Put }));
+        }
         self.stack.truncate(self.stack.len() - above);
         for (k, _) in elements.iter().enumerate() {
             let slot = self.stack.len() - 1 - from - k;
@@ -95,7 +251,8 @@ impl Scheduler<'_> {
             };
         }
         if select {
-            self.define(&inst.results, out);
+            let read: Vec<ValueId> = live.iter().map(|&at| inst.results[at]).collect();
+            self.define(&read, out);
         }
         Ok(())
     }

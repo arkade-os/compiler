@@ -820,11 +820,15 @@ fn unused_values_go_unless_computing_them_may_fail() {
             require(ps[i].a > 1);
         } }";
     let module = parse(source).inline();
-    assert_eq!(module.print().matches("select").count(), 3);
+    let row = "v16: int, v17: int, v18: int = select v9, [v0, v1, v2, v3, v4, v5, v6, v7, v8]";
+    assert!(module.print().contains(row), "{}", module.print());
     let live = module.dce();
     assert_eq!(live.verify(true), Ok(()));
     let printed = live.print();
-    assert_eq!(printed.matches("select").count(), 1, "{printed}");
+    assert!(
+        printed.contains("v16: int = select v9, [v0, v3, v6]"),
+        "{printed}"
+    );
     assert!(printed.contains("OP_ADD v10, "), "{printed}");
 }
 

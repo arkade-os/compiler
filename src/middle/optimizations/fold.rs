@@ -43,7 +43,7 @@ impl Rewrite for Folder {
     fn inst(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId) -> Vec<ValueId> {
         let inst = &ir.from.insts[id];
         let args = ir.args(id);
-        if let Some(element) = self.fold_index(&inst.kind, &args) {
+        if let Some(element) = self.fold_index(&inst.kind, &args, inst.results.len()) {
             return element;
         }
         let known: Option<Vec<Literal>> = args
@@ -147,7 +147,7 @@ impl Folder {
     }
 
     /// What a select or insert at a constant index gives.
-    fn fold_index(&self, kind: &InstKind, args: &[ValueId]) -> Option<Vec<ValueId>> {
+    fn fold_index(&self, kind: &InstKind, args: &[ValueId], width: usize) -> Option<Vec<ValueId>> {
         if !matches!(kind, InstKind::Select | InstKind::Insert) {
             return None;
         }
@@ -156,7 +156,7 @@ impl Folder {
             Literal::Bytes(_) => return None,
         };
         match kind {
-            InstKind::Select => Some(vec![*args.get(1 + at)?]),
+            InstKind::Select => Some(args.get(1 + at * width..1 + (at + 1) * width)?.to_vec()),
             _ => {
                 let mut elements = args[2..].to_vec();
                 *elements.get_mut(at)? = args[1];

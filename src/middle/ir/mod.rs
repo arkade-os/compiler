@@ -113,7 +113,7 @@ pub(crate) enum InstKind {
     GroupInput {
         field: Option<GroupIoProperty>,
     },
-    /// Element `args[0]` of `args[1..]`.
+    /// Row `args[0]` of `args[1..]`, in rows as wide as the results.
     Select,
     /// `args[2..]` with element `args[0]` replaced by `args[1]`.
     Insert,
