@@ -155,7 +155,7 @@ pub(super) fn check(
         }
         let first = findings.len();
         report(&name, span, &facts, findings);
-        super::place(&mut findings[first..], &at);
+        super::assign_file(&mut findings[first..], &at);
         functions.push((name, span, at.origin(), facts.path));
     }
     unsigned_spend_path(&functions, &spending_paths(contract, &functions), findings);

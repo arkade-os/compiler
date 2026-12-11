@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::mem;
 
 use super::error::ValueContext;
-use super::{locate, operands, ValidationError, ValidationIssue};
+use super::{default_span, operands, ValidationError, ValidationIssue};
 use crate::diagnostics::{self, Span};
 use crate::front::constants;
 use crate::front::program::body::{
@@ -73,7 +73,7 @@ pub(crate) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
     for (mut checker, statements) in checkers(program, file) {
         let first = issues.len();
         checker.statements(statements, issues);
-        checker.place(&mut issues[first..]);
+        checker.assign_file(&mut issues[first..]);
     }
 }
 
@@ -195,7 +195,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Puts `issues`, found in this body, in its file.
-    pub(crate) fn place(&self, issues: &mut [ValidationIssue]) {
+    pub(crate) fn assign_file(&self, issues: &mut [ValidationIssue]) {
         let file = self.origin();
         for issue in issues {
             issue.file.clone_from(&file);
@@ -204,13 +204,13 @@ impl<'a> Checker<'a> {
 
     /// Whether `expr` is a literal, a negated one, or reads a whole constant, which the AST
     /// folds to one.
-    pub(crate) fn is_literal(&self, expr: ExprId) -> bool {
+    pub(crate) fn folds_to_literal(&self, expr: ExprId) -> bool {
         match self.node(expr) {
             Expr::Literal(_) => true,
             Expr::Unary {
                 op: UnaryOperator::Neg,
                 value,
-            } => self.is_literal(*value),
+            } => self.folds_to_literal(*value),
             Expr::Path(place) => self.is_constant(place) && place.segments.is_empty(),
             _ => false,
         }
@@ -219,7 +219,11 @@ impl<'a> Checker<'a> {
     /// Whether `a` and `b` are the same expression, a constant being the same as its value and a
     /// parameter the instance binds to one of its own being that one.
     pub(crate) fn same(&self, a: ExprId, b: ExprId) -> bool {
-        let value = |expr| self.is_literal(expr).then(|| self.evaluate(expr)).flatten();
+        let value = |expr| {
+            self.folds_to_literal(expr)
+                .then(|| self.evaluate(expr))
+                .flatten()
+        };
         let bound = |res| match res {
             Res::Def(def) => Res::Def(self.bound_def(def)),
             _ => res,
@@ -342,7 +346,7 @@ impl<'a> Checker<'a> {
         for &statement in statements {
             let first = issues.len();
             self.statement(statement, issues);
-            locate(&mut issues[first..], self.map.stmts[&statement]);
+            default_span(&mut issues[first..], self.map.stmts[&statement]);
         }
     }
 
@@ -553,7 +557,7 @@ impl<'a> Checker<'a> {
         if let (Some(expected), true) = (&target_type, literal) {
             let function = self.function_name();
             let context = ValueContext::Assignment { function };
-            self.literal(&TypeName::from(expected), value, context, issues);
+            self.check_literal(&TypeName::from(expected), value, context, issues);
         }
         // Array literal elements are checked against the target's complete shape. A target
         // left untyped by its failed initializer was reported there.
@@ -629,7 +633,7 @@ impl<'a> Checker<'a> {
         // A value whose error is reported elsewhere still initializes the target.
         let reported = issues[first..]
             .iter()
-            .all(|i| i.kind == ValidationError::Reported);
+            .all(|i| i.kind == ValidationError::AlreadyReported);
         if let (true, Target::Place(place)) = (reported, target) {
             if let (Res::Local(local), true) = (place.res, place.segments.is_empty()) {
                 self.initialized.insert(local, true);
@@ -673,7 +677,7 @@ impl<'a> Checker<'a> {
                     let function = self.function_name();
                     let context = ValueContext::LoopIterable { function };
                     let ty = TypeName::from(&self.ty(iterable));
-                    self.literal(&ty, iterable, context, issues);
+                    self.check_literal(&ty, iterable, context, issues);
                 } else if issues.len() == before {
                     issues.push(ValidationError::UntypedIterableLiteral.into());
                 }
@@ -979,7 +983,7 @@ impl<'a> Checker<'a> {
         }
         if let Some(access) = self.access(expr) {
             self.rewritten(access, issues);
-            locate(&mut issues[first..], span);
+            default_span(&mut issues[first..], span);
             return;
         }
         // A record value leaves out the txid, which only a proof input has.
@@ -1018,7 +1022,7 @@ impl<'a> Checker<'a> {
             self.operands(expr, issues);
         }
         if issues.len() != first {
-            locate(&mut issues[first..], span);
+            default_span(&mut issues[first..], span);
             return;
         }
         self.kind(expr, value_position, issues);
@@ -1029,9 +1033,9 @@ impl<'a> Checker<'a> {
             && untyped
             && !matches!(self.node(expr), Expr::StructLiteral { .. })
         {
-            issues.push(ValidationError::Reported.into());
+            issues.push(ValidationError::AlreadyReported.into());
         }
-        locate(&mut issues[first..], span);
+        default_span(&mut issues[first..], span);
     }
 
     fn kind(&mut self, expr: ExprId, value_position: bool, issues: &mut Vec<ValidationIssue>) {
@@ -1509,7 +1513,9 @@ impl<'a> Checker<'a> {
     fn width(&self, expr: ExprId) -> Option<usize> {
         let typed = |expr| {
             // A parameter the instance binds to a value is as wide as that value.
-            let bound = self.is_literal(expr).then(|| self.constant(expr).ok());
+            let bound = self
+                .folds_to_literal(expr)
+                .then(|| self.constant(expr).ok());
             if let Some(hex) = bound
                 .flatten()
                 .as_deref()
@@ -1624,7 +1630,7 @@ impl<'a> Checker<'a> {
         if operands.iter().any(untyped) {
             issues.push(ValidationError::UntypedStructLiteral.into());
         }
-        let params = operands::find(name).expect("every registered builtin has a signature");
+        let params = operands::param_types(name).expect("every registered builtin has a signature");
         let mut length = None;
         for (&operand, declared) in operands.iter().zip(params) {
             let actual = self.ty(operand);
@@ -1642,7 +1648,7 @@ impl<'a> Checker<'a> {
             // native structs.
             if matches!(self.node(operand), Expr::StructLiteral { .. }) {
                 let context = ValueContext::Operand { builtin: name };
-                self.literal(&(&expected).into(), operand, context, issues);
+                self.check_literal(&(&expected).into(), operand, context, issues);
                 continue;
             }
             if let (Expr::ArrayLiteral(elements), ArkType::Array(element, length)) =
@@ -1653,7 +1659,7 @@ impl<'a> Checker<'a> {
                     if matches!(self.node(value), Expr::StructLiteral { .. }) {
                         let of = Box::new(ValueContext::Operand { builtin: name });
                         let context = ValueContext::Element { of, index };
-                        self.literal(&(&**element).into(), value, context, issues);
+                        self.check_literal(&(&**element).into(), value, context, issues);
                     } else if !element.accepts(&actual) {
                         let error = ValidationError::BuiltinElementType {
                             builtin: name,
@@ -1742,7 +1748,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Check a struct or array literal against `expected`, the type its position needs.
-    pub(crate) fn literal(
+    pub(crate) fn check_literal(
         &self,
         expected: &TypeName,
         value: ExprId,
@@ -1764,7 +1770,7 @@ impl<'a> Checker<'a> {
                 for (index, &value) in elements.iter().enumerate() {
                     let of = Box::new(context.clone());
                     let context = ValueContext::Element { of, index };
-                    self.literal(element, value, context, issues);
+                    self.check_literal(element, value, context, issues);
                 }
             }
             (
@@ -1773,7 +1779,7 @@ impl<'a> Checker<'a> {
                 },
                 _,
                 ArkType::Struct(name),
-            ) => self.fields(name, fields, context, issues),
+            ) => self.check_fields(name, fields, context, issues),
             _ => {
                 let actual = self.ty(value);
                 if !expected_type.accepts(&actual) {
@@ -1786,10 +1792,10 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        locate(&mut issues[first..], self.span(value));
+        default_span(&mut issues[first..], self.span(value));
     }
 
-    pub(crate) fn fields(
+    pub(crate) fn check_fields(
         &self,
         name: &str,
         fields: &[(String, ExprId)],
@@ -1833,7 +1839,7 @@ impl<'a> Checker<'a> {
                         of,
                         name: field.clone(),
                     };
-                    self.literal(ty, *value, context, issues);
+                    self.check_literal(ty, *value, context, issues);
                 }
                 None => {
                     let (context, field) = (context.clone(), field.clone());

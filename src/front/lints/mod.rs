@@ -48,7 +48,7 @@ impl Finding {
 }
 
 /// Puts `findings`, from a walk of `at`, in the file of its body.
-fn place(findings: &mut [Finding], at: &Checker) {
+fn assign_file(findings: &mut [Finding], at: &Checker) {
     let file = at.origin();
     for finding in findings {
         finding.file.clone_from(&file);

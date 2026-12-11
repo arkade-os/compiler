@@ -58,7 +58,7 @@ pub(super) fn check(program: &Program, file: FileId, findings: &mut Vec<Finding>
                 findings.push(Finding::new(read.span, kind));
             }
         }
-        super::place(&mut findings[first..], &at);
+        super::assign_file(&mut findings[first..], &at);
     }
 }
 

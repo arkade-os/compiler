@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use super::error::Declared;
-use super::{locate, validate_source_identifier, ValidationError, ValidationIssue};
+use super::{default_span, validate_source_identifier, ValidationError, ValidationIssue};
 use crate::diagnostics::Span;
 use crate::front::program::body::{
     Body, BodySourceMap, Local, LocalId, Res, Root, Stmt, StmtId, TypeRef,
@@ -81,7 +81,7 @@ impl<'a> Declarations<'a> {
             } else {
                 let first = issues.len();
                 validate_source_identifier(name, Declared::Struct, issues);
-                locate(&mut issues[first..], self.span(definition));
+                default_span(&mut issues[first..], self.span(definition));
             }
             if !names.insert(name.as_str()) {
                 let name = name.clone();
@@ -92,7 +92,7 @@ impl<'a> Declarations<'a> {
                 let first = issues.len();
                 let context = Declared::StructField { name: name.clone() };
                 validate_source_identifier(self.name(field), context, issues);
-                locate(&mut issues[first..], self.span(field));
+                default_span(&mut issues[first..], self.span(field));
                 if !fields.insert(self.name(field).as_str()) {
                     let error = ValidationError::DuplicateStructField {
                         field: self.name(field).clone(),
@@ -124,7 +124,7 @@ impl<'a> Declarations<'a> {
                 let function = self.name(function);
                 self.local_types(statements, function, body, map, issues);
             }
-            locate(&mut issues[first..], self.span(function));
+            default_span(&mut issues[first..], self.span(function));
         }
     }
 
@@ -171,7 +171,7 @@ impl<'a> Declarations<'a> {
                 }
                 _ => {}
             }
-            locate(&mut issues[first..], map.stmts[&statement]);
+            default_span(&mut issues[first..], map.stmts[&statement]);
         }
     }
 
@@ -287,7 +287,7 @@ impl<'a> Declarations<'a> {
                 let name = name.clone();
                 issues.push(ValidationError::ReservedFunctionName { name }.into());
             }
-            locate(&mut issues[first..], self.span(def));
+            default_span(&mut issues[first..], self.span(def));
         }
         let mut seen = HashSet::new();
         for function in self.members(DefKind::Function) {
@@ -305,7 +305,7 @@ impl<'a> Declarations<'a> {
                 let name = name.clone();
                 issues.push(ValidationError::DuplicateConstructorParameter { name }.into());
             }
-            locate(&mut issues[first..], self.span(parameter));
+            default_span(&mut issues[first..], self.span(parameter));
         }
         for (function, body, _) in self.functions() {
             let first = issues.len();
@@ -322,7 +322,7 @@ impl<'a> Declarations<'a> {
                     issues.push(ValidationError::DuplicateParameter { name, function }.into());
                 }
             }
-            locate(&mut issues[first..], self.span(function));
+            default_span(&mut issues[first..], self.span(function));
         }
     }
 
@@ -376,7 +376,7 @@ impl<'a> Declarations<'a> {
                     };
                     issues.push(error.into());
                 }
-                locate(&mut issues[first..], input.span);
+                default_span(&mut issues[first..], input.span);
             }
             let mut seen = HashSet::new();
             for input in &inputs {

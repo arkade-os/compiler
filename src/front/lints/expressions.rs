@@ -22,7 +22,7 @@ pub(super) fn check(
             findings: &mut *findings,
         };
         Walk::default().statements(&at, statements, &mut lints);
-        super::place(&mut findings[first..], &at);
+        super::assign_file(&mut findings[first..], &at);
     }
     // TODO(ir): reads the leaf syntax code generation builds leaves from.
     for tapscript in &contract.tapscripts {
@@ -140,7 +140,7 @@ fn variable_length(at: &Checker, expr: ExprId) -> bool {
             if matches!(name.as_str(), "bytes" | "pubkey" | "signature"))
     };
     place.segments.is_empty()
-        && !at.is_literal(expr)
+        && !at.folds_to_literal(expr)
         && match place.res {
             Res::Def(def) => {
                 at.program.defs[def].kind == DefKind::Parameter
@@ -155,7 +155,7 @@ fn variable_length(at: &Checker, expr: ExprId) -> bool {
 
 /// Two operands that are the same name or access, so the result never depends on them.
 fn same(at: &Checker, left: ExprId, right: ExprId) -> bool {
-    !at.is_literal(left) && at.same(left, right)
+    !at.folds_to_literal(left) && at.same(left, right)
 }
 
 /// The operands of a chain of `+` on bytes, in order.

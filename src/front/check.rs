@@ -24,7 +24,7 @@ pub(crate) fn check_module(
     file: &str,
 ) -> Result<ModuleChecks, Vec<Diagnostic>> {
     legacy_ast::annotate(contract);
-    let ast_issues = rules::validate(checked, require_entrypoint);
+    let ast_issues = rules::check(checked, require_entrypoint);
     if !ast_issues.is_empty() {
         return Err(ast_issues
             .iter()

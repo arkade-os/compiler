@@ -38,7 +38,7 @@ pub(super) fn check(program: &Program, file: FileId, findings: &mut Vec<Finding>
                 findings.push(Finding::new(at.map.stmts[&statement], kind));
             }
         }
-        super::place(&mut findings[first..], &at);
+        super::assign_file(&mut findings[first..], &at);
     }
     // ponytail: an abstract contract reads a parameter it passes to a base, even when its own
     // bodies override every body that reads the base parameter; follow the bindings to the

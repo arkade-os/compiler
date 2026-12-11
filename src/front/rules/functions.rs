@@ -8,7 +8,7 @@ use std::mem;
 use super::body::{self, Checker};
 use super::declarations::Declarations;
 use super::error::{Declared, ValueContext};
-use super::{locate, ValidationError, ValidationIssue};
+use super::{default_span, ValidationError, ValidationIssue};
 use crate::diagnostics::{self, Span};
 use crate::front::program::body::{
     access_root, Body, Expr, ExprId, LocalId, Res, Stmt, StmtId, Target,
@@ -67,7 +67,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
             }
             checker.calls_in(statements, issues);
         }
-        locate(&mut issues[first..], program.defs[function].span);
+        default_span(&mut issues[first..], program.defs[function].span);
     }
     // An instance's tapscripts may give a helper it inherits a spend group of its own.
     let checkers = body::checkers(program, file);
@@ -77,8 +77,8 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
     {
         let first = issues.len();
         checker.calls_in(statements, issues);
-        locate(&mut issues[first..], program.defs[checker.function].span);
-        checker.place(&mut issues[first..]);
+        default_span(&mut issues[first..], program.defs[checker.function].span);
+        checker.assign_file(&mut issues[first..]);
     }
 
     let mut flows = Flows {
@@ -208,7 +208,7 @@ impl Checker<'_> {
                     match (result, value) {
                         (Some(expected), Some(value)) => {
                             let context = ValueContext::Return { function };
-                            self.literal(&expected, *value, context, issues)
+                            self.check_literal(&expected, *value, context, issues)
                         }
                         (Some(_), None) => {
                             let error = ValidationError::MissingReturnValue { function };
@@ -231,7 +231,7 @@ impl Checker<'_> {
                     if let (Some(expected), true) = (self.local_type(*local), literal) {
                         let name = self.body.locals[*local].name.clone();
                         let context = ValueContext::Binding { name, function };
-                        self.literal(&expected, *value, context, issues);
+                        self.check_literal(&expected, *value, context, issues);
                     }
                 }
                 _ => {}
@@ -239,7 +239,7 @@ impl Checker<'_> {
             for block in self.body.blocks(statement) {
                 self.calls_in(block, issues);
             }
-            locate(&mut issues[first..], self.map.stmts[&statement]);
+            default_span(&mut issues[first..], self.map.stmts[&statement]);
         }
     }
 
@@ -337,10 +337,10 @@ impl Checker<'_> {
         {
             if let ArkType::Struct(name) = self.ty(expr) {
                 let context = ValueContext::Literal { name: name.clone() };
-                self.fields(&name, fields, context, issues);
+                self.check_fields(&name, fields, context, issues);
             }
         }
-        locate(&mut issues[first..], self.span(expr));
+        default_span(&mut issues[first..], self.span(expr));
         for child in self.node(expr).children() {
             self.calls(child, true, issues);
         }
@@ -391,7 +391,7 @@ impl Checker<'_> {
                 parameter: local.name.clone(),
                 function: name.to_string(),
             };
-            self.literal(&expected, argument, context, issues);
+            self.check_literal(&expected, argument, context, issues);
         }
     }
 
@@ -425,7 +425,7 @@ impl Checker<'_> {
             if literal && composite && is_resolved(&other) {
                 let function = self.function_name();
                 let context = ValueContext::Comparison { function };
-                self.literal(&TypeName::from(&other), value, context, issues);
+                self.check_literal(&TypeName::from(&other), value, context, issues);
             }
         }
     }

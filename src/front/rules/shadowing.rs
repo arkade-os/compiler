@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use super::error::Declared;
-use super::{locate, validate_source_identifier, ValidationError, ValidationIssue};
+use super::{default_span, validate_source_identifier, ValidationError, ValidationIssue};
 use crate::front::constants;
 use crate::front::program::body::{
     Body, BodySourceMap, Expr, ExprId, LocalId, Root, Stmt, StmtId, Target,
@@ -88,7 +88,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
             walk.scope(statements, &mut vec![seed], issues);
             walk.assignments(statements, issues);
         }
-        locate(&mut issues[first..], program.defs[function].span);
+        default_span(&mut issues[first..], program.defs[function].span);
     }
 }
 
@@ -130,7 +130,7 @@ impl Walk<'_> {
             for block in self.body.blocks(statement) {
                 self.assignments(block, issues);
             }
-            locate(&mut issues[first..], self.map.stmts[&statement]);
+            default_span(&mut issues[first..], self.map.stmts[&statement]);
         }
     }
 
@@ -262,7 +262,7 @@ impl Walk<'_> {
                 }
                 Stmt::Assign { .. } | Stmt::Require { .. } | Stmt::Call(_) | Stmt::Return(_) => {}
             }
-            locate(&mut issues[first..], self.map.stmts[&statement]);
+            default_span(&mut issues[first..], self.map.stmts[&statement]);
         }
     }
 }

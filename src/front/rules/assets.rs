@@ -3,7 +3,7 @@
 
 use super::body::{checkers, Checker};
 use super::error::ValueContext;
-use super::{locate, ValidationIssue};
+use super::{default_span, ValidationIssue};
 use crate::front::program::body::{Expr, ExprId, StmtId};
 use crate::front::program::{FileId, Program};
 use crate::language::types::TypeName;
@@ -14,7 +14,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
     for (checker, statements) in checkers(program, file) {
         let first = issues.len();
         checker.asset_ids_in(statements, issues);
-        checker.place(&mut issues[first..]);
+        checker.assign_file(&mut issues[first..]);
     }
 }
 
@@ -28,7 +28,7 @@ impl Checker<'_> {
             for block in self.body.blocks(statement) {
                 self.asset_ids_in(block, issues);
             }
-            locate(&mut issues[first..], self.map.stmts[&statement]);
+            default_span(&mut issues[first..], self.map.stmts[&statement]);
         }
     }
 
@@ -41,7 +41,7 @@ impl Checker<'_> {
             | Expr::GroupHas { asset_id }
             | Expr::GroupControlIs { asset_id, .. } => {
                 let asset = TypeName::Named("AssetId".to_string());
-                self.literal(&asset, *asset_id, ValueContext::AssetId, issues);
+                self.check_literal(&asset, *asset_id, ValueContext::AssetId, issues);
             }
             _ => {}
         }

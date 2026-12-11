@@ -67,7 +67,7 @@ pub(crate) fn domain_error(name: &str, index: usize, value: String) -> Option<Op
     })
 }
 
-pub(crate) fn find(name: &str) -> Option<Vec<&'static str>> {
+pub(crate) fn param_types(name: &str) -> Option<Vec<&'static str>> {
     if let Some(builtin) = builtins::find(name) {
         return Some(builtin.params.iter().map(|(_, ty)| *ty).collect());
     }

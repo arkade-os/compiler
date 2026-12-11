@@ -325,8 +325,8 @@ pub(crate) enum ValidationError {
         value: String,
         array: String,
     },
-    /// An untyped expression whose error is reported elsewhere; `validate` drops it.
-    Reported,
+    /// An untyped expression whose error is reported elsewhere; `check` drops it.
+    AlreadyReported,
     UnnamedStructLiteral {
         name: String,
     },
@@ -501,7 +501,7 @@ impl ValidationError {
                 ErrorCode::UnknownFunction.id()
             }
             ValidationError::UndefinedName { .. } => ErrorCode::UnknownName.id(),
-            ValidationError::Reported => "reported",
+            ValidationError::AlreadyReported => "reported",
             _ => "validation",
         }
     }
@@ -941,7 +941,7 @@ impl fmt::Display for ValidationError {
             ValidationError::IndexOutOfRange { value, array } => {
                 write!(f, "array index '{value}' is out of range for '{array}'")
             }
-            ValidationError::Reported => Ok(()),
+            ValidationError::AlreadyReported => Ok(()),
             ValidationError::UnnamedStructLiteral { name } => write!(
                 f,
                 "struct literal needs a struct type; name it, as in 'let {name} = Name {{ field: \

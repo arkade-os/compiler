@@ -178,7 +178,7 @@ impl ModuleGraph {
             .file(path)
             .expect("a loaded file is in the HIR");
         let checked = (&self.program, file);
-        let compiled = match rules::validate(checked, true).first() {
+        let compiled = match rules::check(checked, true).first() {
             Some(issue) => {
                 let file = issue.file.as_deref().unwrap_or(path);
                 let source = files.get(file).map_or("", String::as_str);

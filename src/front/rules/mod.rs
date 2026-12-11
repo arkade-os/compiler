@@ -1,4 +1,4 @@
-//! Semantic validation. [`validate`] reads a file's HIR and reports the errors the grammar cannot
+//! Semantic validation. [`check`] reads a file's HIR and reports the errors the grammar cannot
 //! express; [`validate_output`] self-checks the emitted `ContractJson`. Code that
 //! compiles but is likely wrong is a [`crate::front::lints`] warning instead.
 
@@ -72,14 +72,14 @@ impl fmt::Display for ValidationIssue {
 }
 
 /// Positions issues that a nested statement has not already positioned.
-fn locate(issues: &mut [ValidationIssue], span: Span) {
+fn default_span(issues: &mut [ValidationIssue], span: Span) {
     for issue in issues {
         issue.span.get_or_insert(span);
     }
 }
 
 /// The errors in `file`.
-pub(crate) fn validate(
+pub(crate) fn check(
     (program, file): (&program::Program, program::FileId),
     require_entrypoint: bool,
 ) -> Vec<ValidationIssue> {
@@ -104,7 +104,7 @@ pub(crate) fn validate(
         }
     }
     // Errors leave their expressions `Unknown`, so this backstop runs only on a clean contract.
-    issues.retain(|issue| issue.kind != ValidationError::Reported);
+    issues.retain(|issue| issue.kind != ValidationError::AlreadyReported);
     if issues.is_empty() {
         for (checker, statements) in body::checkers(program, file) {
             checker.typed(statements, &mut issues);
@@ -278,7 +278,7 @@ mod tests {
             ast: contract.clone(),
             imports: Vec::new(),
         });
-        super::validate((&program, file), true)
+        super::check((&program, file), true)
     }
 
     #[test]
