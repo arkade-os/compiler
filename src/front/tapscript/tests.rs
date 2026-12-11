@@ -28,7 +28,7 @@ fn ident(s: &str) -> KeyExpr {
 
 #[test]
 fn plain_multisig_is_forfeit() {
-    let c = assemble_closure(&ts(vec![TapItem::Sig {
+    let c = parse_closure(&ts(vec![TapItem::Sig {
         keys: vec![ident("operator"), ident("owner")],
         sigs: vec!["operatorSig".into(), "ownerSig".into()],
     }]))
@@ -39,7 +39,7 @@ fn plain_multisig_is_forfeit() {
 
 #[test]
 fn condition_then_multisig_is_condition_multisig() {
-    let c = assemble_closure(&ts(vec![
+    let c = parse_closure(&ts(vec![
         TapItem::Hash {
             hash_fn: HashFn::Hash160,
             preimage: "preimage".into(),
@@ -56,7 +56,7 @@ fn condition_then_multisig_is_condition_multisig() {
 
 #[test]
 fn older_then_multisig_is_csv_exit() {
-    let c = assemble_closure(&ts(vec![
+    let c = parse_closure(&ts(vec![
         TapItem::Older {
             value: TapOperand::Literal("512".into()),
             unit: None,
@@ -72,7 +72,7 @@ fn older_then_multisig_is_csv_exit() {
 
 #[test]
 fn after_then_multisig_is_cltv_forfeit() {
-    let c = assemble_closure(&ts(vec![
+    let c = parse_closure(&ts(vec![
         TapItem::After {
             value: TapOperand::Name("cancelTime".into()),
             unit: None,
@@ -88,7 +88,7 @@ fn after_then_multisig_is_cltv_forfeit() {
 
 #[test]
 fn condition_plus_cltv_is_rejected() {
-    let err = assemble_closure(&ts(vec![
+    let err = parse_closure(&ts(vec![
         TapItem::Hash {
             hash_fn: HashFn::Hash160,
             preimage: "p".into(),
@@ -112,7 +112,7 @@ fn condition_plus_cltv_is_rejected() {
 
 #[test]
 fn missing_multisig_is_rejected() {
-    let err = assemble_closure(&ts(vec![TapItem::Older {
+    let err = parse_closure(&ts(vec![TapItem::Older {
         value: TapOperand::Name("x".into()),
         unit: None,
     }]))
@@ -125,7 +125,7 @@ fn missing_multisig_is_rejected() {
 
 #[test]
 fn out_of_order_condition_after_multisig_is_rejected() {
-    let err = assemble_closure(&ts(vec![
+    let err = parse_closure(&ts(vec![
         TapItem::Sig {
             keys: vec![ident("operator")],
             sigs: vec!["operatorSig".into()],
@@ -145,12 +145,11 @@ fn out_of_order_condition_after_multisig_is_rejected() {
 
 #[test]
 fn empty_key_set_is_rejected() {
-    let c = assemble_closure(&ts(vec![TapItem::Sig {
+    assert!(parse_closure(&ts(vec![TapItem::Sig {
         keys: vec![],
         sigs: vec![],
     }]))
-    .unwrap();
-    assert!(validate_closure_shape(&c, "t").is_err());
+    .is_err());
 }
 
 fn contract_with(funcs: &[&str], tapscripts: Vec<NamedTapscript>) -> Contract {
@@ -252,7 +251,7 @@ fn name_matched_tweaks_a_key_to_its_function() {
         vec![tweak("operator", "claim")],
         vec![ident("operator"), tweak("owner", "claim")],
     ] {
-        resolve_binding(&c, None, &named("claim", keys)).unwrap();
+        check_function_leaf(&c, None, &named("claim", keys)).unwrap();
     }
 }
 
@@ -264,7 +263,7 @@ fn name_matched_without_a_tweak_is_error() {
         vec![ident("operator")],
         vec![ident("operator"), ident("owner")],
     ] {
-        let err = resolve_binding(&c, None, &named("claim", keys)).unwrap_err();
+        let err = check_function_leaf(&c, None, &named("claim", keys)).unwrap_err();
         assert!(
             matches!(err, TapscriptError::MissingFunctionTweak { .. }),
             "got: {err}"
@@ -275,8 +274,8 @@ fn name_matched_without_a_tweak_is_error() {
 #[test]
 fn name_matched_with_a_tweak_to_another_function_is_error() {
     let c = contract_with(&["claim", "refund"], vec![]);
-    let err =
-        resolve_binding(&c, None, &named("claim", vec![tweak("operator", "refund")])).unwrap_err();
+    let err = check_function_leaf(&c, None, &named("claim", vec![tweak("operator", "refund")]))
+        .unwrap_err();
     assert!(
         matches!(&err, TapscriptError::TweakToOtherFunction { func, .. } if func == "refund"),
         "got: {err}"
@@ -287,12 +286,12 @@ fn name_matched_with_a_tweak_to_another_function_is_error() {
 fn bare_operator_pushes_the_untweaked_key() {
     let leaf = named("weird", vec![ident("operator"), ident("owner")]);
     let c = contract_with(&["claim"], vec![leaf.clone()]);
-    resolve_binding(&c, None, &leaf).unwrap();
+    check_function_leaf(&c, None, &leaf).unwrap();
     assert_eq!(
-        shared_tweak_func(&leaf.name, &closure_of(&leaf).keys),
+        tweak_function(&leaf.name, &closure_of(&leaf).keys),
         Ok(None)
     );
-    let asm = emit_leaf_asm(&validate_arkd_rules(&c, None, &leaf, &closure_of(&leaf)).unwrap());
+    let asm = emit_leaf_asm(&resolve_leaf_script(&c, None, &leaf, &closure_of(&leaf)).unwrap());
     assert_eq!(
         asm,
         [
@@ -308,12 +307,12 @@ fn bare_operator_pushes_the_untweaked_key() {
 fn standalone_tweak_groups_under_target() {
     let leaf = named("direct", vec![tweak("operator", "claim")]);
     let c = contract_with(&["claim"], vec![leaf.clone()]);
-    resolve_binding(&c, None, &leaf).unwrap();
+    check_function_leaf(&c, None, &leaf).unwrap();
     assert_eq!(
-        shared_tweak_func(&leaf.name, &closure_of(&leaf).keys).unwrap(),
+        tweak_function(&leaf.name, &closure_of(&leaf).keys).unwrap(),
         Some("claim".into())
     );
-    let asm = emit_leaf_asm(&validate_arkd_rules(&c, None, &leaf, &closure_of(&leaf)).unwrap());
+    let asm = emit_leaf_asm(&resolve_leaf_script(&c, None, &leaf, &closure_of(&leaf)).unwrap());
     assert_eq!(asm, ["<OPERATOR_KEY:claim>", "OP_CHECKSIG"]);
 }
 
@@ -321,7 +320,7 @@ fn standalone_tweak_groups_under_target() {
 fn tweak_to_missing_function_is_error() {
     let leaf = named("direct", vec![tweak("operator", "nope")]);
     let c = contract_with(&["claim"], vec![leaf.clone()]);
-    let err = validate_arkd_rules(&c, None, &leaf, &closure_of(&leaf)).unwrap_err();
+    let err = resolve_leaf_script(&c, None, &leaf, &closure_of(&leaf)).unwrap_err();
     assert!(
         matches!(&err, TapscriptError::UnknownTweakFunction { func, .. } if func == "nope"),
         "got: {err}"
@@ -335,7 +334,7 @@ fn ambiguous_tweak_targets_are_error() {
         vec![tweak("operator", "claim"), tweak("operator", "refund")],
     );
     let c = contract_with(&["claim", "refund"], vec![leaf.clone()]);
-    let err = validate_arkd_rules(&c, None, &leaf, &closure_of(&leaf)).unwrap_err();
+    let err = resolve_leaf_script(&c, None, &leaf, &closure_of(&leaf)).unwrap_err();
     assert!(
         matches!(err, TapscriptError::TweakTargetsDiffer { .. }),
         "got: {err}"
@@ -359,11 +358,11 @@ fn pure_standalone_tweaks_nothing() {
         items: vec![sig(vec![ident("owner")])],
     };
     let c = contract_with(&["claim"], vec![leaf.clone()]);
-    resolve_binding(&c, None, &leaf).unwrap();
+    check_function_leaf(&c, None, &leaf).unwrap();
 }
 
 fn closure_of(leaf: &NamedTapscript) -> Closure {
-    assemble_closure(leaf).unwrap()
+    parse_closure(leaf).unwrap()
 }
 
 /// The leaf's assembly, resolved against a contract with these constructor parameters.
@@ -377,7 +376,7 @@ fn leaf_asm(params: &[(&str, &str)], leaf: &NamedTapscript) -> Vec<String> {
             param_type: (*param_type).into(),
         })
         .collect();
-    emit_leaf_asm(&validate_arkd_rules(&c, None, leaf, &closure_of(leaf)).unwrap())
+    emit_leaf_asm(&resolve_leaf_script(&c, None, leaf, &closure_of(leaf)).unwrap())
 }
 
 #[test]
@@ -398,8 +397,8 @@ fn forfeit_without_operator_is_rejected() {
     };
     let c = contract_with(&[], vec![leaf.clone()]);
     let cl = closure_of(&leaf);
-    resolve_binding(&c, None, &leaf).unwrap();
-    let err = validate_arkd_rules(&c, None, &leaf, &cl).unwrap_err();
+    check_function_leaf(&c, None, &leaf).unwrap();
+    let err = resolve_leaf_script(&c, None, &leaf, &cl).unwrap_err();
     assert!(
         matches!(err, TapscriptError::ForfeitWithoutOperator { .. }),
         "got: {err}"
@@ -413,7 +412,7 @@ fn forfeit_with_a_tweaked_operator_is_accepted() {
         vec![tweak("operator", "claim"), ident("owner")],
     );
     let c = contract_with(&["claim"], vec![leaf.clone()]);
-    assert!(validate_arkd_rules(&c, None, &leaf, &closure_of(&leaf)).is_ok());
+    assert!(resolve_leaf_script(&c, None, &leaf, &closure_of(&leaf)).is_ok());
 }
 
 #[test]
@@ -440,8 +439,8 @@ fn csv_exit_without_operator_is_accepted() {
     };
     let c = contract_with(&[], vec![leaf.clone()]);
     let cl = closure_of(&leaf);
-    resolve_binding(&c, None, &leaf).unwrap();
-    assert!(validate_arkd_rules(&c, None, &leaf, &cl).is_ok());
+    check_function_leaf(&c, None, &leaf).unwrap();
+    assert!(resolve_leaf_script(&c, None, &leaf, &cl).is_ok());
 }
 
 #[test]
@@ -462,8 +461,8 @@ fn unknown_key_is_rejected() {
     };
     let c = contract_with(&[], vec![leaf.clone()]);
     let cl = closure_of(&leaf);
-    resolve_binding(&c, None, &leaf).unwrap();
-    let err = validate_arkd_rules(&c, None, &leaf, &cl).unwrap_err();
+    check_function_leaf(&c, None, &leaf).unwrap();
+    let err = resolve_leaf_script(&c, None, &leaf, &cl).unwrap_err();
     assert!(
         matches!(err, TapscriptError::UnknownKey { .. }),
         "got: {err}"
@@ -587,7 +586,7 @@ fn timelock_operands_are_range_checked() {
         };
         let c = contract_with(&[], vec![leaf.clone()]);
         match (
-            validate_arkd_rules(&c, None, &leaf, &closure_of(&leaf)),
+            resolve_leaf_script(&c, None, &leaf, &closure_of(&leaf)),
             expected,
         ) {
             (Err(err), Some(expected)) => {
@@ -643,8 +642,8 @@ fn misaligned_sig_and_key_count_is_rejected() {
     };
     let c = contract_with(&["x"], vec![leaf.clone()]);
     let cl = closure_of(&leaf);
-    resolve_binding(&c, None, &leaf).unwrap();
-    let err = validate_arkd_rules(&c, None, &leaf, &cl).unwrap_err();
+    check_function_leaf(&c, None, &leaf).unwrap();
+    let err = resolve_leaf_script(&c, None, &leaf, &cl).unwrap_err();
     assert!(
         matches!(err, TapscriptError::SignatureCountMismatch { .. }),
         "got: {err}"
@@ -672,8 +671,8 @@ fn undeclared_signature_operand_is_rejected() {
     };
     let c = contract_with(&[], vec![leaf.clone()]);
     let cl = closure_of(&leaf);
-    resolve_binding(&c, None, &leaf).unwrap();
-    let err = validate_arkd_rules(&c, None, &leaf, &cl).unwrap_err();
+    check_function_leaf(&c, None, &leaf).unwrap();
+    let err = resolve_leaf_script(&c, None, &leaf, &cl).unwrap_err();
     assert!(
         matches!(err, TapscriptError::UndeclaredSignature { .. }),
         "got: {err}"
@@ -704,8 +703,8 @@ fn undeclared_timelock_operand_is_rejected() {
     };
     let c = contract_with(&[], vec![leaf.clone()]);
     let cl = closure_of(&leaf);
-    resolve_binding(&c, None, &leaf).unwrap();
-    let err = validate_arkd_rules(&c, None, &leaf, &cl).unwrap_err();
+    check_function_leaf(&c, None, &leaf).unwrap();
+    let err = resolve_leaf_script(&c, None, &leaf, &cl).unwrap_err();
     assert!(
         matches!(&err, TapscriptError::TimelockNotOperand { value, .. } if value == "typoDelay"),
         "got: {err}"
@@ -751,8 +750,8 @@ fn undeclared_hash_value_is_rejected() {
     };
     let c = contract_with(&[], vec![leaf.clone()]);
     let cl = closure_of(&leaf);
-    resolve_binding(&c, None, &leaf).unwrap();
-    let err = validate_arkd_rules(&c, None, &leaf, &cl).unwrap_err();
+    check_function_leaf(&c, None, &leaf).unwrap();
+    let err = resolve_leaf_script(&c, None, &leaf, &cl).unwrap_err();
     assert!(
         matches!(&err, TapscriptError::HashValueNotParameter { hash, .. } if hash == "typoHash"),
         "got: {err}"

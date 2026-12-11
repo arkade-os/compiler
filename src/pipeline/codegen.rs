@@ -174,7 +174,7 @@ pub(crate) fn emit(
         );
     }
 
-    json.functions = spend_groups::build_function_groups(contract, leaves, scripts)?;
+    json.functions = spend_groups::build(contract, leaves, scripts)?;
     json.structs = used_structs(&json, &contract.structs);
 
     let output_issues = check::validate_output(&json);

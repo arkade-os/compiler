@@ -44,7 +44,7 @@ use error::Result;
 pub fn parse(source: &str) -> Result<Contract, Error> {
     let mut contract = build_ast(parse_main(source)?, &[])?;
     legacy_ast_folding::resolve(&mut contract)?;
-    leaf::fill(&mut contract)?;
+    leaf::fill_tap_items(&mut contract)?;
     Ok(contract)
 }
 

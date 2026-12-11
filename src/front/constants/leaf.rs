@@ -18,7 +18,7 @@ type Result<T, E = ParseError> = result::Result<T, E>;
 
 /// Fill each tapscript's items from its requires, with `contract`'s constants, its own also
 /// as `Contract.NAME`.
-pub(crate) fn fill(contract: &mut Contract) -> Result<(), Error> {
+pub(crate) fn fill_tap_items(contract: &mut Contract) -> Result<(), Error> {
     let qualified = contract
         .constants
         .iter()

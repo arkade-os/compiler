@@ -414,7 +414,7 @@ pub enum Pushed {
 }
 
 /// A closure with resolved pushed operands. Its fields are private, so only this module builds
-/// one: `validate_arkd_rules`, once it has refused every tapscript input in a pushed slot, and
+/// one: `resolve_leaf_script`, once it has refused every tapscript input in a pushed slot, and
 /// the synthesized default leaf.
 #[derive(Debug, Clone)]
 pub struct LeafScript {
@@ -457,7 +457,7 @@ pub(crate) enum TimelockKind {
 
 /// Enforces the `condition? · timelock? · multisig` template in source order. The compiler does
 /// not reorder, so any out-of-order, duplicate or unrepresentable combination is an error.
-pub(crate) fn assemble_closure(ts: &NamedTapscript) -> Result<Closure, TapscriptError> {
+pub(crate) fn parse_closure(ts: &NamedTapscript) -> Result<Closure, TapscriptError> {
     let mut condition: Option<(HashFn, String)> = None;
     let mut preimage_width = None;
     let mut timelock: Option<(String, Option<TimeUnit>)> = None;
@@ -538,22 +538,17 @@ pub(crate) fn assemble_closure(ts: &NamedTapscript) -> Result<Closure, Tapscript
             })
         }
     };
+    if keys.is_empty() {
+        return Err(TapscriptError::EmptyKeySet {
+            tapscript: ts.name.clone(),
+        });
+    }
 
     Ok(Closure {
         class,
         preimage_width,
         keys,
     })
-}
-
-/// Closure-shape acceptance beyond `assemble_closure`'s template check.
-pub(crate) fn validate_closure_shape(c: &Closure, ts_name: &str) -> Result<(), TapscriptError> {
-    if c.keys.is_empty() {
-        return Err(TapscriptError::EmptyKeySet {
-            tapscript: ts_name.to_string(),
-        });
-    }
-    Ok(())
 }
 
 /// Whether the function named `name` is private, if there is one; an error if it is one that no
@@ -592,7 +587,7 @@ fn tweak_target(
 /// A leaf named after a function tweaks a key to that function, so the leaf binds its Arkade
 /// Script. Unless the function is private, the leaf has no CSV delay, since a CSV leaf sits beside
 /// the function's default leaf, which carries that name.
-pub(crate) fn resolve_binding(
+pub(crate) fn check_function_leaf(
     contract: &Contract,
     inherited: Option<(&Program, DefId)>,
     ts: &NamedTapscript,
@@ -608,7 +603,7 @@ pub(crate) fn resolve_binding(
             _ => None,
         })
         .unwrap_or_default();
-    match shared_tweak_func(&ts.name, keys)? {
+    match tweak_function(&ts.name, keys)? {
         Some(func) if func != ts.name => Err(TapscriptError::TweakToOtherFunction {
             tapscript: ts.name.clone(),
             func,
@@ -633,7 +628,7 @@ pub(crate) fn resolve_binding(
 
 /// The one function this leaf tweaks a key to. A leaf joins one `leaves` array, so its tweaks may
 /// name only one function.
-pub(crate) fn shared_tweak_func(
+pub(crate) fn tweak_function(
     ts_name: &str,
     keys: &[KeyExpr],
 ) -> Result<Option<String>, TapscriptError> {
@@ -658,14 +653,14 @@ pub(crate) fn shared_tweak_func(
 /// The functions that keep their synthesized default leaf: not private, and no author-written
 /// non-CSV leaf joins their spend group. The default stays beside a CSV leaf and keeps the Arkade
 /// Script reachable offchain.
-pub(crate) fn default_leaves(contract: &Contract) -> HashSet<&str> {
+pub(crate) fn functions_keeping_default_leaf(contract: &Contract) -> HashSet<&str> {
     let private: HashSet<&str> = contract
         .functions
         .iter()
         .filter(|f| f.is_private)
         .map(|f| f.name.as_str())
         .collect();
-    let offchain = offchain_leaves(contract);
+    let offchain = functions_with_offchain_leaf(contract);
     let names = contract.functions.iter().map(|f| f.name.as_str());
     names
         .filter(|name| !private.contains(name) && !offchain.contains(*name))
@@ -674,17 +669,17 @@ pub(crate) fn default_leaves(contract: &Contract) -> HashSet<&str> {
 
 /// The functions an author-written non-CSV leaf joins the spend group of. An offchain spend sets
 /// nSequence final, so a CSV leaf is never an offchain path.
-pub(crate) fn offchain_leaves(contract: &Contract) -> HashSet<String> {
+pub(crate) fn functions_with_offchain_leaf(contract: &Contract) -> HashSet<String> {
     let forfeit = contract.tapscripts.iter().filter_map(|ts| {
-        let c = assemble_closure(ts).ok()?;
+        let c = parse_closure(ts).ok()?;
         c.class.is_forfeit().then_some(())?;
-        shared_tweak_func(&ts.name, &c.keys).ok().flatten()
+        tweak_function(&ts.name, &c.keys).ok().flatten()
     });
     forfeit.collect()
 }
 
 /// The operator's structural rules, and resolution of every operand the leaf script pushes.
-pub fn validate_arkd_rules(
+pub fn resolve_leaf_script(
     contract: &Contract,
     inherited: Option<(&Program, DefId)>,
     ts: &NamedTapscript,
@@ -761,7 +756,7 @@ pub fn validate_arkd_rules(
             });
         }
     }
-    shared_tweak_func(&ts.name, &c.keys)?;
+    tweak_function(&ts.name, &c.keys)?;
 
     let sig_input = |name: &str| -> bool {
         ts.inputs
@@ -1024,10 +1019,9 @@ pub(crate) fn check_tapscript(
     inherited: Option<(&Program, DefId)>,
     ts: &NamedTapscript,
 ) -> Result<CheckedLeaf, TapscriptError> {
-    let closure = assemble_closure(ts)?;
-    validate_closure_shape(&closure, &ts.name)?;
-    resolve_binding(contract, inherited, ts)?;
-    let script = validate_arkd_rules(contract, inherited, ts, &closure)?;
+    let closure = parse_closure(ts)?;
+    check_function_leaf(contract, inherited, ts)?;
+    let script = resolve_leaf_script(contract, inherited, ts, &closure)?;
     // The whole witness, then a pushed key or hash, or a pinned preimage's size and width.
     let pinned = matches!(script.condition, Some((_, Some(_), _)));
     let items = ts.inputs.len() + 1 + usize::from(pinned);
@@ -1035,7 +1029,7 @@ pub(crate) fn check_tapscript(
         let tapscript = ts.name.clone();
         return Err(TapscriptError::StackLimit { tapscript, items });
     }
-    let group_key = shared_tweak_func(&ts.name, &closure.keys)?.unwrap_or_else(|| ts.name.clone());
+    let group_key = tweak_function(&ts.name, &closure.keys)?.unwrap_or_else(|| ts.name.clone());
     Ok(CheckedLeaf { script, group_key })
 }
 

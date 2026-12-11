@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::back::tapscript::{default_leaf_asm, leaf_asm};
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{Contract, NamedTapscript, Parameter, Path, TapItem};
-use crate::front::tapscript::{default_leaves, CheckedLeaf};
+use crate::front::tapscript::{functions_keeping_default_leaf, CheckedLeaf};
 use crate::language::types::ArkType;
 use crate::products::artifact::{AbiFunctionGroup, AbiLeaf, ArkadeScript, Error, WitnessElement};
 
@@ -45,7 +45,7 @@ fn push_witness_param(p: &Parameter, injected: bool, out: &mut Vec<WitnessElemen
 
 /// One group per function with its own script, then one per standalone leaf. `leaves` are the
 /// contract's tapscripts as `prepare` checked them, in declaration order.
-pub(crate) fn build_function_groups(
+pub(crate) fn build(
     contract: &Contract,
     leaves: &[CheckedLeaf],
     mut scripts: HashMap<String, ArkadeScript>,
@@ -73,7 +73,7 @@ pub(crate) fn build_function_groups(
     }
 
     let mut groups = Vec::new();
-    let default_leaves = default_leaves(contract);
+    let default_leaves = functions_keeping_default_leaf(contract);
     for f in contract
         .functions
         .iter()

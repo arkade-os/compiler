@@ -11,7 +11,9 @@ use crate::front::program::body::{Expr, ExprId, Stmt, StmtId};
 use crate::front::program::{FileId, Program};
 use crate::front::rules::body::{checkers, Checker};
 use crate::front::syntax::ast::{AssetLookupSource, Contract, KeyExpr, TapItem};
-use crate::front::tapscript::{default_leaves, offchain_leaves, shared_tweak_func};
+use crate::front::tapscript::{
+    functions_keeping_default_leaf, functions_with_offchain_leaf, tweak_function,
+};
 use crate::language::builtins::BuiltinId;
 use crate::language::properties::{InputProperty, OutputProperty, ThisProperty, TxProperty};
 
@@ -129,7 +131,7 @@ pub(super) fn check(
     findings: &mut Vec<Finding>,
 ) {
     let mut functions = Vec::new();
-    let offchain = offchain_leaves(contract);
+    let offchain = functions_with_offchain_leaf(contract);
     for (at, statements) in checkers(program, file) {
         // A declaration is linted on each body that implements it.
         if !program.has_own_script(at.instance, at.function)
@@ -176,7 +178,7 @@ fn spending_paths<'a>(contract: &Contract, functions: &'a [Walked]) -> Vec<Spend
                 _ => None,
             })
             .unwrap_or_default();
-        let bound = shared_tweak_func(&tapscript.name, keys).ok().flatten();
+        let bound = tweak_function(&tapscript.name, keys).ok().flatten();
         // Every key of a leaf signs. The operator co-signs every offchain spend, and a tweaked
         // key's enclave signs whatever its function passes, so only a constructor or constant key
         // authorizes the spend.
@@ -187,7 +189,7 @@ fn spending_paths<'a>(contract: &Contract, functions: &'a [Walked]) -> Vec<Spend
         let function = bound.and_then(|name| functions.iter().find(|(f, ..)| *f == name));
         paths.push((signed, function));
     }
-    let default_leaves = default_leaves(contract);
+    let default_leaves = functions_keeping_default_leaf(contract);
     paths.extend(
         functions
             .iter()
