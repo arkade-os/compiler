@@ -1115,6 +1115,21 @@ fn the_peak_counts_both_stacks_and_a_group_records_size_check() {
 }
 
 #[test]
+fn a_copy_comes_from_the_nearest_item_even_an_operand_already_brought() {
+    let source = "contract C() { function spend(int a, bool f) { require(a > 1); require(!f); } }";
+    let module = module(source);
+    let printed = print(
+        &compile(spend(&module), CompileOptions::default())
+            .unwrap()
+            .block,
+    );
+    assert!(
+        printed.contains("OP_DUP OP_0NOTEQUAL OP_EQUAL"),
+        "{printed}"
+    );
+}
+
+#[test]
 fn the_peak_counts_an_item_a_shorter_shuffle_holds_for_a_moment() {
     let picks = vec![int("2"), Item::Op(Pick), int("2"), Item::Op(Pick)];
     let shorter = peephole(picks, rules::TABLES);
