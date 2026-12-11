@@ -1275,3 +1275,16 @@ fn constant_tunnel_flags_go_below_the_asset_they_precede() {
     // `master` pushed the flags before the asset id, in 7 bytes.
     assert!(size(&block) <= 7, "{} B: {}", size(&block), print(&block));
 }
+
+#[test]
+fn a_single_field_at_a_runtime_index_is_read_where_its_table_lies() {
+    let source = "contract K(ScriptPubKey[4] s) { function spend(int w, int v) {
+            require(tx.outputs[0].script == s[w]); require(tx.outputs[1].script == s[v]);
+        } }";
+    let module = module(source);
+    let block = compile(spend(&module), CompileOptions::default())
+        .unwrap()
+        .block;
+    // `master` read both in place in 315 bytes.
+    assert!(size(&block) <= 315, "{} B: {}", size(&block), print(&block));
+}
