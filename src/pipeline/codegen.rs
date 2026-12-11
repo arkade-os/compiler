@@ -35,7 +35,7 @@ type Result<T, E = CompileError> = result::Result<T, E>;
     clippy::too_many_arguments,
     reason = "the HIR comes in beside the AST until tapscript leaves are built from it too"
 )]
-pub(crate) fn emit(
+pub(crate) fn build_artifact(
     program: &program::Program,
     entry: program::FileId,
     contract: &Contract,
@@ -43,7 +43,7 @@ pub(crate) fn emit(
     source: SourceBundle,
     warnings: Vec<String>,
     options: crate::CompileOptions,
-    code_hash: &mut dyn FnMut(&str) -> Result<String>,
+    child_code_hash: &mut dyn FnMut(&str) -> Result<String>,
 ) -> Result<ContractJson> {
     let parameters = contract.parameters.clone();
     let entry_source = source.files.get(&source.entry).cloned().unwrap_or_default();
@@ -192,7 +192,7 @@ pub(crate) fn emit(
         .filter_map(|token| Some(token.strip_prefix("<CONTRACT:")?.split_once('(')?.0.into()))
         .collect();
     for name in instantiated {
-        let hash = code_hash(&name)?;
+        let hash = child_code_hash(&name)?;
         json.contracts.insert(name, hash);
     }
     let (source, compiler) = (json.source.take(), json.compiler.take());

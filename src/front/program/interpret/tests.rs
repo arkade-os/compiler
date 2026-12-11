@@ -28,7 +28,7 @@ fn entry_functions(program: &Program, file: super::super::FileId) -> Vec<DefId> 
 }
 
 fn function_named(analysis: &Analysis, name: &str) -> DefId {
-    let (program, file) = analysis.program().expect("the source checks");
+    let (program, file) = analysis.hir().expect("the source checks");
     let functions = entry_functions(program, file).into_iter();
     let mut named = functions.filter(|&f| program.defs[f].name == name);
     named.next().expect("the function is declared")
@@ -47,7 +47,7 @@ fn number(n: i128) -> Item {
 }
 
 fn verdict(analysis: &Analysis, function: &str, constructor: &[Item], witness: &[Item]) -> Verdict {
-    let (program, file) = analysis.program().expect("the source checks");
+    let (program, file) = analysis.hir().expect("the source checks");
     let owner = program.files[file].contract.expect("a contract");
     let parameters = program.children(owner, DefKind::Parameter);
     let constructor = parameters
@@ -438,7 +438,7 @@ fn vectors(
     artifact: &ContractJson,
     coverage: &mut Coverage,
 ) -> Vec<Vector> {
-    let Some((program, file)) = analysis.program() else {
+    let Some((program, file)) = analysis.hir() else {
         return Vec::new();
     };
     let Some(owner) = program.files[file].contract else {

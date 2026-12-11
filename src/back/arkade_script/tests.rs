@@ -218,7 +218,7 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
                 continue;
             }
             let analysis = pipeline::analyze_file(&path, &[], false);
-            let Some((program, file)) = analysis.program() else {
+            let Some((program, file)) = analysis.hir() else {
                 continue;
             };
             let module = lowering::lower(program, file)

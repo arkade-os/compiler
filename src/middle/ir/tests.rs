@@ -254,7 +254,7 @@ fn lowered_examples_verify() {
                 continue;
             }
             let analysis = pipeline::analyze_file(&path, &[], false);
-            let Some((program, file)) = analysis.program() else {
+            let Some((program, file)) = analysis.hir() else {
                 continue;
             };
             if let Ok(module) = lowering::lower(program, file) {
@@ -413,7 +413,7 @@ fn a_helper_is_a_function_whose_code_after_an_early_return_is_the_other_arm() {
 #[test]
 fn a_child_contract_is_a_deploy_time_program_of_version_1() {
     let analysis = pipeline::analyze_file(Path::new("examples/htlc/htlc.ark"), &[], false);
-    let (program, file) = analysis.program().expect("htlc type-checks");
+    let (program, file) = analysis.hir().expect("htlc type-checks");
     let lowered = lowering::lower(program, file).expect("htlc lowers").print();
     for line in ["bytes32 = contract SingleSig(<receiver>)", "OP_EQUAL"] {
         assert!(lowered.contains(line), "{line}\n{lowered}");

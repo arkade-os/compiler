@@ -87,7 +87,7 @@ impl Analysis {
 
     /// The HIR of every file loaded, and the entry file's id, when every file checked.
     #[cfg_attr(not(test), expect(dead_code, reason = "emission reads the IR next"))]
-    pub(crate) fn program(&self) -> Option<(&program::Program, program::FileId)> {
+    pub(crate) fn hir(&self) -> Option<(&program::Program, program::FileId)> {
         let program = &self.loaded.as_ref().ok()?.program;
         Some((program, program.file(&self.entry)?))
     }
@@ -176,7 +176,7 @@ impl Analysis {
             .map_err(|error| error.diagnostics(&self.entry))?;
         let mut contracts = BTreeMap::new();
         let artifact = loaded
-            .emit(
+            .compile_entry(
                 &self.entry,
                 &self.sources,
                 &self.paths,
@@ -185,9 +185,11 @@ impl Analysis {
                 &mut contracts,
             )
             .map_err(|error| match error {
-                EmitError::Entry(error) => vec![Diagnostic::error(&self.entry, error.to_string())],
-                EmitError::Lints(errors) => errors,
-                EmitError::Code(error) => vec![error.diagnostic(&self.entry)],
+                EmitError::NotDeployable(error) => {
+                    vec![Diagnostic::error(&self.entry, error.to_string())]
+                }
+                EmitError::DeniedLints(errors) => errors,
+                EmitError::Codegen(error) => vec![error.diagnostic(&self.entry)],
             })?;
         let mut contracts: Vec<_> = contracts.into_values().collect();
         contracts.sort_by(|a, b| a.name.cmp(&b.name));
@@ -206,7 +208,7 @@ impl Analysis {
             .as_ref()
             .map_err(|error| error.message(&self.sources))?;
         loaded
-            .emit(
+            .compile_entry(
                 &self.entry,
                 &self.sources,
                 &self.paths,
@@ -215,9 +217,9 @@ impl Analysis {
                 &mut BTreeMap::new(),
             )
             .map_err(|error| match error {
-                EmitError::Entry(error) => format!("{}: {error}", self.entry),
-                EmitError::Lints(errors) => render(&errors, &self.sources),
-                EmitError::Code(error) => {
+                EmitError::NotDeployable(error) => format!("{}: {error}", self.entry),
+                EmitError::DeniedLints(errors) => render(&errors, &self.sources),
+                EmitError::Codegen(error) => {
                     let file = error.file.as_deref().unwrap_or(&self.entry);
                     let source = self.sources.get(file).map_or("", String::as_str);
                     let message = diagnostics::located(&error.to_string(), error.span, source);
@@ -361,7 +363,7 @@ fn bundle_paths(
     included: &HashMap<String, String>,
     loaded: &ModuleGraph,
 ) -> Result<BTreeMap<String, String>, LoadFailure> {
-    let paths = bundle_keys(entry, sources, included);
+    let paths = bundle_paths_unchecked(entry, sources, included);
     if !included.is_empty() {
         // The file each bundle path holds, the entry's first.
         let mut files = BTreeMap::from([(paths[entry].clone(), entry.to_string())]);
@@ -400,7 +402,7 @@ fn bundle_paths(
 }
 
 /// [`bundle_paths`] without the check, with the platform's separators.
-pub(super) fn bundle_keys(
+pub(super) fn bundle_paths_unchecked(
     entry: &str,
     sources: &BTreeMap<String, String>,
     included: &HashMap<String, String>,

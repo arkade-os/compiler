@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem;
 
-use super::analysis::{bundle_keys, render};
+use super::analysis::{bundle_paths_unchecked, render};
 use super::codegen;
 use crate::diagnostics::{self, Diagnostic, Severity, Span};
 use crate::error::{CompileError, InternalError};
@@ -19,16 +19,16 @@ use crate::products::artifact::{ContractJson, SourceBundle};
 
 pub(super) enum EmitError {
     /// The entry declares no contract to compile, as a library or an abstract contract does.
-    Entry(LoadError),
-    Lints(Vec<Diagnostic>),
-    Code(CompileError),
+    NotDeployable(LoadError),
+    DeniedLints(Vec<Diagnostic>),
+    Codegen(CompileError),
 }
 
 impl ModuleGraph {
     /// `files` are the sources of the modules `entry` reaches, `paths` their bundle paths where
     /// those differ, and `contracts` the artifact of each contract compiled so far for this
     /// artifact, by path.
-    pub(super) fn emit(
+    pub(super) fn compile_entry(
         &self,
         entry: &str,
         files: &BTreeMap<String, String>,
@@ -40,10 +40,10 @@ impl ModuleGraph {
         let root = &self.modules[entry];
         let contract = root.merged.as_ref().unwrap_or(&root.contract);
         if root.contract.is_library {
-            return Err(EmitError::Entry(LoadError::LibraryEntry));
+            return Err(EmitError::NotDeployable(LoadError::LibraryEntry));
         }
         if root.contract.is_abstract {
-            return Err(EmitError::Entry(LoadError::AbstractEntry));
+            return Err(EmitError::NotDeployable(LoadError::AbstractEntry));
         }
         let lints = self.lint_diagnostics(entry, levels, files);
         let denied: Vec<_> = lints
@@ -52,7 +52,7 @@ impl ModuleGraph {
             .cloned()
             .collect();
         if !denied.is_empty() {
-            return Err(EmitError::Lints(denied));
+            return Err(EmitError::DeniedLints(denied));
         }
         let bundled = |path: &str| paths.get(path).cloned().unwrap_or_else(|| path.to_string());
         let bundle = SourceBundle {
@@ -77,11 +77,11 @@ impl ModuleGraph {
             })
             .collect();
         let file = self.program.file(entry).ok_or_else(|| {
-            EmitError::Code(CompileError::from(InternalError::ContractNotLoaded {
+            EmitError::Codegen(CompileError::from(InternalError::ContractNotLoaded {
                 name: entry.to_string(),
             }))
         })?;
-        codegen::emit(
+        codegen::build_artifact(
             &self.program,
             file,
             contract,
@@ -92,14 +92,14 @@ impl ModuleGraph {
             &mut |name| {
                 let hash = match root.names.get(name) {
                     Some((path, _)) => {
-                        self.code_hash(path, files, paths, options, levels, contracts)
+                        self.compile_child(path, files, paths, options, levels, contracts)
                     }
                     None => Err(InternalError::ContractNotLoaded {
                         name: name.to_string(),
                     }
                     .into()),
                 };
-                hash.map_err(|error| match instantiation(contract, name) {
+                hash.map_err(|error| match first_new_site(contract, name) {
                     Some((span, file)) if error.span.is_none() => CompileError {
                         file,
                         ..error.at(span)
@@ -109,13 +109,13 @@ impl ModuleGraph {
             },
         )
         .and_then(|mut json| restore_declared_names(root, &mut json).map(|()| json))
-        .map_err(EmitError::Code)
+        .map_err(EmitError::Codegen)
     }
 
     /// The `codeHash` of the contract declared in `path`, compiled as the entry from the files it
     /// reaches, failing where that compilation fails, with its artifact kept in `contracts` by
     /// path. Imports are acyclic and a contract cannot instantiate itself, so the recursion ends.
-    fn code_hash(
+    fn compile_child(
         &self,
         path: &str,
         files: &BTreeMap<String, String>,
@@ -159,7 +159,7 @@ impl ModuleGraph {
         let paths = match paths.is_empty() {
             true => BTreeMap::new(),
             false => {
-                let keys: BTreeMap<_, _> = bundle_keys(path, &reached, &included)
+                let keys: BTreeMap<_, _> = bundle_paths_unchecked(path, &reached, &included)
                     .into_iter()
                     .map(|(path, bundled)| (path, bundled.replace('\\', "/")))
                     .collect();
@@ -186,11 +186,11 @@ impl ModuleGraph {
                 Err(format!("{file}: {message}"))
             }
             None => self
-                .emit(path, &reached, &paths, options, levels, contracts)
+                .compile_entry(path, &reached, &paths, options, levels, contracts)
                 .map_err(|error| match error {
-                    EmitError::Entry(error) => format!("{path}: {error}"),
-                    EmitError::Lints(errors) => render(&errors, files),
-                    EmitError::Code(error) => {
+                    EmitError::NotDeployable(error) => format!("{path}: {error}"),
+                    EmitError::DeniedLints(errors) => render(&errors, files),
+                    EmitError::Codegen(error) => {
                         let file = error.file.as_deref().unwrap_or(path);
                         let source = files.get(file).map_or("", String::as_str);
                         let message = diagnostics::located(&error.to_string(), error.span, source);
@@ -281,8 +281,8 @@ fn restore_declared_names(
 }
 
 /// The span of the first `new name(...)` in the functions `contract` compiles, own or inherited:
-/// its spend paths, then the helpers they call; with the file an inherited one is in.
-fn instantiation(contract: &Contract, name: &str) -> Option<(Span, Option<String>)> {
+/// its spending paths, then the helpers they call; with the file an inherited one is in.
+fn first_new_site(contract: &Contract, name: &str) -> Option<(Span, Option<String>)> {
     let mut compiled: Vec<_> = (contract.functions.iter())
         .filter(|f| contract.has_own_script(f))
         .collect();
