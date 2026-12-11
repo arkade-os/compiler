@@ -523,10 +523,7 @@ impl<'a> Flows<'a> {
         let nesting = self.nesting(body, statements);
         if nesting > MAX_NESTING {
             let function = self.name(visiting[0]);
-            return Err(ValidationError::NestingLimit {
-                function,
-                depth: nesting,
-            });
+            return Err(ValidationError::NestingLimit { function });
         }
         self.nesting.insert(function, nesting);
         let flow = self.block(body, statements, Paths::UNENFORCED);
