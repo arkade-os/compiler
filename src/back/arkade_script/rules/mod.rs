@@ -1,10 +1,11 @@
 //! The peephole rules of Arkade Script, tried table by table and in order within each.
 
-mod curated;
+mod algebra;
+mod shuffles;
 
 use crate::back::stack_machine::peephole::Rule;
 
-pub const TABLES: &[&[Rule]] = &[curated::RULES];
+pub const TABLES: &[&[Rule]] = &[shuffles::RULES, algebra::RULES];
 
 #[cfg(test)]
 mod tests {
