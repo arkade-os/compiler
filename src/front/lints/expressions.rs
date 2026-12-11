@@ -81,13 +81,15 @@ impl Visitor for Expressions<'_> {
             Expr::Builtin { builtin, args }
                 if matches!(
                     builtin.id,
-                    BuiltinId::Sha256
+                    BuiltinId::Sha1
+                        | BuiltinId::Sha256
                         | BuiltinId::Sha256Initialize
                         | BuiltinId::Sha256Update
                         | BuiltinId::Sha256Finalize
                         | BuiltinId::Hash256
                         | BuiltinId::Hash160
                         | BuiltinId::Ripemd160
+                        | BuiltinId::Digest
                 ) =>
             {
                 for &data in args {
