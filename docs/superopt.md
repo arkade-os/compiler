@@ -15,6 +15,7 @@ cargo run --release --manifest-path tools/superopt/Cargo.toml -- learn --max-len
 cargo run --release --manifest-path tools/superopt/Cargo.toml -- check "OP_0 OP_ADD" ""
 cargo run --release --manifest-path tools/superopt/Cargo.toml -- optimize "OP_2 OP_PICK OP_2 OP_PICK"
 cargo run --release --manifest-path tools/superopt/Cargo.toml -- harvest examples/*/*.ark tests/e2e/contracts/*.ark
+cargo run --release --manifest-path tools/superopt/Cargo.toml -- gap examples/*/*.ark tests/e2e/contracts/*.ark
 ```
 
 - `learn` lists every rewrite from a script of at most `--max-len` bytes to a shorter one, and
@@ -33,7 +34,17 @@ cargo run --release --manifest-path tools/superopt/Cargo.toml -- harvest example
   it reaches a byte further than `learn` in the same time and rewrites the scripts as the full
   table would. A rewrite listed `0x` matches only once another has been applied.
 
-`learn` and `harvest` take `--jobs` for the number of threads to search and prove on. The
+- `gap` measures how far each straight-line block of the Arkade Script, split at `OP_IF`,
+  `OP_ELSE` and `OP_ENDIF`, is from the fewest bytes that leave the same stack and apply the
+  same opcodes to the same items, in any order. Every opcode but the stack moves is an unknown
+  function, commutative where the compiler says so, so the optimum uses no algebra. An A*
+  search over moves, pushes and those applications finds it, and checks the program it reports
+  by running it symbolically. A block whose search stores `--budget` states reports the best
+  program found and a lower bound instead, which caps the memory a block takes. A placeholder counts as one byte and is pushed no more
+  often than the block pushes it. Blocks over 40 steps, or holding an opcode of no fixed stack
+  effect such as `OP_TUNNEL` or a computed `OP_PICK` depth, are skipped and counted.
+
+`learn`, `harvest` and `gap` take `--jobs` for the number of threads to search and prove on. The
 output is the same for any number.
 
 They also take `--record FILE`, which appends the proven rewrites of the run to the file, one
