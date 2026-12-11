@@ -4,7 +4,7 @@ use super::{layout, unsupported, Lowerer, Result, Tree};
 use crate::front::constants;
 use crate::front::program::body::{Expr, ExprId, Res};
 use crate::front::program::ty::Ty as HirTy;
-use crate::front::program::DefKind;
+use crate::front::program::{Binding, DefKind};
 use crate::front::syntax::ast::{AssetLookupSource, GroupIOSource};
 use crate::language::builtins::{Builtin, BuiltinId, Lowering};
 use crate::language::properties::{
@@ -218,9 +218,17 @@ impl Lowerer<'_, '_> {
                         _ => unsupported("a constant without a value"),
                     }
                 }
-                Res::Def(_) => {
+                Res::Def(def) => {
+                    let mut written = place.written.clone();
+                    match self.instance().and_then(|i| i.bindings.get(&def)) {
+                        Some(Binding::Value(value)) => return Ok(vec![value.clone()]),
+                        Some(Binding::Parameter(own)) => {
+                            written.root = self.program.defs[*own].name.clone();
+                        }
+                        None => {}
+                    }
                     let layout = layout(self.program, &self.types.exprs[&arg])?;
-                    let names = super::names(&place.written.key(), &layout);
+                    let names = super::names(&written.key(), &layout);
                     Ok(names.iter().map(|name| format!("<{name}>")).collect())
                 }
                 _ => unsupported("a child contract argument known only when spending"),
