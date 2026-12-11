@@ -333,14 +333,9 @@ mod tests {
                 Lowering::Opcodes(opcodes) | Lowering::Check(opcodes) => Some(opcodes),
                 _ => None,
             });
-        let binary = BinaryOperator::ALL.map(BinaryOperator::opcodes);
-        let unary = [
-            UnaryOperator::Neg,
-            UnaryOperator::Not,
-            UnaryOperator::Invert,
-        ]
-        .map(UnaryOperator::opcode);
-        for opcode in builtins.chain(binary).flatten().chain(&unary) {
+        let binary = BinaryOperator::ALL.iter().map(|op| op.opcodes());
+        let unary = UnaryOperator::ALL.iter().map(|op| op.opcode());
+        for opcode in builtins.chain(binary).flatten().copied().chain(unary) {
             assert!(opcode.stack_effect().is_some(), "{opcode}");
         }
     }

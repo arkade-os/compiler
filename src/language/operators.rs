@@ -23,76 +23,63 @@ pub enum OperatorClass {
     Logical,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BinaryOperator {
-    Mul,
-    Div,
-    Rem,
-    Add,
-    Sub,
-    Shl,
-    Shr,
-    BitAnd,
-    BitXor,
-    BitOr,
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-    And,
-    Or,
+/// Declares an operator enum, `ALL` its variants, and `describe`, which gives each variant's row.
+macro_rules! operators {
+    ($name:ident -> $row:ty { $($(#[$meta:meta])* $op:ident => $describe:expr,)+ }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum $name {
+            $($(#[$meta])* $op,)+
+        }
+
+        impl $name {
+            #[allow(dead_code, reason = "only tests list the unary operators")]
+            pub(crate) const ALL: &'static [Self] = &[$(Self::$op),+];
+
+            fn describe(self) -> $row {
+                match self {
+                    $(Self::$op => $describe,)+
+                }
+            }
+        }
+    };
+}
+
+// Symbol, class, and the opcodes emitted after both operands. Logical operators emit none here:
+// they lower to a branch.
+operators! {
+    BinaryOperator -> (&'static str, OperatorClass, &'static [Opcode]) {
+        Mul => ("*", OperatorClass::Arithmetic, &[Opcode::Mul]),
+        Div => ("/", OperatorClass::Arithmetic, &[Opcode::Div]),
+        /// Truncated: the result takes the sign of the dividend.
+        Rem => ("%", OperatorClass::Arithmetic, &[Opcode::Mod]),
+        Add => ("+", OperatorClass::Arithmetic, &[Opcode::Add]),
+        Sub => ("-", OperatorClass::Arithmetic, &[Opcode::Sub]),
+        Shl => ("<<", OperatorClass::Shift, &[Opcode::LShift]),
+        Shr => (">>", OperatorClass::Shift, &[Opcode::RShift]),
+        BitAnd => ("&", OperatorClass::Bytewise, &[Opcode::And]),
+        BitXor => ("^", OperatorClass::Bytewise, &[Opcode::Xor]),
+        BitOr => ("|", OperatorClass::Bytewise, &[Opcode::Or]),
+        Eq => ("==", OperatorClass::Equality, &[Opcode::Equal]),
+        Ne => ("!=", OperatorClass::Equality, &[Opcode::Equal, Opcode::Not]),
+        Lt => ("<", OperatorClass::Ordering, &[Opcode::LessThan]),
+        Le => ("<=", OperatorClass::Ordering, &[Opcode::LessThanOrEqual]),
+        Gt => (">", OperatorClass::Ordering, &[Opcode::GreaterThan]),
+        Ge => (">=", OperatorClass::Ordering, &[Opcode::GreaterThanOrEqual]),
+        And => ("&&", OperatorClass::Logical, &[]),
+        Or => ("||", OperatorClass::Logical, &[]),
+    }
+}
+
+// Symbol, operand and result type, and opcode.
+operators! {
+    UnaryOperator -> (&'static str, &'static str, Opcode) {
+        Neg => ("-", "int", Opcode::Negate),
+        Not => ("!", "bool", Opcode::Not),
+        Invert => ("~", "bytes", Opcode::Invert),
+    }
 }
 
 impl BinaryOperator {
-    pub(crate) const ALL: [Self; 18] = [
-        Self::Mul,
-        Self::Div,
-        Self::Rem,
-        Self::Add,
-        Self::Sub,
-        Self::Shl,
-        Self::Shr,
-        Self::BitAnd,
-        Self::BitXor,
-        Self::BitOr,
-        Self::Eq,
-        Self::Ne,
-        Self::Lt,
-        Self::Le,
-        Self::Gt,
-        Self::Ge,
-        Self::And,
-        Self::Or,
-    ];
-
-    /// Symbol, class, and the opcodes emitted after both operands. Logical
-    /// operators emit none here: they lower to a branch.
-    fn describe(self) -> (&'static str, OperatorClass, &'static [Opcode]) {
-        match self {
-            Self::Mul => ("*", OperatorClass::Arithmetic, &[Opcode::Mul]),
-            Self::Div => ("/", OperatorClass::Arithmetic, &[Opcode::Div]),
-            // Truncated: the result takes the sign of the dividend.
-            Self::Rem => ("%", OperatorClass::Arithmetic, &[Opcode::Mod]),
-            Self::Add => ("+", OperatorClass::Arithmetic, &[Opcode::Add]),
-            Self::Sub => ("-", OperatorClass::Arithmetic, &[Opcode::Sub]),
-            Self::Shl => ("<<", OperatorClass::Shift, &[Opcode::LShift]),
-            Self::Shr => (">>", OperatorClass::Shift, &[Opcode::RShift]),
-            Self::BitAnd => ("&", OperatorClass::Bytewise, &[Opcode::And]),
-            Self::BitXor => ("^", OperatorClass::Bytewise, &[Opcode::Xor]),
-            Self::BitOr => ("|", OperatorClass::Bytewise, &[Opcode::Or]),
-            Self::Eq => ("==", OperatorClass::Equality, &[Opcode::Equal]),
-            Self::Ne => ("!=", OperatorClass::Equality, &[Opcode::Equal, Opcode::Not]),
-            Self::Lt => ("<", OperatorClass::Ordering, &[Opcode::LessThan]),
-            Self::Le => ("<=", OperatorClass::Ordering, &[Opcode::LessThanOrEqual]),
-            Self::Gt => (">", OperatorClass::Ordering, &[Opcode::GreaterThan]),
-            Self::Ge => (">=", OperatorClass::Ordering, &[Opcode::GreaterThanOrEqual]),
-            Self::And => ("&&", OperatorClass::Logical, &[]),
-            Self::Or => ("||", OperatorClass::Logical, &[]),
-        }
-    }
-
     pub fn symbol(self) -> &'static str {
         self.describe().0
     }
@@ -124,7 +111,7 @@ impl BinaryOperator {
     }
 
     pub(crate) fn from_symbol(symbol: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|op| op.symbol() == symbol)
+        Self::ALL.iter().copied().find(|op| op.symbol() == symbol)
     }
 }
 
@@ -134,23 +121,7 @@ impl fmt::Display for BinaryOperator {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnaryOperator {
-    Neg,
-    Not,
-    Invert,
-}
-
 impl UnaryOperator {
-    /// Symbol, operand and result type, and opcode.
-    fn describe(self) -> (&'static str, &'static str, Opcode) {
-        match self {
-            Self::Neg => ("-", "int", Opcode::Negate),
-            Self::Not => ("!", "bool", Opcode::Not),
-            Self::Invert => ("~", "bytes", Opcode::Invert),
-        }
-    }
-
     pub fn symbol(self) -> &'static str {
         self.describe().0
     }
@@ -170,7 +141,7 @@ mod tests {
 
     #[test]
     fn every_operator_has_a_unique_symbol_that_round_trips() {
-        for op in BinaryOperator::ALL {
+        for &op in BinaryOperator::ALL {
             assert_eq!(BinaryOperator::from_symbol(op.symbol()), Some(op));
             assert_eq!(
                 op.opcodes().is_empty(),
