@@ -17,6 +17,8 @@ pub(crate) struct Strategy {
     pub(crate) hold_dying: bool,
     /// Every constant is pushed at each use, which no copy of it then holds the stack for.
     pub(crate) repush: bool,
+    /// Roots are taken cheapest first from the stack at hand rather than in source order.
+    pub(crate) greedy: bool,
 }
 
 impl Strategy {
@@ -26,16 +28,26 @@ impl Strategy {
         nested: false,
         hold_dying: true,
         repush: false,
+        greedy: false,
     };
 }
 
 pub(crate) fn strategies(repush: bool) -> impl Iterator<Item = Strategy> {
-    (0..8).map(move |bits| Strategy {
+    let fixed = (0..8).map(move |bits| Strategy {
         dfs: bits & 1 != 0,
         nested: bits & 2 != 0,
         hold_dying: bits & 4 != 0,
         repush,
-    })
+        greedy: false,
+    });
+    let greedy = (0..4).map(move |bits| Strategy {
+        dfs: true,
+        nested: bits & 1 != 0,
+        hold_dying: bits & 2 != 0,
+        repush,
+        greedy: true,
+    });
+    fixed.chain(greedy)
 }
 
 /// Single-result opcodes whose result one opcode in the same region uses once.

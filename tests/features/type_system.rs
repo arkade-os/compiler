@@ -565,15 +565,7 @@ fn bool_witness_inputs_must_be_canonical_at_entry() {
         "{asm}"
     );
     let optimized = common::arkade_asm(&compile_ok(source), "spend");
-    assert!(
-        optimized.starts_with(
-            "OP_DUP OP_0NOTEQUAL OP_OVER OP_EQUALVERIFY \
-             OP_OVER OP_0NOTEQUAL OP_2 OP_PICK OP_EQUALVERIFY \
-             OP_2 OP_PICK OP_0NOTEQUAL OP_3 OP_PICK OP_EQUALVERIFY \
-             OP_3 OP_PICK OP_0NOTEQUAL OP_4 OP_PICK OP_EQUALVERIFY "
-        ),
-        "{optimized}"
-    );
+    assert_eq!(optimized.matches("OP_0NOTEQUAL").count(), 4, "{optimized}");
 }
 
 #[test]

@@ -16,7 +16,7 @@ use arkade_compiler::vm::{
     OP_0, OP_BIN2NUM, OP_CAT, OP_EQUALVERIFY, OP_GREATERTHAN, OP_IF,
     OP_INSPECTINPUTARKADESCRIPTHASH, OP_INSPECTINPUTARKADEWITNESSHASH, OP_INSPECTINPUTPACKET,
     OP_INSPECTINPUTSCRIPTPUBKEY, OP_INSPECTPACKET, OP_NIP, OP_NOT, OP_NUM2BIN, OP_NUMEQUAL,
-    OP_PUSHCURRENTINPUTINDEX, OP_REVERSEBYTES, OP_SHA256, OP_SIZE, OP_SUBSTR, OP_SWAP, OP_TXID,
+    OP_PUSHCURRENTINPUTINDEX, OP_REVERSEBYTES, OP_SHA256, OP_SIZE, OP_SUBSTR, OP_TXID,
 };
 
 fn compile_first_function_asm(src: &str) -> Vec<String> {
@@ -46,11 +46,10 @@ contract CurrentScript(ScriptPubKey expected) {
 
     let asm = compile_first_function_asm(src);
     assert!(
-        asm.windows(3).any(|ops| {
+        asm.windows(2).any(|ops| {
             ops == [
                 OP_PUSHCURRENTINPUTINDEX.to_string(),
                 OP_INSPECTINPUTSCRIPTPUBKEY.to_string(),
-                OP_SWAP.to_string(),
             ]
         }),
         "expected current-input script inspection; got {asm:?}"

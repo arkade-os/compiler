@@ -272,6 +272,7 @@ impl Scheduler<'_> {
             spent: Vec::new(),
             hold_dying: false,
             repush: self.repush,
+            greedy: false,
             cost: self.cost,
         };
         let mut out = Block::new();

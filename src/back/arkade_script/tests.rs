@@ -34,6 +34,24 @@ fn spend(module: &Module) -> &Function {
     module.functions.iter().next().expect("a function").1
 }
 
+/// The shortest schedule in a fixed instruction order, for tests of a shape greedy may reorder.
+fn fixed_order(function: &Function) -> Block {
+    let fixed = strategies(false).filter(|strategy| !strategy.greedy);
+    let blocks = fixed.map(|strategy| {
+        let block = schedule(function, strategy, &size_after_peephole).expect("schedules");
+        peephole(block, rules::TABLES)
+    });
+    blocks
+        .reduce(|best, block| {
+            if size(&block) < size(&best) {
+                block
+            } else {
+                best
+            }
+        })
+        .expect("a fixed order")
+}
+
 fn ops(opcodes: &[Opcode]) -> Block {
     opcodes.iter().map(|&opcode| Item::Op(opcode)).collect()
 }
@@ -436,10 +454,7 @@ fn the_operand_of_op_size_is_moved_not_copied() {
 fn a_fused_equality_takes_its_operands_in_either_order() {
     let source = "contract C() { function spend(int a, bool f) { require(f); require(a > 1); } }";
     let module = module(source);
-    let script = compile(spend(&module), CompileOptions::default())
-        .unwrap()
-        .block;
-    let printed = print(&script);
+    let printed = print(&fixed_order(spend(&module)));
     assert!(
         printed.starts_with("OP_OVER OP_0NOTEQUAL OP_2 OP_PICK OP_EQUALVERIFY"),
         "{printed}"
@@ -762,11 +777,7 @@ fn an_operand_computed_once_is_computed_where_its_user_takes_it() {
         require(!((-9 - 2) == (c + b))); require(!(a >= 0));
     } }";
     let module = module(source);
-    let printed = print(
-        &compile(spend(&module), CompileOptions::default())
-            .unwrap()
-            .block,
-    );
+    let printed = print(&fixed_order(spend(&module)));
     assert!(
         printed.starts_with("-11 OP_2SWAP OP_ADD OP_NUMEQUAL"),
         "{printed}"

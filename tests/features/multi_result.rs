@@ -63,7 +63,8 @@ fn contract_instances_return_versioned_scripts() {
                 .expect("script equality compares the program and version");
             let asm = arkade_asm_tokens(&output, "spend");
             assert!(asm.iter().any(|op| op == "<CONTRACT:D()>"), "{asm:?}");
-            assert!(asm.windows(2).any(|w| w == [OP_1, OP_NUMEQUAL]), "{asm:?}");
+            let version = |w: &[String]| w[0] == OP_1 && w[1].starts_with(OP_NUMEQUAL);
+            assert!(asm.windows(2).any(version), "{asm:?}");
             assert_eq!(
                 [[OP_EQUAL, OP_EQUALVERIFY], [OP_NUMEQUAL, OP_NUMEQUALVERIFY]]
                     .map(|ops| asm.iter().filter(|op| ops.contains(&op.as_str())).count()),

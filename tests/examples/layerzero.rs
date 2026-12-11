@@ -5,7 +5,7 @@ use arkade_compiler::vm::{
     OP_INSPECTASSETGROUPSUM, OP_INSPECTINASSETLOOKUP, OP_INSPECTINPUTARKADESCRIPTHASH,
     OP_INSPECTINPUTPACKET, OP_INSPECTINPUTSCRIPTPUBKEY, OP_INSPECTOUTASSETLOOKUP,
     OP_INSPECTOUTPUTSCRIPTPUBKEY, OP_INSPECTPACKET, OP_NUMEQUALVERIFY, OP_PUSHCURRENTINPUTINDEX,
-    OP_ROT, OP_SHA256, OP_SUBSTR,
+    OP_SHA256, OP_SUBSTR,
 };
 use std::fs;
 
@@ -27,16 +27,15 @@ fn arkade_script_asm<'a>(output: &'a ContractJson, name: &str) -> &'a [String] {
 /// Continuation compares both the output program and version with the current input.
 fn has_self_continuation(asm: &[String]) -> bool {
     asm.windows(8).any(|w| {
-        w == [
-            OP_INSPECTOUTPUTSCRIPTPUBKEY,
-            OP_PUSHCURRENTINPUTINDEX,
-            OP_INSPECTINPUTSCRIPTPUBKEY,
-            "OP_3",
-            "OP_ROLL",
-            OP_ROT,
-            OP_EQUALVERIFY,
-            OP_NUMEQUALVERIFY,
-        ]
+        let compared = |op: &str| w[3..].iter().any(|item| item == op);
+        w[..3]
+            == [
+                OP_INSPECTOUTPUTSCRIPTPUBKEY,
+                OP_PUSHCURRENTINPUTINDEX,
+                OP_INSPECTINPUTSCRIPTPUBKEY,
+            ]
+            && compared(OP_EQUALVERIFY)
+            && compared(OP_NUMEQUALVERIFY)
     })
 }
 

@@ -54,7 +54,8 @@ pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Sc
 /// order overflows.
 pub(crate) fn cheapest(function: &Function, repush: bool) -> Result<Block, String> {
     let mut best: Option<(usize, Block)> = None;
-    for strategy in stack_layout::strategies(repush) {
+    let choice = stack_layout::greedy_applies(function);
+    for strategy in stack_layout::strategies(repush).filter(|s| choice || !s.greedy) {
         let block = match stack_layout::schedule(function, strategy, &size_after_peephole) {
             Err(error) if error == OVERFLOW => continue,
             block => peephole::peephole(block?, rules::TABLES),

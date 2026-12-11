@@ -13,10 +13,12 @@ use crate::vm::limits::MAX_STACK_ITEMS;
 use crate::vm::Literal;
 use crate::vm::Opcode;
 
+mod greedy;
 mod joins;
 mod ordering;
 mod shuffling;
 
+pub(crate) use greedy::applies as greedy_applies;
 use ordering::{count_uses, nestable};
 pub(crate) use ordering::{inst_order, strategies, Strategy};
 
@@ -55,10 +57,14 @@ pub(crate) fn schedule(function: &Function, strategy: Strategy, cost: SizeFn) ->
         spent: Vec::new(),
         hold_dying: strategy.hold_dying,
         repush: strategy.repush,
+        greedy: strategy.greedy,
         cost,
     };
     let mut out = Block::new();
-    let insts = inst_order(function, function.body, strategy.dfs);
+    let insts = match strategy.greedy {
+        true => scheduler.greedy_prefix(function.body, &mut out)?,
+        false => inst_order(function, function.body, strategy.dfs),
+    };
     let (last, body) = match insts.split_last() {
         Some((&last, body)) => (Some(last), body),
         None => (None, &insts[..]),
@@ -99,6 +105,7 @@ pub(super) struct Scheduler<'a> {
     spent: Vec<ValueId>,
     hold_dying: bool,
     repush: bool,
+    greedy: bool,
     cost: SizeFn<'a>,
 }
 
@@ -154,7 +161,11 @@ impl Scheduler<'_> {
     }
 
     fn region(&mut self, region: RegionId, out: &mut Block) -> Result {
-        for inst in inst_order(self.function, region, self.dfs) {
+        let order = match self.greedy {
+            true => self.greedy_prefix(region, out)?,
+            false => inst_order(self.function, region, self.dfs),
+        };
+        for inst in order {
             if !self.nested.contains(&inst) {
                 self.inst(inst, out)?;
             }
