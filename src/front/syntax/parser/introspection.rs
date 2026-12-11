@@ -310,7 +310,7 @@ fn member_path(text: &str, start: usize) -> Expression {
 }
 
 fn operand(pair: &Pair<Rule>) -> Result<Box<Expression>> {
-    expr::parse_general_expression(pair.clone()).map(Box::new)
+    expr::parse_expression(pair.clone()).map(Box::new)
 }
 
 /// A proof message path operand; a lone string literal is checked at compile time, any other
@@ -318,7 +318,7 @@ fn operand(pair: &Pair<Rule>) -> Result<Box<Expression>> {
 fn parse_proof_path(operand: &Pair<Rule>) -> Result<Expression> {
     let literal = expr::lone(operand);
     if literal.as_rule() != Rule::string_literal {
-        return expr::parse_general_expression(operand.clone());
+        return expr::parse_expression(operand.clone());
     }
     let text = expr::parse_string_literal(literal.as_str())?;
     if !is_proof_path(&text) {
@@ -359,7 +359,7 @@ fn parse_tunnel(args: &[Pair<Rule>], span: Span) -> Result<ExprKind> {
         return expr::parse_call("this.tunnel".to_string(), args.to_vec(), span)
             .map(|call| call.kind);
     };
-    let output_index = expr::parse_general_expression(index.clone())?;
+    let output_index = expr::parse_expression(index.clone())?;
     tunnel(output_index, literals, span)
 }
 
@@ -410,7 +410,7 @@ fn tunnel(output_index: Expression, literals: TunnelLiterals, span: Span) -> Res
         .exceptions
         .map(|list| {
             list.into_inner()
-                .map(expr::parse_general_expression)
+                .map(expr::parse_expression)
                 .collect::<Result<Vec<_>, _>>()
         })
         .transpose()?
@@ -445,7 +445,7 @@ pub(crate) fn parse_renewal(args: &[Pair<Rule>], span: Span) -> Result<[Expressi
     };
     let at = |kind| Expression::new(kind, span);
     let window = match window {
-        Some(window) => expr::parse_general_expression(window.clone())?,
+        Some(window) => expr::parse_expression(window.clone())?,
         None => at(ExprKind::Literal(DEFAULT_RENEWAL_WINDOW.to_string())),
     };
     let (builtin, written) = (&builtins::REQUIRE_RENEWAL, window.span);

@@ -1,5 +1,5 @@
 //! The abstract syntax tree of an Arkade Language contract, as the parser builds it.
-//! Constant folding and `types::annotate` rewrite it in place before compilation.
+//! Constant folding and `legacy_ast::annotate` rewrite it in place before compilation.
 use std::fmt;
 use std::ops::Deref;
 use std::vec;
@@ -736,8 +736,8 @@ pub struct Expression {
     /// Byte ranges of the identifiers the node spells itself, in order: a name's root and
     /// fields, a callee and its owner, an instantiated contract or a struct literal's type.
     /// Empty for nodes the compiler builds.
-    pub(crate) names: Names,
-    /// Set by `types::annotate`; `Unknown` until then.
+    pub(crate) name_spans: Names,
+    /// Set by `legacy_ast::annotate`; `Unknown` until then.
     pub(crate) ty: ArkType,
 }
 
@@ -746,13 +746,13 @@ impl Expression {
         Self {
             kind,
             span,
-            names: Names::default(),
+            name_spans: Names::default(),
             ty: ArkType::Unknown,
         }
     }
 
     pub(crate) fn named(mut self, names: Vec<Span>) -> Self {
-        self.names = names.into();
+        self.name_spans = names.into();
         self
     }
 

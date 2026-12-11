@@ -582,7 +582,7 @@ fn load(
         let source = &source;
         parser::check_pragma(source, env!("CARGO_PKG_VERSION"))
             .map_err(|error| locate(path, source, error, None))?;
-        let pairs = parser::try_parse(source).map_err(|error| {
+        let pairs = parser::parse_pairs(source).map_err(|error| {
             let diagnostic = parser::parse_error_diagnostic(&error, path, source);
             let error = ParseError::Syntax(Box::new(error));
             LoadFailure::Located(Box::new(diagnostic), format!("{path}: {error}"))
@@ -780,8 +780,9 @@ fn load(
                         return Ok(());
                     }
                     if group == &contract.name || visible_contracts.contains(group) {
-                        let names = mem::take(&mut expression.names);
-                        expression.names = library.names.iter().copied().chain(names).collect();
+                        let names = mem::take(&mut expression.name_spans);
+                        expression.name_spans =
+                            library.name_spans.iter().copied().chain(names).collect();
                         expression.kind = ExprKind::Call {
                             name: format!("{group}.controlIs"),
                             args: vec![*asset_id.clone()],

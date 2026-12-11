@@ -216,10 +216,9 @@ fn parse_tap_check(pair: Pair<Rule>) -> Result<TapCheck> {
                 HashFn::parse(fn_name).ok_or_else(|| ParseError::UnknownHashFunction {
                     name: fn_name.to_string(),
                 })?;
-            let preimage =
-                expr::parse_general_expression(f_inner.next().ok_or(ParseError::Missing {
-                    part: "hash preimage",
-                })?)?;
+            let preimage = expr::parse_expression(f_inner.next().ok_or(ParseError::Missing {
+                part: "hash preimage",
+            })?)?;
             let hash = inner
                 .next()
                 .ok_or(ParseError::Missing { part: "hash value" })?;
@@ -304,7 +303,7 @@ fn parse_time_operand(call: &str, arg: Pair<Rule>) -> Result<(Expression, Option
         .flatten()
         .find(|p| p.as_rule() == Rule::function_call && p.as_str() == text)
     else {
-        return Ok((expr::parse_general_expression(arg)?, None));
+        return Ok((expr::parse_expression(arg)?, None));
     };
     let mut parts = wrapper.into_inner();
     let unit_name = parts
@@ -328,7 +327,7 @@ fn parse_time_operand(call: &str, arg: Pair<Rule>) -> Result<(Expression, Option
     if parts.next().is_some() {
         return Err(one_argument());
     }
-    Ok((expr::parse_general_expression(value)?, Some(unit)))
+    Ok((expr::parse_expression(value)?, Some(unit)))
 }
 
 /// A `key_expr`: a pubkey binding or `tweak(base, func)`.

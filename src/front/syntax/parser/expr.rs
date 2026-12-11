@@ -28,7 +28,7 @@ pub(crate) fn is_operator_level(rule: Rule) -> bool {
     )
 }
 
-pub(crate) fn parse_general_expression(mut pair: Pair<Rule>) -> Result<Expression> {
+pub(crate) fn parse_expression(mut pair: Pair<Rule>) -> Result<Expression> {
     // Each level of precedence nests a rule, so a lone operand descends without recursing.
     while is_operator_level(pair.as_rule()) {
         let mut inner = pair.clone().into_inner();
@@ -40,13 +40,13 @@ pub(crate) fn parse_general_expression(mut pair: Pair<Rule>) -> Result<Expressio
     match pair.as_rule() {
         rule if is_operator_level(rule) => {
             let mut inner = pair.into_inner();
-            let mut result = parse_general_expression(
+            let mut result = parse_expression(
                 inner
                     .next()
                     .ok_or(ParseError::Empty { what: "expression" })?,
             )?;
             while let Some(op) = inner.next() {
-                let right = parse_general_expression(inner.next().ok_or(ParseError::Missing {
+                let right = parse_expression(inner.next().ok_or(ParseError::Missing {
                     part: "right operand",
                 })?)?;
                 let op = BinaryOperator::from_symbol(op.as_str()).ok_or_else(|| {
@@ -187,7 +187,7 @@ pub(crate) fn parse_primary_expr(pair: Pair<Rule>) -> Result<Expression> {
         }
         rule if is_operator_level(rule) => {
             // An operator level in operand position is a parenthesized subexpression.
-            parse_general_expression(pair)
+            parse_expression(pair)
         }
         Rule::identifier => Ok(Expression::new(
             ExprKind::Name(Path::from_key(pair.as_str())),
@@ -206,7 +206,7 @@ pub(crate) fn parse_primary_expr(pair: Pair<Rule>) -> Result<Expression> {
         Rule::array_literal => Ok(Expression::new(
             ExprKind::ArrayLiteral(
                 pair.into_inner()
-                    .map(parse_general_expression)
+                    .map(parse_expression)
                     .collect::<Result<Vec<_>, _>>()?,
             ),
             span,
@@ -241,10 +241,9 @@ pub(crate) fn parse_primary_expr(pair: Pair<Rule>) -> Result<Expression> {
                             })?
                             .as_str()
                             .to_string();
-                        let value =
-                            parse_general_expression(field.next().ok_or(ParseError::Missing {
-                                part: "struct literal field value",
-                            })?)?;
+                        let value = parse_expression(field.next().ok_or(ParseError::Missing {
+                            part: "struct literal field value",
+                        })?)?;
                         Ok((name, value))
                     })
                     .collect::<Result<Vec<_>>>()?,
@@ -252,7 +251,7 @@ pub(crate) fn parse_primary_expr(pair: Pair<Rule>) -> Result<Expression> {
             span,
         )),
         Rule::empty_list => Err(ParseError::MisplacedEmptyList),
-        Rule::constructor => parse_constructor_to_expression(pair),
+        Rule::constructor => parse_new_contract(pair),
         _ => {
             // Any other rule reads as the path its text spells.
             Ok(Expression::new(
@@ -374,16 +373,16 @@ pub(crate) fn apply_suffixes(
         let member = suffix.name().into_iter();
         let (kind, end, names) = match (suffix, value.kind) {
             (Suffix::Field(field, end), ExprKind::Name(path)) => {
-                let names = value.names.into_iter().chain(member).collect();
+                let names = value.name_spans.into_iter().chain(member).collect();
                 (ExprKind::Name(path.field(*field)), end, names)
             }
             (Suffix::Index(index, end), ExprKind::Name(array)) => {
-                let index = Box::new(parse_general_expression(index.clone())?);
-                (ExprKind::ArrayIndex { array, index }, end, value.names)
+                let index = Box::new(parse_expression(index.clone())?);
+                (ExprKind::ArrayIndex { array, index }, end, value.name_spans)
             }
             (Suffix::Call("controlIs", args, end, _), kind) if plain && args.len() == 1 => {
                 let group = Box::new(Expression { kind, ..value });
-                let asset_id = Box::new(parse_general_expression(args[0].clone())?);
+                let asset_id = Box::new(parse_expression(args[0].clone())?);
                 let kind = ExprKind::GroupControlIs { group, asset_id };
                 (kind, end, member.collect())
             }
@@ -392,7 +391,7 @@ pub(crate) fn apply_suffixes(
             {
                 let span = Span { start, end: *end };
                 let name = format!("{}.{name}", path.root);
-                let names = value.names.into_iter().chain(member).collect();
+                let names = value.name_spans.into_iter().chain(member).collect();
                 (parse_call(name, args.clone(), span)?.kind, end, names)
             }
             (Suffix::Call(name, ..), _) => {
@@ -411,7 +410,7 @@ pub(crate) fn apply_suffixes(
             }
             (Suffix::Index(index, end), kind) => {
                 let value = Box::new(Expression { kind, ..value });
-                let index = Box::new(parse_general_expression(index.clone())?);
+                let index = Box::new(parse_expression(index.clone())?);
                 (
                     ExprKind::IndexAccess { value, index },
                     end,
@@ -422,7 +421,7 @@ pub(crate) fn apply_suffixes(
         // Suffixes after a call apply to a computed value, so they no longer extend a binding path.
         plain &= !matches!(suffix, Suffix::Call(..));
         value = Expression::new(kind, Span { start, end: *end });
-        value.names = names;
+        value.name_spans = names;
     }
     Ok(value)
 }
@@ -434,7 +433,7 @@ pub(crate) fn parse_call(name: String, args: Vec<Pair<Rule>>, span: Span) -> Res
     }
     let args: Vec<Expression> = args
         .into_iter()
-        .map(parse_general_expression)
+        .map(parse_expression)
         .collect::<Result<_, _>>()?;
     let Some(builtin) = builtin else {
         let return_type = None;
@@ -458,7 +457,7 @@ pub(crate) fn parse_call(name: String, args: Vec<Pair<Rule>>, span: Span) -> Res
 }
 
 /// `new Name(args)`, which the compiler lowers to a `<CONTRACT:Name(...)>` placeholder.
-pub(crate) fn parse_constructor_to_expression(pair: Pair<Rule>) -> Result<Expression> {
+pub(crate) fn parse_new_contract(pair: Pair<Rule>) -> Result<Expression> {
     let span: Span = pair.as_span().into();
     let mut inner = pair.into_inner();
 
@@ -485,5 +484,5 @@ pub(crate) fn parse_constructor_to_expression(pair: Pair<Rule>) -> Result<Expres
 }
 
 pub(crate) fn parse_constructor_args(pair: Pair<Rule>) -> Result<Vec<Expression>> {
-    pair.into_inner().map(parse_general_expression).collect()
+    pair.into_inner().map(parse_expression).collect()
 }

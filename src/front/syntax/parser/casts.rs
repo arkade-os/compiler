@@ -19,7 +19,7 @@ pub(crate) fn is_cast(name: &str) -> bool {
 pub(crate) fn parse_cast(target: &str, data_pair: Pair<Rule>, span: Span) -> Result<Expression> {
     let target = target.to_string();
     let text = super::trim_trivia_end(data_pair.as_str());
-    let data = expr::parse_general_expression(data_pair)?;
+    let data = expr::parse_expression(data_pair)?;
     if target == "int"
         && matches!(&data.kind, ExprKind::Literal(lit) if lit.eq_ignore_ascii_case(text))
     {

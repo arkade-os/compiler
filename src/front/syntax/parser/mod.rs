@@ -177,7 +177,7 @@ fn satisfies(operator: &str, wanted: [u64; 3], version: [u64; 3]) -> bool {
 
 #[cfg(test)]
 pub(crate) fn parse_main(source: &str) -> Result<Pairs<'_, Rule>> {
-    try_parse(source).map_err(|error| ParseError::Syntax(Box::new(error)))
+    parse_pairs(source).map_err(|error| ParseError::Syntax(Box::new(error)))
 }
 
 fn too_deep() -> ErrorVariant<Rule> {
@@ -477,7 +477,7 @@ fn rule_term(rule: &Rule) -> Option<String> {
 
 /// The raw pest parse, its error rewritten by `readable_error`, for callers that need the
 /// failure's byte position rather than a rendered message.
-pub(crate) fn try_parse(source: &str) -> Result<Pairs<'_, Rule>, PestError<Rule>> {
+pub(crate) fn parse_pairs(source: &str) -> Result<Pairs<'_, Rule>, PestError<Rule>> {
     // Tracking parse attempts, which only the error message needs, slows every parse, so a
     // failed parse is repeated with it unless it was already on, which an error with attempts
     // shows. The flag is global: only the lock holder turns it on, and back off.
@@ -768,7 +768,7 @@ fn parse_const_decl(pair: Pair<Rule>) -> Result<Constant> {
     let missing = |part| ParseError::Missing { part };
     let const_type = parse_data_type(inner.next().ok_or(missing("constant type"))?);
     let name = inner.next().ok_or(missing("constant name"))?;
-    let value = expr::parse_general_expression(inner.next().ok_or(missing("constant value"))?)?;
+    let value = expr::parse_expression(inner.next().ok_or(missing("constant value"))?)?;
     Ok(Constant {
         name: name.as_str().to_string(),
         const_type,
@@ -888,7 +888,7 @@ fn parse_statement(function_name: &str, pair: Pair<Rule>) -> Result<Vec<LocatedS
                     return Err(ParseError::RequireWithoutCondition { function }.into());
                 }
             };
-            let condition = expr::parse_general_expression(expr)?;
+            let condition = expr::parse_expression(expr)?;
 
             if let Some(text) = inner.next() {
                 message = Some(expr::parse_string_literal(text.as_str())?);
@@ -904,7 +904,7 @@ fn parse_statement(function_name: &str, pair: Pair<Rule>) -> Result<Vec<LocatedS
             names.push(name.as_span().into());
             let name = name.as_str().to_string();
             let value_pair = inner.next().ok_or(missing("value in let binding"))?;
-            let value = expr::parse_general_expression(value_pair)?;
+            let value = expr::parse_expression(value_pair)?;
 
             Statement::LetBinding {
                 name,
@@ -918,14 +918,14 @@ fn parse_statement(function_name: &str, pair: Pair<Rule>) -> Result<Vec<LocatedS
             let (target, target_names) = parse_assignment_target(target)?;
             names = target_names;
             let value_pair = inner.next().ok_or(missing("value in assignment"))?;
-            let value = expr::parse_general_expression(value_pair)?;
+            let value = expr::parse_expression(value_pair)?;
 
             Statement::VarAssign { target, value }
         }
         Rule::if_stmt => {
             let mut inner = pair.into_inner();
             let condition_pair = inner.next().ok_or(missing("condition in if statement"))?;
-            let condition = expr::parse_general_expression(condition_pair)?;
+            let condition = expr::parse_expression(condition_pair)?;
 
             let then_block = inner.next().ok_or(missing("then block in if statement"))?;
             branches.push(then_block.as_span().into());
@@ -963,7 +963,7 @@ fn parse_statement(function_name: &str, pair: Pair<Rule>) -> Result<Vec<LocatedS
                         index_var.as_str().to_string(),
                         value_var.as_str().to_string(),
                     );
-                    let iterable = expr::parse_general_expression(
+                    let iterable = expr::parse_expression(
                         inner.next().ok_or(missing("iterable in for loop"))?,
                     )?;
                     let body = inner.next().ok_or(missing("body in for loop"))?;
@@ -976,9 +976,8 @@ fn parse_statement(function_name: &str, pair: Pair<Rule>) -> Result<Vec<LocatedS
                     }
                 }
                 Rule::for_count_stmt => {
-                    let count = expr::parse_general_expression(
-                        inner.next().ok_or(missing("count in for loop"))?,
-                    )?;
+                    let count =
+                        expr::parse_expression(inner.next().ok_or(missing("count in for loop"))?)?;
                     let body = inner.next().ok_or(missing("body in for loop"))?;
                     let body = parse_block(function_name, body)?;
                     Statement::ForCount { count, body }
@@ -996,8 +995,8 @@ fn parse_statement(function_name: &str, pair: Pair<Rule>) -> Result<Vec<LocatedS
                     };
                     Statement::ForRange {
                         index_var: index_var.as_str().to_string(),
-                        start: Box::new(expr::parse_general_expression(start)?),
-                        end: Box::new(expr::parse_general_expression(end)?),
+                        start: Box::new(expr::parse_expression(start)?),
+                        end: Box::new(expr::parse_expression(end)?),
                         body: parse_block(function_name, body)?,
                     }
                 }
@@ -1046,7 +1045,7 @@ fn parse_statement(function_name: &str, pair: Pair<Rule>) -> Result<Vec<LocatedS
             let value = pair
                 .into_inner()
                 .nth(1)
-                .map(expr::parse_general_expression)
+                .map(expr::parse_expression)
                 .transpose()?;
             Statement::Return(value)
         }
@@ -1060,7 +1059,7 @@ fn parse_statement(function_name: &str, pair: Pair<Rule>) -> Result<Vec<LocatedS
                 Some(value) => Statement::LetBinding {
                     name,
                     declared_type: Some(declared_type),
-                    value: expr::parse_general_expression(value)?,
+                    value: expr::parse_expression(value)?,
                 },
                 None => Statement::Declaration {
                     name,
@@ -1085,12 +1084,12 @@ fn parse_assignment_target(pair: Pair<Rule>) -> Result<(AssignmentTarget, Vec<Sp
     Ok(match expr::parse_property_access(pair)? {
         Expression {
             kind: ExprKind::Name(path),
-            names,
+            name_spans: names,
             ..
         } => (AssignmentTarget::Binding(path), names.to_vec()),
         Expression {
             kind: ExprKind::ArrayIndex { array, index },
-            names,
+            name_spans: names,
             ..
         } => (
             AssignmentTarget::ArrayIndex { array, index },
