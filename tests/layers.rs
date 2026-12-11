@@ -8,7 +8,7 @@ use std::path::Path;
 const LAYERS: &[(&str, usize)] = &[
     ("support", 0),
     ("diagnostics", 0),
-    ("session", 0),
+    ("options", 0),
     ("vm", 1),
     ("language", 2),
     ("front", 4),

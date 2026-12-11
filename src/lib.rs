@@ -10,9 +10,9 @@ mod error;
 mod front;
 mod language;
 mod middle;
+mod options;
 mod pipeline;
 mod products;
-mod session;
 mod support;
 pub mod vm;
 
@@ -31,9 +31,9 @@ pub use back::stack_machine::peephole::{Domain, Rule};
 pub use diagnostics::{Diagnostic, Severity, Span};
 pub use front::syntax::ast::{Contract, Expression, Function, Parameter, StructDefinition};
 pub use language::types::ArkType;
+pub use options::CompileOptions;
 pub use pipeline::Analysis;
 pub use products::artifact::{ContractJson, WitnessElement};
-pub use session::CompileOptions;
 
 /// A failed `compile*` call, which displays the error located in its file.
 #[derive(Clone)]

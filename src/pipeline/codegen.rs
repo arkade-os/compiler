@@ -75,7 +75,7 @@ pub(crate) fn emit(
     };
 
     let module = lowering::lower(program, entry)
-        .map_err(|unsupported| InternalError::Ir {
+        .map_err(|unsupported| InternalError::Codegen {
             message: unsupported.0,
         })?
         .checked("lowering", false)
@@ -142,7 +142,7 @@ pub(crate) fn emit(
         .filter(|f| contract.has_own_script(f))
     {
         let Some(&ir) = irs.get(function.name.as_str()) else {
-            return Err(InternalError::Ir {
+            return Err(InternalError::Codegen {
                 message: format!("no IR for '{}'", function.name),
             }
             .into());
@@ -179,7 +179,7 @@ pub(crate) fn emit(
 
     let output_issues = check::validate_output(&json);
     if !output_issues.is_empty() {
-        return Err(CompileErrorKind::OutputValidation {
+        return Err(CompileErrorKind::InvalidArtifact {
             errors: output_issues,
         }
         .into());
@@ -226,7 +226,7 @@ fn arkade_script_for(
             back::stack_machine::OVERFLOW => CompileErrorKind::StackOverflow {
                 function: function.name.clone(),
             },
-            _ => CompileErrorKind::Internal(InternalError::Ir { message }),
+            _ => CompileErrorKind::Internal(InternalError::Codegen { message }),
         })?;
     let ops: Vec<SpannedOp> = back::stack_machine::assembly::ops(&script.block)
         .into_iter()

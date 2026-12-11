@@ -22,7 +22,7 @@ pub(crate) enum CompileErrorKind {
     StackOverflow { function: String },
     ScriptSizeLimit { function: String, size: usize },
     ElementSizeLimit { function: String },
-    OutputValidation { errors: Vec<ValidationError> },
+    InvalidArtifact { errors: Vec<ValidationError> },
     UnassignedTapscriptGroups,
     Serialize { message: String },
 }
@@ -32,7 +32,7 @@ pub(crate) enum InternalError {
     UnknownCodeHashName { name: String },
     LeavesMismatch,
     ContractNotLoaded { name: String },
-    Ir { message: String },
+    Codegen { message: String },
 }
 
 impl fmt::Display for CompileErrorKind {
@@ -66,7 +66,7 @@ impl fmt::Display for CompileErrorKind {
                 "function '{function}' pushes a value above the VM element limit of \
                  {MAX_ELEMENT_SIZE}"
             ),
-            CompileErrorKind::OutputValidation { errors } => {
+            CompileErrorKind::InvalidArtifact { errors } => {
                 for (index, error) in errors.iter().enumerate() {
                     if index > 0 {
                         f.write_str("; ")?;
@@ -95,7 +95,7 @@ impl fmt::Display for InternalError {
             InternalError::ContractNotLoaded { name } => {
                 write!(f, "contract '{name}' is not loaded")
             }
-            InternalError::Ir { message } => write!(f, "{message}"),
+            InternalError::Codegen { message } => write!(f, "{message}"),
         }
     }
 }
