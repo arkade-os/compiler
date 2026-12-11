@@ -132,9 +132,24 @@ pub(crate) fn inst_order(function: &Function, region: RegionId, dfs: bool) -> Ve
     if !dfs {
         return function.regions[region].insts.clone();
     }
+    let (needs, roots) = dependencies(function, region);
+    let mut ordered = Vec::with_capacity(function.regions[region].insts.len());
+    let mut visited = HashSet::new();
+    for root in roots {
+        postorder(root, &needs, &mut visited, &mut ordered);
+    }
+    ordered
+}
+
+/// The instructions of `region` each one needs computed first, and the roots: what nothing else
+/// in it uses, in source order, then what defines its yields.
+pub(super) fn dependencies(
+    function: &Function,
+    region: RegionId,
+) -> (HashMap<InstId, Vec<InstId>>, Vec<InstId>) {
     let insts = &function.regions[region].insts;
     let mut needs: HashMap<InstId, Vec<InstId>> = HashMap::new();
-    let mut used = HashMap::new();
+    let mut used = HashSet::new();
     for &id in insts {
         let inst = &function.insts[id];
         let mut args = inst.args.clone();
@@ -151,9 +166,7 @@ pub(crate) fn inst_order(function: &Function, region: RegionId, dfs: bool) -> Ve
                 _ => None,
             });
         let local: Vec<InstId> = local.collect();
-        for &def in &local {
-            used.insert(def, true);
-        }
+        used.extend(local.iter().copied());
         needs.insert(id, local);
     }
     let yields = function.regions[region].yields.iter();
@@ -161,28 +174,32 @@ pub(crate) fn inst_order(function: &Function, region: RegionId, dfs: bool) -> Ve
         Def::Result(def, _) if function.insts[def].region == region => Some(def),
         _ => None,
     });
-    let roots = insts.iter().copied().filter(|id| !used.contains_key(id));
-    let roots: Vec<InstId> = roots.chain(yielded).collect();
-    let mut ordered = Vec::with_capacity(insts.len());
-    let mut visited = HashMap::new();
-    for root in roots {
-        let mut stack = vec![(root, 0)];
-        while let Some((id, next)) = stack.pop() {
-            if next == 0 && visited.insert(id, ()).is_some() {
-                continue;
-            }
-            match needs[&id].get(next) {
-                Some(&dep) => {
-                    stack.push((id, next + 1));
-                    if !visited.contains_key(&dep) {
-                        stack.push((dep, 0));
-                    }
+    let roots = insts.iter().copied().filter(|id| !used.contains(id));
+    (needs, roots.chain(yielded).collect())
+}
+
+/// Appends `root` and what it needs that is not `visited` yet, each after what it needs.
+pub(super) fn postorder(
+    root: InstId,
+    needs: &HashMap<InstId, Vec<InstId>>,
+    visited: &mut HashSet<InstId>,
+    ordered: &mut Vec<InstId>,
+) {
+    let mut stack = vec![(root, 0)];
+    while let Some((id, next)) = stack.pop() {
+        if next == 0 && !visited.insert(id) {
+            continue;
+        }
+        match needs[&id].get(next) {
+            Some(&dep) => {
+                stack.push((id, next + 1));
+                if !visited.contains(&dep) {
+                    stack.push((dep, 0));
                 }
-                None => ordered.push(id),
             }
+            None => ordered.push(id),
         }
     }
-    ordered
 }
 
 /// Appends the values `region` and its arms use but do not define.
