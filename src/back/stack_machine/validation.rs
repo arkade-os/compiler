@@ -93,7 +93,7 @@ impl Terms {
             let not = self.out(not, 0);
             return self.run(Opcode::Not, vec![not], path, applied);
         }
-        let Some(unfused) = opcode.unfused() else {
+        let Some(unfused) = opcode.without_verify() else {
             let application = self.apply(opcode, args);
             if opcode != Opcode::Equal && !self.passes(application) {
                 applied.push((path.clone(), application));
@@ -788,7 +788,7 @@ impl Machine<'_> {
             Depth, Drop, Drop2, Dup, Dup2, Dup3, Else, EndIf, False, FromAltStack, If, IfDup, Nip,
             Over, Over2, Pick, Put, Roll, Rot, Rot2, Size, Swap, Swap2, ToAltStack, Tuck,
         };
-        if let Some(number) = opcode.pushed() {
+        if let Some(number) = opcode.small_int_value() {
             let literal = Push::Literal(Literal::Int(number.to_string()));
             let term = self.terms.intern(Term::Push(literal));
             self.stack.push(term);

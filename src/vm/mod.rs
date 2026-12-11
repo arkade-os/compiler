@@ -326,7 +326,7 @@ impl Opcode {
     }
 
     /// The number this opcode pushes, if it is `OP_1NEGATE` or `OP_0` … `OP_16`.
-    pub(crate) fn pushed(self) -> Option<i64> {
+    pub(crate) fn small_int_value(self) -> Option<i64> {
         match self {
             Opcode::Negate1 => Some(-1),
             opcode => {
@@ -337,7 +337,7 @@ impl Opcode {
     }
 
     /// The comparison a fused check verifies, such as `OP_EQUAL` for `OP_EQUALVERIFY`.
-    pub(crate) fn unfused(self) -> Option<Opcode> {
+    pub(crate) fn without_verify(self) -> Option<Opcode> {
         match self {
             Opcode::EqualVerify => Some(Opcode::Equal),
             Opcode::NumEqualVerify => Some(Opcode::NumEqual),

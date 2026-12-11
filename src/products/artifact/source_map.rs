@@ -5,11 +5,11 @@ use std::collections::HashMap;
 use crate::diagnostics::{self, Span};
 use crate::front::syntax::ast::{LocatedStatement, Statement};
 use crate::products::artifact::SourceRange;
-use crate::vm::assembly::Spanned;
+use crate::vm::assembly::SpannedOp;
 
 /// Runs of `ops` from one statement, located in `source`.
 pub(crate) fn source_map(
-    ops: &[Spanned],
+    ops: &[SpannedOp],
     lines: &diagnostics::Lines,
     messages: &HashMap<Span, String>,
 ) -> Vec<SourceRange> {

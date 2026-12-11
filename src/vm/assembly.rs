@@ -18,7 +18,7 @@ pub(crate) enum Op {
 }
 
 /// An instruction and the span of the statement it was emitted for.
-pub(crate) type Spanned = (Op, Option<Span>);
+pub(crate) type SpannedOp = (Op, Option<Span>);
 
 impl From<Opcode> for Op {
     fn from(opcode: Opcode) -> Self {
@@ -54,7 +54,7 @@ impl Op {
         if let Ok(number) = value.parse::<i64>() {
             return scriptnum_len(number) > limit;
         }
-        decimal_len(value, limit) > limit
+        decimal_scriptnum_len(value, limit) > limit
     }
 
     /// The fewest bytes this takes once assembled with canonical pushes;
@@ -73,7 +73,7 @@ impl Op {
                     Ok(-1..=16) => 1,
                     Ok(number) => 1 + scriptnum_len(number),
                     // The element limit rejects a longer push, so counting stops just past it.
-                    Err(_) => push_size(decimal_len(value, MAX_ELEMENT_SIZE)),
+                    Err(_) => push_size(decimal_scriptnum_len(value, MAX_ELEMENT_SIZE)),
                 },
             },
             Op::Param(name) => push_size(param_width(name)),
@@ -94,7 +94,7 @@ fn push_size(len: usize) -> usize {
 }
 
 /// A decimal literal's Script-number length, or `limit + 1` once it exceeds `limit`.
-fn decimal_len(value: &str, limit: usize) -> usize {
+fn decimal_scriptnum_len(value: &str, limit: usize) -> usize {
     let mut bytes = vec![0u8];
     for digit in value.trim_start_matches('-').bytes() {
         let mut carry = digit - b'0';

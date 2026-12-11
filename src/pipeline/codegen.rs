@@ -25,7 +25,7 @@ use crate::products::artifact::{
     ArkadeScript, CompilerInfo, ContractJson, Cost, FunctionInput, SourceBundle,
     ARTIFACT_FORMAT_VERSION,
 };
-use crate::vm::assembly::{Op, Spanned};
+use crate::vm::assembly::{Op, SpannedOp};
 use crate::vm::limits::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
 use crate::vm::{Literal, Opcode};
 
@@ -213,7 +213,7 @@ fn arkade_script_for(
     constructor_parameters: &[Parameter],
     structs: &[StructDefinition],
     options: crate::CompileOptions,
-) -> Result<(Vec<FunctionInput>, Vec<Spanned>, Vec<Cost>)> {
+) -> Result<(Vec<FunctionInput>, Vec<SpannedOp>, Vec<Cost>)> {
     // An instruction's operands are on the stack at once, a bound found before scheduling,
     // which takes time quadratic in the stack.
     let operands = ir.insts.iter().map(|(_, inst)| inst.args.len()).max();
@@ -228,7 +228,7 @@ fn arkade_script_for(
             },
             _ => CompileErrorKind::Internal(InternalError::Ir { message }),
         })?;
-    let ops: Vec<Spanned> = back::stack_machine::assembly::ops(&script.block)
+    let ops: Vec<SpannedOp> = back::stack_machine::assembly::ops(&script.block)
         .into_iter()
         .map(|(op, origin)| {
             (

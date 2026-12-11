@@ -2,12 +2,12 @@
 
 use std::collections::HashMap;
 
-use crate::vm::assembly::{Op, Spanned};
+use crate::vm::assembly::{Op, SpannedOp};
 use crate::vm::Opcode;
 
 /// An upper bound on executions of each non-conditional opcode from `position` to the
 /// enclosing `Else` or `EndIf`. Correlated branch conditions are counted independently.
-pub(crate) fn most_executions(ops: &[Spanned], position: &mut usize) -> HashMap<Opcode, usize> {
+pub(crate) fn most_executions(ops: &[SpannedOp], position: &mut usize) -> HashMap<Opcode, usize> {
     let mut counts = HashMap::new();
     while let Some((op, _)) = ops.get(*position) {
         match op {

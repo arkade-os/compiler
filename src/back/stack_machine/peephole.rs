@@ -84,14 +84,14 @@ fn is(item: &Item, opcode: Opcode) -> bool {
     match item {
         Item::Op(op) => *op == opcode,
         Item::Push(Push::Literal(Literal::Int(number))) => opcode
-            .pushed()
+            .small_int_value()
             .is_some_and(|small| number.parse() == Ok(small)),
         _ => false,
     }
 }
 
 fn emit(opcode: Opcode) -> Item {
-    match opcode.pushed() {
+    match opcode.small_int_value() {
         Some(number) => Item::Push(Push::Literal(Literal::Int(number.to_string()))),
         None => Item::Op(opcode),
     }

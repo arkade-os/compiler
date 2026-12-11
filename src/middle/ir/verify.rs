@@ -237,7 +237,7 @@ fn moves_data(opcode: Opcode) -> bool {
         Depth, Drop, Drop2, Dup, Dup2, Dup3, Else, EndIf, False, FromAltStack, If, IfDup, Nip,
         Over, Over2, Pick, Put, Roll, Rot, Rot2, Swap, Swap2, ToAltStack, Tuck,
     };
-    opcode.pushed().is_some()
+    opcode.small_int_value().is_some()
         || matches!(
             opcode,
             False
