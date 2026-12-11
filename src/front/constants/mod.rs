@@ -9,8 +9,8 @@ pub(crate) mod legacy_ast_folding;
 use std::collections::HashMap;
 use std::result;
 
-use crate::front::program::body::{Body, Expr, ExprId, Res, Root, Type};
-use crate::front::program::{Binding, DefId, DefKind, Instance, Program};
+use crate::front::program::body::{Body, Expr, ExprId, Res, Root, TypeRef};
+use crate::front::program::{Binding, DefId, DefKind, Derived, Program};
 use crate::language::constants::{self, ConstantError};
 use crate::language::types::TypeName;
 
@@ -24,7 +24,7 @@ pub(crate) fn evaluate(
 ) -> HashMap<DefId, Result<String>> {
     let mut evaluator = Evaluator {
         program,
-        instance: None,
+        derived: None,
         values: HashMap::new(),
         active: Vec::new(),
     };
@@ -40,16 +40,16 @@ pub(crate) fn evaluate_expr(program: &Program, body: &Body, expr: ExprId) -> Res
     evaluate_in(program, None, body, expr)
 }
 
-/// [`evaluate_expr`] in `instance`, where a parameter it binds to a value reads as that value.
+/// [`evaluate_expr`] in `derived`, where a parameter it binds to a value reads as that value.
 pub(crate) fn evaluate_in(
     program: &Program,
-    instance: Option<&Instance>,
+    derived: Option<&Derived>,
     body: &Body,
     expr: ExprId,
 ) -> Result<String> {
     let mut evaluator = Evaluator {
         program,
-        instance,
+        derived,
         values: HashMap::new(),
         active: Vec::new(),
     };
@@ -78,7 +78,7 @@ pub(crate) fn operands(program: &Program, body: &Body, expr: ExprId) -> Vec<Expr
 
 struct Evaluator<'a> {
     program: &'a Program,
-    instance: Option<&'a Instance>,
+    derived: Option<&'a Derived>,
     values: HashMap<DefId, Result<String>>,
     /// The constants being evaluated, outermost first.
     active: Vec<DefId>,
@@ -117,8 +117,8 @@ impl Evaluator<'_> {
                 },
             });
         self.active.pop();
-        let declared = match self.program.types.get(&constant) {
-            Some(Type::Builtin(declared)) => Some(declared.as_str()),
+        let declared = match self.program.declared_types.get(&constant) {
+            Some(TypeRef::Builtin(declared)) => Some(declared.as_str()),
             _ => None,
         };
         let result = result.and_then(|value| match constants::fits(declared, &value) {
@@ -136,7 +136,7 @@ impl Evaluator<'_> {
     fn read(&mut self, body: &Body, expr: ExprId) -> Result<String> {
         let bound = match &body.exprs[expr] {
             Expr::Path(place) if place.segments.is_empty() => match place.res {
-                Res::Def(def) => self.instance.and_then(|i| i.bindings.get(&def)),
+                Res::Def(def) => self.derived.and_then(|i| i.bindings.get(&def)),
                 _ => None,
             },
             _ => None,

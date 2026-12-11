@@ -164,7 +164,7 @@ impl Lowerer<'_, '_> {
                 let mut args = vec![self.scalar(region, *output_index)?];
                 let mut flags = 0;
                 for (bit, &flag) in policy.iter().enumerate() {
-                    match constants::evaluate_in(self.program, self.instance(), self.body, flag)
+                    match constants::evaluate_in(self.program, self.derived(), self.body, flag)
                         .as_deref()
                     {
                         Ok("true" | "1") => flags |= 1 << bit,
@@ -220,7 +220,7 @@ impl Lowerer<'_, '_> {
                 }
                 Res::Def(def) => {
                     let mut written = place.written.clone();
-                    match self.instance().and_then(|i| i.bindings.get(&def)) {
+                    match self.derived().and_then(|i| i.bindings.get(&def)) {
                         Some(Binding::Value(value)) => return Ok(vec![value.clone()]),
                         Some(Binding::Parameter(own)) => {
                             written.root = self.program.defs[*own].name.clone();

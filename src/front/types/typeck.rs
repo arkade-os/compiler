@@ -23,7 +23,10 @@ pub(crate) fn function(program: &Program, function: DefId, body: &Body) -> Types
     let mut typeck = Typeck {
         program,
         body,
-        result: program.types.get(&function).map(|ty| program.ty(ty)),
+        result: program
+            .declared_types
+            .get(&function)
+            .map(|ty| program.ty(ty)),
         types: Types::default(),
     };
     for &param in &body.params {
@@ -335,7 +338,7 @@ impl Typeck<'_> {
             }
             Expr::Literal(_) => Ty::Int,
             Expr::Call { function, .. } => match function {
-                Res::Def(function) if self.program.types.contains_key(function) => {
+                Res::Def(function) if self.program.declared_types.contains_key(function) => {
                     self.program.def_ty(*function)
                 }
                 Res::Def(_) => Ty::Void,

@@ -34,16 +34,16 @@ pub(crate) enum Binding {
 /// A deployable contract that extends abstract contracts, which checks the bodies it inherits as
 /// its own: a call in them runs the member the contract resolves its name to, and a parameter of
 /// theirs is what the contract binds it to.
-pub(crate) struct Instance {
+pub(crate) struct Derived {
     pub(crate) contract: DefId,
     pub(crate) bindings: HashMap<DefId, Binding>,
 }
 
 impl Program {
-    /// Resolve the `is` clause of `module`'s contract in `file` and the names of its `override`
+    /// Resolve the `is` clause of `source`'s contract in `file` and the names of its `override`
     /// lists, the members it inherits, which its bodies name unqualified after its own, and its
     /// helpers that stay in its file.
-    pub(super) fn extend(&mut self, file: FileId, module: &SourceFile) {
+    pub(super) fn extend(&mut self, file: FileId, source: &SourceFile) {
         let Some(owner) = self.files[file].contract else {
             return;
         };
@@ -57,9 +57,9 @@ impl Program {
             });
             bases.collect()
         };
-        let functions = (module.ast.functions.iter()).filter(|f| !f.is_imported());
+        let functions = (source.ast.functions.iter()).filter(|f| !f.is_imported());
         let lists = (functions.map(|f| &f.override_list))
-            .chain(module.ast.tapscripts.iter().map(|t| &t.override_list));
+            .chain(source.ast.tapscripts.iter().map(|t| &t.override_list));
         let members = self.children(owner, DefKind::Function);
         let members = members.chain(self.children(owner, DefKind::Tapscript));
         let lists: Vec<_> = (members.zip(lists))
@@ -67,7 +67,7 @@ impl Program {
             .map(|(member, list)| (member, resolve(list)))
             .collect();
         self.override_lists.extend(lists);
-        self.bases.insert(owner, resolve(&module.ast.bases));
+        self.bases.insert(owner, resolve(&source.ast.bases));
         let ancestry = self.ancestry(owner);
         self.ancestries.insert(owner, ancestry.clone());
         let mut inherited: HashMap<(DefKind, String), DefId> = HashMap::new();
@@ -98,7 +98,7 @@ impl Program {
         // virtual, implements or overrides no function its contract inherits, and is no key a
         // tapscript of its contract tweaks, which would make it a spend group: only that file's
         // bodies call it, a call always runs it, and no contract extending this one inherits it.
-        let tweaked: Vec<&String> = (module.ast.tapscripts.iter())
+        let tweaked: Vec<&String> = (source.ast.tapscripts.iter())
             .flat_map(|tapscript| &tapscript.requires)
             .flat_map(|require| match &require.check {
                 TapCheck::Sig { keys, .. } => keys.as_slice(),
@@ -134,7 +134,7 @@ impl Program {
             args.map(|arg| lower::value(self, file, owner, arg, true))
                 .collect()
         };
-        let args: Vec<_> = (module.ast.bases.iter())
+        let args: Vec<_> = (source.ast.bases.iter())
             .map(|base| base.args.as_ref().map(lower))
             .collect();
         let bases = self.bases.get_mut(&owner).expect("bases were resolved");
@@ -143,9 +143,9 @@ impl Program {
         }
     }
 
-    /// Record `file`'s contract as an [`Instance`] when it is deployable and extends abstract
+    /// Record `file`'s contract as a [`Derived`] when it is deployable and extends abstract
     /// contracts.
-    pub(super) fn instantiate(&mut self, file: FileId) {
+    pub(super) fn record_derived(&mut self, file: FileId) {
         let Some(contract) = self.files[file].contract else {
             return;
         };
@@ -153,13 +153,13 @@ impl Program {
             return;
         }
         let bindings = self.bindings(contract);
-        self.instances
-            .insert(contract, Instance { contract, bindings });
+        self.derived
+            .insert(contract, Derived { contract, bindings });
     }
 
-    /// `contract` as an [`Instance`], when it is one.
-    pub(crate) fn instance(&self, contract: DefId) -> Option<&Instance> {
-        self.instances.get(&contract)
+    /// `contract` as a [`Derived`], when it is one.
+    pub(crate) fn derived(&self, contract: DefId) -> Option<&Derived> {
+        self.derived.get(&contract)
     }
 
     /// The contract or library that declares `member`.
@@ -251,17 +251,12 @@ impl Program {
         functions
     }
 
-    /// The function a call to `function`, written `name`, runs in `instance`: the member the
+    /// The function a call to `function`, written `name`, runs in `derived`: the member the
     /// instance resolves its name to, when `function` is a declaration or a virtual body of an
     /// abstract contract it extends; otherwise `function`, which a qualified call such as
     /// `A.s(x)` always runs.
-    pub(crate) fn dispatch(
-        &self,
-        instance: Option<&Instance>,
-        function: DefId,
-        name: &str,
-    ) -> DefId {
-        let Some(contract) = instance.map(|instance| instance.contract) else {
+    pub(crate) fn dispatch(&self, derived: Option<&Derived>, function: DefId, name: &str) -> DefId {
+        let Some(contract) = derived.map(|derived| derived.contract) else {
             return function;
         };
         let replaceable = self.bodiless.contains(&function) || self.virtuals.contains(&function);

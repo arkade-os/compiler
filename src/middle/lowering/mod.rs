@@ -14,7 +14,7 @@ use crate::front::program::body::{
 };
 use crate::front::program::body::{StmtId, Target};
 use crate::front::program::ty::Ty as HirTy;
-use crate::front::program::{Binding, DefId, DefKind, FileId, Instance, Program};
+use crate::front::program::{Binding, DefId, DefKind, Derived, FileId, Program};
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{group_io_source, GroupIOSource, Segment};
 use crate::front::types::typeck::Types;
@@ -96,11 +96,11 @@ pub(crate) fn lower(program: &Program, file: FileId) -> Result<Module> {
     let Some(contract) = program.files[file].contract else {
         return Ok(context.module);
     };
-    let instance = program.instance(contract);
-    let inherited = instance.map(|_| program.inherited_functions(contract));
+    let derived = program.derived(contract);
+    let inherited = derived.map(|_| program.inherited_functions(contract));
     let functions = program.children(contract, DefKind::Function);
     for function in functions.chain(inherited.into_iter().flatten()) {
-        if program.has_own_script(instance, function) {
+        if program.has_own_script(derived, function) {
             Lowerer::lower_function(&mut context, function, contract, true)?;
         }
     }
@@ -168,12 +168,12 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         }
         let program = context.program;
         let (body, map) = &program.bodies[&def];
-        let types = &program.typeck[&def];
+        let types = &program.body_types[&def];
         let layouts = (body.params.iter())
             .map(|&param| leaf_types(program, &types.locals[&param]))
             .collect::<Result<Vec<_>>>()?;
         let params: Vec<Ty> = layouts.iter().flat_map(Tree::leaves).collect();
-        let result = match program.types.contains_key(&def) {
+        let result = match program.declared_types.contains_key(&def) {
             true => Some(leaf_types(program, &program.def_ty(def))?),
             false => None,
         };
@@ -223,8 +223,8 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         Ok(id)
     }
 
-    fn instance(&self) -> Option<&'a Instance> {
-        self.program.instance(self.contract)
+    fn derived(&self) -> Option<&'a Derived> {
+        self.program.derived(self.contract)
     }
 
     /// Witness inputs carry any bytes: each fixed-width one must have its width and each `bool`
@@ -761,7 +761,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 for &arg in args {
                     operands.extend(self.expr(region, arg)?.leaves());
                 }
-                let view = Instance {
+                let view = Derived {
                     contract: self.contract,
                     bindings: HashMap::new(),
                 };
@@ -775,7 +775,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 let results = self.context.module.functions[callee].result_types.clone();
                 let inst = self.push(region, InstKind::Call(callee), operands, &results);
                 let values = self.function.insts[inst].results.clone();
-                match self.program.types.contains_key(def) {
+                match self.program.declared_types.contains_key(def) {
                     true => leaf_types(self.program, &self.program.def_ty(*def))?
                         .refill(&mut values.into_iter()),
                     false => Tree::Elements(Vec::new()),
@@ -868,7 +868,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             },
             Res::Def(def) => match self.program.defs[def].kind {
                 DefKind::Parameter => {
-                    let bound = self.instance().and_then(|i| i.bindings.get(&def));
+                    let bound = self.derived().and_then(|i| i.bindings.get(&def));
                     let def = match bound {
                         Some(Binding::Parameter(own)) => *own,
                         Some(Binding::Value(value)) => {
@@ -1243,7 +1243,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     }
 
     fn const_eval_index(&self, expr: ExprId) -> Result<usize> {
-        let value = constants::evaluate_in(self.program, self.instance(), self.body, expr);
+        let value = constants::evaluate_in(self.program, self.derived(), self.body, expr);
         match value.ok().and_then(|value| value.parse().ok()) {
             Some(index) => Ok(index),
             None => unsupported("a bound or index that is not constant"),

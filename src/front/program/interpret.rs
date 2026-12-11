@@ -238,7 +238,7 @@ impl<'p> Interpreter<'p> {
     fn frame(&self, def: DefId) -> Flow<Frame<'p>> {
         let program = self.program;
         let (Some((body, _, _)), Some(types)) =
-            (program.function_body(def), program.typeck.get(&def))
+            (program.function_body(def), program.body_types.get(&def))
         else {
             return unsupported("a function without a body");
         };

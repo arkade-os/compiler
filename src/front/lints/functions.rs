@@ -134,7 +134,7 @@ pub(super) fn check(
     let offchain = functions_with_offchain_leaf(contract);
     for (at, statements) in checkers(program, file) {
         // A declaration is linted on each body that implements it.
-        if !program.has_own_script(at.instance, at.function)
+        if !program.has_own_script(at.derived, at.function)
             || program.bodiless.contains(&at.function)
         {
             continue;

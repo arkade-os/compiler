@@ -47,7 +47,7 @@ impl ModuleGraph {
     /// Panics unless the HIR types each function's expressions as `types::annotate` does, where
     /// the typed AST still has a node of the same kind at the expression's span.
     fn check_hir_types(&self, program: &program::Program) {
-        for (&def, types) in &program.typeck {
+        for (&def, types) in &program.body_types {
             let file = &program.files[program.defs[def].file];
             // An abstract contract's AST holds only its own members, and it compiles into no
             // artifact.

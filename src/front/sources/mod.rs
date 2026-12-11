@@ -876,8 +876,9 @@ fn load(
                 instance::inherit(&mut merged, &collected.program, owner, loaded, &locals)?;
                 Some(merged)
             }
-            owner => (owner.and_then(|owner| collected.program.instance(owner)))
-                .map(|_| contract.clone()),
+            owner => {
+                (owner.and_then(|owner| collected.program.derived(owner))).map(|_| contract.clone())
+            }
         };
         contract.functions.retain(|f| f.origin.is_none());
         contract.tapscripts.retain(|t| t.origin.is_none());

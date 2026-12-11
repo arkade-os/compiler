@@ -17,7 +17,7 @@ use crate::front::program::body::{
     access_root, Body, BodySourceMap, Expr, ExprId, LocalId, Place, Res, Stmt, StmtId, Target,
 };
 use crate::front::program::ty::Ty;
-use crate::front::program::{self, DefId, DefKind, FileId, Instance, Program};
+use crate::front::program::{self, DefId, DefKind, Derived, FileId, Program};
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{group_io_source, GroupIOSource, Path, Segment};
 use crate::front::types::typeck::{self, Types};
@@ -77,17 +77,17 @@ pub(crate) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
     }
 }
 
-/// A checker for each function `file` declares, then, when its contract is an [`Instance`], for
+/// A checker for each function `file` declares, then, when its contract is a [`Derived`], for
 /// each function of another file it compiles, with its statements.
 pub(crate) fn checkers(program: &Program, file: FileId) -> Vec<(Checker<'_>, &[StmtId])> {
     let Some(owner) = program.files[file].contract else {
         return Vec::new();
     };
-    let instance = program.instance(owner);
-    let inherited = instance.map(|_| program.inherited_functions(owner));
+    let derived = program.derived(owner);
+    let inherited = derived.map(|_| program.inherited_functions(owner));
     let functions = program.children(owner, DefKind::Function);
     (functions.chain(inherited.into_iter().flatten()))
-        .filter_map(|function| Checker::of(program, instance, function))
+        .filter_map(|function| Checker::of(program, derived, function))
         .collect()
 }
 
@@ -99,7 +99,7 @@ pub(crate) struct Checker<'a> {
     pub(crate) body: &'a Body,
     pub(crate) map: &'a BodySourceMap,
     /// The instance whose body this is, its own or inherited.
-    pub(crate) instance: Option<&'a Instance>,
+    pub(crate) derived: Option<&'a Derived>,
     types: &'a Types,
     /// Whether each local is initialized on every path to the statement being checked.
     initialized: HashMap<LocalId, bool>,
@@ -110,17 +110,17 @@ pub(crate) struct Checker<'a> {
 }
 
 impl<'a> Checker<'a> {
-    /// A checker for `function`, wherever it is declared, in `instance`, with its statements.
+    /// A checker for `function`, wherever it is declared, in `derived`, with its statements.
     pub(crate) fn of(
         program: &'a Program,
-        instance: Option<&'a Instance>,
+        derived: Option<&'a Derived>,
         function: DefId,
     ) -> Option<(Self, &'a [StmtId])> {
         let file = program.defs[function].file;
         let owner = program.files[file].contract?;
         let (body, map, statements) = program.function_body(function)?;
-        let types = program.typeck.get(&function)?;
-        let checker = Checker::new(program, file, owner, function, (body, map), types, instance);
+        let types = program.body_types.get(&function)?;
+        let checker = Checker::new(program, file, owner, function, (body, map), types, derived);
         Some((checker, statements))
     }
 
@@ -131,7 +131,7 @@ impl<'a> Checker<'a> {
         function: DefId,
         (body, map): (&'a Body, &'a BodySourceMap),
         types: &'a Types,
-        instance: Option<&'a Instance>,
+        derived: Option<&'a Derived>,
     ) -> Self {
         Checker {
             program,
@@ -140,7 +140,7 @@ impl<'a> Checker<'a> {
             function,
             body,
             map,
-            instance,
+            derived,
             types,
             initialized: HashMap::new(),
             loops: HashSet::new(),
@@ -172,13 +172,12 @@ impl<'a> Checker<'a> {
     /// The value of `expr`, built from literals, constants, operators and the parameters the
     /// instance binds to values.
     pub(crate) fn constant(&self, expr: ExprId) -> Result<String, ConstantError> {
-        constants::evaluate_in(self.program, self.instance, self.body, expr)
+        constants::evaluate_in(self.program, self.derived, self.body, expr)
     }
 
     /// The contract whose members this body's calls reach: the instance, else its own.
     pub(crate) fn contract(&self) -> DefId {
-        self.instance
-            .map_or(self.owner, |instance| instance.contract)
+        self.derived.map_or(self.owner, |derived| derived.contract)
     }
 
     /// The file this body is in, when it is not the instance's.
@@ -230,7 +229,7 @@ impl<'a> Checker<'a> {
 
     /// The instance's own constructor parameter it binds `def` to, else `def`.
     pub(crate) fn bound_def(&self, def: DefId) -> DefId {
-        match self.instance.and_then(|i| i.bindings.get(&def)) {
+        match self.derived.and_then(|i| i.bindings.get(&def)) {
             Some(&program::Binding::Parameter(own)) => own,
             _ => def,
         }
@@ -242,9 +241,7 @@ impl<'a> Checker<'a> {
         let Res::Def(def) = place.res else {
             return false;
         };
-        let bound = self
-            .instance
-            .and_then(|instance| instance.bindings.get(&def));
+        let bound = self.derived.and_then(|derived| derived.bindings.get(&def));
         self.program.defs[def].kind == DefKind::Constant
             || matches!(bound, Some(program::Binding::Value(_)))
     }
@@ -1810,7 +1807,7 @@ impl<'a> Checker<'a> {
                 .get(name)
                 .map(|&definition| {
                     let fields = self.program.children(definition, DefKind::Field);
-                    let written = |field: DefId| self.program.written.get(&field).cloned();
+                    let written = |field: DefId| self.program.written_types.get(&field).cloned();
                     fields
                         .filter_map(|field| {
                             let ty = self.program.def_ty(field);

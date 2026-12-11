@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use super::body::{ArrayLen, LocalId, Operator, Place, Res, Type};
+use super::body::{ArrayLen, LocalId, Operator, Place, Res, TypeRef};
 use super::{DefId, DefKind, FileId, Program};
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{group_io_source, Segment};
@@ -99,12 +99,12 @@ impl Ty {
 
 impl Program {
     /// The type `ty`, written in source, denotes.
-    pub(crate) fn ty(&self, ty: &Type) -> Ty {
+    pub(crate) fn ty(&self, ty: &TypeRef) -> Ty {
         match ty {
-            Type::Builtin(name) => Ty::parse(name),
-            Type::Struct(Res::Def(def)) => Ty::Struct(*def),
-            Type::Struct(_) => Ty::Unknown,
-            Type::Array(element, len) => {
+            TypeRef::Builtin(name) => Ty::parse(name),
+            TypeRef::Struct(Res::Def(def)) => Ty::Struct(*def),
+            TypeRef::Struct(_) => Ty::Unknown,
+            TypeRef::Array(element, len) => {
                 let len = match len {
                     ArrayLen::Fixed(len) => Some(*len),
                     ArrayLen::Const(Res::Def(constant)) => self.constant_len(*constant),
@@ -119,7 +119,9 @@ impl Program {
 
     /// The type `def`, a parameter, field or constant, declares, or a function's result.
     pub(crate) fn def_ty(&self, def: DefId) -> Ty {
-        self.types.get(&def).map_or(Ty::Unknown, |ty| self.ty(ty))
+        self.declared_types
+            .get(&def)
+            .map_or(Ty::Unknown, |ty| self.ty(ty))
     }
 
     /// The type of `field` in a value of type `ty`.

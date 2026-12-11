@@ -150,7 +150,7 @@ fn typeck_infers_locals_from_their_values() {
     let program = program(&[("main.ark", source, Vec::new())]);
     let spend = function(&program, "spend");
     let (body, _) = &program.bodies[&spend];
-    let types = &program.typeck[&spend];
+    let types = &program.body_types[&spend];
     let point = program
         .defs
         .iter()
@@ -266,7 +266,7 @@ fn a_contract_inherits_the_winning_bodies_and_binds_through_its_bases() {
         defs.collect::<Vec<_>>()
     };
     let main = contract("Main");
-    let instance = program.instance(main);
+    let derived = program.derived(main);
     assert_eq!(
         names(program.ancestry(main)),
         [
@@ -293,7 +293,7 @@ fn a_contract_inherits_the_winning_bodies_and_binds_through_its_bases() {
     let root_spend = member("Root", DefKind::Function, "spend").unwrap();
     let right_spend = member("Right", DefKind::Function, "spend");
     assert_eq!(
-        Some(program.dispatch(instance, root_spend, "spend")),
+        Some(program.dispatch(derived, root_spend, "spend")),
         right_spend
     );
     // Main's own body names Left's `west` unqualified.
@@ -304,7 +304,7 @@ fn a_contract_inherits_the_winning_bodies_and_binds_through_its_bases() {
     });
     let west = member("Left", DefKind::Function, "west").map(Res::Def);
     assert_eq!(calls.collect::<Vec<_>>(), [west.unwrap()]);
-    let bindings = &instance.expect("Main is an instance").bindings;
+    let bindings = &derived.expect("Main is an instance").bindings;
     let parameter = |owner: &str, name: &str| member(owner, DefKind::Parameter, name).unwrap();
     let a = parameter("Main", "a");
     assert_eq!(bindings[&parameter("Left", "l")], Binding::Parameter(a));

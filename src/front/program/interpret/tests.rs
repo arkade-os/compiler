@@ -485,7 +485,7 @@ fn vectors(
         let Some((body, _, _)) = program.function_body(function) else {
             continue;
         };
-        let types = &program.typeck[&function];
+        let types = &program.body_types[&function];
         let mut witness_leaves = Vec::new();
         for &param in &body.params {
             let ty = types.locals.get(&param).cloned().unwrap_or(Ty::Unknown);

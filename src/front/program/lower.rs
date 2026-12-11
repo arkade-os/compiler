@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use super::body::{
     ArrayLen, Body, BodySourceMap, Expr, ExprId, Key, Local, LocalId, Operator, Place, Res, Root,
-    Stmt, StmtId, TapBody, TapCheck, TapRequire, Target, Type,
+    Stmt, StmtId, TapBody, TapCheck, TapRequire, Target, TypeRef,
 };
 use super::{DefId, DefKind, FileId, Program};
 use crate::diagnostics::Span;
@@ -51,7 +51,7 @@ pub(super) fn declared_type(
     file: FileId,
     owner: Option<DefId>,
     ty: &TypeName,
-) -> Type {
+) -> TypeRef {
     Lowerer::new(program, file, owner, false).ty(ty)
 }
 
@@ -120,7 +120,7 @@ impl<'a> Lowerer<'a> {
         (body, self.map)
     }
 
-    fn bind(&mut self, name: &str, ty: Option<Type>, span: Span) -> LocalId {
+    fn bind(&mut self, name: &str, ty: Option<TypeRef>, span: Span) -> LocalId {
         let local = self.locals.alloc(Local {
             name: name.to_string(),
             ty,
@@ -153,7 +153,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn statement(&mut self, located: &LocatedStatement) -> StmtId {
-        let int = || Some(Type::Builtin("int".to_string()));
+        let int = || Some(TypeRef::Builtin("int".to_string()));
         let stmt = match &located.statement {
             Statement::Call(call) => Stmt::Call(self.expr(call)),
             Statement::Return(value) => Stmt::Return(value.as_ref().map(|v| self.expr(v))),
@@ -296,7 +296,7 @@ impl<'a> Lowerer<'a> {
                 name: name.clone(),
                 ty: name.as_ref().map(|name| {
                     let ty = self.ty(&TypeName::Named(name.clone()));
-                    if let Type::Struct(res) = ty {
+                    if let TypeRef::Struct(res) = ty {
                         self.record(names.first(), res);
                     }
                     ty
@@ -458,12 +458,12 @@ impl<'a> Lowerer<'a> {
         id
     }
 
-    fn ty(&mut self, ty: &TypeName) -> Type {
+    fn ty(&mut self, ty: &TypeName) -> TypeRef {
         match ty {
             TypeName::Named(name) if ast::is_builtin_type(name) || ast::is_builtin_struct(name) => {
-                Type::Builtin(name.clone())
+                TypeRef::Builtin(name.clone())
             }
-            TypeName::Named(name) => Type::Struct(self.global(name)),
+            TypeName::Named(name) => TypeRef::Struct(self.global(name)),
             TypeName::Array(element, size) => {
                 let len = match size {
                     ArraySize::Fixed(len) => ArrayLen::Fixed(*len),
@@ -473,7 +473,7 @@ impl<'a> Lowerer<'a> {
                         ArrayLen::Const(self.constant_of(root, &path).unwrap_or(root))
                     }
                 };
-                Type::Array(Box::new(self.ty(element)), len)
+                TypeRef::Array(Box::new(self.ty(element)), len)
             }
         }
     }

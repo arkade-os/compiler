@@ -384,7 +384,10 @@ fn signature(program: &Program, member: DefId) -> ((Vec<Ty>, bool, Ty), String) 
         return (resolved, types);
     }
     let modifier = if is_static { "static " } else { "" };
-    let result = program.written.get(&member).map(|ty| format!(" {ty}"));
+    let result = program
+        .written_types
+        .get(&member)
+        .map(|ty| format!(" {ty}"));
     (
         resolved,
         format!("{modifier}{types}{}", result.unwrap_or_default()),
@@ -413,7 +416,7 @@ pub(super) fn check(program: &Program, file: FileId) -> Result<(), LoadFailure> 
     let constants = constants(program, own, bases, &direct)?;
     members(program, own, &constants)?;
     arguments(program, file, own, bases, &direct)?;
-    instance(program, own)
+    derived(program, own)
 }
 
 /// The functions and tapscripts `contract` declares.
@@ -888,7 +891,7 @@ fn arguments(
                 InheritanceError::BaseArgumentType {
                     base,
                     parameter: parameter_name,
-                    expected: program.written[&parameter].to_string(),
+                    expected: program.written_types[&parameter].to_string(),
                     actual: actual.as_str(),
                 }
             } else {
@@ -931,8 +934,8 @@ fn arguments(
 
 /// Check what `own`, when it is an instance, takes from the members it inherits: inputs no
 /// constructor parameter shadows, and a tweak base bound to a constructor pubkey.
-fn instance(program: &Program, own: DefId) -> Result<(), LoadFailure> {
-    let Some(instance) = program.instance(own) else {
+fn derived(program: &Program, own: DefId) -> Result<(), LoadFailure> {
+    let Some(derived) = program.derived(own) else {
         return Ok(());
     };
     let name = |def: DefId| program.defs[def].name.clone();
@@ -946,7 +949,7 @@ fn instance(program: &Program, own: DefId) -> Result<(), LoadFailure> {
         // in one file.
         let kind = Kind::of(program, member);
         let inputs = match (kind, program.tapscripts.get(&member)) {
-            (Kind::Helper, _) if !program.has_own_script(Some(instance), member) => Vec::new(),
+            (Kind::Helper, _) if !program.has_own_script(Some(derived), member) => Vec::new(),
             (_, Some((body, _))) => body.inputs.iter().map(|&i| &body.locals[i].name).collect(),
             (_, None) => {
                 let (body, _) = &program.bodies[&member];
@@ -981,7 +984,7 @@ fn instance(program: &Program, own: DefId) -> Result<(), LoadFailure> {
             Key::Tweak {
                 base: Res::Def(base),
                 ..
-            } => match instance.bindings.get(base) {
+            } => match derived.bindings.get(base) {
                 Some(Binding::Value(value)) => Some((*base, value)),
                 _ => None,
             },

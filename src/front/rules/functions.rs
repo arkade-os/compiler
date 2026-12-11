@@ -14,7 +14,7 @@ use crate::front::program::body::{
     access_root, Body, Expr, ExprId, LocalId, Res, Stmt, StmtId, Target,
 };
 use crate::front::program::ty::Ty;
-use crate::front::program::{DefId, DefKind, FileId, Instance, Program};
+use crate::front::program::{DefId, DefKind, Derived, FileId, Program};
 use crate::language::builtins::BUILTINS;
 use crate::language::limits::{
     BRACKET_COST, MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS, MAX_NESTING_COST,
@@ -39,19 +39,19 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
             issues.push(error.at(program.defs[parameter].span));
         }
     }
-    let instance = program.instance(owner);
+    let derived = program.derived(owner);
     for &function in &functions {
         let first = issues.len();
         let name = &program.defs[function].name;
-        if let Some(result) = program.written.get(&function) {
+        if let Some(result) = program.written_types.get(&function) {
             if !program.private.contains(&function) {
                 let function = name.clone();
                 issues.push(ValidationError::EntrypointReturnType { function }.into());
             }
-            let ty = program.types.get(&function);
+            let ty = program.declared_types.get(&function);
             declarations.declared_type(Some(result), ty, Declared::ReturnType, issues);
         }
-        if let Some((checker, statements)) = Checker::of(program, instance, function) {
+        if let Some((checker, statements)) = Checker::of(program, derived, function) {
             if program.statics.contains(&function) {
                 let read = checker.read_names();
                 for parameter in program.children(owner, DefKind::Parameter) {
@@ -84,7 +84,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
     let mut flows = Flows {
         program,
         file,
-        instance,
+        derived,
         guarantees: HashMap::new(),
         depths: HashMap::new(),
         nesting: HashMap::new(),
@@ -119,7 +119,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
         let items = params.fold(0, |all: usize, ty| {
             all.saturating_add(witness_items(program, &program.ty(ty), &mut sizes))
         });
-        if program.has_own_script(instance, function) && items > MAX_STACK_ITEMS {
+        if program.has_own_script(derived, function) && items > MAX_STACK_ITEMS {
             issues.push(checker.issue(ValidationError::WitnessLimit { items }, span));
         }
     }
@@ -133,12 +133,12 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
         let name = program.defs[function].name.clone();
         let at = |error| checker.issue(error, program.defs[function].span);
         let private = program.private.contains(&function);
-        if private && program.types.contains_key(&function) && flow.fallthrough.any() {
+        if private && program.declared_types.contains_key(&function) && flow.fallthrough.any() {
             issues.push(at(ValidationError::MissingReturnPath {
                 function: name.clone(),
             }));
         }
-        if program.has_own_script(instance, function) && flow.has_unenforced() {
+        if program.has_own_script(derived, function) && flow.has_unenforced() {
             issues.push(at(ValidationError::UnenforcedPath { function: name }));
         }
     }
@@ -147,7 +147,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
 /// The stack items a witness value of type `ty` takes, counted without listing them so that
 /// a type no witness could hold is still measured at once.
 fn locals<'a>(at: &'a Checker) -> &'a HashMap<LocalId, Ty> {
-    &at.program.typeck[&at.function].locals
+    &at.program.body_types[&at.function].locals
 }
 
 fn witness_items(program: &Program, ty: &Ty, structs: &mut HashMap<DefId, usize>) -> usize {
@@ -200,7 +200,7 @@ impl Checker<'_> {
             let function = self.function_name();
             match &self.body.stmts[statement] {
                 Stmt::Return(value) => {
-                    if self.program.has_own_script(self.instance, self.function) {
+                    if self.program.has_own_script(self.derived, self.function) {
                         let function = function.clone();
                         issues.push(ValidationError::ReturnInEntrypoint { function }.into());
                     }
@@ -245,7 +245,7 @@ impl Checker<'_> {
 
     /// The type this function returns, as its declaration spells it with sizes folded.
     fn result_type(&self) -> Option<TypeName> {
-        let written = self.program.written.get(&self.function)?;
+        let written = self.program.written_types.get(&self.function)?;
         let ty = self.program.def_ty(self.function);
         Some(self.spelled(written, &ty))
     }
@@ -366,7 +366,7 @@ impl Checker<'_> {
             };
             issues.push(error.into());
         }
-        if !value_position && program.types.contains_key(&callee) {
+        if !value_position && program.declared_types.contains_key(&callee) {
             let name = name.to_string();
             issues.push(ValidationError::UnusedReturnValue { name }.into());
         }
@@ -437,7 +437,7 @@ struct Flows<'a> {
     file: FileId,
     /// The file's contract when it is an instance, whose members the calls of the bodies it
     /// inherits reach.
-    instance: Option<&'a Instance>,
+    derived: Option<&'a Derived>,
     /// Whether each function enforces a requirement on every path.
     guarantees: HashMap<DefId, bool>,
     /// The longest chain of nested calls from each function, itself counted.
@@ -460,7 +460,7 @@ impl<'a> Flows<'a> {
     fn name(&self, function: DefId) -> String {
         let def = &self.program.defs[function];
         let inherited = self
-            .instance
+            .derived
             .is_some_and(|i| self.program.inherits(i.contract, function));
         if def.file == self.file || inherited || self.program.file_scoped.contains(&function) {
             return def.name.clone();
@@ -509,7 +509,7 @@ impl<'a> Flows<'a> {
             } = expr
             {
                 if self.program.defs[*callee].kind == DefKind::Function {
-                    let callee = self.program.dispatch(self.instance, *callee, name);
+                    let callee = self.program.dispatch(self.derived, *callee, name);
                     self.analyze(callee, visiting)?;
                     depth = depth.max(1 + self.depths.get(&callee).copied().unwrap_or(1));
                 }
@@ -561,7 +561,7 @@ impl<'a> Flows<'a> {
                         ..
                     } = expr
                     {
-                        let callee = self.program.dispatch(self.instance, *callee, name);
+                        let callee = self.program.dispatch(self.derived, *callee, name);
                         // Lowering an inlined call takes about two levels' stack (2 MiB over
                         // ~1000 calls against 1.5 MiB over `MAX_NESTING_COST`), not a bracket's.
                         let inlined = self.nesting.get(&callee).copied().unwrap_or(0);
@@ -622,7 +622,7 @@ impl<'a> Flows<'a> {
                 name,
                 ..
             } => {
-                let f = self.program.dispatch(self.instance, *f, name);
+                let f = self.program.dispatch(self.derived, *f, name);
                 let contract = self.program.files[self.file].contract;
                 self.guarantees.get(&f) == Some(&true)
                     || contract.is_some_and(|c| self.program.declared_only(c, f, name))
@@ -683,7 +683,7 @@ impl<'a> Flows<'a> {
         if let Some(&iterations) = self.unrolled.get(&function) {
             return iterations;
         }
-        let iterations = match Checker::of(self.program, self.instance, function) {
+        let iterations = match Checker::of(self.program, self.derived, function) {
             Some((at, statements)) => self.unrolled_body(&at, statements, &HashMap::new(), issues),
             None => 1,
         };
@@ -776,7 +776,7 @@ impl<'a> Flows<'a> {
             return total;
         }
         let counters = mem::take(&mut self.counters);
-        let total = match Checker::of(self.program, self.instance, function) {
+        let total = match Checker::of(self.program, self.derived, function) {
             Some((at, statements)) => self.expanded_body(&at, statements),
             None => 1,
         };
@@ -836,7 +836,7 @@ impl<'a> Flows<'a> {
                 1 + self.by_value(at, *index, || at.program.place_ty(locals(at), array))
             }
             Expr::IndexAccess { value, index } => {
-                let types = &at.program.typeck[&at.function];
+                let types = &at.program.body_types[&at.function];
                 let ty = || types.exprs.get(value).cloned().unwrap_or(Ty::Unknown);
                 1 + self.by_value(at, *index, ty)
             }
@@ -892,7 +892,7 @@ impl<'a> Flows<'a> {
                 name,
                 ..
             } if self.program.defs[*function].kind == DefKind::Function => {
-                let function = self.program.dispatch(self.instance, *function, name);
+                let function = self.program.dispatch(self.derived, *function, name);
                 most = self.unrolled_function(function, issues);
             }
             Expr::Path(place) | Expr::ArrayIndex { array: place, .. } => {

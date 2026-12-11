@@ -262,7 +262,7 @@ impl Symbols {
                 continue;
             };
             collector.inputs(&body.locals, &body.params, map);
-            let types = program.typeck.get(&function);
+            let types = program.body_types.get(&function);
             collector.statements((body, map, types), statements, map.declaration.end);
         }
         self.exports.insert(path.to_string(), names.exports);
@@ -277,7 +277,7 @@ impl Symbols {
         let names = program.source_maps().flat_map(|(def, map)| {
             let file = program.defs[def].file;
             let names = map.names.iter();
-            names.map(move |&(span, res)| (file, span, program.target(file, res, map)))
+            names.map(move |&(span, res)| (file, span, program.definition_site(file, res, map)))
         });
         // Each base an `is` clause or an `override` list names.
         let lists = program.bases.iter().chain(&program.override_lists);
@@ -364,7 +364,7 @@ impl Collector<'_> {
 
     /// Define a file-level declaration, with its type as written and its array sizes folded.
     fn def(&mut self, def: program::DefId, kind: SymbolKind) -> usize {
-        let written = self.program.written.get(&def);
+        let written = self.program.written_types.get(&def);
         let ty = written.map(|ty| {
             self.program
                 .spelled(self.file, ty, &self.program.def_ty(def))

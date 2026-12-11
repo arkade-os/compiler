@@ -45,7 +45,7 @@ pub(super) fn check(
         .iter()
         .flat_map(|&s| program.children(s, DefKind::Field));
     for def in parameters.iter().copied().chain(fields) {
-        if let Some(written) = program.written.get(&def) {
+        if let Some(written) = program.written_types.get(&def) {
             scope.ty(written, program.defs[def].span)?;
         }
     }
@@ -82,7 +82,7 @@ pub(super) fn check(
         scope.binding(name, map.locals[&local])?;
     }
     for function in functions {
-        if let Some(written) = program.written.get(&function) {
+        if let Some(written) = program.written_types.get(&function) {
             scope.ty(written, program.defs[function].span)?;
         }
         let Some((body, map, statements)) = program.function_body(function) else {
@@ -92,7 +92,7 @@ pub(super) fn check(
         let at = At {
             body,
             map,
-            types: program.typeck.get(&function),
+            types: program.body_types.get(&function),
         };
         scope.statements(&at, statements)?;
     }
@@ -287,7 +287,7 @@ impl Scope<'_> {
                 for (&arg, &parameter) in args.iter().zip(&parameters) {
                     let actual = self.argument_type(at, arg);
                     let ty = program.def_ty(parameter);
-                    let Some(written) = program.written.get(&parameter) else {
+                    let Some(written) = program.written_types.get(&parameter) else {
                         continue;
                     };
                     let expected = program.ark_type(self.file, &ty);

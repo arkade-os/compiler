@@ -8,7 +8,7 @@ use super::error::Declared;
 use super::{locate, validate_source_identifier, ValidationError, ValidationIssue};
 use crate::diagnostics::Span;
 use crate::front::program::body::{
-    Body, BodySourceMap, Local, LocalId, Res, Root, Stmt, StmtId, Type,
+    Body, BodySourceMap, Local, LocalId, Res, Root, Stmt, StmtId, TypeRef,
 };
 use crate::front::program::{DefId, DefKind, FileId, Program};
 use crate::front::syntax::ast;
@@ -128,8 +128,11 @@ impl<'a> Declarations<'a> {
         }
     }
 
-    fn declared(&self, def: DefId) -> (Option<&'a TypeName>, Option<&'a Type>) {
-        (self.program.written.get(&def), self.program.types.get(&def))
+    fn declared(&self, def: DefId) -> (Option<&'a TypeName>, Option<&'a TypeRef>) {
+        (
+            self.program.written_types.get(&def),
+            self.program.declared_types.get(&def),
+        )
     }
 
     fn local_types(
@@ -210,10 +213,10 @@ impl<'a> Declarations<'a> {
     }
 
     /// The struct the element type of `ty` names.
-    fn struct_of(&self, ty: &Type) -> Option<DefId> {
+    fn struct_of(&self, ty: &TypeRef) -> Option<DefId> {
         match ty {
-            Type::Array(element, _) => self.struct_of(element),
-            Type::Struct(Res::Def(def)) if self.program.defs[*def].kind == DefKind::Struct => {
+            TypeRef::Array(element, _) => self.struct_of(element),
+            TypeRef::Struct(Res::Def(def)) if self.program.defs[*def].kind == DefKind::Struct => {
                 Some(*def)
             }
             _ => None,
@@ -223,7 +226,7 @@ impl<'a> Declarations<'a> {
     pub(super) fn declared_type(
         &self,
         written: Option<&TypeName>,
-        ty: Option<&Type>,
+        ty: Option<&TypeRef>,
         context: Declared,
         issues: &mut Vec<ValidationIssue>,
     ) {
@@ -364,8 +367,7 @@ impl<'a> Declarations<'a> {
                     };
                     issues.push(error.into());
                 }
-                let structure =
-                    matches!(input.ty, Some(ty @ Type::Struct(_)) if self.struct_of(ty).is_some());
+                let structure = matches!(input.ty, Some(ty @ TypeRef::Struct(_)) if self.struct_of(ty).is_some());
                 if ty.is_builtin_struct() || structure {
                     let error = ValidationError::StructTapscriptInput {
                         tapscript,
@@ -394,7 +396,7 @@ struct Input<'a> {
     name: &'a String,
     span: Span,
     written: Option<&'a TypeName>,
-    ty: Option<&'a Type>,
+    ty: Option<&'a TypeRef>,
 }
 
 impl<'a> Input<'a> {

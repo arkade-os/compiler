@@ -39,7 +39,7 @@ pub(super) fn inherit(
     loaded: &ModuleGraph,
     locals: &HashMap<Declaration, String>,
 ) -> Result<(), Error> {
-    let bindings = program.instance(owner).map(|instance| &instance.bindings);
+    let bindings = program.derived(owner).map(|instance| &instance.bindings);
     let (mut functions, mut tapscripts) = (Vec::new(), Vec::new());
     let members = program.inherited_functions(owner).into_iter();
     for member in members.chain(program.inherited(owner, DefKind::Tapscript)) {

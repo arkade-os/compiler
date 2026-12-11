@@ -144,7 +144,7 @@ fn variable_length(at: &Checker, expr: ExprId) -> bool {
         && match place.res {
             Res::Def(def) => {
                 at.program.defs[def].kind == DefKind::Parameter
-                    && variable(at.program.written.get(&at.bound_def(def)))
+                    && variable(at.program.written_types.get(&at.bound_def(def)))
             }
             Res::Local(local) => {
                 at.body.params.contains(&local) && variable(at.map.types.get(&local))

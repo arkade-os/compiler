@@ -569,7 +569,7 @@ fn tweak_target(
         Some((
             program.private.contains(&f),
             program.statics.contains(&f),
-            program.types.contains_key(&f),
+            program.declared_types.contains_key(&f),
         ))
     };
     match own.or_else(inherited) {

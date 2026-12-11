@@ -55,7 +55,7 @@ pub(crate) struct BodySourceMap {
 
 pub(crate) struct Local {
     pub(crate) name: String,
-    pub(crate) ty: Option<Type>,
+    pub(crate) ty: Option<TypeRef>,
 }
 
 /// What a name stands for.
@@ -84,11 +84,11 @@ impl From<Option<DefId>> for Res {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Type {
+pub(crate) enum TypeRef {
     /// A builtin type or struct, such as `int` or `ScriptPubKey`.
     Builtin(String),
     Struct(Res),
-    Array(Box<Type>, ArrayLen),
+    Array(Box<TypeRef>, ArrayLen),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,11 +115,11 @@ pub(crate) enum Stmt {
     },
     Declare {
         local: LocalId,
-        ty: Type,
+        ty: TypeRef,
     },
     Let {
         local: LocalId,
-        ty: Option<Type>,
+        ty: Option<TypeRef>,
         value: ExprId,
     },
     Assign {
@@ -184,7 +184,7 @@ pub(crate) enum Expr {
     StructLiteral {
         /// The struct a named literal names, as written.
         name: Option<String>,
-        ty: Option<Type>,
+        ty: Option<TypeRef>,
         fields: Vec<(String, ExprId)>,
     },
     FieldAccess {

@@ -21,8 +21,8 @@ use crate::front::syntax::parser::Selection;
 use crate::language::constants::ConstantError;
 use crate::language::types::TypeName;
 use crate::support::arena::{Arena, Idx};
-use body::{Body, BodySourceMap, Key, Res, Root, StmtId, TapBody, TapCheck, Type};
-pub(crate) use inherit::{Base, Binding, Instance};
+use body::{Body, BodySourceMap, Key, Res, Root, StmtId, TapBody, TapCheck, TypeRef};
+pub(crate) use inherit::{Base, Binding, Derived};
 
 pub(crate) type FileId = Idx<File>;
 pub(crate) type DefId = Idx<Def>;
@@ -87,9 +87,9 @@ pub(crate) struct Program {
     /// share a name.
     members: HashMap<(DefId, DefKind, String), DefId>,
     /// The type each parameter, field and constant declares, and each function's result.
-    pub(crate) types: HashMap<DefId, Type>,
-    /// Each of `types` as its declaration spells it.
-    pub(crate) written: HashMap<DefId, TypeName>,
+    pub(crate) declared_types: HashMap<DefId, TypeRef>,
+    /// Each of `declared_types` as its declaration spells it.
+    pub(crate) written_types: HashMap<DefId, TypeName>,
     /// The members of each contract and library, and the fields of each struct.
     children: HashMap<DefId, Vec<DefId>>,
     /// The private functions, which are spent only through leaves that tweak a key to them.
@@ -104,7 +104,7 @@ pub(crate) struct Program {
     /// The value of each constant, or the error evaluating it.
     pub(crate) constants: HashMap<DefId, Result<String, ConstantError>>,
     /// The types in each function's body.
-    pub(crate) typeck: HashMap<DefId, typeck::Types>,
+    pub(crate) body_types: HashMap<DefId, typeck::Types>,
     /// The abstract contracts.
     pub(crate) abstracts: HashSet<DefId>,
     /// The functions and tapscripts declared without a body.
@@ -123,28 +123,28 @@ pub(crate) struct Program {
     pub(crate) override_lists: HashMap<DefId, Vec<Base>>,
     /// See [`Program::inherited_member`].
     inherited_members: HashMap<(DefId, DefKind, String), DefId>,
-    /// See [`Program::instance`].
-    instances: HashMap<DefId, Instance>,
+    /// See [`Program::derived`].
+    derived: HashMap<DefId, Derived>,
 }
 
 impl Program {
-    /// [`Contract::has_own_script`] for `function` in `instance`, else in its own contract, where
+    /// [`Contract::has_own_script`] for `function` in `derived`, else in its own contract, where
     /// a tapscript the contract keeps, its own or inherited, tweaks a key to a function that
     /// runs `function`.
-    pub(crate) fn has_own_script(&self, instance: Option<&Instance>, function: DefId) -> bool {
+    pub(crate) fn has_own_script(&self, derived: Option<&Derived>, function: DefId) -> bool {
         if !self.private.contains(&function) {
             return true;
         }
-        if self.statics.contains(&function) || self.types.contains_key(&function) {
+        if self.statics.contains(&function) || self.declared_types.contains_key(&function) {
             return false;
         }
-        let contract = instance.map_or_else(|| self.owner(function), |i| i.contract);
+        let contract = derived.map_or_else(|| self.owner(function), |i| i.contract);
         // Checked on its own, a contract tweaks to the body it keeps, as an instance would.
-        let own = Instance {
+        let own = Derived {
             contract,
             bindings: HashMap::new(),
         };
-        let view = Some(instance.unwrap_or(&own));
+        let view = Some(derived.unwrap_or(&own));
         let runs = |f: DefId| self.dispatch(view, f, &self.defs[f].name) == function;
         let tweaks =
             |key: &Key| matches!(key, Key::Tweak { function: Res::Def(f), .. } if runs(*f));
@@ -156,21 +156,21 @@ impl Program {
             .any(|r| matches!(&r.check, TapCheck::Sig { keys, .. } if keys.iter().any(tweaks)))
     }
 
-    /// Add `module`, a file that parsed, whether or not it checks; the files it imports were
+    /// Add `source`, a file that parsed, whether or not it checks; the files it imports were
     /// added before it.
-    pub(crate) fn add(&mut self, module: &SourceFile) -> FileId {
-        let file = self.declare(module);
-        self.paths.insert(module.path.clone(), file);
-        self.files[file].scope = self.scope(file, module);
-        self.files[file].names = self.names(file, module);
-        self.extend(file, module);
-        for (def, ty, written) in self.declared_types(file, module) {
-            self.types.insert(def, ty);
-            self.written.insert(def, written);
+    pub(crate) fn add(&mut self, source: &SourceFile) -> FileId {
+        let file = self.declare(source);
+        self.paths.insert(source.path.clone(), file);
+        self.files[file].scope = self.scope(file, source);
+        self.files[file].names = self.names(file, source);
+        self.extend(file, source);
+        for (def, ty, written) in self.declared_types(file, source) {
+            self.declared_types.insert(def, ty);
+            self.written_types.insert(def, written);
         }
-        let bodies = self.lower(file, module);
+        let bodies = self.lower(file, source);
         self.bodies.extend(bodies);
-        let tapscripts = self.lower_tapscripts(file, module);
+        let tapscripts = self.lower_tapscripts(file, source);
         self.tapscripts.extend(tapscripts);
         let constants = (self.defs.iter())
             .filter(|(_, def)| def.file == file && def.kind == DefKind::Constant)
@@ -183,8 +183,8 @@ impl Program {
             })
             .map(|(&def, (body, _))| (def, typeck::function(self, def, body)));
         let typeck: Vec<_> = functions.collect();
-        self.typeck.extend(typeck);
-        self.instantiate(file);
+        self.body_types.extend(typeck);
+        self.record_derived(file);
         file
     }
 
@@ -193,20 +193,20 @@ impl Program {
         self.paths.get(path).copied()
     }
 
-    /// The types `module`'s declarations in `file` state, resolved and as written.
-    fn declared_types(&self, file: FileId, module: &SourceFile) -> Vec<(DefId, Type, TypeName)> {
+    /// The types `source`'s declarations in `file` state, resolved and as written.
+    fn declared_types(&self, file: FileId, source: &SourceFile) -> Vec<(DefId, TypeRef, TypeName)> {
         let owner = self.files[file].contract;
         let ty =
             |def, ty: &TypeName| (def, lower::declared_type(self, file, owner, ty), ty.clone());
         let mut types = Vec::new();
-        for (&def, definition) in self.files[file].structs.iter().zip(&module.ast.structs) {
+        for (&def, definition) in self.files[file].structs.iter().zip(&source.ast.structs) {
             let fields = self.children(def, DefKind::Field).zip(&definition.fields);
             types.extend(fields.map(|(field, written)| ty(field, &written.param_type)));
         }
         let Some(owner) = owner else {
             return types;
         };
-        let contract = &module.ast;
+        let contract = &source.ast;
         let parameters = self
             .children(owner, DefKind::Parameter)
             .zip(&contract.parameters);
@@ -242,12 +242,12 @@ impl Program {
         self.children(owner, DefKind::Function).zip(own)
     }
 
-    /// The bodies of `module`'s functions and constants, which `file` declares.
-    fn lower(&self, file: FileId, module: &SourceFile) -> Vec<(DefId, (Body, BodySourceMap))> {
+    /// The bodies of `source`'s functions and constants, which `file` declares.
+    fn lower(&self, file: FileId, source: &SourceFile) -> Vec<(DefId, (Body, BodySourceMap))> {
         let Some(owner) = self.files[file].contract else {
             return Vec::new();
         };
-        let ast = &module.ast;
+        let ast = &source.ast;
         let functions = self.functions(owner, ast);
         let functions = functions.map(|(def, f)| (def, lower::function(self, file, owner, f)));
         let own = ast.constants.iter().filter(|c| !c.name.contains('.'));
@@ -258,10 +258,10 @@ impl Program {
     }
 
     /// `file`'s scope, and what its imports reach by their own names, as the loader names them.
-    fn names(&self, file: FileId, module: &SourceFile) -> BTreeMap<String, DefId> {
+    fn names(&self, file: FileId, source: &SourceFile) -> BTreeMap<String, DefId> {
         let mut names = self.files[file].scope.clone();
         let mut dependencies: Vec<FileId> = Vec::new();
-        for (import, _) in &module.imports {
+        for (import, _) in &source.imports {
             if let Some(imported) = self.file(import).filter(|f| !dependencies.contains(f)) {
                 dependencies.push(imported);
             }
@@ -286,12 +286,12 @@ impl Program {
         names
     }
 
-    /// The names `file` uses: its own declarations, then those `module`'s imports list.
-    fn scope(&self, file: FileId, module: &SourceFile) -> BTreeMap<String, DefId> {
+    /// The names `file` uses: its own declarations, then those `source`'s imports list.
+    fn scope(&self, file: FileId, source: &SourceFile) -> BTreeMap<String, DefId> {
         let named = |def: DefId| (self.defs[def].name.clone(), def);
         let mut scope: BTreeMap<_, _> = self.files[file].declared().map(named).collect();
         // An import whose file failed to parse, or a name it does not declare, adds nothing.
-        for (import, selection) in &module.imports {
+        for (import, selection) in &source.imports {
             let Some(imported) = self.file(import) else {
                 continue;
             };
@@ -308,18 +308,18 @@ impl Program {
         scope
     }
 
-    /// The leaf bodies of `module`'s tapscripts, which `file` declares.
+    /// The leaf bodies of `source`'s tapscripts, which `file` declares.
     fn lower_tapscripts(
         &self,
         file: FileId,
-        module: &SourceFile,
+        source: &SourceFile,
     ) -> Vec<(DefId, (TapBody, BodySourceMap))> {
         let Some(owner) = self.files[file].contract else {
             return Vec::new();
         };
         let tapscripts = self
             .children(owner, DefKind::Tapscript)
-            .zip(&module.ast.tapscripts);
+            .zip(&source.ast.tapscripts);
         tapscripts
             .map(|(def, tapscript)| (def, lower::tapscript(self, file, owner, tapscript)))
             .collect()
@@ -327,7 +327,7 @@ impl Program {
 
     /// The file and name span of what `res` declares, in a body of `file` with `map`; `None`
     /// for what the operator supplies.
-    pub(crate) fn target(
+    pub(crate) fn definition_site(
         &self,
         file: FileId,
         res: Res,
@@ -363,18 +363,18 @@ impl Program {
         self.members.get(&(owner, kind, name.to_string())).copied()
     }
 
-    fn declare(&mut self, module: &SourceFile) -> FileId {
+    fn declare(&mut self, source: &SourceFile) -> FileId {
         let file = self.files.alloc(File {
-            path: module.path.clone(),
+            path: source.path.clone(),
             scope: BTreeMap::new(),
             names: BTreeMap::new(),
             structs: Vec::new(),
             contract: None,
-            attributes: (module.ast.attributed().into_iter())
+            attributes: (source.ast.attributed().into_iter())
                 .map(|(span, attributes)| (span, attributes.to_vec()))
                 .collect(),
         });
-        let contract = &module.ast;
+        let contract = &source.ast;
         for definition in &contract.structs {
             let span = definition.span;
             let owner = self.def(DefKind::Struct, &definition.name, file, span, None);
