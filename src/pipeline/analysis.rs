@@ -12,7 +12,7 @@ use crate::front::lints::Levels;
 use crate::front::program;
 use crate::front::sources::{
     import_path, is_relative, locate, normalize, relative_path, resolve_in, Collected, LoadError,
-    LoadFailure, Loaded, OnFile,
+    LoadFailure, ModuleGraph, OnFile,
 };
 use crate::front::syntax::ast::Contract;
 use crate::products::artifact::ContractJson;
@@ -21,7 +21,7 @@ use crate::symbols::Symbols;
 /// A program after parsing, import resolution, typing and validation, before code generation.
 pub struct Analysis {
     entry: String,
-    loaded: Result<Loaded, LoadFailure>,
+    loaded: Result<ModuleGraph, LoadFailure>,
     /// The text of every file read, by the path diagnostics and symbols name it with.
     sources: BTreeMap<String, String>,
     symbols: Symbols,
@@ -55,12 +55,12 @@ impl Analysis {
             on_file,
             program: program::Program::default(),
         };
-        let loaded = Loaded::load(&entry, &mut record, &mut resolve, &mut collected);
+        let loaded = ModuleGraph::load(&entry, &mut record, &mut resolve, &mut collected);
         let program = collected.program;
         if symbols {
             table.resolve(&program);
         }
-        let loaded = loaded.map(|loaded| Loaded { program, ..loaded });
+        let loaded = loaded.map(|loaded| ModuleGraph { program, ..loaded });
         // TODO(ir): emission still reads the loader's AST, so debug builds check that the HIR
         // names and types what it does.
         if let (true, Ok(loaded)) = (cfg!(debug_assertions), &loaded) {
@@ -103,7 +103,7 @@ impl Analysis {
     /// left out and denied ones are errors.
     pub fn diagnostics_with(&self, levels: &Levels) -> Vec<Diagnostic> {
         match &self.loaded {
-            Ok(loaded) => loaded.warnings(&self.entry, levels, &self.sources),
+            Ok(loaded) => loaded.lint_diagnostics(&self.entry, levels, &self.sources),
             Err(error) => error.diagnostics(&self.entry),
         }
     }
@@ -236,14 +236,14 @@ impl LoadFailure {
             LoadFailure::Diagnostics(diagnostics) => diagnostics.clone(),
             LoadFailure::Located(diagnostic, _) => vec![(**diagnostic).clone()],
             // An error `load` has not located is about the entry itself, such as reading it.
-            LoadFailure::Message(error) => vec![Diagnostic::error(entry, error.to_string())],
+            LoadFailure::Error(error) => vec![Diagnostic::error(entry, error.to_string())],
         }
     }
 
     /// The string the `compile_*` functions return, with each file's text in `sources`.
     fn message(&self, sources: &BTreeMap<String, String>) -> String {
         match self {
-            LoadFailure::Message(error) => error.to_string(),
+            LoadFailure::Error(error) => error.to_string(),
             LoadFailure::Located(_, message) => message.clone(),
             LoadFailure::Diagnostics(diagnostics) => render(diagnostics, sources),
         }
@@ -359,7 +359,7 @@ fn bundle_paths(
     entry: &str,
     sources: &BTreeMap<String, String>,
     included: &HashMap<String, String>,
-    loaded: &Loaded,
+    loaded: &ModuleGraph,
 ) -> Result<BTreeMap<String, String>, LoadFailure> {
     let paths = bundle_keys(entry, sources, included);
     if !included.is_empty() {

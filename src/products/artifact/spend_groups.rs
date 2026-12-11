@@ -44,7 +44,7 @@ fn push_witness_param(p: &Parameter, injected: bool, out: &mut Vec<WitnessElemen
 }
 
 /// One group per function with its own script, then one per standalone leaf. `leaves` are the
-/// contract's tapscripts as `prepare` checked them, in declaration order.
+/// contract's tapscripts as `check_module` checked them, in declaration order.
 pub(crate) fn build(
     contract: &Contract,
     leaves: &[CheckedLeaf],
@@ -53,7 +53,7 @@ pub(crate) fn build(
     // A tweak joins that function's group. A leaf that tweaks nothing keeps its own name.
     let mut grouped: BTreeMap<String, Vec<AbiLeaf>> = BTreeMap::new();
 
-    // A shorter list would silently drop leaves from the artifact. `prepare` checks only the
+    // A shorter list would silently drop leaves from the artifact. `check_module` checks only the
     // tapscripts with a body, which are all of them here: an abstract contract never emits, and a
     // contract that is not abstract neither declares a tapscript nor keeps an inherited declaration.
     if leaves.len() != contract.tapscripts.len() {

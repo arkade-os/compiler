@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use super::{rename_function, renames, visit_statements, Declaration, Loaded};
+use super::{rename_function, renames, visit_statements, Declaration, ModuleGraph};
 use crate::front::constants::legacy_ast_folding::fold_statements;
 use crate::front::program::{Binding, DefId, DefKind, Program};
 use crate::front::syntax::ast::{
@@ -15,7 +15,7 @@ use crate::front::syntax::ast::{
 use crate::front::Error;
 
 /// The constants `owner` inherits, folded, as the prepared ASTs of their files hold them.
-pub(super) fn constants(program: &Program, owner: DefId, loaded: &Loaded) -> Vec<Constant> {
+pub(super) fn constants(program: &Program, owner: DefId, loaded: &ModuleGraph) -> Vec<Constant> {
     let constants = program.inherited(owner, DefKind::Constant).into_iter();
     constants
         .filter_map(|constant| {
@@ -36,7 +36,7 @@ pub(super) fn inherit(
     contract: &mut Contract,
     program: &Program,
     owner: DefId,
-    loaded: &Loaded,
+    loaded: &ModuleGraph,
     locals: &HashMap<Declaration, String>,
 ) -> Result<(), Error> {
     let bindings = program.instance(owner).map(|instance| &instance.bindings);

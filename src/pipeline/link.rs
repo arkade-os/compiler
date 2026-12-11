@@ -11,7 +11,7 @@ use crate::error::{CompileError, InternalError};
 use crate::front::lints::Levels;
 use crate::front::rules;
 use crate::front::sources::{
-    import_path, rename_type, visit_statements, LoadError, Loaded, Module,
+    import_path, rename_type, visit_statements, LoadError, LoadedFile, ModuleGraph,
 };
 use crate::front::syntax::ast::{Contract, ExprKind};
 use crate::products::artifact::hash;
@@ -24,7 +24,7 @@ pub(super) enum EmitError {
     Code(CompileError),
 }
 
-impl Loaded {
+impl ModuleGraph {
     /// `files` are the sources of the modules `entry` reaches, `paths` their bundle paths where
     /// those differ, and `contracts` the artifact of each contract compiled so far for this
     /// artifact, by path.
@@ -45,7 +45,7 @@ impl Loaded {
         if root.contract.is_abstract {
             return Err(EmitError::Entry(LoadError::AbstractEntry));
         }
-        let lints = self.warnings(entry, levels, files);
+        let lints = self.lint_diagnostics(entry, levels, files);
         let denied: Vec<_> = lints
             .iter()
             .filter(|d| d.severity == Severity::Error)
@@ -214,7 +214,10 @@ impl Loaded {
 /// the module uses a stand-in, so the artifact uses the entry file's names; fail at the import
 /// reaching a stand-in when two structs or two contracts would then share a name. The
 /// `fingerprint` covers names, so it is recomputed; `codeHash` does not.
-fn restore_declared_names(module: &Module, json: &mut ContractJson) -> Result<(), CompileError> {
+fn restore_declared_names(
+    module: &LoadedFile,
+    json: &mut ContractJson,
+) -> Result<(), CompileError> {
     let mut names = HashMap::new();
     let structs = json.structs.iter().map(|s| &s.name);
     for (kind, used) in [
@@ -223,12 +226,12 @@ fn restore_declared_names(module: &Module, json: &mut ContractJson) -> Result<()
     ] {
         let mut taken: HashMap<&str, &String> = HashMap::new();
         for local in used {
-            let name = match module.renamed.contains_key(local) {
+            let name = match module.stand_ins.contains_key(local) {
                 true => &module.names[local].1,
                 false => local,
             };
             if let Some(other) = taken.insert(name, local) {
-                let span = module.renamed.get(local).or(module.renamed.get(other));
+                let span = module.stand_ins.get(local).or(module.stand_ins.get(other));
                 let error = LoadError::ArtifactNameClash {
                     kind,
                     name: name.clone(),

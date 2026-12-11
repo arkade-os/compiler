@@ -4,14 +4,14 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
 
-use super::Loaded;
+use super::ModuleGraph;
 use crate::diagnostics::Span;
 use crate::front::program;
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{ExprKind, Expression, LocatedStatement, Statement};
 use crate::language::types::ArkType;
 
-impl Loaded {
+impl ModuleGraph {
     /// Panics unless `program` names what the loader does and resolves every name.
     pub(crate) fn check_hir(&self, program: &program::Program) {
         for (_, file) in program.files.iter() {
@@ -125,7 +125,7 @@ impl Loaded {
             let at = &file.path;
             assert_eq!(module.names.get(name), Some(&declared), "'{name}' in {at}");
             let is_struct = def.kind == DefKind::Struct;
-            assert_eq!(is_struct, owner.structs.contains(&def.name), "'{name}'");
+            assert_eq!(is_struct, owner.own_structs.contains(&def.name), "'{name}'");
         }
         let Some(owner) = file.contract else {
             return;

@@ -10,19 +10,19 @@ use crate::front::tapscript;
 use crate::front::types::legacy_ast;
 
 /// A validated contract's warnings and its checked tapscript leaves, in declaration order.
-pub(crate) struct Prepared {
+pub(crate) struct ModuleChecks {
     pub lints: Lints,
     pub leaves: Vec<tapscript::CheckedLeaf>,
 }
 
 /// Every error is its own diagnostic, with no location prefix in its message;
 /// `diagnostics::render_errors` adds `line N, column M: ` when it joins them.
-pub(crate) fn prepare(
+pub(crate) fn check_module(
     contract: &mut Contract,
     checked: (&program::Program, program::FileId),
     require_entrypoint: bool,
     file: &str,
-) -> Result<Prepared, Vec<Diagnostic>> {
+) -> Result<ModuleChecks, Vec<Diagnostic>> {
     legacy_ast::annotate(contract);
     let ast_issues = rules::validate(checked, require_entrypoint);
     if !ast_issues.is_empty() {
@@ -70,7 +70,7 @@ pub(crate) fn prepare(
     if !leaf_errors.is_empty() {
         return Err(leaf_errors);
     }
-    Ok(Prepared {
+    Ok(ModuleChecks {
         lints: lints::check(contract, checked),
         leaves,
     })

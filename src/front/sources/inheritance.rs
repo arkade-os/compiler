@@ -329,7 +329,7 @@ impl From<InheritanceError> for Error {
 
 /// `error` at `span` in the file being loaded.
 fn fail(error: impl Into<Error>, span: Span) -> LoadFailure {
-    LoadFailure::Message(error.into().at(span))
+    LoadFailure::Error(error.into().at(span))
 }
 
 /// What a member is; one name can declare a member of each kind, as an Arkade Script function

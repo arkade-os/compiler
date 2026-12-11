@@ -1,5 +1,5 @@
 //! Program loading: reads an entry file and its imports, resolves names across files,
-//! and prepares each module once, producing an [`Analysis`] that reports diagnostics and emits
+//! and checks each module once, producing a [`ModuleGraph`] that reports diagnostics and emits
 //! the entry's artifact. Imports are acyclic. Each module's AST names every struct, contract and
 //! library by the name its file uses, which is unique in that file; code a module takes from an
 //! import is renamed to those names.
@@ -9,9 +9,9 @@ use std::path::{Component, Path, PathBuf};
 use std::{error, fmt, iter, mem};
 
 use crate::diagnostics::{self, Diagnostic, Span};
+use crate::front::check;
 use crate::front::constants::{leaf, legacy_ast_folding};
 use crate::front::lints::{Level, Levels, Lints};
-use crate::front::prepare;
 use crate::front::program;
 use crate::front::rules;
 use crate::front::syntax::ast;
@@ -351,40 +351,40 @@ fn declaration((path, name): &Declaration) -> String {
 }
 
 // Dependency definitions are copied per module; use a shared symbol table if quadratic copying becomes costly.
-pub(crate) struct Module {
+pub(crate) struct LoadedFile {
     /// The file's own declarations, typed, with the structs and helpers its imports reach.
     pub(crate) contract: Contract,
     /// When the contract extends abstract contracts, `contract` with the members it inherits:
     /// what code generation compiles, and the static helpers an importer copies.
     // TODO(ir): goes with `instance::inherit`, which builds it, once emission reads the HIR.
     pub(crate) merged: Option<Contract>,
-    pub(crate) structs: HashSet<String>,
+    pub(crate) own_structs: HashSet<String>,
     /// The declaration each struct, contract and library name in `contract` stands for: the
     /// file's own, those its imports make visible, and those it reaches only through them.
     pub(crate) names: BTreeMap<String, Declaration>,
     /// Each name in `names` standing in for a declared name that another declaration takes in
     /// this file, with the import that reaches it, as written, and its span.
-    pub(crate) renamed: HashMap<String, (String, Span)>,
+    pub(crate) stand_ins: HashMap<String, (String, Span)>,
     pub(crate) lints: Lints,
     pub(crate) leaves: Vec<CheckedLeaf>,
 }
 
-impl Module {
+impl LoadedFile {
     /// The names the file declares, which an import can list: its structs in declaration order,
     /// then its contract or library.
     fn declared(&self) -> impl Iterator<Item = &String> {
         let contract = Some(&self.contract.name).filter(|name| !name.is_empty());
         let structs = self.contract.structs.iter().map(|s| &s.name);
         structs
-            .filter(|name| self.structs.contains(*name))
+            .filter(|name| self.own_structs.contains(*name))
             .chain(contract)
     }
 }
 
-/// `load()`'s failure: one error, or the diagnostics `prepare::prepare` collected for one
+/// `load()`'s failure: one error, or the diagnostics `check::check_module` collected for one
 /// file, which may be in the files it inherits from.
 pub(crate) enum LoadFailure {
-    Message(Error),
+    Error(Error),
     /// A diagnostic, and the string the `compile_*` functions return.
     Located(Box<Diagnostic>, String),
     Diagnostics(Vec<Diagnostic>),
@@ -392,13 +392,13 @@ pub(crate) enum LoadFailure {
 
 impl From<LoadError> for LoadFailure {
     fn from(error: LoadError) -> Self {
-        LoadFailure::Message(error.into())
+        LoadFailure::Error(error.into())
     }
 }
 
 impl From<Error> for LoadFailure {
     fn from(error: Error) -> Self {
-        LoadFailure::Message(error)
+        LoadFailure::Error(error)
     }
 }
 
@@ -486,14 +486,14 @@ pub(crate) struct Collected<'a> {
     pub(crate) program: program::Program,
 }
 
-pub(crate) struct Loaded {
-    pub(crate) modules: BTreeMap<String, Module>,
+pub(crate) struct ModuleGraph {
+    pub(crate) modules: BTreeMap<String, LoadedFile>,
     /// Each import as its importer, its text and span, and the path it resolved to.
     pub(crate) imports: Vec<(String, String, Span, String)>,
     pub(crate) program: program::Program,
 }
 
-impl Loaded {
+impl ModuleGraph {
     /// Load `entry` and its imports, recording each file that parses in `collected`.
     pub(crate) fn load(
         entry: &str,
@@ -501,7 +501,7 @@ impl Loaded {
         resolve: &mut impl FnMut(&str, &str) -> Result<String, LoadError>,
         collected: &mut Collected,
     ) -> Result<Self, LoadFailure> {
-        let mut loaded = Loaded {
+        let mut loaded = ModuleGraph {
             modules: BTreeMap::new(),
             imports: Vec::new(),
             program: program::Program::default(),
@@ -515,7 +515,7 @@ impl Loaded {
     /// finding in a body that several modules check, as an abstract contract and each contract
     /// inheriting from it do, is reported once: by the entry when it has it, at its level, and not
     /// at all when that allows it.
-    pub(crate) fn warnings(
+    pub(crate) fn lint_diagnostics(
         &self,
         entry: &str,
         levels: &Levels,
@@ -554,7 +554,7 @@ fn load(
     entry: &str,
     read: &mut impl FnMut(&str) -> Result<String, LoadError>,
     resolve: &mut impl FnMut(&str, &str) -> Result<String, LoadError>,
-    loaded: &mut Loaded,
+    loaded: &mut ModuleGraph,
     active: &mut Vec<String>,
     collected: &mut Collected,
 ) -> Result<(), LoadFailure> {
@@ -599,7 +599,7 @@ fn load(
         let mut failed = None;
         for (import, span, selection) in imports {
             let at_import = |error: LoadFailure| match error {
-                LoadFailure::Message(error) => locate(path, source, error.at(span), None),
+                LoadFailure::Error(error) => locate(path, source, error.at(span), None),
                 other => other,
             };
             let imported = match resolve(path, &import) {
@@ -859,7 +859,7 @@ fn load(
         }
         let require_entrypoint = path == entry && !contract.is_library && !contract.is_abstract;
         let checked = (&collected.program, hir_file);
-        let prepared = prepare::prepare(&mut contract, checked, require_entrypoint, path);
+        let prepared = check::check_module(&mut contract, checked, require_entrypoint, path);
         // ponytail: a local typed by a stand-in, such as `let made = S.mk(a);`, keeps the stand-in
         // as its symbol's type, so hover shows `Policy#2` and completion offers no fields; give
         // symbols the readable name and its struct's fields if editors need them.
@@ -883,12 +883,12 @@ fn load(
         contract.tapscripts.retain(|t| t.origin.is_none());
         loaded.modules.insert(
             path.to_string(),
-            Module {
+            LoadedFile {
                 contract,
                 merged,
-                structs: own_structs,
+                own_structs,
                 names,
-                renamed,
+                stand_ins: renamed,
                 lints: prepared.lints,
                 leaves: prepared.leaves,
             },
@@ -898,10 +898,10 @@ fn load(
     active.pop();
     result.map_err(|error| {
         let mut failure = match error {
-            LoadFailure::Message(error) => locate(path, &source, error, Some("validation")),
+            LoadFailure::Error(error) => locate(path, &source, error, Some("validation")),
             other => other,
         };
-        let readable = |message: &mut String| *message = readable(message, &stand_ins);
+        let readable = |message: &mut String| *message = name_stand_ins(message, &stand_ins);
         match &mut failure {
             LoadFailure::Located(diagnostic, message) => {
                 readable(&mut diagnostic.message);
@@ -912,7 +912,7 @@ fn load(
                     readable(&mut diagnostic.message);
                 }
             }
-            LoadFailure::Message(_) => {}
+            LoadFailure::Error(_) => {}
         }
         failure
     })
@@ -921,7 +921,7 @@ fn load(
 /// `message` with each stand-in of `stand_ins` written as its declared name and the import that
 /// reaches it: `'P#2[2]'` reads `'P[2]' from './wrap.ark'`, and a bare `P#2` reads
 /// `'P' from './wrap.ark'`.
-fn readable(message: &str, stand_ins: &HashMap<String, (String, String)>) -> String {
+fn name_stand_ins(message: &str, stand_ins: &HashMap<String, (String, String)>) -> String {
     let mut out = String::new();
     let mut rest = message;
     while let Some(at) = rest.find('#') {
@@ -958,7 +958,7 @@ pub(crate) fn locate(path: &str, source: &str, error: Error, code: Option<&str>)
 /// file would see under two names.
 fn import_names(
     selections: &[(String, Span, parser::Selection)],
-    loaded: &Loaded,
+    loaded: &ModuleGraph,
     spelled: &HashMap<String, (String, Span)>,
     names: &mut BTreeMap<String, Declaration>,
     locals: &mut HashMap<Declaration, String>,
@@ -1012,7 +1012,7 @@ fn import_names(
 /// stand-in with the import reaching its declaration, as written, and its span.
 fn reached_names(
     dependencies: &[String],
-    loaded: &Loaded,
+    loaded: &ModuleGraph,
     spelled: &HashMap<String, (String, Span)>,
     names: &mut BTreeMap<String, Declaration>,
     locals: &mut HashMap<Declaration, String>,
@@ -1040,7 +1040,7 @@ fn reached_names(
 }
 
 /// Each of `module`'s names that a file with `locals` uses another name for, with that name.
-fn renames(module: &Module, locals: &HashMap<Declaration, String>) -> HashMap<String, String> {
+fn renames(module: &LoadedFile, locals: &HashMap<Declaration, String>) -> HashMap<String, String> {
     module
         .names
         .iter()
