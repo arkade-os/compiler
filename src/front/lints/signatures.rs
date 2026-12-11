@@ -9,6 +9,7 @@ use crate::diagnostics::Span;
 use crate::front::program::body::{Expr, ExprId, LocalId, Res, Stmt, StmtId, Target};
 use crate::front::program::{FileId, Program};
 use crate::front::rules::body::{checkers, Checker};
+use crate::language::builtins::BuiltinId;
 use crate::language::operators::{BinaryOperator, UnaryOperator};
 
 pub(super) fn check(program: &Program, file: FileId, findings: &mut Vec<Finding>) {
@@ -110,8 +111,8 @@ fn signature_check(at: &Checker, expr: ExprId) -> Option<&'static str> {
     match at.node(expr) {
         Expr::Builtin { builtin, .. }
             if matches!(
-                builtin.name,
-                "checkSig" | "checkSigFromStack" | "checkMultisig"
+                builtin.id,
+                BuiltinId::CheckSig | BuiltinId::CheckSigFromStack | BuiltinId::CheckMultisig
             ) =>
         {
             Some(builtin.name)

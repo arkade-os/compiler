@@ -12,7 +12,7 @@ use crate::front::syntax::ast::{
     ExprKind, Expression, HashFn, NamedTapscript, TapCheck, TapKey, TapRequire, TimeUnit,
 };
 use crate::front::Error;
-use crate::language::builtins;
+use crate::language::builtins::{self, BuiltinId};
 
 pub(crate) fn function_pair_is_tapscript(pair: &Pair<Rule>) -> bool {
     pair.clone()
@@ -135,8 +135,9 @@ fn reject_misplaced_calls(expr: &Pair<Rule>) -> Result<(), Error> {
                     return Err(Error::from(error).at(part.as_span().into()));
                 }
                 let tapscript_call = callee != "requireRenewal"
-                    && builtins::find(callee)
-                        .is_none_or(|b| matches!(b.name, "checkSig" | "checkMultisig"));
+                    && builtins::find(callee).is_none_or(|b| {
+                        matches!(b.id, BuiltinId::CheckSig | BuiltinId::CheckMultisig)
+                    });
                 if tapscript_call {
                     continue;
                 }

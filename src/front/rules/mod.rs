@@ -483,7 +483,7 @@ contract Demo() {
                 ],
                 statements: vec![located(Statement::Require(
                     ExprKind::Builtin {
-                        builtin: builtins::find("checkSig").unwrap(),
+                        builtin: builtins::BuiltinId::CheckSig.builtin(),
                         args: vec![
                             ExprKind::Name(ast::Path::from_key("ownerSig")).into(),
                             ExprKind::Name(ast::Path::from_key("owner")).into(),
@@ -525,7 +525,7 @@ contract Demo() {
             condition: ExprKind::Name(ast::Path::from_key("flag")).into(),
             then_body: vec![located(Statement::Require(
                 ExprKind::Builtin {
-                    builtin: builtins::find("checkSig").unwrap(),
+                    builtin: builtins::BuiltinId::CheckSig.builtin(),
                     args: vec![
                         ExprKind::Name(ast::Path::from_key("ownerSig")).into(),
                         ExprKind::Name(ast::Path::from_key("owner")).into(),
@@ -548,7 +548,7 @@ contract Demo() {
         let req = || {
             located(Statement::Require(
                 ExprKind::Builtin {
-                    builtin: builtins::find("checkSig").unwrap(),
+                    builtin: builtins::BuiltinId::CheckSig.builtin(),
                     args: vec![
                         ExprKind::Name(ast::Path::from_key("ownerSig")).into(),
                         ExprKind::Name(ast::Path::from_key("owner")).into(),

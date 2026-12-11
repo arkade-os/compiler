@@ -12,6 +12,7 @@ use crate::front::program::{FileId, Program};
 use crate::front::rules::body::{checkers, Checker};
 use crate::front::syntax::ast::{AssetLookupSource, Contract, KeyExpr, TapItem};
 use crate::front::tapscript::{default_leaves, offchain_leaves, shared_tweak_func};
+use crate::language::builtins::BuiltinId;
 use crate::language::properties::{InputProperty, OutputProperty, ThisProperty, TxProperty};
 
 /// An output the function constrains at a fixed place; outputs at a computed index are not
@@ -324,7 +325,7 @@ impl Visitor for Facts {
         let facts = self;
         match at.node(expr) {
             Expr::Builtin { builtin, .. }
-                if matches!(builtin.name, "checkSig" | "checkMultisig") =>
+                if matches!(builtin.id, BuiltinId::CheckSig | BuiltinId::CheckMultisig) =>
             {
                 facts.signed = true;
                 facts.path.signed = true;
@@ -408,15 +409,17 @@ fn find_witness_choices(
         fn expression(&mut self, at: &Checker, expr: ExprId) {
             if let Expr::Builtin { builtin, args } = at.node(expr) {
                 let mut operands: Vec<(Choice, ExprId)> = Vec::new();
-                match builtin.name {
-                    "checkSig" => operands.extend(args.get(1).map(|&key| (Choice::Key, key))),
-                    "checkMultisig" => {
+                match builtin.id {
+                    BuiltinId::CheckSig => {
+                        operands.extend(args.get(1).map(|&key| (Choice::Key, key)))
+                    }
+                    BuiltinId::CheckMultisig => {
                         if let Some(Expr::ArrayLiteral(keys)) = args.first().map(|&a| at.node(a)) {
                             operands.extend(keys.iter().map(|&key| (Choice::Key, key)));
                         }
                         operands.extend(args.get(2).map(|&n| (Choice::Threshold, n)));
                     }
-                    name if name.starts_with("checkSigFromStack") => {
+                    BuiltinId::CheckSigFromStack | BuiltinId::CheckSigFromStackVerify => {
                         operands.extend(args.get(1).map(|&key| (Choice::Key, key)));
                         operands.extend(args.get(2).map(|&message| (Choice::Message, message)));
                     }

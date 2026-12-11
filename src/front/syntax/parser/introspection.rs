@@ -470,7 +470,7 @@ pub(crate) fn parse_renewal(args: &[Pair<Rule>], span: Span) -> Result<[Expressi
         binary(field, BinaryOperator::Eq, text(value))
     };
     let expiry = ExprKind::This(ThisProperty::Expiry);
-    let builtin = builtins::find("checkTime").expect("checkTime is a builtin");
+    let builtin = builtins::BuiltinId::CheckTime.builtin();
     let args = vec![binary(expiry, BinaryOperator::Sub, window)];
     // The output a proof pairs with the current input; at input 0 it is -1, and the tunnel fails
     // the spend.

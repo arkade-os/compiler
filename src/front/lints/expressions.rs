@@ -5,7 +5,8 @@ use super::{Finding, FindingKind};
 use crate::front::program::body::{Expr, ExprId, Res};
 use crate::front::program::{DefKind, FileId, Program};
 use crate::front::rules::body::{checkers, Checker};
-use crate::front::syntax::ast::{Contract, HashFn, KeyExpr, TapItem};
+use crate::front::syntax::ast::{Contract, KeyExpr, TapItem};
+use crate::language::builtins::BuiltinId;
 use crate::language::operators::BinaryOperator;
 use crate::language::types::ArkType;
 use crate::language::types::TypeName;
@@ -78,7 +79,16 @@ impl Visitor for Expressions<'_> {
                 }
             }
             Expr::Builtin { builtin, args }
-                if builtin.name.starts_with("sha256") || HashFn::parse(builtin.name).is_some() =>
+                if matches!(
+                    builtin.id,
+                    BuiltinId::Sha256
+                        | BuiltinId::Sha256Initialize
+                        | BuiltinId::Sha256Update
+                        | BuiltinId::Sha256Finalize
+                        | BuiltinId::Hash256
+                        | BuiltinId::Hash160
+                        | BuiltinId::Ripemd160
+                ) =>
             {
                 for &data in args {
                     let mut parts = Vec::new();
@@ -97,7 +107,7 @@ impl Visitor for Expressions<'_> {
                     }
                 }
             }
-            Expr::Builtin { builtin, args } if builtin.name == "checkMultisig" => {
+            Expr::Builtin { builtin, args } if builtin.id == BuiltinId::CheckMultisig => {
                 if let Some(Expr::ArrayLiteral(keys)) = args.first().map(|&keys| at.node(keys)) {
                     let repeated = keys.iter().enumerate().find_map(|(i, &key)| {
                         keys[..i].iter().any(|&k| same(at, k, key)).then_some(key)

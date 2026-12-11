@@ -6,7 +6,7 @@ use crate::front::program::body::{Expr, ExprId, Res};
 use crate::front::program::ty::Ty as HirTy;
 use crate::front::program::DefKind;
 use crate::front::syntax::ast::{AssetLookupSource, GroupIOSource};
-use crate::language::builtins::{Builtin, Lowering};
+use crate::language::builtins::{Builtin, BuiltinId, Lowering};
 use crate::language::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
     TxProperty,
@@ -457,7 +457,7 @@ impl Lowerer<'_, '_> {
         for &arg in args {
             operands.extend(self.expr(region, arg)?.leaves());
         }
-        if builtin.name == "bytes2uint" {
+        if builtin.id == BuiltinId::Bytes2Uint {
             let zero = InstKind::Const(Literal::Bytes(vec![0]));
             operands.push(self.push_value(region, zero, Vec::new(), Ty::Bytes));
         }

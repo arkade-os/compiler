@@ -537,7 +537,7 @@ fn resolve_length(expression: &mut Expression, scope: &Scope) {
     };
     let resolved = match value.kind {
         _ if value.ty.is_bytes_like() => Some(ExprKind::Builtin {
-            builtin: builtins::find("size").expect("size is a builtin"),
+            builtin: builtins::BuiltinId::Size.builtin(),
             args: vec![value],
         }),
         // `g.inputs.length`

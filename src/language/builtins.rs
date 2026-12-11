@@ -11,6 +11,7 @@ use crate::vm::Opcode;
 
 #[derive(Debug)]
 pub struct Builtin {
+    pub id: BuiltinId,
     pub name: &'static str,
     /// Parameter names and source types, in call order.
     pub params: &'static [(&'static str, &'static str)],
@@ -34,69 +35,110 @@ pub enum Lowering {
     Multisig,
 }
 
+/// Declares `BuiltinId`, the `BUILTINS` source code calls, and the builtins only the parser
+/// builds, each as its own static.
+macro_rules! builtins {
+    (
+        internal { $($(#[$meta:meta])* $internal:ident = $internal_name:literal
+            => $internal_make:ident($($internal_arg:expr),+ $(,)?) as $static:ident,)+ }
+        $($id:ident = $name:literal => $make:ident($($arg:expr),+ $(,)?),)+
+    ) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum BuiltinId {
+            $($id,)+
+            $($internal,)+
+        }
+
+        pub(crate) const BUILTINS: &[Builtin] = &[$($make(BuiltinId::$id, $name, $($arg),+),)+];
+
+        $($(#[$meta])* pub(crate) static $static: Builtin =
+            $internal_make(BuiltinId::$internal, $internal_name, $($internal_arg),+);)+
+
+        impl BuiltinId {
+            pub(crate) fn builtin(self) -> &'static Builtin {
+                match self {
+                    $(Self::$internal => &$static,)+
+                    id => BUILTINS.iter().find(|builtin| builtin.id == id).unwrap(),
+                }
+            }
+        }
+    };
+}
+
+const fn lowered(
+    id: BuiltinId,
+    name: &'static str,
+    params: &'static [(&'static str, &'static str)],
+    result: &'static str,
+    lowering: Lowering,
+    doc: &'static str,
+) -> Builtin {
+    Builtin {
+        id,
+        name,
+        params,
+        result,
+        lowering,
+        doc,
+    }
+}
+
 const fn builtin(
+    id: BuiltinId,
     name: &'static str,
     params: &'static [(&'static str, &'static str)],
     result: &'static str,
     opcodes: &'static [Opcode],
     doc: &'static str,
 ) -> Builtin {
-    Builtin {
-        name,
-        params,
-        result,
-        lowering: Lowering::Opcodes(opcodes),
-        doc,
-    }
+    lowered(id, name, params, result, Lowering::Opcodes(opcodes), doc)
 }
 
 const fn verify(
+    id: BuiltinId,
     name: &'static str,
     params: &'static [(&'static str, &'static str)],
     opcodes: &'static [Opcode],
     doc: &'static str,
 ) -> Builtin {
-    Builtin {
-        name,
-        params,
-        result: "bool",
-        lowering: Lowering::Check(opcodes),
-        doc,
-    }
+    lowered(id, name, params, "bool", Lowering::Check(opcodes), doc)
 }
 
-pub(crate) const BUILTINS: &[Builtin] = &[
-    builtin(
-        "substr",
+builtins! {
+    internal {
+        /// The window of a `requireRenewal`, which it pushes as it is. The statement checks
+        /// `checkTime(this.expiry - requireRenewal(window))`, so the window's domain is checked
+        /// wherever its value becomes known.
+        RequireRenewal = "requireRenewal" => builtin(&[("window", "int")], "int", &[], "")
+            as RENEWAL_WINDOW,
+    }
+
+    Substr = "substr" => builtin(
         &[("data", "bytes"), ("offset", "int"), ("size", "int")],
         "bytes",
         &[Opcode::Substr],
         "size bytes of data starting at offset. An offset or size below 0, or offset + size above \
          data's length, fails the spend.",
     ),
-    builtin(
-        "left",
+    Left = "left" => builtin(
         &[("data", "bytes"), ("count", "int")],
         "bytes",
         &[Opcode::Left],
         "The first count bytes of data. A count below 0 or above data's length fails the spend.",
     ),
-    builtin(
-        "right",
+    Right = "right" => builtin(
         &[("data", "bytes"), ("count", "int")],
         "bytes",
         &[Opcode::Right],
         "The last count bytes of data. A count below 0 or above data's length fails the spend.",
     ),
-    builtin(
-        "cat",
+    Cat = "cat" => builtin(
         &[("a", "bytes"), ("b", "bytes")],
         "bytes",
         &[Opcode::Cat],
         "a followed by b. A result over 520 bytes fails the spend.",
     ),
-    builtin(
-        "bytes2int",
+    Bytes2Int = "bytes2int" => builtin(
         &[("data", "bytes")],
         "int",
         &[Opcode::Bin2Num],
@@ -104,82 +146,71 @@ pub(crate) const BUILTINS: &[Builtin] = &[
          sign.",
     ),
     // Code generation pushes the 0x00 byte before CAT: table lowerings carry no data pushes.
-    builtin(
-        "bytes2uint",
+    Bytes2Uint = "bytes2uint" => builtin(
         &[("data", "bytes")],
         "int",
         &[Opcode::Cat, Opcode::Bin2Num],
         "Unsigned little-endian bytes as a non-negative int, the same as bytes2int(data + 0x00). \
          Data over 519 bytes fails the spend.",
     ),
-    builtin(
-        "int2bytes",
+    Int2Bytes = "int2bytes" => builtin(
         &[("value", "int"), ("size", "int")],
         "bytes",
         &[Opcode::Num2Bin],
         "value as little-endian Script-number bytes padded to size bytes. Fails the spend when \
          value does not fit or size is negative or above 520.",
     ),
-    builtin(
-        "reverseBytes",
+    ReverseBytes = "reverseBytes" => builtin(
         &[("data", "bytes")],
         "bytes",
         &[Opcode::ReverseBytes],
         "data in reverse byte order.",
     ),
-    builtin(
-        "size",
+    Size = "size" => builtin(
         &[("data", "bytes")],
         "int",
         &[Opcode::Size, Opcode::Nip],
         "Length of data in bytes, also written data.length.",
     ),
-    builtin(
-        "digest",
+    Digest = "digest" => builtin(
         &[("data", "bytes"), ("hashType", "int")],
         "bytes",
         &[Opcode::Digest],
         "Hash of data by hashType: 1 SHA-256, 2 SHA-1, 3 RIPEMD-160, 4 Keccak-256, 5 SHA3-256. \
          Any other hashType fails the spend.",
     ),
-    builtin(
-        "sha1",
+    Sha1 = "sha1" => builtin(
         &[("data", "bytes")],
         "bytes20",
         &[Opcode::Sha1],
         "SHA-1 of data. Its collision resistance is broken; use it only for legacy \
          interoperability.",
     ),
-    builtin(
-        "sha256",
+    Sha256 = "sha256" => builtin(
         &[("data", "bytes")],
         "bytes32",
         &[Opcode::Sha256],
         "SHA-256 of data.",
     ),
-    builtin(
-        "hash256",
+    Hash256 = "hash256" => builtin(
         &[("data", "bytes")],
         "bytes32",
         &[Opcode::Hash256],
         "Double SHA-256 of data.",
     ),
-    builtin(
-        "hash160",
+    Hash160 = "hash160" => builtin(
         &[("data", "bytes")],
         "bytes20",
         &[Opcode::Hash160],
         "RIPEMD-160 of the SHA-256 of data.",
     ),
-    builtin(
-        "ripemd160",
+    Ripemd160 = "ripemd160" => builtin(
         &[("data", "bytes")],
         "bytes20",
         &[Opcode::Ripemd160],
         "RIPEMD-160 of data.",
     ),
-    builtin(
-        "checkSig",
+    CheckSig = "checkSig" => builtin(
         &[("signature", "signature"), ("pubkey", "bytes")],
         "bool",
         &[Opcode::CheckSig],
@@ -187,8 +218,7 @@ pub(crate) const BUILTINS: &[Builtin] = &[
          the spend; otherwise an empty signature is false and an invalid non-empty one fails the \
          spend.",
     ),
-    builtin(
-        "checkSigFromStack",
+    CheckSigFromStack = "checkSigFromStack" => builtin(
         &[
             ("signature", "signature"),
             ("pubkey", "bytes"),
@@ -199,8 +229,7 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         "Whether signature is valid by pubkey over message. An empty signature is false; a \
          non-empty one fails the spend unless it is valid and message is 32 bytes.",
     ),
-    verify(
-        "checkSigFromStackVerify",
+    CheckSigFromStackVerify = "checkSigFromStackVerify" => verify(
         &[
             ("signature", "signature"),
             ("pubkey", "bytes"),
@@ -210,54 +239,48 @@ pub(crate) const BUILTINS: &[Builtin] = &[
         "True when signature is valid by pubkey over message, which must be 32 bytes; otherwise \
          fails the spend.",
     ),
-    Builtin {
-        name: "checkMultisig",
-        params: &[
+    CheckMultisig = "checkMultisig" => lowered(
+        &[
             ("pubkeys", "bytes[]"),
             ("sigs", "signature[]"),
             ("threshold", "int"),
         ],
-        result: "bool",
-        lowering: Lowering::Multisig,
-        doc: "Whether at least threshold signatures are non-empty, each valid for the key at its \
+        "bool",
+        Lowering::Multisig,
+        "Whether at least threshold signatures are non-empty, each valid for the key at its \
               index; an invalid non-empty one, or an empty pubkey, fails the spend. Without a \
               threshold, all must be valid; a runtime threshold outside 1 to the key count fails \
               the spend.",
-    },
+    ),
     // A streaming context is opaque VM state with no language-defined width.
-    builtin(
-        "sha256Initialize",
+    Sha256Initialize = "sha256Initialize" => builtin(
         &[("data", "bytes")],
         "bytes",
         &[Opcode::Sha256Initialize],
         "Starts a streaming SHA-256 with data and returns its context.",
     ),
-    builtin(
-        "sha256Update",
+    Sha256Update = "sha256Update" => builtin(
         &[("ctx", "bytes"), ("chunk", "bytes")],
         "bytes",
         &[Opcode::Sha256Update],
         "Adds chunk to a streaming SHA-256 context. Fails the spend when ctx is not a context \
          from sha256Initialize or sha256Update.",
     ),
-    builtin(
-        "sha256Finalize",
+    Sha256Finalize = "sha256Finalize" => builtin(
         &[("ctx", "bytes"), ("lastChunk", "bytes")],
         "bytes32",
         &[Opcode::Sha256Finalize],
         "Adds lastChunk and returns the streaming SHA-256 digest. Fails the spend when ctx is not \
          a context from sha256Initialize or sha256Update.",
     ),
-    builtin(
-        "sighash",
+    Sighash = "sighash" => builtin(
         &[("hashType", "int")],
         "bytes32",
         &[Opcode::SigHash],
         "The Arkade signature hash of the input being spent for hashType, the message checkSig \
          verifies; not the BIP-342 digest. An invalid hashType fails the spend.",
     ),
-    builtin(
-        "merkleRoot",
+    MerkleRoot = "merkleRoot" => builtin(
         &[
             ("leafTag", "bytes"),
             ("branchTag", "bytes"),
@@ -271,94 +294,83 @@ pub(crate) const BUILTINS: &[Builtin] = &[
          the spend when proof is not a multiple of 32 bytes, branchTag is empty, or an already \
          hashed leaf has another length.",
     ),
-    builtin(
-        "checkTime",
+    CheckTime = "checkTime" => builtin(
         &[("timestamp", "int")],
         "bool",
         &[Opcode::CheckTime],
         "Whether the operator's clock has reached timestamp, a Unix time in seconds. Independent \
          of the transaction locktime and sequence. A negative timestamp fails the spend.",
     ),
-    builtin(
-        "modExp",
+    ModExp = "modExp" => builtin(
         &[("base", "int"), ("exponent", "int"), ("modulus", "int")],
         "int",
         &[Opcode::ModExp],
         "base raised to exponent, modulo modulus, in 0 to modulus - 1. Fails the spend when \
          modulus <= 0, exponent < 0 or an operand exceeds 64 bytes.",
     ),
-    builtin(
-        "abs",
+    Abs = "abs" => builtin(
         &[("value", "int")],
         "int",
         &[Opcode::Abs],
         "Absolute value.",
     ),
-    builtin(
-        "min",
+    Min = "min" => builtin(
         &[("a", "int"), ("b", "int")],
         "int",
         &[Opcode::Min],
         "The smaller of a and b.",
     ),
-    builtin(
-        "max",
+    Max = "max" => builtin(
         &[("a", "int"), ("b", "int")],
         "int",
         &[Opcode::Max],
         "The larger of a and b.",
     ),
-    builtin(
-        "within",
+    Within = "within" => builtin(
         &[("value", "int"), ("lower", "int"), ("upper", "int")],
         "bool",
         &[Opcode::Within],
         "Whether lower <= value < upper. Empty or reversed ranges are false.",
     ),
-    builtin(
-        "ecAdd",
+    EcAdd = "ecAdd" => builtin(
         &[("P", "ECPoint"), ("Q", "ECPoint"), ("curveId", "int")],
         "ECPoint",
         &[Opcode::EcAdd],
         "P + Q on curveId: 0 secp256k1, 1 secp256r1, 2 alt_bn128; (0, 0) is the point at \
          infinity. An unknown curve or an off-curve point fails the spend.",
     ),
-    builtin(
-        "ecMul",
+    EcMul = "ecMul" => builtin(
         &[("P", "ECPoint"), ("scalar", "int"), ("curveId", "int")],
         "ECPoint",
         &[Opcode::EcMul],
         "scalar·P on curveId, numbered as for ecAdd. A scalar below 0 or not below the group \
          order, or an off-curve P, fails the spend.",
     ),
-    Builtin {
-        name: "ecPairing",
-        params: &[
+    EcPairing = "ecPairing" => lowered(
+        &[
             ("g1Points", "ECPoint[]"),
             ("g2Points", "G2Point[]"),
             ("curveId", "int"),
         ],
-        result: "bool",
-        lowering: Lowering::Pairing,
-        doc: "Whether the product of the pairings of aligned G1 and G2 points is the identity, \
+        "bool",
+        Lowering::Pairing,
+        "Whether the product of the pairings of aligned G1 and G2 points is the identity, \
               for 1 to 16 pairs. Only alt_bn128 (curveId 2) pairs; another curve, or an off-curve \
               or out-of-subgroup point, fails the spend.",
-    },
-    verify(
-        "ecMulScalarVerify",
+    ),
+    EcMulScalarVerify = "ecMulScalarVerify" => verify(
         &[("k", "bytes32"), ("P", "bytes"), ("Q", "bytes")],
         &[Opcode::EcMulScalarVerify],
         "True when Q = k·P, with k 32-byte big-endian and P and Q compressed points; otherwise \
          fails the spend.",
     ),
-    verify(
-        "tweakVerify",
+    TweakVerify = "tweakVerify" => verify(
         &[("P", "bytes32"), ("k", "bytes32"), ("Q", "bytes")],
         &[Opcode::TweakVerify],
         "True when Q = P + k·G, with P a 32-byte x-only key, k 32-byte big-endian and Q a 33-byte \
          compressed point; otherwise fails the spend.",
     ),
-];
+}
 
 impl Builtin {
     /// Whether a call with `count` arguments matches; multisig's threshold is optional.
@@ -379,12 +391,6 @@ impl Builtin {
 pub(crate) fn find(name: &str) -> Option<&'static Builtin> {
     BUILTINS.iter().find(|builtin| builtin.name == name)
 }
-
-/// The window of a `requireRenewal`, which it pushes as it is. The statement checks
-/// `checkTime(this.expiry - requireRenewal(window))`, so the window's domain is checked wherever
-/// its value becomes known. Source code cannot call it.
-pub(crate) static RENEWAL_WINDOW: Builtin =
-    builtin("requireRenewal", &[("window", "int")], "int", &[], "");
 
 /// Parameter names of the tapscript-only call `name`, such as `older`.
 pub(crate) fn tapscript_params(name: &str) -> Option<Vec<&'static str>> {
@@ -806,6 +812,7 @@ mod tests {
                 "duplicate builtin '{}'",
                 builtin.name
             );
+            assert_eq!(builtin.id.builtin().name, builtin.name);
             let types = builtin.params.iter().map(|(_, ty)| *ty);
             for ty in types.chain([builtin.result]) {
                 let element = ty.strip_suffix("[]").unwrap_or(ty);
@@ -825,6 +832,10 @@ mod tests {
                 }
             }
         }
+        assert_eq!(
+            BuiltinId::RequireRenewal.builtin().name,
+            RENEWAL_WINDOW.name
+        );
     }
 
     /// Members the parser resolves by their own rules are described only in SPELLED, so each

@@ -13,7 +13,7 @@ use super::typeck::Types;
 use super::{DefId, DefKind, Program};
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::Segment;
-use crate::language::builtins::Builtin;
+use crate::language::builtins::{Builtin, BuiltinId};
 use crate::language::operators::{BinaryOperator, UnaryOperator};
 use crate::language::properties::{InputProperty, OutputProperty, ThisProperty, TxProperty};
 
@@ -851,8 +851,8 @@ impl<'p> Interpreter<'p> {
         }
         use Value::{Bytes, Int};
         let length = |bytes: &[u8]| int(bytes.len());
-        match (builtin.name, values.as_slice()) {
-            ("substr", [Bytes(data), Int(offset), Int(size)]) => {
+        match (builtin.id, values.as_slice()) {
+            (BuiltinId::Substr, [Bytes(data), Int(offset), Int(size)]) => {
                 let end = offset.checked_add(*size);
                 match (*offset >= 0 && *size >= 0, end) {
                     (true, Some(end)) if end <= length(data)? => {
@@ -861,28 +861,32 @@ impl<'p> Interpreter<'p> {
                     _ => reject("substr out of range"),
                 }
             }
-            ("left", [Bytes(data), Int(count)]) if (0..=length(data)?).contains(count) => {
+            (BuiltinId::Left, [Bytes(data), Int(count)]) if (0..=length(data)?).contains(count) => {
                 Ok(Bytes(data[..index(*count)?].to_vec()))
             }
-            ("right", [Bytes(data), Int(count)]) if (0..=length(data)?).contains(count) => {
+            (BuiltinId::Right, [Bytes(data), Int(count)])
+                if (0..=length(data)?).contains(count) =>
+            {
                 Ok(Bytes(data[data.len() - index(*count)?..].to_vec()))
             }
-            ("left" | "right", [Bytes(_), Int(_)]) => reject("a count out of range"),
-            ("cat", [Bytes(a), Bytes(b)]) => match a.len() + b.len() <= MAX_ELEMENT {
+            (BuiltinId::Left | BuiltinId::Right, [Bytes(_), Int(_)]) => {
+                reject("a count out of range")
+            }
+            (BuiltinId::Cat, [Bytes(a), Bytes(b)]) => match a.len() + b.len() <= MAX_ELEMENT {
                 true => Ok(Bytes([a.as_slice(), b].concat())),
                 false => reject("a concatenation over 520 bytes"),
             },
-            ("bytes2int", [Bytes(data)]) => match data.len() <= MAX_ELEMENT {
+            (BuiltinId::Bytes2Int, [Bytes(data)]) => match data.len() <= MAX_ELEMENT {
                 true => checked_int(decode_number(data)).map(Int),
                 false => reject("bytes2int of over 520 bytes"),
             },
-            ("bytes2uint", [Bytes(data)]) => {
+            (BuiltinId::Bytes2Uint, [Bytes(data)]) => {
                 if data.len() >= MAX_ELEMENT {
                     return reject("bytes2uint of over 519 bytes");
                 }
                 checked_int(decode_number(&[data.as_slice(), &[0]].concat())).map(Int)
             }
-            ("int2bytes", [Int(value), Int(size)]) => {
+            (BuiltinId::Int2Bytes, [Int(value), Int(size)]) => {
                 let size = match usize::try_from(*size) {
                     Ok(size) if size <= MAX_ELEMENT => size,
                     _ => return reject("an int2bytes size out of range"),
@@ -901,37 +905,43 @@ impl<'p> Interpreter<'p> {
                 }
                 Ok(Bytes(bytes))
             }
-            ("reverseBytes", [Bytes(data)]) => Ok(Bytes(data.iter().rev().copied().collect())),
-            ("size", [Bytes(data)]) => Ok(Int(length(data)?)),
-            ("sha256", [Bytes(data)]) | ("digest", [Bytes(data), Int(1)]) => {
+            (BuiltinId::ReverseBytes, [Bytes(data)]) => {
+                Ok(Bytes(data.iter().rev().copied().collect()))
+            }
+            (BuiltinId::Size, [Bytes(data)]) => Ok(Int(length(data)?)),
+            (BuiltinId::Sha256, [Bytes(data)]) | (BuiltinId::Digest, [Bytes(data), Int(1)]) => {
                 Ok(Bytes(Sha256::digest(data).to_vec()))
             }
-            ("digest", [Bytes(_), Int(hash_type)]) if !(1..=5).contains(hash_type) => {
+            (BuiltinId::Digest, [Bytes(_), Int(hash_type)]) if !(1..=5).contains(hash_type) => {
                 reject("an unknown hash type")
             }
-            ("hash256", [Bytes(data)]) => Ok(Bytes(Sha256::digest(Sha256::digest(data)).to_vec())),
-            ("abs", [Int(n)]) => checked(n.checked_abs()),
-            ("min", [Int(a), Int(b)]) => Ok(Int(*a.min(b))),
-            ("max", [Int(a), Int(b)]) => Ok(Int(*a.max(b))),
-            ("within", [Int(n), Int(low), Int(high)]) => Ok(Value::Bool(low <= n && n < high)),
-            ("checkTime", [Int(time)]) => match *time {
+            (BuiltinId::Hash256, [Bytes(data)]) => {
+                Ok(Bytes(Sha256::digest(Sha256::digest(data)).to_vec()))
+            }
+            (BuiltinId::Abs, [Int(n)]) => checked(n.checked_abs()),
+            (BuiltinId::Min, [Int(a), Int(b)]) => Ok(Int(*a.min(b))),
+            (BuiltinId::Max, [Int(a), Int(b)]) => Ok(Int(*a.max(b))),
+            (BuiltinId::Within, [Int(n), Int(low), Int(high)]) => {
+                Ok(Value::Bool(low <= n && n < high))
+            }
+            (BuiltinId::CheckTime, [Int(time)]) => match *time {
                 time if time < 0 => reject("a negative timestamp"),
                 // The operator's clock is the time the VM runs at.
                 ..=CLOCK_PAST => Ok(Value::Bool(true)),
                 CLOCK_FUTURE.. => Ok(Value::Bool(false)),
                 _ => unsupported("a timestamp near now"),
             },
-            ("checkSig", [signature, pubkey]) => self.check_sig(signature, pubkey, None),
-            ("checkSigFromStack", [signature, pubkey, Bytes(message)]) => {
+            (BuiltinId::CheckSig, [signature, pubkey]) => self.check_sig(signature, pubkey, None),
+            (BuiltinId::CheckSigFromStack, [signature, pubkey, Bytes(message)]) => {
                 self.check_sig(signature, pubkey, Some(message))
             }
-            ("checkSigFromStackVerify", [signature, pubkey, Bytes(message)]) => {
+            (BuiltinId::CheckSigFromStackVerify, [signature, pubkey, Bytes(message)]) => {
                 match self.check_sig(signature, pubkey, Some(message))? {
                     Value::Bool(true) => Ok(Value::Bool(true)),
                     _ => reject("checkSigFromStackVerify of an empty signature"),
                 }
             }
-            ("checkMultisig", [Value::Array(keys), Value::Array(sigs), rest @ ..]) => {
+            (BuiltinId::CheckMultisig, [Value::Array(keys), Value::Array(sigs), rest @ ..]) => {
                 if keys.len() != sigs.len() || keys.is_empty() {
                     return unsupported("checkMultisig of unequal arrays");
                 }
@@ -950,7 +960,7 @@ impl<'p> Interpreter<'p> {
                 }
                 Ok(Value::Bool(valid >= threshold))
             }
-            (name, values) => unsupported(format!("{name} of {values:?}")),
+            (_, values) => unsupported(format!("{} of {values:?}", builtin.name)),
         }
     }
 

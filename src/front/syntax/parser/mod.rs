@@ -1154,6 +1154,7 @@ mod tests {
         AssignmentTarget, Attribute, AttributeArg, ExprKind, Expression, Function, Statement,
     };
     use crate::front::{Error, ErrorKind};
+    use crate::language::builtins::BuiltinId;
     use crate::language::operators::UnaryOperator;
     use crate::language::properties::TxProperty;
 
@@ -2034,13 +2035,13 @@ contract C() {
         assert!(matches!(
             &statements[0].statement,
             Statement::Require(Expression { kind: ExprKind::Builtin { builtin, args }, .. })
-                if builtin.name == "checkSig" && matches!(&args[1].kind, ExprKind::IndexAccess { .. })
+                if builtin.id == BuiltinId::CheckSig && matches!(&args[1].kind, ExprKind::IndexAccess { .. })
                     && args[1].source_text() == "signers[i + 1].keys[0]"
         ));
         assert!(matches!(
             &statements[1].statement,
             Statement::LetBinding { value: Expression { kind: ExprKind::Builtin { builtin, args }, .. }, .. }
-                if builtin.name == "substr"
+                if builtin.id == BuiltinId::Substr
                     && matches!(&args[0].kind, ExprKind::FieldAccess { field, .. } if field == "data")
                     && matches!(&args[1].kind, ExprKind::Name(path) if path.key() == "p.offset")
         ));
@@ -2166,7 +2167,7 @@ contract Demo(pubkey first, pubkey second) {
         assert!(matches!(
             &statements[2].statement,
             Statement::Require(Expression { kind: ExprKind::Builtin { builtin, args }, .. })
-                if builtin.name == "checkMultisig" && args.len() == 2
+                if builtin.id == BuiltinId::CheckMultisig && args.len() == 2
                     && matches!(&args[0].kind, ExprKind::ArrayLiteral(keys) if keys.iter().map(Expression::source_text).eq(["first", "second"]))
                     && matches!(&args[1].kind, ExprKind::ArrayLiteral(sigs) if sigs.iter().map(Expression::source_text).eq(["firstSig", "secondSig"]))
         ));
@@ -2198,7 +2199,7 @@ contract Demo() {
             assert!(matches!(
                 &body[0].statement,
                 Statement::Require(Expression { kind: ExprKind::Builtin { builtin, args }, .. })
-                    if builtin.name == "checkMultisig" && matches!(&args[2].kind, ExprKind::Name(path) if path.key() == "QUORUM")
+                    if builtin.id == BuiltinId::CheckMultisig && matches!(&args[2].kind, ExprKind::Name(path) if path.key() == "QUORUM")
             ));
         }
     }
