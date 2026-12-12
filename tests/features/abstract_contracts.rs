@@ -2135,3 +2135,26 @@ fn a_leaf_reads_an_inherited_constant_by_the_names_a_function_does() {
         "{error}"
     );
 }
+
+#[test]
+fn an_oversized_push_of_an_inherited_function_is_reported_in_its_own_file() {
+    let base = format!(
+        "abstract contract B(int n) {{ function g(bytes x) {{ require(x == 0x{}); require(n > 1); }} }}",
+        "ab".repeat(521)
+    );
+    let main = "import \"b.ark\"; contract M(pubkey k, int m) is B(m) { function f(signature s) { require(checkSig(s, k)); } }";
+    let files = [("main.ark", main), ("b.ark", &base)];
+    let files: BTreeMap<_, _> = (files.iter())
+        .map(|(path, source)| (path.to_string(), source.to_string()))
+        .collect();
+    let analysis = analyze("main.ark", &files);
+    let [error]: [_; 1] = analysis
+        .compile(Default::default())
+        .unwrap_err()
+        .try_into()
+        .unwrap();
+    assert!(error.message.contains("'g' pushes a value above the VM"));
+    let span = error.span.unwrap();
+    assert_eq!(error.file, "b.ark");
+    assert_eq!(&base[span.start..span.end], "g");
+}
