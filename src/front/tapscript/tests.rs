@@ -3,7 +3,6 @@ use crate::back::tapscript::emit_leaf_asm;
 use crate::diagnostics::Span;
 use crate::front::syntax::ast::{Contract, Function, Parameter, Path};
 use crate::pipeline::compile;
-use crate::products::artifact::spend_groups::leaf_witness;
 use crate::products::artifact::AbiFunctionGroup;
 
 fn ts(items: Vec<TapItem>) -> NamedTapscript {
@@ -799,7 +798,13 @@ fn emits_condition_multisig_like_golden_htlc_claim() {
         !asm.iter().any(|t| t.contains("Sig")),
         "signatures are witness, not script"
     );
-    let w = leaf_witness(&leaf);
+    let mut c = contract_with(&["claim"], vec![]);
+    c.parameters = vec![Parameter {
+        span: Default::default(),
+        name: "preimageHash".into(),
+        param_type: "bytes20".into(),
+    }];
+    let w = check_tapscript(&c, None, &leaf).unwrap().witness;
     let names: Vec<_> = w.iter().map(|e| e.name.clone()).collect();
     assert_eq!(names, vec!["preimage", "operatorSig"]);
     assert!(w[1].injected, "the operator's signature is injected");

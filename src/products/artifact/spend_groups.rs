@@ -5,42 +5,19 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::back::tapscript::{default_leaf_asm, leaf_asm};
 use crate::front::syntax::ast;
-use crate::front::syntax::ast::{Contract, NamedTapscript, Parameter, Path, TapItem};
-use crate::front::tapscript::{functions_keeping_default_leaf, CheckedLeaf};
+use crate::front::syntax::ast::{Contract, Path};
+use crate::front::tapscript::CheckedLeaf;
 use crate::language::types::ArkType;
 use crate::products::artifact::{AbiFunctionGroup, AbiLeaf, ArkadeScript, Error, WitnessElement};
 
-/// Tapscript inputs are scalars; the validator rejects array types here.
-pub fn leaf_witness(ts: &NamedTapscript) -> Vec<WitnessElement> {
-    let mut out = Vec::new();
-    let injected = injected_signature_names(ts);
-    for p in &ts.inputs {
-        push_witness_param(p, injected.contains(&p.name), &mut out);
-    }
-    out
-}
-
-fn injected_signature_names(ts: &NamedTapscript) -> HashSet<String> {
-    let mut names = HashSet::new();
-    for item in &ts.items {
-        if let TapItem::Sig { keys, sigs, .. } = item {
-            for (key, sig) in keys.iter().zip(sigs) {
-                if key.is_operator() {
-                    names.insert(sig.to_string());
-                }
-            }
-        }
-    }
-    names
-}
-
-fn push_witness_param(p: &Parameter, injected: bool, out: &mut Vec<WitnessElement>) {
-    out.push(WitnessElement {
-        name: p.name.clone(),
-        elem_type: p.param_type.to_string(),
-        encoding: p.param_type.ark_type().encoding().to_string(),
-        injected,
+fn leaf_witness(leaf: &CheckedLeaf) -> Vec<WitnessElement> {
+    let inputs = leaf.witness.iter().map(|input| WitnessElement {
+        name: input.name.clone(),
+        elem_type: input.ty.to_string(),
+        encoding: input.ty.ark_type().encoding().to_string(),
+        injected: input.injected,
     });
+    inputs.collect()
 }
 
 /// One group per function with its own script, then one per standalone leaf. `leaves` are the
@@ -59,21 +36,23 @@ pub(crate) fn build(
     if leaves.len() != contract.tapscripts.len() {
         return Err(Error::LeavesMismatch);
     }
-    for (ts, leaf) in contract.tapscripts.iter().zip(leaves) {
+    for leaf in leaves {
         let mut asm = leaf_asm(leaf);
         resolve_constructor_field_placeholders(&mut asm, contract)?;
         grouped
             .entry(leaf.group.clone())
             .or_default()
             .push(AbiLeaf {
-                name: ts.name.clone(),
-                witness: leaf_witness(ts),
+                name: leaf.name.clone(),
+                witness: leaf_witness(leaf),
                 asm,
             });
     }
 
     let mut groups = Vec::new();
-    let default_leaves = functions_keeping_default_leaf(contract);
+    let offchain: HashSet<&str> = (leaves.iter().filter(|leaf| leaf.forfeit))
+        .map(|leaf| leaf.group.as_str())
+        .collect();
     for f in contract
         .functions
         .iter()
@@ -81,7 +60,8 @@ pub(crate) fn build(
     {
         let arkade = scripts.remove(&f.name);
         let mut leaves = grouped.remove(&f.name).unwrap_or_default();
-        if default_leaves.contains(f.name.as_str()) {
+        // A CSV leaf leaves the default beside it, which keeps the script reachable offchain.
+        if !f.is_private && !offchain.contains(f.name.as_str()) {
             leaves.insert(0, synthesize_default_leaf(&f.name));
         }
         groups.push(AbiFunctionGroup {
@@ -92,8 +72,8 @@ pub(crate) fn build(
     }
 
     // Standalone groups follow function groups, in tapscript declaration order.
-    for ts in &contract.tapscripts {
-        if let Some((name, leaves)) = grouped.remove_entry(&ts.name) {
+    for leaf in leaves {
+        if let Some((name, leaves)) = grouped.remove_entry(&leaf.name) {
             groups.push(AbiFunctionGroup {
                 name,
                 arkade: None,

@@ -1,8 +1,6 @@
 //! The checks every loaded module passes before code generation: the semantic rules, its
 //! tapscript leaves and its lints.
 
-use std::mem;
-
 use crate::diagnostics::{Diagnostic, Suggestion};
 use crate::front::lints::{self, Lints};
 use crate::front::program;
@@ -45,50 +43,54 @@ pub(crate) fn check_module(
             })
             .collect());
     }
-    let mut leaves = Vec::new();
-    let mut leaf_errors = Vec::new();
-    let mut defs = (checked.0.files[checked.1].contract)
-        .map_or_else(Vec::new, |owner| tapscript::leaf::leaves(checked.0, owner))
-        .into_iter();
-    // An abstract contract never emits, so its leaves may tweak a key to a function it inherits,
-    // which only the HIR holds.
-    let (program, file_id) = checked;
-    let inherited = (program.files[file_id].contract)
-        .filter(|_| contract.is_abstract)
-        .map(|owner| (program, owner));
-    // A declaration has no leaf of its own; each contract implementing it checks the body's.
-    for ts in contract.tapscripts.iter().filter(|ts| ts.has_body) {
-        let checked = match tapscript::key_width_error(ts) {
-            Some(error) => Err(error),
-            None => tapscript::check_tapscript(contract, inherited, ts)
-                .map_err(|error| (error, ts.span)),
-        };
-        if cfg!(debug_assertions) {
-            let owner = program.files[file_id].contract.expect("a contract");
-            let def = defs.next().expect("a tapscript in the HIR");
-            let read = tapscript::leaf::check(program, owner, def);
-            // An inherited leaf's errors spell its names as its own file does.
-            match (&checked, &read, &ts.origin) {
-                (Err((old, at)), Err((new, span)), Some(_)) => {
-                    assert_eq!((mem::discriminant(old), at), (mem::discriminant(new), span))
-                }
-                _ => assert_eq!(checked, read),
-            }
-        }
-        match checked {
-            Ok(leaf) => leaves.push(leaf),
-            Err((error, span)) => leaf_errors.push(
-                Diagnostic::error(ts.origin.as_deref().unwrap_or(file), error.to_string())
-                    .with_code("validation")
-                    .with_span(span),
-            ),
-        }
-    }
-    if !leaf_errors.is_empty() {
-        return Err(leaf_errors);
+    let leaves = leaves(checked)?;
+    if cfg!(debug_assertions) {
+        compare_leaves(contract, checked, &leaves);
     }
     Ok(ModuleChecks {
         lints: lints::check(contract, checked),
         leaves,
     })
+}
+
+/// The leaves of `file`'s contract, or the first error of each tapscript that has none.
+fn leaves(
+    (program, file): (&program::Program, program::FileId),
+) -> Result<Vec<tapscript::CheckedLeaf>, Vec<Diagnostic>> {
+    let Some(contract) = program.files[file].contract else {
+        return Ok(Vec::new());
+    };
+    let (mut leaves, mut errors) = (Vec::new(), Vec::new());
+    for def in tapscript::leaf::leaves(program, contract) {
+        match tapscript::leaf::check(program, contract, def) {
+            Ok(leaf) => leaves.push(leaf),
+            Err((error, span)) => {
+                let file = &program.files[program.defs[def].file].path;
+                let error = Diagnostic::error(file, error.to_string());
+                errors.push(error.with_code("validation").with_span(span));
+            }
+        }
+    }
+    match errors.is_empty() {
+        true => Ok(leaves),
+        false => Err(errors),
+    }
+}
+
+/// Asserts that the AST gives `contract` the same `leaves`, which the HIR gave.
+fn compare_leaves(
+    contract: &Contract,
+    (program, file): (&program::Program, program::FileId),
+    leaves: &[tapscript::CheckedLeaf],
+) {
+    let inherited = (program.files[file].contract)
+        .filter(|_| contract.is_abstract)
+        .map(|owner| (program, owner));
+    let tapscripts = contract.tapscripts.iter().filter(|ts| ts.has_body);
+    let expected = tapscripts.map(|ts| match tapscript::key_width_error(ts) {
+        Some((error, _)) => Err(error),
+        None => tapscript::check_tapscript(contract, inherited, ts),
+    });
+    let expected: Result<Vec<_>, _> = expected.collect();
+    assert_eq!(expected.as_deref(), Ok(leaves));
 }

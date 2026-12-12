@@ -687,23 +687,6 @@ pub(crate) fn tweak_function(
     Ok(target)
 }
 
-/// The functions that keep their synthesized default leaf: not private, and no author-written
-/// non-CSV leaf joins their spend group. The default stays beside a CSV leaf and keeps the Arkade
-/// Script reachable offchain.
-pub(crate) fn functions_keeping_default_leaf(contract: &Contract) -> HashSet<&str> {
-    let private: HashSet<&str> = contract
-        .functions
-        .iter()
-        .filter(|f| f.is_private)
-        .map(|f| f.name.as_str())
-        .collect();
-    let offchain = functions_with_offchain_leaf(contract);
-    let names = contract.functions.iter().map(|f| f.name.as_str());
-    names
-        .filter(|name| !private.contains(name) && !offchain.contains(*name))
-        .collect()
-}
-
 /// The functions an author-written non-CSV leaf joins the spend group of. An offchain spend sets
 /// nSequence final, so a CSV leaf is never an offchain path.
 pub(crate) fn functions_with_offchain_leaf(contract: &Contract) -> HashSet<String> {
