@@ -87,8 +87,9 @@ impl ModuleGraph {
             warnings,
             options,
             &mut |name| {
-                let hash = match root.names.get(name) {
-                    Some((path, _)) => {
+                let hash = match self.program.files[file].names.get(name) {
+                    Some(&child) => {
+                        let path = &self.program.files[self.program.defs[child].file].path;
                         self.compile_child(path, files, paths, options, levels, contracts)
                     }
                     None => Err(InternalError::ContractNotLoaded {
