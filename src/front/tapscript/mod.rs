@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::{error, fmt};
 
 use crate::diagnostics::Span;
+use crate::front::program::body::Operator;
 use crate::front::program::{DefId, DefKind, Program};
 use crate::front::syntax::ast::{
     digest_accepts, Contract, HashFn, KeyExpr, NamedTapscript, Path, TapItem, TapOperand, TimeUnit,
@@ -409,8 +410,24 @@ pub enum Pushed {
     },
     /// The operator key tweaked by `func`'s Arkade Script hash.
     TweakedOperator(String),
-    /// A value the operator supplies, by its placeholder.
-    Operator(&'static str),
+    Operator(Operator),
+}
+
+/// `older(value)` or `after(value)`, with the unit the source gives it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Timelock {
+    pub(crate) kind: TimelockKind,
+    pub(crate) unit: Option<TimeUnit>,
+    pub(crate) value: LockValue,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum LockValue {
+    /// In the timelock's unit, or the raw sequence or locktime without one.
+    Number(u32),
+    /// A constructor parameter that holds the raw sequence or locktime.
+    Constructor(String),
+    Operator(Operator),
 }
 
 /// A closure with resolved pushed operands. Its fields are private, so only this module builds
@@ -420,7 +437,7 @@ pub enum Pushed {
 pub struct LeafScript {
     /// The digest, the preimage width it pins, and the hash the preimage must match.
     condition: Option<(HashFn, Option<usize>, Pushed)>,
-    timelock: Option<(Pushed, TimelockKind)>,
+    timelock: Option<Timelock>,
     keys: Vec<Pushed>,
 }
 
@@ -438,7 +455,7 @@ impl LeafScript {
         self.condition.as_ref()
     }
 
-    pub(crate) fn timelock(&self) -> Option<&(Pushed, TimelockKind)> {
+    pub(crate) fn timelock(&self) -> Option<&Timelock> {
         self.timelock.as_ref()
     }
 
@@ -707,7 +724,7 @@ pub fn resolve_leaf_script(
     let mut keys = Vec::with_capacity(c.keys.len());
     for k in &c.keys {
         keys.push(match k {
-            KeyExpr::Ident(id) if id == OPERATOR => Pushed::Operator("OPERATOR_KEY"),
+            KeyExpr::Ident(id) if id == OPERATOR => Pushed::Operator(Operator::Key),
             KeyExpr::Literal(key) => Pushed::Literal(key.clone()),
             KeyExpr::Ident(id) => {
                 if fixed(&id.key(), "key")? != Some(ArkType::Bytes) {
@@ -847,13 +864,17 @@ pub fn resolve_leaf_script(
                     Some(TimeUnit::Seconds) => format!("seconds({value})"),
                     None => value.clone(),
                 };
-                timelock = Some((timelock_operand(&value, *unit, kind), kind));
+                let mut lock = |value| {
+                    let unit = *unit;
+                    timelock = Some(Timelock { kind, unit, value });
+                };
                 if kind == TimelockKind::Csv && value == OPERATOR_EXIT_DELAY {
                     if unit.is_some() {
                         return Err(TapscriptError::ExitDelayWithUnit {
                             tapscript: ts.name.clone(),
                         });
                     }
+                    lock(LockValue::Operator(Operator::ExitDelay));
                     continue;
                 }
                 let Some(n) = timelock_number(&value) else {
@@ -880,7 +901,10 @@ pub fn resolve_leaf_script(
                                 found: t.as_str(),
                             })
                         }
-                        Some(_) => continue,
+                        Some(_) => {
+                            lock(LockValue::Constructor(value));
+                            continue;
+                        }
                     }
                 };
                 let max = i128::from(u32::MAX);
@@ -918,6 +942,8 @@ pub fn resolve_leaf_script(
                         expected,
                     });
                 }
+                let n = u32::try_from(n).expect("every timelock in range fits 32 bits");
+                lock(LockValue::Number(n));
             }
             TapItem::Sig { .. } => {}
         }
@@ -951,22 +977,6 @@ fn timelock_number(value: &str) -> Option<i128> {
     } else {
         i128::MIN
     }))
-}
-
-/// A timelock operand: `operatorExitDelay` as the operator's unilateral exit delay,
-/// `seconds(n)` in a CSV as its BIP68 time-based sequence, any other number
-/// as-is, else the constructor parameter pushing the raw value.
-fn timelock_operand(value: &str, unit: Option<TimeUnit>, kind: TimelockKind) -> Pushed {
-    if value == OPERATOR_EXIT_DELAY {
-        return Pushed::Operator("OPERATOR_EXIT_DELAY");
-    }
-    match timelock_number(value) {
-        Some(n) if kind == TimelockKind::Csv && unit == Some(TimeUnit::Seconds) => {
-            Pushed::Literal(((n / 512) | (1 << 22)).to_string())
-        }
-        Some(n) => Pushed::Literal(n.to_string()),
-        None => Pushed::Constructor(value.to_string()),
-    }
 }
 
 /// An author-written leaf that passed its checks, with what emission needs from them.

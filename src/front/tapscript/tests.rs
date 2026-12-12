@@ -600,24 +600,6 @@ fn timelock_operands_are_range_checked() {
 }
 
 #[test]
-fn only_csv_seconds_are_encoded() {
-    use TimeUnit::{Blocks, Seconds};
-    let asm = |value, unit, kind| timelock_operand(value, unit, kind).asm();
-    assert_eq!(asm("1024", Some(Seconds), TimelockKind::Csv), "4194306");
-    assert_eq!(asm("144", Some(Blocks), TimelockKind::Csv), "144");
-    assert_eq!(asm("144", None, TimelockKind::Csv), "144");
-    assert_eq!(asm("exitDelay", None, TimelockKind::Csv), "<exitDelay>");
-    assert_eq!(
-        asm("operatorExitDelay", None, TimelockKind::Csv),
-        "<OPERATOR_EXIT_DELAY>"
-    );
-    assert_eq!(
-        asm("1700000000", Some(Seconds), TimelockKind::Cltv),
-        "1700000000"
-    );
-}
-
-#[test]
 fn misaligned_sig_and_key_count_is_rejected() {
     let leaf = NamedTapscript {
         span: Default::default(),
