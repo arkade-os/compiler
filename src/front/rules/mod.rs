@@ -508,7 +508,6 @@ contract Demo() {
                 is_override: false,
                 override_list: Vec::new(),
                 is_virtual: false,
-                origin: None,
             }],
             tapscripts: Vec::new(),
             imports: vec![],

@@ -49,7 +49,11 @@ impl ModuleGraph {
             let at = &file.path;
             assert_eq!(module.names.get(name), Some(&declared), "'{name}' in {at}");
             let is_struct = def.kind == DefKind::Struct;
-            assert_eq!(is_struct, owner.own_structs.contains(&def.name), "'{name}'");
+            assert_eq!(
+                is_struct,
+                owner.contract.structs.iter().any(|s| s.name == def.name),
+                "'{name}'"
+            );
         }
         let Some(owner) = file.contract else {
             return;

@@ -1,5 +1,4 @@
 //! The abstract syntax tree of an Arkade Language contract, as the parser builds it.
-//! The loader folds its constants in place before compilation.
 use std::fmt;
 use std::ops::Deref;
 use std::vec;
@@ -247,10 +246,6 @@ pub struct Function {
     pub override_list: Vec<Base>,
     /// Whether a contract extending this one may replace this body.
     pub is_virtual: bool,
-    /// The file that wrote it, when the contract inherits it from an abstract contract there.
-    // TODO(ir): only `instance::inherit`'s copies set it, so it and the code locating and
-    // source-mapping by it go once emission reads the HIR.
-    pub(crate) origin: Option<String>,
 }
 
 impl Function {
@@ -630,10 +625,6 @@ impl Expression {
         self.name_spans = names.into();
         self
     }
-
-    pub(crate) fn with_kind(&self, kind: ExprKind) -> Self {
-        Self::new(kind, self.span)
-    }
 }
 
 #[cfg(test)]
@@ -843,85 +834,6 @@ pub fn expression_result_struct(expression: &Expression) -> Option<&'static str>
     }
     .filter(|result| builtin_struct_fields(result).is_some())
 }
-
-/// Generates the shared and mutable traversals from one list of each variant's
-/// direct sub-expressions, so the two cannot drift apart. The match has no `_`
-/// arm: a new variant does not compile until its children are declared here.
-macro_rules! expression_children {
-    ($name:ident, $expr:ty, ($($borrow:tt)*), $iter:ident, $as_box:ident) => {
-        pub(crate) fn $name(expr: $expr) -> Vec<$expr> {
-            match $($borrow)* expr.kind {
-                ExprKind::Name(_)
-                | ExprKind::Literal(_)
-                | ExprKind::This(_)
-                | ExprKind::Extracted(_)
-                | ExprKind::TxIntrospection { .. }
-                | ExprKind::AssetGroupsLength => vec![],
-
-                ExprKind::FieldAccess { value, .. } => vec![value],
-                ExprKind::IndexAccess { value, index } => vec![value, index],
-                ExprKind::ArrayIndex { index, .. } => vec![index],
-
-                ExprKind::ArrayLiteral(elements)
-                | ExprKind::Call { args: elements, .. }
-                | ExprKind::Builtin { args: elements, .. } => elements.$iter().collect(),
-                ExprKind::StructLiteral { fields, .. } => {
-                    fields.$iter().map(|(_, value)| value).collect()
-                }
-
-                ExprKind::AssetLookup {
-                    index, asset_id, ..
-                }
-                | ExprKind::AssetHas {
-                    index, asset_id, ..
-                }
-                | ExprKind::AssetTryLookup {
-                    index, asset_id, ..
-                } => vec![index, asset_id],
-                ExprKind::AssetCount { index, .. }
-                | ExprKind::InputIntrospection { index, .. }
-                | ExprKind::OutputIntrospection { index, .. }
-                | ExprKind::AssetGroupAt { index }
-                | ExprKind::GroupProperty { group: index, .. } => vec![index],
-                ExprKind::AssetAt {
-                    io_index,
-                    asset_index,
-                    ..
-                } => vec![io_index, asset_index],
-                ExprKind::BinaryOp { left, right, .. } => {
-                    vec![left, right]
-                }
-                ExprKind::GroupLookup { asset_id } | ExprKind::GroupHas { asset_id } => {
-                    vec![asset_id]
-                }
-                ExprKind::GroupControlIs { group, asset_id } => vec![group, asset_id],
-                ExprKind::GroupIOAccess {
-                    group, io_index, ..
-                } => vec![group, io_index],
-                ExprKind::Unary { value, .. } => vec![value],
-                ExprKind::Tunnel {
-                    output_index,
-                    policy,
-                    exceptions,
-                } => std::iter::once(output_index.$as_box())
-                    .chain(policy.$iter())
-                    .chain(exceptions.$iter())
-                    .collect(),
-                ExprKind::ContractInstance { args, .. } => args.$iter().collect(),
-                ExprKind::Cast { data, .. } => vec![data],
-                ExprKind::PacketInspect { packet_type, .. } => vec![packet_type],
-                ExprKind::IntentInspect { path, .. } => vec![path],
-                ExprKind::InputPacketInspect {
-                    index, packet_type, ..
-                } => vec![index, packet_type],
-            }
-        }
-    };
-}
-
-#[cfg(test)]
-expression_children!(child_exprs, &Expression, (&), iter, as_ref);
-expression_children!(child_exprs_mut, &mut Expression, (&mut), iter_mut, as_mut);
 
 impl Expression {
     /// Spell an operand for diagnostics, using canonical names for aliases.

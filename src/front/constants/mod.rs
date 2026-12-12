@@ -2,8 +2,6 @@
 //! definitions, so a library's constant needs no renaming to be read in another file. The
 //! arithmetic is `language::constants`', which code generation folds with.
 
-pub(crate) mod legacy_ast_folding;
-
 use std::collections::HashMap;
 use std::result;
 

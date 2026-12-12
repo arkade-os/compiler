@@ -108,8 +108,8 @@ impl Analysis {
         }
     }
 
-    /// The entry file's AST, when it analyzed without errors. A contract that extends
-    /// abstract contracts lists only its own members.
+    /// The entry file's AST as parsed, when the file analyzed without errors: constants keep their
+    /// names and expressions, and neither imported nor inherited members are in it.
     pub fn contract(&self) -> Option<&Contract> {
         let loaded = self.loaded.as_ref().ok()?;
         Some(&loaded.modules[&self.entry].contract)
