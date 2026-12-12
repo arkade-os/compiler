@@ -495,8 +495,8 @@ impl Generator {
 
     pub(super) fn emit_unless_returned(&mut self, statements: &[Lowered]) -> Result<bool> {
         self.read_binding(&Path::new("$returned"))?;
-        self.apply(Opcode::Not, 1, 1)?;
-        self.apply(Opcode::If, 1, 0)?;
+        // `$returned` only ever holds `OP_0` or `OP_1`, the operands MINIMALIF accepts.
+        self.apply(Opcode::NotIf, 1, 0)?;
         self.emit_branches(statements, None, false)
     }
 }

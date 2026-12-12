@@ -574,8 +574,8 @@ fn optimization_preserves_numeric_execution_across_scopes_and_returns() {
         let mut active = true;
         for token in tokens {
             match token.as_str() {
-                "OP_IF" => {
-                    let condition = active && stack.pop().unwrap() != 0;
+                "OP_IF" | "OP_NOTIF" => {
+                    let condition = active && (stack.pop().unwrap() != 0) == (token == "OP_IF");
                     branches.push((active, condition));
                     active = condition;
                 }

@@ -130,3 +130,25 @@ fn report_aligns_counts_past_long_opcode_names() {
         "{stdout}"
     );
 }
+
+#[test]
+fn early_return_guard_is_notif_and_counts_what_follows() {
+    let output = compile(
+        "contract C(int cap, int floor) {
+            private function clamp(int amount) int {
+                if (amount > cap) { return cap; }
+                return amount;
+            }
+            function spend(int amount) { require(clamp(amount) >= floor); }
+        }",
+    )
+    .unwrap();
+    let script = output.functions[0].arkade.as_ref().unwrap();
+    assert!(!script.asm.iter().any(|token| token == "OP_NOT"));
+    let used = |name: &str| {
+        let cost = script.costs.iter().find(|cost| cost.name == name);
+        cost.map(|cost| cost.used)
+    };
+    assert_eq!(used("OP_NOTIF"), Some(1));
+    assert_eq!(used("OP_GREATERTHANOREQUAL"), Some(1));
+}
