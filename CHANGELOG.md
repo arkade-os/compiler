@@ -10,9 +10,14 @@ All notable changes to the Arkade Compiler are documented here. The format follo
 - Arkade Script is compiled through an intermediate representation. Names resolve once in a high-level IR. Functions then lower to a structured SSA IR, where constant folding, dead code removal, value numbering and check splitting run. A stack scheduler tries several instruction orders and keeps the shortest. On the examples Arkade Script is 8.6% shorter, and no function is longer.
 - Every Arkade Script is checked against the IR it came from before it is written. The compiler runs both symbolically, and when they differ it fails with an internal error instead of emitting a script that computes something else.
 - A child contract argument that reads a constant's `.length`, as in `new Child(TAG.length)`, is passed as that length. It was spelled as the constant's bytes followed by opcodes.
+- Every error in a file's `const` declarations is reported, together with the file's other validation errors. Only the first one was.
+- An error in an inherited function or tapscript names the parameters and helpers as their own file writes them, and an inherited function that pushes a value above the VM element limit is reported in its own file.
 
 **Breaking**
 
+- In Rust, the AST no longer has types: `Expression::ty()` and the `return_type` of `ExprKind::Call` are removed. `Analysis::contract()` returns the file as parsed, so constants and array sizes keep their names, and the structs and helpers of imported files are not in it. The npm package is unchanged.
+- A tapscript input of type `T[N]` is rejected when `N` is a constant too, such as `bytes[K]`. Only a literal size was.
+- A tapscript no longer accepts an inherited constant qualified by its own contract's name, such as `M.DELAY` in `contract M is Base` when `Base` declares `DELAY`. Write `DELAY` or `Base.DELAY`, as in a function.
 - The `unsigned-spend-path` lint is removed, since many sound spending paths check no transaction signature. An attribute naming it reports `unknown-lint`, and `--allow`, `--warn` or `--deny unsigned-spend-path` is an error.
 - `abstract`, `is`, `override`, `super` and `virtual` are reserved, so a contract, struct, field, constant, function, tapscript, parameter, local, loop variable, tapscript input or import alias can no longer take one of these names.
 - Arkade Script changes for most functions, so a recompiled contract gets a new operator-key tweak, taproot address and `codeHash`, and so does the `contracts` pin of any parent. Tapscript leaves, the ABI and witness layouts are byte-identical. Recompile and redeploy, and regenerate any artifact an SDK or wallet keeps.
