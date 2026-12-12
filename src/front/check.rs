@@ -48,7 +48,7 @@ pub(crate) fn check_module(
         compare_leaves(contract, checked, &leaves);
     }
     Ok(ModuleChecks {
-        lints: lints::check(contract, checked),
+        lints: lints::check(checked, &leaves),
         leaves,
     })
 }
@@ -87,10 +87,12 @@ fn compare_leaves(
         .filter(|_| contract.is_abstract)
         .map(|owner| (program, owner));
     let tapscripts = contract.tapscripts.iter().filter(|ts| ts.has_body);
-    let expected = tapscripts.map(|ts| match tapscript::key_width_error(ts) {
-        Some((error, _)) => Err(error),
-        None => tapscript::check_tapscript(contract, inherited, ts),
-    });
+    let expected = tapscripts
+        .zip(leaves)
+        .map(|(ts, leaf)| match tapscript::key_width_error(ts) {
+            Some((error, _)) => Err(error),
+            None => tapscript::check_tapscript(contract, inherited, ts, leaf.tapscript),
+        });
     let expected: Result<Vec<_>, _> = expected.collect();
     assert_eq!(expected.as_deref(), Ok(leaves));
 }

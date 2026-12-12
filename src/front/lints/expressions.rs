@@ -2,18 +2,18 @@
 
 use super::walk::{Visitor, Walk};
 use super::{Finding, FindingKind};
-use crate::front::program::body::{Expr, ExprId, Res};
+use crate::front::program::body::{self, Expr, ExprId, Key, Res, TapCheck};
 use crate::front::program::{DefKind, FileId, Program};
 use crate::front::rules::body::{checkers, Checker};
-use crate::front::syntax::ast::{Contract, KeyExpr, TapItem};
+use crate::front::tapscript::{CheckedLeaf, Pushed};
 use crate::language::builtins::BuiltinId;
 use crate::language::operators::BinaryOperator;
 use crate::language::types::ArkType;
 use crate::language::types::TypeName;
 
 pub(super) fn check(
-    contract: &Contract,
     (program, file): (&Program, FileId),
+    leaves: &[CheckedLeaf],
     findings: &mut Vec<Finding>,
 ) {
     for (at, statements) in checkers(program, file) {
@@ -24,28 +24,30 @@ pub(super) fn check(
         Walk::default().statements(&at, statements, &mut lints);
         super::assign_file(&mut findings[first..], &at);
     }
-    // TODO(ir): reads the leaf syntax code generation builds leaves from.
-    for tapscript in &contract.tapscripts {
-        for item in &tapscript.items {
-            let TapItem::Sig { keys, .. } = item else {
-                continue;
-            };
-            let repeated = keys
-                .iter()
-                .enumerate()
-                .find_map(|(at, key)| keys[..at].contains(key).then_some(key));
-            if let Some(key) = repeated {
-                let key = match key {
-                    KeyExpr::Ident(name) => format!("'{name}'"),
-                    KeyExpr::Literal(key) => key.clone(),
-                    KeyExpr::Tweak { base, func } => format!("tweak({base}, {func})"),
-                };
-                findings.push(Finding::at_tapscript(
-                    tapscript,
-                    FindingKind::DuplicateMultisigKey { key },
-                ));
+    for leaf in leaves {
+        let pushed = leaf.script().keys();
+        let repeated = (1..pushed.len()).find(|&at| pushed[..at].contains(&pushed[at]));
+        let Some(at) = repeated else {
+            continue;
+        };
+        let (body, _) = &program.tapscripts[&leaf.tapscript];
+        let mut written = body
+            .requires
+            .iter()
+            .flat_map(|require| match &require.check {
+                TapCheck::Sig { keys, .. } => keys.as_slice(),
+                _ => &[],
+            });
+        let key = match (&pushed[at], written.nth(at)) {
+            (Pushed::Literal(key), _) => key.clone(),
+            (_, Some(Key::Expr(key))) => {
+                format!("'{}'", body::text(&body.exprs, *key, &|_, _| None))
             }
-        }
+            (_, Some(Key::Tweak { base, name, .. })) => format!("tweak({}, {name})", base.written),
+            (_, None) => unreachable!("a leaf pushes the keys its one signature check lists"),
+        };
+        let kind = FindingKind::DuplicateMultisigKey { key };
+        findings.push(Finding::at_tapscript((program, file), leaf.tapscript, kind));
     }
 }
 

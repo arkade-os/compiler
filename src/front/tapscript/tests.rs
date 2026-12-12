@@ -3,7 +3,7 @@ use crate::back::tapscript::emit_leaf_asm;
 use crate::diagnostics::Span;
 use crate::front::syntax::ast::{Contract, Function, Parameter, Path};
 use crate::pipeline::compile;
-use crate::products::artifact::AbiFunctionGroup;
+use crate::products::artifact::{AbiFunctionGroup, AbiLeaf};
 
 fn ts(items: Vec<TapItem>) -> NamedTapscript {
     NamedTapscript {
@@ -747,45 +747,20 @@ use crate::vm::{
 #[test]
 fn emits_condition_multisig_like_golden_htlc_claim() {
     // ConditionMultisigClosure { HASH160 <preimageHash> EQUAL, [operator(claim)] }
-    let leaf = NamedTapscript {
-        span: Default::default(),
-        declaration: Default::default(),
-        attributes: vec![],
-        name: "claim".into(),
-        inputs: vec![
-            Parameter {
-                span: Default::default(),
-                name: "preimage".into(),
-                param_type: "bytes".into(),
-            },
-            Parameter {
-                span: Default::default(),
-                name: "operatorSig".into(),
-                param_type: "signature".into(),
-            },
-        ],
-        requires: vec![],
-        has_body: true,
-        is_override: false,
-        override_list: Vec::new(),
-        is_virtual: false,
-        origin: None,
-        items: vec![
-            TapItem::Hash {
-                hash_fn: HashFn::Hash160,
-                preimage: "preimage".into(),
-                hash: TapOperand::Name("preimageHash".into()),
-            },
-            TapItem::Sig {
-                keys: vec![tweak("operator", "claim")],
-                sigs: vec!["operatorSig".into()],
-            },
-        ],
+    let src = "contract C(bytes20 preimageHash, pubkey owner) {
+        function claim(signature s) { require(checkSig(s, owner)); }
+        function claim(bytes preimage, signature operatorSig) tapscript {
+            require(hash160(preimage) == preimageHash);
+            require(checkSig(operatorSig, tweak(operator, claim)));
+        }
+    }";
+    let output = compile(src).unwrap();
+    let [AbiLeaf { asm, witness, .. }] = &output.functions[0].leaves[..] else {
+        panic!("the author's leaf is the only one");
     };
-    let asm = leaf_asm(&[("preimageHash", "bytes20")], &leaf);
     assert_eq!(
         asm,
-        vec![
+        &[
             OP_HASH160.to_string(),
             "<preimageHash>".to_string(),
             OP_EQUAL.to_string(),
@@ -798,16 +773,9 @@ fn emits_condition_multisig_like_golden_htlc_claim() {
         !asm.iter().any(|t| t.contains("Sig")),
         "signatures are witness, not script"
     );
-    let mut c = contract_with(&["claim"], vec![]);
-    c.parameters = vec![Parameter {
-        span: Default::default(),
-        name: "preimageHash".into(),
-        param_type: "bytes20".into(),
-    }];
-    let w = check_tapscript(&c, None, &leaf).unwrap().witness;
-    let names: Vec<_> = w.iter().map(|e| e.name.clone()).collect();
+    let names: Vec<_> = witness.iter().map(|e| e.name.clone()).collect();
     assert_eq!(names, vec!["preimage", "operatorSig"]);
-    assert!(w[1].injected, "the operator's signature is injected");
+    assert!(witness[1].injected, "the operator's signature is injected");
 }
 
 #[test]

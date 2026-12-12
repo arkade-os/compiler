@@ -482,6 +482,7 @@ impl<'a> Checker<'a> {
             injected: injected.contains(input),
         });
         Ok(CheckedLeaf {
+            tapscript: self.tapscript,
             script: LeafScript {
                 condition,
                 timelock,

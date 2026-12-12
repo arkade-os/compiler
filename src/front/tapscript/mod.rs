@@ -4,7 +4,7 @@
 
 pub(crate) mod leaf;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::{error, fmt};
 
 use crate::diagnostics::Span;
@@ -687,17 +687,6 @@ pub(crate) fn tweak_function(
     Ok(target)
 }
 
-/// The functions an author-written non-CSV leaf joins the spend group of. An offchain spend sets
-/// nSequence final, so a CSV leaf is never an offchain path.
-pub(crate) fn functions_with_offchain_leaf(contract: &Contract) -> HashSet<String> {
-    let forfeit = contract.tapscripts.iter().filter_map(|ts| {
-        let c = parse_closure(ts).ok()?;
-        c.class.is_forfeit().then_some(())?;
-        tweak_function(&ts.name, &c.keys).ok().flatten()
-    });
-    forfeit.collect()
-}
-
 /// The operator's structural rules, and resolution of every operand the leaf script pushes.
 pub fn resolve_leaf_script(
     contract: &Contract,
@@ -992,6 +981,7 @@ fn timelock_range(
 /// An author-written leaf that passed its checks, with what emission needs from them.
 #[derive(Debug, PartialEq)]
 pub(crate) struct CheckedLeaf {
+    pub(crate) tapscript: DefId,
     script: LeafScript,
     pub(crate) name: String,
     /// The function whose group the leaf joins, or the leaf's own name when it tweaks none.
@@ -1049,6 +1039,7 @@ pub(crate) fn check_tapscript(
     contract: &Contract,
     inherited: Option<(&Program, DefId)>,
     ts: &NamedTapscript,
+    tapscript: DefId,
 ) -> Result<CheckedLeaf, TapscriptError> {
     let closure = parse_closure(ts)?;
     check_function_leaf(contract, inherited, ts)?;
@@ -1075,6 +1066,7 @@ pub(crate) fn check_tapscript(
         injected: injected.contains(&input.name),
     });
     Ok(CheckedLeaf {
+        tapscript,
         script,
         name: ts.name.clone(),
         group: group_key,
