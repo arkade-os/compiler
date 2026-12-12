@@ -226,7 +226,7 @@ fn check_unused(
         let Some((body, map)) = program.tapscripts.get(&tapscript) else {
             continue;
         };
-        let used = liveness::tapscript_reads(program, body);
+        let used = liveness::tapscript_reads(body);
         for &input in &body.inputs {
             let name = &body.locals[input].name;
             if !used.contains(name.as_str()) {

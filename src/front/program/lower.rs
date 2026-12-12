@@ -69,6 +69,7 @@ pub(super) fn tapscript(
         message: require.message.clone(),
     });
     let requires = requires.collect();
+    lowerer.map.requires = tapscript.requires.iter().map(|r| r.span).collect();
     lowerer.map.declaration = tapscript.declaration;
     let body = TapBody {
         exprs: lowerer.exprs,
@@ -557,12 +558,15 @@ impl<'a> Lowerer<'a> {
         match key {
             TapKey::Binding(binding) => Key::Expr(self.expr(binding)),
             TapKey::Tweak { base, func, names } => {
-                let base = self.value(base);
-                self.record(names.first(), base);
+                let base = self.place(&Path::new(base), names);
                 let function = self.member(DefKind::Function, func);
                 let function = function.into();
                 self.record(names.get(1), function);
-                Key::Tweak { base, function }
+                Key::Tweak {
+                    base,
+                    name: func.clone(),
+                    function,
+                }
             }
         }
     }

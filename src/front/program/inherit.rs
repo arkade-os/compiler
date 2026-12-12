@@ -321,7 +321,7 @@ impl Program {
         let Root::Value(value) = body.root else {
             return None;
         };
-        if let Ok(value) = constants::evaluate_expr(self, body, value) {
+        if let Ok(value) = constants::evaluate_expr(self, &body.exprs, value) {
             return Some(Binding::Value(value));
         }
         match &body.exprs[value] {

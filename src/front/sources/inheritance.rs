@@ -7,7 +7,7 @@ use std::{error, fmt};
 
 use super::{LoadError, LoadFailure};
 use crate::diagnostics::{Diagnostic, Span};
-use crate::front::program::body::{Key, Res, Root, TapCheck};
+use crate::front::program::body::{Key, Place, Res, Root, TapCheck};
 use crate::front::program::ty::Ty;
 use crate::front::program::{Base, Binding, DefId, DefKind, FileId, Program};
 use crate::front::types::typeck;
@@ -982,7 +982,11 @@ fn derived(program: &Program, own: DefId) -> Result<(), LoadFailure> {
             });
         let literal = keys.find_map(|key| match key {
             Key::Tweak {
-                base: Res::Def(base),
+                base:
+                    Place {
+                        res: Res::Def(base),
+                        ..
+                    },
                 ..
             } => match derived.bindings.get(base) {
                 Some(Binding::Value(value)) => Some((*base, value)),

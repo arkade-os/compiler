@@ -14,7 +14,7 @@ use super::{default_span, operands, ValidationError, ValidationIssue};
 use crate::diagnostics::{self, Span};
 use crate::front::constants;
 use crate::front::program::body::{
-    access_root, Body, BodySourceMap, Expr, ExprId, LocalId, Place, Res, Stmt, StmtId, Target,
+    self, access_root, Body, BodySourceMap, Expr, ExprId, LocalId, Place, Res, Stmt, StmtId, Target,
 };
 use crate::front::program::ty::Ty;
 use crate::front::program::{self, DefId, DefKind, Derived, FileId, Program};
@@ -172,7 +172,7 @@ impl<'a> Checker<'a> {
     /// The value of `expr`, built from literals, constants, operators and the parameters the
     /// instance binds to values.
     pub(crate) fn constant(&self, expr: ExprId) -> Result<String, ConstantError> {
-        constants::evaluate_in(self.program, self.derived, self.body, expr)
+        constants::evaluate_in(self.program, self.derived, &self.body.exprs, expr)
     }
 
     /// The contract whose members this body's calls reach: the instance, else its own.
@@ -1157,7 +1157,7 @@ impl<'a> Checker<'a> {
                 let bool_literal =
                     |value: ExprId, wanted: Option<&str>| match constants::evaluate_expr(
                         self.program,
-                        self.body,
+                        &self.body.exprs,
                         value,
                     ) {
                         Ok(literal) => match wanted {
@@ -1900,70 +1900,9 @@ impl<'a> Checker<'a> {
 
     /// `expr` as diagnostics spell it, with a constant as its value, as `source_text` does.
     pub(crate) fn text(&self, expr: ExprId) -> String {
-        match self.node(expr) {
-            Expr::Literal(value) => value.clone(),
-            Expr::Path(place) if self.is_constant(place) => {
-                self.evaluate(expr).unwrap_or_else(|| place.written.key())
-            }
-            Expr::This(property) => format!("this.{}", property.name()),
-            Expr::TxIntrospection(property) => format!("tx.{}", property.name()),
-            Expr::InputIntrospection { index, property } => {
-                format!("tx.inputs[{}].{}", self.text(*index), property.name())
-            }
-            Expr::BinaryOp { left, op, right } => {
-                let operand = |e: ExprId| match self.node(e) {
-                    Expr::BinaryOp { .. } => format!("({})", self.text(e)),
-                    _ => self.text(e),
-                };
-                format!("{} {op} {}", operand(*left), operand(*right))
-            }
-            Expr::StructLiteral { ty, fields, .. } => {
-                let fields: Vec<String> = (fields.iter())
-                    .map(|(field, value)| format!("{field}: {}", self.text(*value)))
-                    .collect();
-                let name = match ty {
-                    Some(_) => self
-                        .struct_name(expr)
-                        .map(|n| format!("{n} "))
-                        .unwrap_or_default(),
-                    None => String::new(),
-                };
-                format!("{name}{{ {} }}", fields.join(", "))
-            }
-            Expr::Path(place) => place.written.key(),
-            Expr::ArrayIndex { array, index } => {
-                format!("{}[{}]", array.written.key(), self.text(*index))
-            }
-            Expr::IndexAccess { value, index } => match self.access_text(*value) {
-                Some(value) => format!("{value}[{}]", self.text(*index)),
-                None => "<expr>".to_string(),
-            },
-            Expr::FieldAccess { value, field } => match self.access_text(*value) {
-                Some(value) => format!("{value}.{field}"),
-                None => "<expr>".to_string(),
-            },
-            _ => "<expr>".to_string(),
-        }
-    }
-
-    fn access_text(&self, expr: ExprId) -> Option<String> {
-        match self.node(expr) {
-            Expr::Path(_)
-            | Expr::ArrayIndex { .. }
-            | Expr::IndexAccess { .. }
-            | Expr::FieldAccess { .. } => {
-                let text = self.text(expr);
-                (text != "<expr>").then_some(text)
-            }
-            _ => None,
-        }
-    }
-
-    fn struct_name(&self, expr: ExprId) -> Option<String> {
-        match self.ty(expr) {
-            ArkType::Struct(name) => Some(name),
-            _ => None,
-        }
+        body::text(&self.body.exprs, expr, &|expr, place| {
+            self.is_constant(place).then(|| self.evaluate(expr))?
+        })
     }
 }
 

@@ -1284,7 +1284,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     }
 
     fn const_eval_index(&self, expr: ExprId) -> Result<usize> {
-        let value = constants::evaluate_in(self.program, self.derived(), self.body, expr);
+        let value = constants::evaluate_in(self.program, self.derived(), &self.body.exprs, expr);
         match value.ok().and_then(|value| value.parse().ok()) {
             Some(index) => Ok(index),
             None => unsupported("a bound or index that is not constant"),
