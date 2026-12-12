@@ -36,15 +36,12 @@ mod tapscript;
 pub(crate) use error::ParseError;
 pub(crate) use expr::reserved_function_signature;
 
-#[cfg(test)]
-use crate::front::constants::leaf;
 use error::Result;
 
 #[cfg(test)]
 pub fn parse(source: &str) -> Result<Contract, Error> {
     let mut contract = build_ast(parse_main(source)?, &[])?;
     legacy_ast_folding::evaluate_declarations(&mut contract)?;
-    leaf::fill_tap_items(&mut contract);
     Ok(contract)
 }
 

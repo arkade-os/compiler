@@ -18,7 +18,7 @@ use crate::vm::limits::MAX_STACK_ITEMS;
 
 pub type Scope = HashMap<String, ArkType>;
 
-pub fn build_scope_with_structs(params: &[Parameter], structs: &[StructDefinition]) -> Scope {
+fn build_scope_with_structs(params: &[Parameter], structs: &[StructDefinition]) -> Scope {
     let mut scope = Scope::new();
     for p in params {
         insert_type_bindings(&mut scope, &p.name, &p.param_type, structs, &mut Vec::new());

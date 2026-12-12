@@ -5,17 +5,44 @@ use std::collections::{HashMap, HashSet};
 use std::result;
 
 use crate::diagnostics::Span;
-use crate::front::constants::legacy_ast_evaluation::evaluate;
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{
     AssignmentTarget, Constant, Contract, ExprKind, Expression, LocatedStatement, Path, Statement,
     RESERVED_NAMES, RESERVED_PLACEHOLDERS,
 };
 use crate::front::Error;
-use crate::language::constants::{binary_type, fits, literal_type, unary_type, ConstantError};
+use crate::language::constants::{
+    binary_type, fits, fold_binary, fold_unary, literal_type, short_circuit, unary_type,
+    ConstantError,
+};
 use crate::language::types::{ArraySize, TypeName};
 
 type Result<T, E = ConstantError> = result::Result<T, E>;
+
+impl ConstantError {
+    fn unknown(path: &Path) -> Self {
+        ConstantError::UnknownConstant { name: path.key() }
+    }
+}
+
+fn evaluate(
+    expression: &Expression,
+    resolve: &mut impl FnMut(&Path) -> Result<String>,
+) -> Result<String> {
+    match &expression.kind {
+        ExprKind::Literal(text) => Ok(text.clone()),
+        ExprKind::Name(path) => resolve(path),
+        ExprKind::Unary { op, value } => fold_unary(*op, evaluate(value, resolve)?),
+        ExprKind::BinaryOp { left, op, right } => {
+            let left = evaluate(left, resolve)?;
+            match short_circuit(&left, *op) {
+                Some(value) => value,
+                None => fold_binary(left, *op, evaluate(right, resolve)?),
+            }
+        }
+        _ => Err(ConstantError::NotConstantExpression),
+    }
+}
 
 /// A resolver for expressions that may name no constant.
 pub(crate) fn no_constants(path: &Path) -> Result<String> {

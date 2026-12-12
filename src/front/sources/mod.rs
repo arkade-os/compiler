@@ -10,7 +10,7 @@ use std::{error, fmt, iter, mem};
 
 use crate::diagnostics::{self, Diagnostic, Span};
 use crate::front::check;
-use crate::front::constants::{leaf, legacy_ast_folding};
+use crate::front::constants::legacy_ast_folding;
 use crate::front::lints::{Level, Levels, Lints};
 use crate::front::program;
 use crate::front::rules;
@@ -712,7 +712,6 @@ fn load(
         let parsed = parsed.and_then(|mut contract| {
             contract.constants.splice(0..0, inherited);
             legacy_ast_folding::evaluate_declarations(&mut contract)?;
-            leaf::fill_tap_items(&mut contract);
             Ok(contract)
         });
         let mut contract = match parsed {
@@ -881,7 +880,6 @@ fn load(
             }
         };
         contract.functions.retain(|f| f.origin.is_none());
-        contract.tapscripts.retain(|t| t.origin.is_none());
         loaded.modules.insert(
             path.to_string(),
             LoadedFile {

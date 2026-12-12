@@ -1,298 +1,218 @@
-use super::*;
-use crate::back::tapscript::emit_leaf_asm;
-use crate::diagnostics::Span;
-use crate::front::syntax::ast::{Contract, Function, Parameter, Path};
 use crate::pipeline::compile;
 use crate::products::artifact::{AbiFunctionGroup, AbiLeaf};
 
-fn ts(items: Vec<TapItem>) -> NamedTapscript {
-    NamedTapscript {
-        span: Default::default(),
-        declaration: Default::default(),
-        attributes: vec![],
-        name: "t".into(),
-        inputs: vec![],
-        requires: vec![],
-        has_body: true,
-        is_override: false,
-        override_list: Vec::new(),
-        is_virtual: false,
-        origin: None,
-        items,
-    }
-}
-fn ident(s: &str) -> KeyExpr {
-    KeyExpr::Ident(s.into())
-}
-
-#[test]
-fn plain_multisig_is_forfeit() {
-    let c = parse_closure(&ts(vec![TapItem::Sig {
-        keys: vec![ident("operator"), ident("owner")],
-        sigs: vec!["operatorSig".into(), "ownerSig".into()],
-    }]))
-    .unwrap();
-    assert_eq!(c.class, ClosureClass::Multisig);
-    assert!(c.class.is_forfeit());
-}
-
-#[test]
-fn condition_then_multisig_is_condition_multisig() {
-    let c = parse_closure(&ts(vec![
-        TapItem::Hash {
-            hash_fn: HashFn::Hash160,
-            preimage: "preimage".into(),
-            hash: TapOperand::Name("preimageHash".into()),
-        },
-        TapItem::Sig {
-            keys: vec![ident("operator"), ident("owner")],
-            sigs: vec!["operatorSig".into(), "ownerSig".into()],
-        },
-    ]))
-    .unwrap();
-    assert_eq!(c.class, ClosureClass::ConditionMultisig);
-}
-
-#[test]
-fn older_then_multisig_is_csv_exit() {
-    let c = parse_closure(&ts(vec![
-        TapItem::Older {
-            value: TapOperand::Literal("512".into()),
-            unit: None,
-        },
-        TapItem::Sig {
-            keys: vec![ident("owner")],
-            sigs: vec!["ownerSig".into()],
-        },
-    ]))
-    .unwrap();
-    assert_eq!(c.class, ClosureClass::CsvMultisig);
-}
-
-#[test]
-fn after_then_multisig_is_cltv_forfeit() {
-    let c = parse_closure(&ts(vec![
-        TapItem::After {
-            value: TapOperand::Name("cancelTime".into()),
-            unit: None,
-        },
-        TapItem::Sig {
-            keys: vec![ident("backup"), ident("operator")],
-            sigs: vec!["backupSig".into(), "operatorSig".into()],
-        },
-    ]))
-    .unwrap();
-    assert_eq!(c.class, ClosureClass::CltvMultisig);
-}
-
-#[test]
-fn condition_plus_cltv_is_rejected() {
-    let err = parse_closure(&ts(vec![
-        TapItem::Hash {
-            hash_fn: HashFn::Hash160,
-            preimage: "p".into(),
-            hash: TapOperand::Name("h".into()),
-        },
-        TapItem::After {
-            value: TapOperand::Name("t".into()),
-            unit: None,
-        },
-        TapItem::Sig {
-            keys: vec![ident("operator")],
-            sigs: vec!["operatorSig".into()],
-        },
-    ]))
-    .unwrap_err();
-    assert!(
-        matches!(err, TapscriptError::ConditionWithCltv { .. }),
-        "got: {err}"
+/// Compiles `leaves` in a contract with the functions `claim` and `refund`.
+fn groups(leaves: &str) -> Result<Vec<AbiFunctionGroup>, String> {
+    let source = format!(
+        "contract C(pubkey owner, pubkey backup, bytes20 preimageHash, int time) {{
+            function claim(signature s) {{ require(checkSig(s, owner)); }}
+            function refund(signature s) {{ require(checkSig(s, backup)); }}
+            {leaves}
+        }}"
     );
+    compile(&source).map(|output| output.functions)
+}
+
+/// The group and the leaf of the tapscript `name` in `leaves`.
+fn leaf(leaves: &str, name: &str) -> (String, AbiLeaf) {
+    let groups = groups(leaves).unwrap_or_else(|error| panic!("{leaves}: {error}"));
+    let mut found = groups.into_iter().flat_map(|group| {
+        let name = group.name;
+        group
+            .leaves
+            .into_iter()
+            .map(move |leaf| (name.clone(), leaf))
+    });
+    found.find(|(_, leaf)| leaf.name == name).expect("the leaf")
+}
+
+fn asm(leaves: &str, name: &str) -> String {
+    leaf(leaves, name).1.asm.join(" ")
+}
+
+#[track_caller]
+fn rejects(leaves: &str, expected: &str) {
+    let error = groups(leaves).expect_err(leaves);
+    assert!(error.contains(expected), "{leaves}: {error}");
+}
+
+const CONDITION: &str = "require(hash160(p) == preimageHash);";
+const CONDITION_ASM: &str = "OP_HASH160 <preimageHash> OP_EQUAL OP_VERIFY";
+
+/// Each closure: the inputs and checks before its multisig, the assembly of those, and whether the
+/// leaf is a forfeit, which the operator signs.
+fn closures() -> [(&'static str, String, String, bool); 5] {
+    let csv = ("require(older(512));", "512 OP_CHECKSEQUENCEVERIFY OP_DROP");
+    [
+        ("", String::new(), String::new(), true),
+        (
+            "",
+            "require(after(time));".into(),
+            "<time> OP_CHECKLOCKTIMEVERIFY OP_DROP ".into(),
+            true,
+        ),
+        ("", csv.0.into(), format!("{} ", csv.1), false),
+        (
+            "bytes p, ",
+            CONDITION.into(),
+            format!("{CONDITION_ASM} "),
+            true,
+        ),
+        (
+            "bytes p, ",
+            format!("{CONDITION} {}", csv.0),
+            format!("{CONDITION_ASM} {} ", csv.1),
+            false,
+        ),
+    ]
 }
 
 #[test]
-fn missing_multisig_is_rejected() {
-    let err = parse_closure(&ts(vec![TapItem::Older {
-        value: TapOperand::Name("x".into()),
-        unit: None,
-    }]))
-    .unwrap_err();
-    assert!(
-        matches!(err, TapscriptError::MissingSignatureCheck { .. }),
-        "got: {err}"
-    );
-}
-
-#[test]
-fn out_of_order_condition_after_multisig_is_rejected() {
-    let err = parse_closure(&ts(vec![
-        TapItem::Sig {
-            keys: vec![ident("operator")],
-            sigs: vec!["operatorSig".into()],
-        },
-        TapItem::Hash {
-            hash_fn: HashFn::Hash160,
-            preimage: "p".into(),
-            hash: TapOperand::Name("h".into()),
-        },
-    ]))
-    .unwrap_err();
-    assert!(
-        matches!(err, TapscriptError::ConditionAfterMultisig { .. }),
-        "got: {err}"
-    );
-}
-
-#[test]
-fn empty_key_set_is_rejected() {
-    assert!(parse_closure(&ts(vec![TapItem::Sig {
-        keys: vec![],
-        sigs: vec![],
-    }]))
-    .is_err());
-}
-
-fn contract_with(funcs: &[&str], tapscripts: Vec<NamedTapscript>) -> Contract {
-    Contract {
-        span: Default::default(),
-        name: "C".into(),
-        is_library: false,
-        is_abstract: false,
-        bases: vec![],
-        declaration: Default::default(),
-        attributes: vec![],
-        structs: vec![],
-        parameters: vec![
-            Parameter {
-                span: Default::default(),
-                name: "owner".into(),
-                param_type: "pubkey".into(),
-            },
-            Parameter {
-                span: Default::default(),
-                name: "backup".into(),
-                param_type: "pubkey".into(),
-            },
-        ],
-        functions: funcs
-            .iter()
-            .map(|n| Function {
-                declaration: Default::default(),
-                name: (*n).into(),
-                span: Span { start: 0, end: 0 },
-                parameters: vec![],
-                statements: vec![],
-                is_private: false,
-                is_static: false,
-                is_exported: false,
-                return_type: None,
-                attributes: vec![],
-                has_body: true,
-                is_override: false,
-                override_list: Vec::new(),
-                is_virtual: false,
-                origin: None,
-            })
-            .collect(),
-        tapscripts,
-        imports: vec![],
-        constants: vec![],
+fn each_closure_spells_its_checks_in_order() {
+    for (inputs, checks, expected, _) in closures() {
+        let source = format!(
+            "function t({inputs}signature o, signature s) tapscript {{
+                {checks} require(checkMultisig([operator, owner], [o, s]));
+            }}"
+        );
+        assert_eq!(
+            asm(&source, "t"),
+            format!("{expected}<OPERATOR_KEY> OP_CHECKSIGVERIFY <owner> OP_CHECKSIG")
+        );
     }
 }
 
-fn sig(keys: Vec<KeyExpr>) -> TapItem {
-    let sigs = keys
-        .iter()
-        .enumerate()
-        .map(|(i, _)| Path::new(format!("s{i}")))
-        .collect();
-    TapItem::Sig { keys, sigs }
-}
-
-/// `signature` inputs `s0..sn` matching the names `sig()` generates.
-fn sig_params(n: usize) -> Vec<Parameter> {
-    (0..n)
-        .map(|i| Parameter {
-            span: Default::default(),
-            name: format!("s{i}"),
-            param_type: "signature".into(),
-        })
-        .collect()
-}
-
-fn named(name: &str, keys: Vec<KeyExpr>) -> NamedTapscript {
-    NamedTapscript {
-        span: Default::default(),
-        declaration: Default::default(),
-        attributes: vec![],
-        name: name.into(),
-        inputs: sig_params(keys.len()),
-        requires: vec![],
-        has_body: true,
-        is_override: false,
-        override_list: Vec::new(),
-        is_virtual: false,
-        origin: None,
-        items: vec![sig(keys)],
+#[test]
+fn only_a_csv_leaf_may_leave_out_the_operator() {
+    for (inputs, checks, _, forfeit) in closures() {
+        let source = format!(
+            "function t({inputs}signature a, signature b) tapscript {{
+                {checks} require(checkMultisig([owner, backup], [a, b]));
+            }}"
+        );
+        match forfeit {
+            true => rejects(&source, "forfeit tapscript `t` must include `operator`"),
+            false => assert!(groups(&source).is_ok(), "{source}"),
+        }
     }
 }
 
-fn tweak(base: &str, func: &str) -> KeyExpr {
-    KeyExpr::Tweak {
-        base: base.into(),
-        func: func.into(),
+#[test]
+fn checks_that_state_no_closure_are_rejected() {
+    let sig = "require(checkSig(s, operator));";
+    for (checks, expected) in [
+        (
+            format!("{CONDITION} require(after(time)); {sig}"),
+            "condition + CLTV is not a recognized closure shape",
+        ),
+        (
+            "require(older(512));".into(),
+            "missing checkSig/checkMultisig suffix",
+        ),
+        (
+            format!("{sig} {CONDITION}"),
+            "condition must come before the multisig",
+        ),
+        (
+            format!("require(older(512)); {CONDITION} {sig}"),
+            "condition must come before the timelock",
+        ),
+        (
+            format!("{CONDITION} require(hash160(q) == preimageHash); {sig}"),
+            "at most one condition",
+        ),
+        (
+            format!("{sig} require(older(512));"),
+            "timelock must come before the multisig",
+        ),
+        (
+            format!("require(older(512)); require(after(time)); {sig}"),
+            "only one timelock",
+        ),
+        (
+            format!("{sig} require(checkSig(z, owner));"),
+            "only one checkSig/checkMultisig suffix",
+        ),
+        (
+            "require(checkMultisig([], []));".into(),
+            "expected an expression or key expr",
+        ),
+    ] {
+        let declared = [
+            ("p", "bytes"),
+            ("q", "bytes"),
+            ("s", "signature"),
+            ("z", "signature"),
+        ];
+        let used = |name: &str| {
+            checks.contains(&format!("({name})")) || checks.contains(&format!("({name},"))
+        };
+        let inputs: Vec<_> = (declared.iter().filter(|(name, _)| used(name)))
+            .map(|(name, ty)| format!("{ty} {name}"))
+            .collect();
+        let inputs = inputs.join(", ");
+        rejects(
+            &format!("function t({inputs}) tapscript {{ {checks} }}"),
+            expected,
+        );
     }
 }
 
 #[test]
 fn name_matched_tweaks_a_key_to_its_function() {
-    let c = contract_with(&["claim"], vec![]);
-    for keys in [
-        vec![tweak("operator", "claim")],
-        vec![ident("operator"), tweak("owner", "claim")],
+    for (inputs, check, expected) in [
+        (
+            "signature o",
+            "checkSig(o, tweak(operator, claim))",
+            "<OPERATOR_KEY:claim> OP_CHECKSIG",
+        ),
+        (
+            "signature o, signature s",
+            "checkMultisig([operator, tweak(owner, claim)], [o, s])",
+            "<OPERATOR_KEY> OP_CHECKSIGVERIFY <TWEAK:owner:claim> OP_CHECKSIG",
+        ),
     ] {
-        check_function_leaf(&c, None, &named("claim", keys)).unwrap();
+        let source = format!("function claim({inputs}) tapscript {{ require({check}); }}");
+        assert_eq!(asm(&source, "claim"), expected);
     }
 }
 
 #[test]
 fn name_matched_without_a_tweak_is_error() {
-    let c = contract_with(&["claim"], vec![]);
     // Bare `operator` is never tweaked implicitly, even on a leaf named after a function.
-    for keys in [
-        vec![ident("operator")],
-        vec![ident("operator"), ident("owner")],
+    for source in [
+        "function claim(signature o) tapscript { require(checkSig(o, operator)); }",
+        "function claim(signature o, signature s) tapscript {
+            require(checkMultisig([operator, owner], [o, s]));
+        }",
     ] {
-        let err = check_function_leaf(&c, None, &named("claim", keys)).unwrap_err();
-        assert!(
-            matches!(err, TapscriptError::MissingFunctionTweak { .. }),
-            "got: {err}"
+        rejects(
+            source,
+            "function-bound tapscript `claim` must tweak a key to `claim`",
         );
     }
 }
 
 #[test]
 fn name_matched_with_a_tweak_to_another_function_is_error() {
-    let c = contract_with(&["claim", "refund"], vec![]);
-    let err = check_function_leaf(&c, None, &named("claim", vec![tweak("operator", "refund")]))
-        .unwrap_err();
-    assert!(
-        matches!(&err, TapscriptError::TweakToOtherFunction { func, .. } if func == "refund"),
-        "got: {err}"
+    rejects(
+        "function claim(signature o) tapscript { require(checkSig(o, tweak(operator, refund))); }",
+        "`claim` may tweak keys only to `claim`, not `refund`",
     );
 }
 
 #[test]
 fn bare_operator_pushes_the_untweaked_key() {
-    let leaf = named("weird", vec![ident("operator"), ident("owner")]);
-    let c = contract_with(&["claim"], vec![leaf.clone()]);
-    check_function_leaf(&c, None, &leaf).unwrap();
+    let source = "function weird(signature o, signature s) tapscript {
+        require(checkMultisig([operator, owner], [o, s]));
+    }";
+    let (group, leaf) = leaf(source, "weird");
     assert_eq!(
-        tweak_function(&leaf.name, &closure_of(&leaf).keys),
-        Ok(None)
+        group, "weird",
+        "a leaf that tweaks nothing has its own group"
     );
-    let asm = emit_leaf_asm(&resolve_leaf_script(&c, None, &leaf, &closure_of(&leaf)).unwrap());
     assert_eq!(
-        asm,
+        leaf.asm,
         [
             "<OPERATOR_KEY>",
             "OP_CHECKSIGVERIFY",
@@ -304,469 +224,179 @@ fn bare_operator_pushes_the_untweaked_key() {
 
 #[test]
 fn standalone_tweak_groups_under_target() {
-    let leaf = named("direct", vec![tweak("operator", "claim")]);
-    let c = contract_with(&["claim"], vec![leaf.clone()]);
-    check_function_leaf(&c, None, &leaf).unwrap();
-    assert_eq!(
-        tweak_function(&leaf.name, &closure_of(&leaf).keys).unwrap(),
-        Some("claim".into())
-    );
-    let asm = emit_leaf_asm(&resolve_leaf_script(&c, None, &leaf, &closure_of(&leaf)).unwrap());
-    assert_eq!(asm, ["<OPERATOR_KEY:claim>", "OP_CHECKSIG"]);
+    let source =
+        "function direct(signature o) tapscript { require(checkSig(o, tweak(operator, claim))); }";
+    let (group, leaf) = leaf(source, "direct");
+    assert_eq!(group, "claim");
+    assert_eq!(leaf.asm, ["<OPERATOR_KEY:claim>", "OP_CHECKSIG"]);
 }
 
 #[test]
 fn tweak_to_missing_function_is_error() {
-    let leaf = named("direct", vec![tweak("operator", "nope")]);
-    let c = contract_with(&["claim"], vec![leaf.clone()]);
-    let err = resolve_leaf_script(&c, None, &leaf, &closure_of(&leaf)).unwrap_err();
-    assert!(
-        matches!(&err, TapscriptError::UnknownTweakFunction { func, .. } if func == "nope"),
-        "got: {err}"
+    rejects(
+        "function direct(signature o) tapscript { require(checkSig(o, tweak(operator, nope))); }",
+        "tweak(operator, nope) in tapscript `direct`: no function named `nope`",
     );
 }
 
 #[test]
 fn ambiguous_tweak_targets_are_error() {
-    let leaf = named(
-        "direct",
-        vec![tweak("operator", "claim"), tweak("operator", "refund")],
+    rejects(
+        "function direct(signature a, signature b) tapscript {
+            require(checkMultisig([tweak(operator, claim), tweak(operator, refund)], [a, b]));
+        }",
+        "keys may be tweaked to only one function",
     );
-    let c = contract_with(&["claim", "refund"], vec![leaf.clone()]);
-    let err = resolve_leaf_script(&c, None, &leaf, &closure_of(&leaf)).unwrap_err();
-    assert!(
-        matches!(err, TapscriptError::TweakTargetsDiffer { .. }),
-        "got: {err}"
-    );
-}
-
-#[test]
-fn pure_standalone_tweaks_nothing() {
-    let leaf = NamedTapscript {
-        span: Default::default(),
-        declaration: Default::default(),
-        attributes: vec![],
-        name: "unilateral".into(),
-        inputs: vec![],
-        requires: vec![],
-        has_body: true,
-        is_override: false,
-        override_list: Vec::new(),
-        is_virtual: false,
-        origin: None,
-        items: vec![sig(vec![ident("owner")])],
-    };
-    let c = contract_with(&["claim"], vec![leaf.clone()]);
-    check_function_leaf(&c, None, &leaf).unwrap();
-}
-
-fn closure_of(leaf: &NamedTapscript) -> Closure {
-    parse_closure(leaf).unwrap()
-}
-
-/// The leaf's assembly, resolved against a contract with these constructor parameters.
-fn leaf_asm(params: &[(&str, &str)], leaf: &NamedTapscript) -> Vec<String> {
-    let mut c = contract_with(&[leaf.name.as_str()], vec![leaf.clone()]);
-    c.parameters = params
-        .iter()
-        .map(|(name, param_type)| Parameter {
-            span: Default::default(),
-            name: (*name).into(),
-            param_type: (*param_type).into(),
-        })
-        .collect();
-    emit_leaf_asm(&resolve_leaf_script(&c, None, leaf, &closure_of(leaf)).unwrap())
-}
-
-#[test]
-fn forfeit_without_operator_is_rejected() {
-    let leaf = NamedTapscript {
-        span: Default::default(),
-        declaration: Default::default(),
-        attributes: vec![],
-        name: "liquidate".into(),
-        inputs: sig_params(2),
-        requires: vec![],
-        has_body: true,
-        is_override: false,
-        override_list: Vec::new(),
-        is_virtual: false,
-        origin: None,
-        items: vec![sig(vec![ident("owner"), ident("backup")])],
-    };
-    let c = contract_with(&[], vec![leaf.clone()]);
-    let cl = closure_of(&leaf);
-    check_function_leaf(&c, None, &leaf).unwrap();
-    let err = resolve_leaf_script(&c, None, &leaf, &cl).unwrap_err();
-    assert!(
-        matches!(err, TapscriptError::ForfeitWithoutOperator { .. }),
-        "got: {err}"
-    );
-}
-
-#[test]
-fn forfeit_with_a_tweaked_operator_is_accepted() {
-    let leaf = named(
-        "liquidate",
-        vec![tweak("operator", "claim"), ident("owner")],
-    );
-    let c = contract_with(&["claim"], vec![leaf.clone()]);
-    assert!(resolve_leaf_script(&c, None, &leaf, &closure_of(&leaf)).is_ok());
-}
-
-#[test]
-fn csv_exit_without_operator_is_accepted() {
-    let leaf = NamedTapscript {
-        span: Default::default(),
-        declaration: Default::default(),
-        attributes: vec![],
-        name: "unilateral".into(),
-        inputs: sig_params(1),
-        requires: vec![],
-        has_body: true,
-        is_override: false,
-        override_list: Vec::new(),
-        is_virtual: false,
-        origin: None,
-        items: vec![
-            TapItem::Older {
-                value: TapOperand::Literal("512".into()),
-                unit: None,
-            },
-            sig(vec![ident("owner")]),
-        ],
-    };
-    let c = contract_with(&[], vec![leaf.clone()]);
-    let cl = closure_of(&leaf);
-    check_function_leaf(&c, None, &leaf).unwrap();
-    assert!(resolve_leaf_script(&c, None, &leaf, &cl).is_ok());
 }
 
 #[test]
 fn unknown_key_is_rejected() {
-    let leaf = NamedTapscript {
-        span: Default::default(),
-        declaration: Default::default(),
-        attributes: vec![],
-        name: "x".into(),
-        inputs: vec![],
-        requires: vec![],
-        has_body: true,
-        is_override: false,
-        override_list: Vec::new(),
-        is_virtual: false,
-        origin: None,
-        items: vec![sig(vec![ident("operator"), ident("ghost")])],
-    };
-    let c = contract_with(&[], vec![leaf.clone()]);
-    let cl = closure_of(&leaf);
-    check_function_leaf(&c, None, &leaf).unwrap();
-    let err = resolve_leaf_script(&c, None, &leaf, &cl).unwrap_err();
-    assert!(
-        matches!(err, TapscriptError::UnknownKey { .. }),
-        "got: {err}"
+    rejects(
+        "function x(signature a, signature b) tapscript {
+            require(checkMultisig([operator, ghost], [a, b]));
+        }",
+        "unknown key `ghost` in tapscript `x`",
     );
 }
 
 #[test]
 fn timelock_operands_are_range_checked() {
-    use TimeUnit::{Blocks, Seconds};
-    for (csv, value, unit, expected) in [
-        (true, "144", None, None),
-        (true, "4194305", None, None),
-        (true, "65536", None, Some("sets only the 16 value bits")),
+    for (call, expected) in [
+        ("older(144)", None),
+        ("older(4194305)", None),
+        ("older(65536)", Some("sets only the 16 value bits")),
+        ("older(2147483648)", Some("sets only the 16 value bits")),
+        ("older(-1)", Some("sets only the 16 value bits")),
+        ("older(blocks(144))", None),
+        ("older(blocks(65535))", None),
+        ("older(blocks(0))", Some("1..=65535 blocks")),
+        ("older(blocks(65536))", Some("1..=65535 blocks")),
+        ("older(seconds(512))", None),
+        ("older(seconds(33553920))", None),
         (
-            true,
-            "2147483648",
-            None,
-            Some("sets only the 16 value bits"),
-        ),
-        (true, "-1", None, Some("sets only the 16 value bits")),
-        (true, "144", Some(Blocks), None),
-        (true, "65535", Some(Blocks), None),
-        (true, "0", Some(Blocks), Some("1..=65535 blocks")),
-        (true, "65536", Some(Blocks), Some("1..=65535 blocks")),
-        (true, "512", Some(Seconds), None),
-        (true, "33553920", Some(Seconds), None),
-        (
-            true,
-            "144",
-            Some(Seconds),
+            "older(seconds(144))",
             Some("multiple of 512 in 512..=33553920"),
         ),
         (
-            true,
-            "33554432",
-            Some(Seconds),
+            "older(seconds(33554432))",
             Some("multiple of 512 in 512..=33553920"),
         ),
         (
-            true,
-            "-512",
-            Some(Seconds),
+            "older(seconds(-512))",
             Some("multiple of 512 in 512..=33553920"),
         ),
         (
-            true,
-            "99999999999999999999999999999999999999999",
-            Some(Seconds),
+            "older(seconds(99999999999999999999999999999999999999999))",
             Some("33553920"),
         ),
-        (true, "operatorExitDelay", None, None),
+        ("older(operatorExitDelay)", None),
         (
-            true,
-            "operatorExitDelay",
-            Some(Seconds),
+            "older(seconds(operatorExitDelay))",
             Some("has its own unit"),
         ),
+        ("older(blocks(owner))", Some("pass `owner` without a unit")),
         (
-            true,
-            "owner",
-            Some(Blocks),
-            Some("pass `owner` without a unit"),
-        ),
-        (
-            true,
-            "0x00",
-            Some(Blocks),
+            "older(blocks(0x00))",
             Some("takes an integer literal or constant"),
         ),
-        (true, "typo", None, Some("is not a literal")),
-        (false, "4294967295", None, None),
+        ("older(typo)", Some("timelock `typo` is not a literal")),
         (
-            false,
-            "4294967296",
-            None,
-            Some("locktime in 0..=4294967295"),
+            "after(typoDelay)",
+            Some("timelock `typoDelay` is not a literal"),
         ),
-        (false, "800000", Some(Blocks), None),
+        ("after(4294967295)", None),
+        ("after(4294967296)", Some("locktime in 0..=4294967295")),
+        ("after(blocks(800000))", None),
         (
-            false,
-            "500000000",
-            Some(Blocks),
+            "after(blocks(500000000))",
             Some("block height in 1..=499999999"),
         ),
-        (false, "1700000000", Some(Seconds), None),
+        ("after(seconds(1700000000))", None),
         (
-            false,
-            "800000",
-            Some(Seconds),
+            "after(seconds(800000))",
             Some("Unix timestamp in 500000000..=4294967295"),
         ),
     ] {
-        let value = match value.parse::<i128>() {
-            Ok(_) => TapOperand::Literal(value.to_string()),
-            Err(_) => TapOperand::Name(value.into()),
-        };
-        let timelock = if csv {
-            TapItem::Older {
-                value: value.clone(),
-                unit,
-            }
-        } else {
-            TapItem::After {
-                value: value.clone(),
-                unit,
-            }
-        };
-        let leaf = NamedTapscript {
-            span: Default::default(),
-            declaration: Default::default(),
-            attributes: vec![],
-            name: "exit".into(),
-            inputs: sig_params(2),
-            requires: vec![],
-            has_body: true,
-            is_override: false,
-            override_list: Vec::new(),
-            is_virtual: false,
-            origin: None,
-            items: vec![timelock, sig(vec![ident("operator"), ident("owner")])],
-        };
-        let c = contract_with(&[], vec![leaf.clone()]);
-        match (
-            resolve_leaf_script(&c, None, &leaf, &closure_of(&leaf)),
-            expected,
-        ) {
-            (Err(err), Some(expected)) => {
-                assert!(err.to_string().contains(expected), "{value}: {err}")
-            }
-            (result, expected) => {
-                assert!(result.is_ok() && expected.is_none(), "{value}: {result:?}")
-            }
+        let source = format!(
+            "function exit(signature o, signature s) tapscript {{
+                require({call}); require(checkMultisig([operator, owner], [o, s]));
+            }}"
+        );
+        match expected {
+            Some(expected) => rejects(&source, expected),
+            None => assert!(groups(&source).is_ok(), "{call}"),
         }
     }
 }
 
 #[test]
 fn misaligned_sig_and_key_count_is_rejected() {
-    let leaf = NamedTapscript {
-        span: Default::default(),
-        declaration: Default::default(),
-        attributes: vec![],
-        name: "x".into(),
-        inputs: vec![Parameter {
-            span: Default::default(),
-            name: "operatorSig".into(),
-            param_type: "signature".into(),
-        }],
-        requires: vec![],
-        has_body: true,
-        is_override: false,
-        override_list: Vec::new(),
-        is_virtual: false,
-        origin: None,
-        items: vec![TapItem::Sig {
-            keys: vec![ident("operator"), tweak("operator", "x")],
-            sigs: vec!["operatorSig".into()],
-        }],
-    };
-    let c = contract_with(&["x"], vec![leaf.clone()]);
-    let cl = closure_of(&leaf);
-    check_function_leaf(&c, None, &leaf).unwrap();
-    let err = resolve_leaf_script(&c, None, &leaf, &cl).unwrap_err();
-    assert!(
-        matches!(err, TapscriptError::SignatureCountMismatch { .. }),
-        "got: {err}"
+    rejects(
+        "function claim(signature o) tapscript {
+            require(checkMultisig([operator, tweak(operator, claim)], [o]));
+        }",
+        "has 2 key(s) but 1 signature(s)",
     );
 }
 
 #[test]
 fn undeclared_signature_operand_is_rejected() {
-    let leaf = NamedTapscript {
-        span: Default::default(),
-        declaration: Default::default(),
-        attributes: vec![],
-        name: "x".into(),
-        inputs: vec![],
-        requires: vec![],
-        has_body: true,
-        is_override: false,
-        override_list: Vec::new(),
-        is_virtual: false,
-        origin: None,
-        items: vec![TapItem::Sig {
-            keys: vec![ident("operator")],
-            sigs: vec!["ghostSig".into()],
-        }],
-    };
-    let c = contract_with(&[], vec![leaf.clone()]);
-    let cl = closure_of(&leaf);
-    check_function_leaf(&c, None, &leaf).unwrap();
-    let err = resolve_leaf_script(&c, None, &leaf, &cl).unwrap_err();
-    assert!(
-        matches!(err, TapscriptError::UndeclaredSignature { .. }),
-        "got: {err}"
-    );
-}
-
-#[test]
-fn undeclared_timelock_operand_is_rejected() {
-    let leaf = NamedTapscript {
-        span: Default::default(),
-        declaration: Default::default(),
-        attributes: vec![],
-        name: "exit".into(),
-        inputs: sig_params(1),
-        requires: vec![],
-        has_body: true,
-        is_override: false,
-        override_list: Vec::new(),
-        is_virtual: false,
-        origin: None,
-        items: vec![
-            TapItem::After {
-                value: TapOperand::Name("typoDelay".into()),
-                unit: None,
-            },
-            sig(vec![ident("owner")]),
-        ],
-    };
-    let c = contract_with(&[], vec![leaf.clone()]);
-    let cl = closure_of(&leaf);
-    check_function_leaf(&c, None, &leaf).unwrap();
-    let err = resolve_leaf_script(&c, None, &leaf, &cl).unwrap_err();
-    assert!(
-        matches!(&err, TapscriptError::TimelockNotOperand { value, .. } if value == "typoDelay"),
-        "got: {err}"
+    rejects(
+        "function x() tapscript { require(checkSig(ghostSig, operator)); }",
+        "signature operand `ghostSig` is not a declared `signature` input",
     );
 }
 
 #[test]
 fn undeclared_hash_value_is_rejected() {
-    let leaf = NamedTapscript {
-        span: Default::default(),
-        declaration: Default::default(),
-        attributes: vec![],
-        name: "claim".into(),
-        inputs: vec![
-            Parameter {
-                span: Default::default(),
-                name: "preimage".into(),
-                param_type: "bytes".into(),
-            },
-            Parameter {
-                span: Default::default(),
-                name: "operatorSig".into(),
-                param_type: "signature".into(),
-            },
-        ],
-        requires: vec![],
-        has_body: true,
-        is_override: false,
-        override_list: Vec::new(),
-        is_virtual: false,
-        origin: None,
-        items: vec![
-            TapItem::Hash {
-                hash_fn: HashFn::Hash160,
-                preimage: "preimage".into(),
-                hash: TapOperand::Name("typoHash".into()),
-            },
-            TapItem::Sig {
-                keys: vec![ident("operator")],
-                sigs: vec!["operatorSig".into()],
-            },
-        ],
-    };
-    let c = contract_with(&[], vec![leaf.clone()]);
-    let cl = closure_of(&leaf);
-    check_function_leaf(&c, None, &leaf).unwrap();
-    let err = resolve_leaf_script(&c, None, &leaf, &cl).unwrap_err();
-    assert!(
-        matches!(&err, TapscriptError::HashValueNotParameter { hash, .. } if hash == "typoHash"),
-        "got: {err}"
+    rejects(
+        "function x(bytes p, signature o) tapscript {
+            require(hash160(p) == typoHash); require(checkSig(o, operator));
+        }",
+        "hash value `typoHash` is not a scalar constructor parameter",
     );
 }
 
-use crate::vm::{
-    OP_CHECKLOCKTIMEVERIFY, OP_CHECKSEQUENCEVERIFY, OP_CHECKSIG, OP_DROP, OP_EQUAL, OP_HASH160,
-    OP_VERIFY,
-};
+#[test]
+fn operands_read_struct_fields_and_constant_indexes() {
+    let source = "struct Policy { pubkey owner; bytes32 h; int delay; }
+contract Demo(pubkey[2] keys, Policy[2] ps) {
+    const int SECOND = 1;
+    function exit(bytes32 pre , signature s1 , signature s2 ) tapscript {
+        require(sha256(pre ) == ps[ 0 ].h );
+        require(older(ps[SECOND].delay ));
+        require(checkMultisig([keys[ SECOND ] , ps[0].owner ], [s1 , s2 ]));
+    }
+}";
+    let output = compile(source).unwrap();
+    let leaf = &output.functions[0].leaves[0];
+    assert_eq!(
+        leaf.asm.join(" "),
+        "OP_SIZE 32 OP_EQUALVERIFY OP_SHA256 <ps.0.h> OP_EQUAL OP_VERIFY \
+         <ps.1.delay> OP_CHECKSEQUENCEVERIFY OP_DROP \
+         <keys.1> OP_CHECKSIGVERIFY <ps.0.owner> OP_CHECKSIG"
+    );
+    let witness: Vec<_> = leaf.witness.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(witness, ["pre", "s1", "s2"]);
+}
 
 #[test]
 fn emits_condition_multisig_like_golden_htlc_claim() {
     // ConditionMultisigClosure { HASH160 <preimageHash> EQUAL, [operator(claim)] }
-    let src = "contract C(bytes20 preimageHash, pubkey owner) {
-        function claim(signature s) { require(checkSig(s, owner)); }
-        function claim(bytes preimage, signature operatorSig) tapscript {
-            require(hash160(preimage) == preimageHash);
-            require(checkSig(operatorSig, tweak(operator, claim)));
-        }
+    let source = "function claim(bytes preimage, signature operatorSig) tapscript {
+        require(hash160(preimage) == preimageHash);
+        require(checkSig(operatorSig, tweak(operator, claim)));
     }";
-    let output = compile(src).unwrap();
-    let [AbiLeaf { asm, witness, .. }] = &output.functions[0].leaves[..] else {
-        panic!("the author's leaf is the only one");
-    };
+    let (_, AbiLeaf { asm, witness, .. }) = leaf(source, "claim");
     assert_eq!(
         asm,
-        &[
-            OP_HASH160.to_string(),
-            "<preimageHash>".to_string(),
-            OP_EQUAL.to_string(),
-            OP_VERIFY.to_string(),
-            "<OPERATOR_KEY:claim>".to_string(),
-            OP_CHECKSIG.to_string(),
+        [
+            "OP_HASH160",
+            "<preimageHash>",
+            "OP_EQUAL",
+            "OP_VERIFY",
+            "<OPERATOR_KEY:claim>",
+            "OP_CHECKSIG"
         ]
     );
     assert!(
@@ -780,78 +410,35 @@ fn emits_condition_multisig_like_golden_htlc_claim() {
 
 #[test]
 fn emits_cltv_multisig_like_golden_htlc_refund() {
-    let leaf = NamedTapscript {
-        span: Default::default(),
-        declaration: Default::default(),
-        attributes: vec![],
-        name: "refund".into(),
-        inputs: sig_params(1),
-        requires: vec![],
-        has_body: true,
-        is_override: false,
-        override_list: Vec::new(),
-        is_virtual: false,
-        origin: None,
-        items: vec![
-            TapItem::After {
-                value: TapOperand::Name("refundTime".into()),
-                unit: None,
-            },
-            sig(vec![tweak("operator", "refund")]),
-        ],
-    };
-    let asm = leaf_asm(&[("refundTime", "int")], &leaf);
+    let source = "function refund(signature o) tapscript {
+        require(after(time)); require(checkSig(o, tweak(operator, refund)));
+    }";
     assert_eq!(
-        asm,
-        vec![
-            "<refundTime>".to_string(),
-            OP_CHECKLOCKTIMEVERIFY.to_string(),
-            OP_DROP.to_string(),
-            "<OPERATOR_KEY:refund>".to_string(),
-            OP_CHECKSIG.to_string(),
+        leaf(source, "refund").1.asm,
+        [
+            "<time>",
+            "OP_CHECKLOCKTIMEVERIFY",
+            "OP_DROP",
+            "<OPERATOR_KEY:refund>",
+            "OP_CHECKSIG"
         ]
     );
 }
 
 #[test]
 fn emits_csv_single_sig_exit() {
-    let leaf = NamedTapscript {
-        span: Default::default(),
-        declaration: Default::default(),
-        attributes: vec![],
-        name: "unilateral".into(),
-        inputs: vec![Parameter {
-            span: Default::default(),
-            name: "senderSig".into(),
-            param_type: "signature".into(),
-        }],
-        requires: vec![],
-        has_body: true,
-        is_override: false,
-        override_list: Vec::new(),
-        is_virtual: false,
-        origin: None,
-        items: vec![
-            TapItem::Older {
-                value: TapOperand::Literal("512".into()),
-                unit: Some(TimeUnit::Seconds),
-            },
-            TapItem::Sig {
-                keys: vec![ident("sender")],
-                sigs: vec!["senderSig".into()],
-            },
-        ],
-    };
-    let asm = leaf_asm(&[("sender", "pubkey")], &leaf);
+    let source = "function unilateral(signature ownerSig) tapscript {
+        require(older(seconds(512))); require(checkSig(ownerSig, owner));
+    }";
     assert_eq!(
-        asm,
-        vec![
+        leaf(source, "unilateral").1.asm,
+        [
             // 512 seconds: one 512-second unit with the BIP68 type flag.
-            "4194305".to_string(),
-            OP_CHECKSEQUENCEVERIFY.to_string(),
-            OP_DROP.to_string(),
-            "<sender>".to_string(),
-            OP_CHECKSIG.to_string(),
+            "4194305",
+            "OP_CHECKSEQUENCEVERIFY",
+            "OP_DROP",
+            "<owner>",
+            "OP_CHECKSIG"
         ]
     );
 }

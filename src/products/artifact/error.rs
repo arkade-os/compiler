@@ -7,7 +7,6 @@ pub(crate) enum Error {
     Layout(LayoutError),
     Serialize { message: String },
     UnknownCodeHashName { name: String },
-    LeavesMismatch,
     UnassignedTapscriptGroups,
 }
 

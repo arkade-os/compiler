@@ -44,9 +44,6 @@ pub(crate) fn check_module(
             .collect());
     }
     let leaves = leaves(checked)?;
-    if cfg!(debug_assertions) {
-        compare_leaves(contract, checked, &leaves);
-    }
     Ok(ModuleChecks {
         lints: lints::check(checked, &leaves),
         leaves,
@@ -75,24 +72,4 @@ fn leaves(
         true => Ok(leaves),
         false => Err(errors),
     }
-}
-
-/// Asserts that the AST gives `contract` the same `leaves`, which the HIR gave.
-fn compare_leaves(
-    contract: &Contract,
-    (program, file): (&program::Program, program::FileId),
-    leaves: &[tapscript::CheckedLeaf],
-) {
-    let inherited = (program.files[file].contract)
-        .filter(|_| contract.is_abstract)
-        .map(|owner| (program, owner));
-    let tapscripts = contract.tapscripts.iter().filter(|ts| ts.has_body);
-    let expected = tapscripts
-        .zip(leaves)
-        .map(|(ts, leaf)| match tapscript::key_width_error(ts) {
-            Some((error, _)) => Err(error),
-            None => tapscript::check_tapscript(contract, inherited, ts, leaf.tapscript),
-        });
-    let expected: Result<Vec<_>, _> = expected.collect();
-    assert_eq!(expected.as_deref(), Ok(leaves));
 }

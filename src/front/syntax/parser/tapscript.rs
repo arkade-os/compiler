@@ -1,5 +1,5 @@
-//! Tapscript function bodies: each `require(...)` becomes one `TapItem`, with constants folded
-//! into literals. Arkade-Script-only members and witness inputs used twice are rejected here.
+//! Tapscript function bodies: each `require(...)` becomes one `TapRequire`. Arkade-Script-only
+//! members are rejected here.
 
 use std::iter;
 
@@ -88,12 +88,10 @@ pub(crate) fn parse_named_tapscript(pair: Pair<Rule>) -> Result<NamedTapscript, 
         attributes: Vec::new(),
         inputs,
         requires,
-        items: Vec::new(),
         has_body,
         is_override,
         override_list,
         is_virtual,
-        origin: None,
     })
 }
 
@@ -361,12 +359,20 @@ fn parse_tap_key(pair: Pair<Rule>) -> Result<TapKey> {
 #[cfg(test)]
 mod tests {
     //! Parser-level tests for the `tapscript` modifier: AST routing, not ABI output.
-    use crate::front::syntax::ast::{Contract, HashFn, KeyExpr, Path, TapItem, TapOperand};
+    use crate::front::syntax::ast::{Contract, ExprKind, Expression, HashFn, TapCheck, TapKey};
     use crate::front::syntax::parser::ParseError;
     use crate::front::ErrorKind;
 
     fn parse(src: &str) -> Contract {
         super::super::parse(src).expect("parse should succeed")
+    }
+
+    fn names(expression: &Expression, name: &str) -> bool {
+        matches!(&expression.kind, ExprKind::Name(path) if path == name)
+    }
+
+    fn key_names(key: &TapKey, name: &str) -> bool {
+        matches!(key, TapKey::Binding(binding) if names(binding, name))
     }
 
     #[test]
@@ -394,30 +400,25 @@ contract Demo(pubkey owner) {
         assert_eq!(ts.name, "claim");
         assert_eq!(ts.inputs.len(), 3);
         assert_eq!(ts.inputs[0].name, "preimage");
-        match &ts.items[0] {
-            TapItem::Hash {
+        match &ts.requires[0].check {
+            TapCheck::Hash {
                 hash_fn,
                 preimage,
                 hash,
             } => {
                 assert_eq!(*hash_fn, HashFn::Hash160);
-                assert_eq!(preimage, "preimage");
-                assert_eq!(hash, &TapOperand::Name("preimageHash".into()));
+                assert!(names(preimage, "preimage"));
+                assert!(names(hash, "preimageHash"));
             }
-            other => panic!("expected Hash item, got {other:?}"),
+            other => panic!("expected a hash check, got {other:?}"),
         }
-        match &ts.items[1] {
-            TapItem::Sig { keys, sigs } => {
-                assert_eq!(
-                    keys,
-                    &vec![
-                        KeyExpr::Ident("operator".into()),
-                        KeyExpr::Ident("owner".into())
-                    ]
-                );
-                assert_eq!(sigs, &vec![Path::new("operatorSig"), Path::new("ownerSig")]);
+        match &ts.requires[1].check {
+            TapCheck::Sig { keys, sigs } => {
+                assert_eq!((keys.len(), sigs.len()), (2, 2));
+                assert!(key_names(&keys[0], "operator") && key_names(&keys[1], "owner"));
+                assert!(names(&sigs[0], "operatorSig") && names(&sigs[1], "ownerSig"));
             }
-            other => panic!("expected Sig item, got {other:?}"),
+            other => panic!("expected a signature check, got {other:?}"),
         }
     }
 
@@ -442,63 +443,19 @@ contract Demo(pubkey owner) {
         assert_eq!(c.tapscripts.len(), 3);
         let exit = c.tapscripts.iter().find(|t| t.name == "exit").unwrap();
         assert!(
-            matches!(&exit.items[0], TapItem::Older { value: TapOperand::Name(value), unit: None } if value == "exitDelay")
+            matches!(&exit.requires[0].check, TapCheck::Timelock { relative: true, value, unit: None } if names(value, "exitDelay"))
         );
         let direct = c.tapscripts.iter().find(|t| t.name == "direct").unwrap();
-        match &direct.items[0] {
-            TapItem::Sig { keys, .. } => assert_eq!(
-                keys,
-                &vec![KeyExpr::Tweak {
-                    base: "operator".into(),
-                    func: "exit".into()
-                }]
+        match &direct.requires[0].check {
+            TapCheck::Sig { keys, .. } => assert!(
+                matches!(&keys[..], [TapKey::Tweak { base, func, .. }] if base == "operator" && func == "exit")
             ),
-            other => panic!("expected Sig with tweak key, got {other:?}"),
+            other => panic!("expected a signature check with a tweak key, got {other:?}"),
         }
         let cancel = c.tapscripts.iter().find(|t| t.name == "cancel").unwrap();
         assert!(
-            matches!(&cancel.items[0], TapItem::After { value: TapOperand::Name(value), unit: None } if value == "cancelTime")
+            matches!(&cancel.requires[0].check, TapCheck::Timelock { relative: false, value, unit: None } if names(value, "cancelTime"))
         );
-    }
-
-    #[test]
-    fn parses_operands_into_paths_with_constant_indexes_and_no_whitespace() {
-        let src = r#"
-struct Policy { pubkey owner; bytes32 h; int delay; }
-contract Demo(pubkey[2] keys, Policy[2] ps) {
-    const int SECOND = 1;
-    function exit(bytes32 pre , signature s1 , signature s2 ) tapscript {
-        require(sha256(pre ) == ps[ 0 ].h );
-        require(older(ps[SECOND].delay ));
-        require(checkMultisig([keys[ SECOND ] , ps[0].owner ], [s1 , s2 ]));
-    }
-}
-"#;
-        let c = parse(src);
-        let ps = |at| Path::new("ps").index(at);
-        let items = &c.tapscripts[0].items;
-        assert!(matches!(
-            &items[0],
-            TapItem::Hash { preimage, hash: TapOperand::Name(hash), .. }
-                if preimage == "pre" && *hash == ps(0).field("h")
-        ));
-        assert!(matches!(
-            &items[1],
-            TapItem::Older { value: TapOperand::Name(value), unit: None } if *value == ps(1).field("delay")
-        ));
-        match &items[2] {
-            TapItem::Sig { keys, sigs, .. } => {
-                assert_eq!(
-                    keys,
-                    &vec![
-                        KeyExpr::Ident(Path::new("keys").index(1)),
-                        KeyExpr::Ident(ps(0).field("owner"))
-                    ]
-                );
-                assert_eq!(sigs, &vec![Path::new("s1"), Path::new("s2")]);
-            }
-            other => panic!("expected Sig item, got {other:?}"),
-        }
     }
 
     #[test]

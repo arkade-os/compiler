@@ -141,19 +141,6 @@ pub struct Contract {
 }
 
 impl Contract {
-    /// Whether `function` compiles to an Arkade Script of its own: always without a modifier, and
-    /// as a private function that returns no value once a tapscript tweaks a key to it.
-    pub(crate) fn has_own_script(&self, function: &Function) -> bool {
-        let tweaks =
-            |key: &KeyExpr| matches!(key, KeyExpr::Tweak { func, .. } if *func == function.name);
-        !function.is_private
-            || !function.is_static
-                && function.return_type.is_none()
-                && self.tapscripts.iter().flat_map(|ts| &ts.items).any(
-                    |item| matches!(item, TapItem::Sig { keys, .. } if keys.iter().any(tweaks)),
-                )
-    }
-
     /// Each node of this file that has attributes, with the node's declaration span: the
     /// contract, its functions and tapscripts, and their statements.
     pub(crate) fn attributed(&self) -> Vec<(Span, &[Attribute])> {
@@ -489,92 +476,12 @@ impl HashFn {
     }
 }
 
-/// A key operand in a tapscript `checkSig`/`checkMultisig`.
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub enum KeyExpr {
-    /// A pubkey binding: the reserved `operator` role or any pubkey in scope.
-    Ident(Path),
-    /// A key from a `pubkey` constant or a literal base argument, as `0x`-prefixed hex; a leaf
-    /// takes only a 32-byte x-only one.
-    Literal(String),
-    /// `tweak(base, func)`: `base` tweaked by `func`'s Arkade Script hash.
-    /// `base` is `operator` or a constructor pubkey (a second enclave).
-    Tweak { base: String, func: String },
-}
-
 /// Names the operator supplies; a contract cannot declare them.
 pub(crate) const OPERATOR: &str = "operator";
 pub(crate) const OPERATOR_EXIT_DELAY: &str = "operatorExitDelay";
 pub(crate) const RESERVED_NAMES: [&str; 2] = [OPERATOR, OPERATOR_EXIT_DELAY];
 /// Artifact placeholders the SDK fills; reserved as source identifiers.
 pub(crate) const RESERVED_PLACEHOLDERS: [&str; 2] = ["OPERATOR_KEY", "OPERATOR_EXIT_DELAY"];
-
-impl KeyExpr {
-    /// The operator key, bare or tweaked: the operator supplies its signature.
-    pub fn is_operator(&self) -> bool {
-        match self {
-            KeyExpr::Ident(id) => id == OPERATOR,
-            KeyExpr::Tweak { base, .. } => base == OPERATOR,
-            KeyExpr::Literal(_) => false,
-        }
-    }
-}
-
-/// One ordered component of a tapscript leaf body. Source order must follow the
-/// operator's closure template, `condition? · timelock? · multisig`, which the compiler enforces.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub enum TapItem {
-    /// `hashFn(preimage) == hash` → condition prefix.
-    Hash {
-        hash_fn: HashFn,
-        preimage: Path,
-        hash: TapOperand,
-    },
-    /// `older(n)` → CSV (relative timelock, exit class). `value` is a literal,
-    /// constant, parameter, or `operatorExitDelay`; without a unit it is the raw
-    /// BIP68 sequence.
-    Older {
-        value: TapOperand,
-        unit: Option<TimeUnit>,
-    },
-    /// `after(n)` → CLTV (absolute timelock, forfeit class). Without a unit
-    /// `value` is the raw nLockTime.
-    After {
-        value: TapOperand,
-        unit: Option<TimeUnit>,
-    },
-    /// `checkSig`/`checkMultisig` → N-of-N multisig suffix.
-    Sig { keys: Vec<KeyExpr>, sigs: Vec<Path> },
-}
-
-/// A hash value or timelock operand: a literal, with constants already folded in, or the
-/// binding it reads.
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub enum TapOperand {
-    Literal(String),
-    Name(Path),
-}
-
-impl TapOperand {
-    pub fn path(&self) -> Option<&Path> {
-        match self {
-            TapOperand::Name(path) => Some(path),
-            TapOperand::Literal(_) => None,
-        }
-    }
-}
-
-impl fmt::Display for TapOperand {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            TapOperand::Literal(text) => f.write_str(text),
-            TapOperand::Name(path) => path.fmt(f),
-        }
-    }
-}
 
 /// The unit of a `blocks(n)` or `seconds(n)` timelock operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -643,8 +550,6 @@ pub struct NamedTapscript {
     /// Declared witness inputs (signatures, preimages, …), in source order.
     pub inputs: Vec<Parameter>,
     pub requires: Vec<TapRequire>,
-    /// Ordered closure components, built from `requires` once constants are known.
-    pub items: Vec<TapItem>,
     /// Whether it has a body; an abstract contract declares a tapscript without one.
     pub has_body: bool,
     /// Whether this body replaces one it inherits.
@@ -653,10 +558,6 @@ pub struct NamedTapscript {
     pub override_list: Vec<Base>,
     /// Whether a contract extending this one may replace this body.
     pub is_virtual: bool,
-    /// The file that wrote it, when the contract inherits it from an abstract contract there.
-    // TODO(ir): only `instance::inherit`'s copies set it, so it and the code locating and
-    // source-mapping by it go once emission reads the HIR.
-    pub(crate) origin: Option<String>,
 }
 
 /// Source of an asset lookup (input or output)

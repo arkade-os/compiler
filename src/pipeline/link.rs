@@ -14,6 +14,7 @@ use crate::front::sources::{
     import_path, rename_type, visit_statements, LoadError, LoadedFile, ModuleGraph,
 };
 use crate::front::syntax::ast::{Contract, ExprKind};
+use crate::front::tapscript::{has_own_script, CheckedLeaf};
 use crate::products::artifact::hash;
 use crate::products::artifact::{ContractJson, SourceBundle};
 
@@ -99,7 +100,7 @@ impl ModuleGraph {
                     }
                     .into()),
                 };
-                hash.map_err(|error| match first_new_site(contract, name) {
+                hash.map_err(|error| match first_new_site(contract, &root.leaves, name) {
                     Some((span, file)) if error.span.is_none() => CompileError {
                         file,
                         ..error.at(span)
@@ -282,9 +283,13 @@ fn restore_declared_names(
 
 /// The span of the first `new name(...)` in the functions `contract` compiles, own or inherited:
 /// its spending paths, then the helpers they call; with the file an inherited one is in.
-fn first_new_site(contract: &Contract, name: &str) -> Option<(Span, Option<String>)> {
+fn first_new_site(
+    contract: &Contract,
+    leaves: &[CheckedLeaf],
+    name: &str,
+) -> Option<(Span, Option<String>)> {
     let mut compiled: Vec<_> = (contract.functions.iter())
-        .filter(|f| contract.has_own_script(f))
+        .filter(|f| has_own_script(f, leaves))
         .collect();
     let mut span = None;
     let mut next = 0;

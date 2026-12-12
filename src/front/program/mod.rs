@@ -128,9 +128,9 @@ pub(crate) struct Program {
 }
 
 impl Program {
-    /// [`Contract::has_own_script`] for `function` in `derived`, else in its own contract, where
-    /// a tapscript the contract keeps, its own or inherited, tweaks a key to a function that
-    /// runs `function`.
+    /// Whether `function` compiles to an Arkade Script of its own: always without a modifier, and
+    /// as a private function that returns no value once a tapscript that `derived`, or else its
+    /// own contract, keeps tweaks a key to a function that runs `function`.
     pub(crate) fn has_own_script(&self, derived: Option<&Derived>, function: DefId) -> bool {
         if !self.private.contains(&function) {
             return true;

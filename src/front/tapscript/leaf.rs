@@ -6,8 +6,7 @@ use std::collections::HashSet;
 use std::result;
 
 use super::{
-    CheckedLeaf, ClosureClass, LeafInput, LeafScript, LockValue, Pushed, TapscriptError, Timelock,
-    TimelockKind,
+    CheckedLeaf, LeafInput, LeafScript, LockValue, Pushed, TapscriptError, Timelock, TimelockKind,
 };
 use crate::diagnostics::Span;
 use crate::front::constants;
@@ -120,11 +119,19 @@ enum Item<'a> {
     Multisig(Multisig<'a>),
 }
 
+/// One of the operator's closures: a multisig, alone or after a CLTV, a CSV, a hash condition, or a
+/// condition and a CSV.
 struct Closure<'i> {
-    class: ClosureClass,
     condition: Option<&'i Condition<'i>>,
     timelock: Option<&'i Lock>,
     multisig: &'i Multisig<'i>,
+}
+
+impl Closure<'_> {
+    fn is_csv(&self) -> bool {
+        self.timelock
+            .is_some_and(|lock| lock.kind == TimelockKind::Csv)
+    }
 }
 
 struct Checker<'a> {
@@ -424,23 +431,11 @@ impl<'a> Checker<'a> {
         let multisig = multisig.ok_or_else(|| TapscriptError::MissingSignatureCheck {
             tapscript: tapscript(),
         })?;
-        let class = match (condition, timelock.map(|lock| lock.kind)) {
-            (None, None) => ClosureClass::Multisig,
-            (None, Some(TimelockKind::Cltv)) => ClosureClass::CltvMultisig,
-            (None, Some(TimelockKind::Csv)) => ClosureClass::CsvMultisig,
-            (Some(_), None) => ClosureClass::ConditionMultisig,
-            (Some(_), Some(TimelockKind::Csv)) => ClosureClass::ConditionCsvMultisig,
-            (Some(_), Some(TimelockKind::Cltv)) => {
-                let tapscript = tapscript();
-                return Err(TapscriptError::ConditionWithCltv { tapscript });
-            }
-        };
-        if multisig.keys.is_empty() {
+        if condition.is_some() && timelock.is_some_and(|lock| lock.kind == TimelockKind::Cltv) {
             let tapscript = tapscript();
-            return Err(TapscriptError::EmptyKeySet { tapscript });
+            return Err(TapscriptError::ConditionWithCltv { tapscript });
         }
         Ok(Closure {
-            class,
             condition,
             timelock,
             multisig,
@@ -458,7 +453,8 @@ impl<'a> Checker<'a> {
         let timelock = timelock.transpose()?;
         // LIMITATION: whether a CLTV may use seconds or blocks is left to the operator; check it
         // here once the compiler has a source for that policy.
-        if closure.class.is_forfeit() && !keys.iter().any(LeafKey::is_operator) {
+        let forfeit = !closure.is_csv();
+        if forfeit && !keys.iter().any(LeafKey::is_operator) {
             let tapscript = self.tapscript();
             return Err(TapscriptError::ForfeitWithoutOperator { tapscript });
         }
@@ -491,7 +487,7 @@ impl<'a> Checker<'a> {
             name: self.tapscript(),
             group: group.to_string(),
             witness: witness.collect(),
-            forfeit: closure.class.is_forfeit(),
+            forfeit,
         })
     }
 
@@ -543,12 +539,7 @@ impl<'a> Checker<'a> {
                 let func = func.to_string();
                 Err(TapscriptError::TweakToOtherFunction { tapscript, func })
             }
-            Some(_)
-                if closure
-                    .timelock
-                    .is_some_and(|l| l.kind == TimelockKind::Csv)
-                    && !program.private.contains(&function) =>
-            {
+            Some(_) if closure.is_csv() && !program.private.contains(&function) => {
                 Err(TapscriptError::CsvDelayOnFunctionLeaf { tapscript })
             }
             Some(_) => Ok(()),
@@ -756,7 +747,7 @@ impl<'a> Checker<'a> {
             None => written.clone(),
         };
         let number = match &value.read {
-            Read::Value { value, .. } => super::timelock_number(value),
+            Read::Value { value, .. } => timelock_number(value),
             _ => None,
         };
         let Some(n) = number else {
@@ -784,7 +775,7 @@ impl<'a> Checker<'a> {
                 }),
             };
         };
-        match super::timelock_range(kind, unit, n) {
+        match timelock_range(kind, unit, n) {
             Ok(n) => Ok(Timelock {
                 kind,
                 unit,
@@ -813,4 +804,51 @@ fn literal_key<'k>(key: &'k LeafKey) -> Option<&'k str> {
         }) => Some(value),
         _ => None,
     }
+}
+
+/// The value of a numeric timelock operand, or `None` for a name. Out-of-range
+/// digit strings saturate so range checks reject them.
+fn timelock_number(value: &str) -> Option<i128> {
+    let digits = value.strip_prefix('-').unwrap_or(value);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(value.parse().unwrap_or(if digits == value {
+        i128::MAX
+    } else {
+        i128::MIN
+    }))
+}
+
+/// `n` as a timelock of `kind` in `unit`, or the range it is out of.
+fn timelock_range(
+    kind: TimelockKind,
+    unit: Option<TimeUnit>,
+    n: i128,
+) -> Result<u32, &'static str> {
+    let (valid, expected) = match (kind, unit) {
+        // BIP68 ignores bits 16-21 and 23-30, and bit 31 disables the lock.
+        (TimelockKind::Csv, None) => (
+            n & !(0xffff | 1 << 22) == 0,
+            "a BIP68 sequence that sets only the 16 value bits and the type flag (bit 22); write \
+             blocks(n) or seconds(n)",
+        ),
+        (TimelockKind::Csv, Some(TimeUnit::Blocks)) => {
+            ((1..=0xffff).contains(&n), "1..=65535 blocks")
+        }
+        (TimelockKind::Csv, Some(TimeUnit::Seconds)) => (
+            (1..=0xffff * 512).contains(&n) && n % 512 == 0,
+            "a multiple of 512 in 512..=33553920 seconds",
+        ),
+        (TimelockKind::Cltv, None) => (n >= 0, "a locktime in 0..=4294967295"),
+        (TimelockKind::Cltv, Some(TimeUnit::Blocks)) => (
+            (1..500_000_000).contains(&n),
+            "a block height in 1..=499999999",
+        ),
+        (TimelockKind::Cltv, Some(TimeUnit::Seconds)) => (
+            n >= 500_000_000,
+            "a Unix timestamp in 500000000..=4294967295",
+        ),
+    };
+    u32::try_from(n).ok().filter(|_| valid).ok_or(expected)
 }

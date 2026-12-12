@@ -33,7 +33,7 @@ type Result<T, E = CompileError> = result::Result<T, E>;
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "the HIR comes in beside the AST until tapscript leaves are built from it too"
+    reason = "the HIR comes in beside the AST until every stage reads it"
 )]
 pub(crate) fn build_artifact(
     program: &program::Program,
@@ -139,7 +139,7 @@ pub(crate) fn build_artifact(
     for function in contract
         .functions
         .iter()
-        .filter(|f| contract.has_own_script(f))
+        .filter(|f| tapscript::has_own_script(f, leaves))
     {
         let Some(&ir) = irs.get(function.name.as_str()) else {
             return Err(InternalError::Codegen {

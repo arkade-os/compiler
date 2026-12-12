@@ -9,8 +9,7 @@ use super::{rename_function, renames, visit_statements, Declaration, ModuleGraph
 use crate::front::constants::legacy_ast_folding::fold_statements;
 use crate::front::program::{Binding, DefId, DefKind, Program};
 use crate::front::syntax::ast::{
-    AssignmentTarget, Constant, Contract, ExprKind, KeyExpr, LocatedStatement, Path, Statement,
-    TapItem, TapOperand,
+    AssignmentTarget, Constant, Contract, ExprKind, LocatedStatement, Statement,
 };
 use crate::front::Error;
 
@@ -27,7 +26,7 @@ pub(super) fn constants(program: &Program, owner: DefId, loaded: &ModuleGraph) -
         .collect()
 }
 
-/// Put the functions, then the tapscripts, that `owner` inherits before `contract`'s own, with the
+/// Put the functions that `owner` inherits before `contract`'s own, with the
 /// helpers that stay in their files which those functions call, each copied from the prepared
 /// AST of the file that wrote it: with the structs, contracts and libraries it names by this
 /// file's names in `locals`, and each base parameter replaced by what `owner`, when it is
@@ -40,9 +39,8 @@ pub(super) fn inherit(
     locals: &HashMap<Declaration, String>,
 ) -> Result<(), Error> {
     let bindings = program.derived(owner).map(|instance| &instance.bindings);
-    let (mut functions, mut tapscripts) = (Vec::new(), Vec::new());
-    let members = program.inherited_functions(owner).into_iter();
-    for member in members.chain(program.inherited(owner, DefKind::Tapscript)) {
+    let mut functions = Vec::new();
+    for member in program.inherited_functions(owner) {
         let def = &program.defs[member];
         let file = &program.files[def.file];
         let module = &loaded.modules[&file.path];
@@ -61,20 +59,6 @@ pub(super) fn inherit(
             }
         }
         let missing = "an inherited member is in its file's AST";
-        if def.kind == DefKind::Tapscript {
-            let tapscript = module
-                .contract
-                .tapscripts
-                .iter()
-                .find(|t| t.name == def.name);
-            let mut tapscript = tapscript.expect(missing).clone();
-            for item in &mut tapscript.items {
-                bind_item(item, &literals, &names);
-            }
-            tapscript.origin = Some(file.path.clone());
-            tapscripts.push(tapscript);
-            continue;
-        }
         let function = module
             .contract
             .functions
@@ -125,7 +109,6 @@ pub(super) fn inherit(
         functions.push(function);
     }
     contract.functions.splice(0..0, functions);
-    contract.tapscripts.splice(0..0, tapscripts);
     Ok(())
 }
 
@@ -173,48 +156,6 @@ fn rename_bindings(statements: &mut [LocatedStatement], names: &HashMap<String, 
             }
             Statement::ForCount { body, .. } => rename_bindings(body, names),
             _ => {}
-        }
-    }
-}
-
-/// Replace each base parameter `item` reads by the literal in `literals` or the constructor
-/// parameter in `names` it is bound to.
-fn bind_item(
-    item: &mut TapItem,
-    literals: &HashMap<String, String>,
-    names: &HashMap<String, String>,
-) {
-    // The literal `path` is bound to, if it is; otherwise `path` renamed.
-    let bind = |path: &mut Path| match literals.get(&path.root) {
-        Some(literal) => Some(literal.clone()),
-        None => {
-            rename(&mut path.root, names);
-            None
-        }
-    };
-    match item {
-        TapItem::Hash { hash: operand, .. }
-        | TapItem::Older { value: operand, .. }
-        | TapItem::After { value: operand, .. } => {
-            if let TapOperand::Name(path) = operand {
-                if let Some(literal) = bind(path) {
-                    *operand = TapOperand::Literal(literal);
-                }
-            }
-        }
-        TapItem::Sig { keys, .. } => {
-            for key in keys {
-                match key {
-                    KeyExpr::Ident(path) => {
-                        if let Some(literal) = bind(path) {
-                            *key = KeyExpr::Literal(literal);
-                        }
-                    }
-                    // A literal base is rejected before: only a constructor pubkey can be one.
-                    KeyExpr::Tweak { base, .. } => rename(base, names),
-                    KeyExpr::Literal(_) => {}
-                }
-            }
         }
     }
 }

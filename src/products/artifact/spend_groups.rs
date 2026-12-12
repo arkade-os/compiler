@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::back::tapscript::{default_leaf_asm, leaf_asm};
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{Contract, Path};
-use crate::front::tapscript::CheckedLeaf;
+use crate::front::tapscript::{has_own_script, CheckedLeaf};
 use crate::language::types::ArkType;
 use crate::products::artifact::{AbiFunctionGroup, AbiLeaf, ArkadeScript, Error, WitnessElement};
 
@@ -30,12 +30,6 @@ pub(crate) fn build(
     // A tweak joins that function's group. A leaf that tweaks nothing keeps its own name.
     let mut grouped: BTreeMap<String, Vec<AbiLeaf>> = BTreeMap::new();
 
-    // A shorter list would silently drop leaves from the artifact. `check_module` checks only the
-    // tapscripts with a body, which are all of them here: an abstract contract never emits, and a
-    // contract that is not abstract neither declares a tapscript nor keeps an inherited declaration.
-    if leaves.len() != contract.tapscripts.len() {
-        return Err(Error::LeavesMismatch);
-    }
     for leaf in leaves {
         let mut asm = leaf_asm(leaf);
         resolve_constructor_field_placeholders(&mut asm, contract)?;
@@ -56,7 +50,7 @@ pub(crate) fn build(
     for f in contract
         .functions
         .iter()
-        .filter(|f| contract.has_own_script(f))
+        .filter(|f| has_own_script(f, leaves))
     {
         let arkade = scripts.remove(&f.name);
         let mut leaves = grouped.remove(&f.name).unwrap_or_default();

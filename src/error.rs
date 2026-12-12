@@ -30,7 +30,6 @@ pub(crate) enum CompileErrorKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum InternalError {
     UnknownCodeHashName { name: String },
-    LeavesMismatch,
     ContractNotLoaded { name: String },
     Codegen { message: String },
 }
@@ -88,9 +87,6 @@ impl fmt::Display for InternalError {
         match self {
             InternalError::UnknownCodeHashName { name } => {
                 write!(f, "codeHash: unknown name '{name}'")
-            }
-            InternalError::LeavesMismatch => {
-                f.write_str("checked leaves do not match the tapscripts")
             }
             InternalError::ContractNotLoaded { name } => {
                 write!(f, "contract '{name}' is not loaded")
@@ -176,7 +172,6 @@ impl From<artifact::Error> for CompileErrorKind {
             artifact::Error::UnknownCodeHashName { name } => {
                 InternalError::UnknownCodeHashName { name }.into()
             }
-            artifact::Error::LeavesMismatch => InternalError::LeavesMismatch.into(),
             artifact::Error::UnassignedTapscriptGroups => {
                 CompileErrorKind::UnassignedTapscriptGroups
             }
@@ -212,7 +207,7 @@ mod tests {
             error.diagnostic("main.ark").code.as_deref(),
             Some("emission")
         );
-        let internal = CompileError::from(InternalError::LeavesMismatch);
+        let internal = CompileError::from(InternalError::ContractNotLoaded { name: "C".into() });
         assert!(internal
             .to_string()
             .starts_with("internal compiler error: "));
