@@ -15,6 +15,9 @@ use crate::vm::eval::{as_bool, canonical, eval};
 use crate::vm::Literal;
 use crate::vm::Opcode;
 
+/// `OP_PICK`, `OP_ROLL` and `OP_PUT` read their depth as a 4-byte script number.
+const MAX_DEPTH: usize = 1 << 31;
+
 pub(crate) type TermId = Idx<Term>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -327,6 +330,7 @@ impl Terms {
                     self.phi(cut[&condition], cut[&then], cut[&otherwise])
                 }
                 Term::Select(index, choices) => {
+                    // A bound of 0 fails its check first, so the one choice kept is never read.
                     let reach = bounded
                         .get(&index)
                         .map_or(choices.len(), |&length| length.max(1));
@@ -460,7 +464,7 @@ impl Terms {
             false => bounded.get(&index).copied(),
         };
         let end = length.and_then(|length| from.checked_add(length.checked_mul(stride)?));
-        end.is_some_and(|end| end <= 1 << 31) && index != sum
+        end.is_some_and(|end| end <= MAX_DEPTH) && index != sum
     }
 
     /// A group input record, as `OP_INSPECTASSETGROUP` on source 0, or one field of it; the txid

@@ -219,8 +219,12 @@ impl Lowerer<'_, '_> {
                     // The rules admit only `.length` after a constant.
                     match (place.segments.is_empty(), value.strip_prefix("0x")) {
                         (true, _) => Ok(vec![value.clone()]),
-                        (false, Some(hex)) => Ok(vec![(hex.len() / 2).to_string()]),
-                        (false, None) => unsupported("the length of a constant that is not bytes"),
+                        (false, Some(hex)) if hex.len().is_multiple_of(2) => {
+                            Ok(vec![(hex.len() / 2).to_string()])
+                        }
+                        (false, _) => {
+                            unsupported("the length of a constant that is not whole bytes")
+                        }
                     }
                 }
                 Res::Def(def) => {
