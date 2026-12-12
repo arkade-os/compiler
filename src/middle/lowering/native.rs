@@ -213,9 +213,14 @@ impl Lowerer<'_, '_> {
             Expr::Literal(text) => Ok(vec![text.clone()]),
             Expr::Path(place) => match place.res {
                 Res::Def(def) if self.program.defs[def].kind == DefKind::Constant => {
-                    match self.program.constants.get(&def) {
-                        Some(Ok(value)) => Ok(vec![value.clone()]),
-                        _ => unsupported("a constant without a value"),
+                    let Some(Ok(value)) = self.program.constants.get(&def) else {
+                        return unsupported("a constant without a value");
+                    };
+                    // The rules admit only `.length` after a constant.
+                    match (place.segments.is_empty(), value.strip_prefix("0x")) {
+                        (true, _) => Ok(vec![value.clone()]),
+                        (false, Some(hex)) => Ok(vec![(hex.len() / 2).to_string()]),
+                        (false, None) => unsupported("the length of a constant that is not bytes"),
                     }
                 }
                 Res::Def(def) => {
