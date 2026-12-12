@@ -5,9 +5,7 @@ use crate::diagnostics::{Diagnostic, Suggestion};
 use crate::front::lints::{self, Lints};
 use crate::front::program;
 use crate::front::rules;
-use crate::front::syntax::ast::Contract;
 use crate::front::tapscript;
-use crate::front::types::legacy_ast;
 
 /// A validated contract's warnings and its checked tapscript leaves, in declaration order.
 pub(crate) struct ModuleChecks {
@@ -18,15 +16,13 @@ pub(crate) struct ModuleChecks {
 /// Every error is its own diagnostic, with no location prefix in its message;
 /// `diagnostics::render_errors` adds `line N, column M: ` when it joins them.
 pub(crate) fn check_module(
-    contract: &mut Contract,
     checked: (&program::Program, program::FileId),
     require_entrypoint: bool,
     file: &str,
 ) -> Result<ModuleChecks, Vec<Diagnostic>> {
-    legacy_ast::annotate(contract);
-    let ast_issues = rules::check(checked, require_entrypoint);
-    if !ast_issues.is_empty() {
-        return Err(ast_issues
+    let issues = rules::check(checked, require_entrypoint);
+    if !issues.is_empty() {
+        return Err(issues
             .iter()
             .map(|i| {
                 let suggestions = i.suggestion.iter().filter_map(|suggestion| {

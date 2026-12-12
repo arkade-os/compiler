@@ -1,5 +1,5 @@
 //! The abstract syntax tree of an Arkade Language contract, as the parser builds it.
-//! Constant folding and `legacy_ast::annotate` rewrite it in place before compilation.
+//! The loader folds its constants in place before compilation.
 use std::fmt;
 use std::ops::Deref;
 use std::vec;
@@ -338,29 +338,6 @@ pub enum AssignmentTarget {
     ArrayIndex { array: Path, index: Box<Expression> },
 }
 
-impl Statement {
-    /// The expressions the statement itself evaluates, in source order, not those of nested
-    /// statements.
-    pub(crate) fn expressions(&self) -> Vec<&Expression> {
-        match self {
-            Statement::Call(expression)
-            | Statement::Return(Some(expression))
-            | Statement::Require(expression) => vec![expression],
-            Statement::LetBinding { value, .. } => vec![value],
-            Statement::VarAssign {
-                target: AssignmentTarget::ArrayIndex { index, .. } | AssignmentTarget::Access(index),
-                value,
-            } => vec![index, value],
-            Statement::VarAssign { value, .. } => vec![value],
-            Statement::IfElse { condition, .. } => vec![condition],
-            Statement::ForIn { iterable, .. } => vec![iterable],
-            Statement::ForCount { count, .. } => vec![count],
-            Statement::ForRange { start, end, .. } => vec![&**start, &**end],
-            Statement::Return(None) | Statement::Declaration { .. } => vec![],
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OperandDomainError {
     pub(crate) builtin: &'static str,
@@ -638,8 +615,6 @@ pub struct Expression {
     /// fields, a callee and its owner, an instantiated contract or a struct literal's type.
     /// Empty for nodes the compiler builds.
     pub(crate) name_spans: Names,
-    /// Set by `legacy_ast::annotate`; `Unknown` until then.
-    pub(crate) ty: ArkType,
 }
 
 impl Expression {
@@ -648,7 +623,6 @@ impl Expression {
             kind,
             span,
             name_spans: Names::default(),
-            ty: ArkType::Unknown,
         }
     }
 
@@ -659,11 +633,6 @@ impl Expression {
 
     pub(crate) fn with_kind(&self, kind: ExprKind) -> Self {
         Self::new(kind, self.span)
-    }
-
-    /// The type analysis gave this expression; `Unknown` before analysis.
-    pub fn ty(&self) -> &ArkType {
-        &self.ty
     }
 }
 
@@ -678,12 +647,8 @@ impl From<ExprKind> for Expression {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum ExprKind {
-    /// A private function call; the declared result type is resolved before validation.
-    Call {
-        name: String,
-        args: Vec<Expression>,
-        return_type: Option<Box<TypeName>>,
-    },
+    /// A private function call.
+    Call { name: String, args: Vec<Expression> },
     /// A builtin function call; its arguments are in parameter order.
     Builtin {
         builtin: &'static Builtin,
@@ -954,38 +919,11 @@ macro_rules! expression_children {
     };
 }
 
+#[cfg(test)]
 expression_children!(child_exprs, &Expression, (&), iter, as_ref);
 expression_children!(child_exprs_mut, &mut Expression, (&mut), iter_mut, as_mut);
 
 impl Expression {
-    pub(crate) fn literal_index(&self) -> Option<usize> {
-        match &self.kind {
-            ExprKind::Literal(index) => index.parse().ok(),
-            _ => None,
-        }
-    }
-
-    /// Resolve the layout path, using element zero for runtime indexes.
-    pub(crate) fn binding_path(&self) -> Option<Path> {
-        self.layout_path(&|index| Some(index.literal_index().unwrap_or(0)))
-    }
-
-    fn layout_path(&self, layout_index: &dyn Fn(&Self) -> Option<usize>) -> Option<Path> {
-        match &self.kind {
-            ExprKind::Name(path) => Some(path.clone()),
-            ExprKind::ArrayIndex { array, index } => {
-                Some(array.clone().index(layout_index(index)?))
-            }
-            ExprKind::IndexAccess { value, index } => {
-                Some(value.layout_path(layout_index)?.index(layout_index(index)?))
-            }
-            ExprKind::FieldAccess { value, field } => {
-                Some(value.layout_path(layout_index)?.field(field))
-            }
-            _ => None,
-        }
-    }
-
     /// Spell an operand for diagnostics, using canonical names for aliases.
     pub(crate) fn source_text(&self) -> String {
         match &self.kind {

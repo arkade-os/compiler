@@ -20,7 +20,6 @@ use crate::front::syntax::parser;
 use crate::front::syntax::parser::ParseError;
 use crate::front::tapscript::CheckedLeaf;
 use crate::front::Error;
-use crate::language::types::ArkType;
 
 mod inheritance;
 mod instance;
@@ -783,7 +782,6 @@ fn load(
                         expression.kind = ExprKind::Call {
                             name: format!("{group}.controlIs"),
                             args: vec![*asset_id.clone()],
-                            return_type: None,
                         };
                     }
                 }
@@ -859,7 +857,7 @@ fn load(
         }
         let require_entrypoint = path == entry && !contract.is_library && !contract.is_abstract;
         let checked = (&collected.program, hir_file);
-        let prepared = check::check_module(&mut contract, checked, require_entrypoint, path);
+        let prepared = check::check_module(checked, require_entrypoint, path);
         // ponytail: a local typed by a stand-in, such as `let made = S.mk(a);`, keeps the stand-in
         // as its symbol's type, so hover shows `Policy#2` and completion offers no fields; give
         // symbols the readable name and its struct's fields if editors need them.
@@ -1106,20 +1104,7 @@ pub(crate) fn rename_type(ty: &mut ast::TypeName, names: &HashMap<String, String
     }
 }
 
-/// Rename the struct in `ty` by `names`.
-fn rename_ark_type(ty: &mut ArkType, names: &HashMap<String, String>) {
-    match ty {
-        ArkType::Struct(name) => {
-            if let Some(local) = names.get(name) {
-                *name = local.clone();
-            }
-        }
-        ArkType::Array(element, _) => rename_ark_type(element, names),
-        _ => {}
-    }
-}
-
-/// Rename by `names` the structs, contracts and libraries that `function`, a typed helper of
+/// Rename by `names` the structs, contracts and libraries that `function`, a helper of
 /// another file, names: in its types, struct literals, `new`, `Owner.member` calls and its own
 /// name.
 fn rename_function(
@@ -1145,16 +1130,8 @@ fn rename_function(
     }
     rename_declared_types(&mut function.statements, names);
     visit_statements(&mut function.statements, &mut |expression| {
-        rename_ark_type(&mut expression.ty, names);
         match &mut expression.kind {
-            ExprKind::Call {
-                name, return_type, ..
-            } => {
-                qualified(name);
-                if let Some(ty) = return_type {
-                    rename_type(ty, names);
-                }
-            }
+            ExprKind::Call { name, .. } => qualified(name),
             ExprKind::StructLiteral {
                 name: Some(name), ..
             }

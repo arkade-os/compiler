@@ -169,6 +169,45 @@ fn typeck_infers_locals_from_their_values() {
 }
 
 #[test]
+fn typeck_types_conditions_and_their_operands() {
+    let source = "contract C(pubkey owner) { function spend(signature s, int n) {
+        require(checkSig(s, owner));
+        require(n + 1 > 2);
+    } }";
+    let program = program(&[("main.ark", source, Vec::new())]);
+    let spend = function(&program, "spend");
+    let (body, _, statements) = program.function_body(spend).unwrap();
+    let types = &program.body_types[&spend].exprs;
+    let conditions = statements.iter().map(|&s| match &body.stmts[s] {
+        Stmt::Require { condition, .. } => *condition,
+        _ => panic!("expected a requirement"),
+    });
+    let conditions: Vec<_> = conditions.collect();
+    assert_eq!(conditions.len(), 2);
+    assert!(conditions.iter().all(|c| types[c] == Ty::Bool));
+    let Expr::BinaryOp { left, .. } = &body.exprs[conditions[1]] else {
+        panic!("expected a comparison");
+    };
+    assert_eq!(types[left], Ty::Int);
+}
+
+#[test]
+fn only_asset_groups_have_group_members() {
+    let source = "struct S { bytes delta; }
+    contract V() { function spend(AssetGroup g, int x, S s, bytes b) {
+        let p = g.delta; let q = x.delta; let r = s.delta; let t = (b + b).delta;
+    } }";
+    let program = program(&[("main.ark", source, Vec::new())]);
+    let spend = function(&program, "spend");
+    let (body, _) = &program.bodies[&spend];
+    let locals = body.locals.iter().skip(body.params.len());
+    let types: Vec<_> = locals
+        .map(|(local, _)| program.body_types[&spend].locals[&local].clone())
+        .collect();
+    assert_eq!(types, [Ty::Int, Ty::Unknown, Ty::Bytes, Ty::Unknown]);
+}
+
+#[test]
 fn an_expression_of_constants_evaluates_through_their_definitions() {
     let source = "contract C() {
         const int A = 2;

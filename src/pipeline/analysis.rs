@@ -108,7 +108,7 @@ impl Analysis {
         }
     }
 
-    /// The entry file's typed AST, when it analyzed without errors. A contract that extends
+    /// The entry file's AST, when it analyzed without errors. A contract that extends
     /// abstract contracts lists only its own members.
     pub fn contract(&self) -> Option<&Contract> {
         let loaded = self.loaded.as_ref().ok()?;

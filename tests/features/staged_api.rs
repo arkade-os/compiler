@@ -11,7 +11,7 @@ fn files(source: &str) -> BTreeMap<String, String> {
 }
 
 #[test]
-fn one_analysis_gives_diagnostics_the_typed_ast_and_the_artifact() {
+fn one_analysis_gives_diagnostics_the_ast_and_the_artifact() {
     let source = "contract C(pubkey owner) { function spend(signature s, int n) { require(checkSig(s, owner)); require(n + 1 > 2); } }";
     let analysis = analyze("main.ark", &files(source));
     assert!(analysis.diagnostics().is_empty());
@@ -19,11 +19,7 @@ fn one_analysis_gives_diagnostics_the_typed_ast_and_the_artifact() {
     let Statement::Require(condition) = &contract.functions[0].statements[1].statement else {
         panic!("expected a requirement");
     };
-    let ExprKind::BinaryOp { left, .. } = &condition.kind else {
-        panic!("expected a comparison");
-    };
-    assert_eq!(condition.ty(), &arkade_compiler::ArkType::Bool);
-    assert_eq!(left.ty(), &arkade_compiler::ArkType::Int);
+    assert!(matches!(&condition.kind, ExprKind::BinaryOp { .. }));
     for optimize in [true, false] {
         let options = common::options(optimize);
         let mut staged = analysis.compile(options).unwrap();

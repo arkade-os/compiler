@@ -6,7 +6,7 @@ use crate::common::{arkade_asm, leaf_asm, project, witness_names};
 use arkade_compiler::ast::Statement;
 use arkade_compiler::diagnostics::{Diagnostic, Severity};
 use arkade_compiler::lints::{Level, Levels};
-use arkade_compiler::{analyze, check, compile_sources, ArkType, ContractJson, Span};
+use arkade_compiler::{analyze, check, compile_sources, ContractJson, Span};
 
 const MUTUAL_EXIT: &str = r#"abstract contract MutualExit(pubkey keyA, pubkey keyB) {
   virtual function settle(signature aSig, signature bSig) {
@@ -168,10 +168,8 @@ fn the_analyzed_contract_lists_only_its_own_members() {
         let header = format!("function {}(", function.name);
         assert!(declaration.contains(&header) && declaration.ends_with('}'));
     }
-    let Statement::Require(condition) = &contract.functions[1].statements[0].statement else {
-        panic!("expected a requirement");
-    };
-    assert_eq!(condition.ty(), &ArkType::Bool);
+    let statement = &contract.functions[1].statements[0].statement;
+    assert!(matches!(statement, Statement::Require(_)));
 }
 
 const ROOT: &str = "abstract contract Root(pubkey owner) {
