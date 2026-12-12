@@ -8,7 +8,7 @@ use std::{error, fmt};
 
 use crate::front::program::body::Operator;
 use crate::front::program::DefId;
-use crate::front::syntax::ast::{Function, HashFn, TimeUnit};
+use crate::front::syntax::ast::{HashFn, TimeUnit};
 use crate::language::types::TypeName;
 use crate::vm::limits::MAX_STACK_ITEMS;
 
@@ -453,12 +453,6 @@ pub(crate) enum TimelockKind {
     Csv,
     /// `after`: absolute, checked by `OP_CHECKLOCKTIMEVERIFY`.
     Cltv,
-}
-
-/// Whether `function` compiles to an Arkade Script of its own: always without a modifier, and as a
-/// private function once one of `leaves`, its contract's, tweaks a key to it.
-pub(crate) fn has_own_script(function: &Function, leaves: &[CheckedLeaf]) -> bool {
-    !function.is_private || leaves.iter().any(|leaf| leaf.group == function.name)
 }
 
 /// An author-written leaf that passed its checks, with what emission needs from them.
