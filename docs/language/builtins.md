@@ -343,3 +343,5 @@ These constant operands are checked at compile time, and a value outside the ran
 | `merkleRoot` proof | A multiple of 32 bytes |
 
 The compiler rejects emitted constant pushes over 520 bytes. Constructor and witness values still need validation when the artifact is instantiated or executed.
+
+The compiler also rejects an Arkade Script over 10,000 bytes, but it counts each `bytes`, `int` or `pubkey` constructor parameter at its shortest push. An instance with long values can still exceed the limit, so check its size after instantiation.
