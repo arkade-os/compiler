@@ -21,7 +21,6 @@ use crate::front::tapscript::CheckedLeaf;
 use crate::front::Error;
 
 mod inheritance;
-mod oracle;
 mod scope;
 
 const MAX_IMPORT_DEPTH: usize = 128;

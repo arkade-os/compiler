@@ -57,7 +57,7 @@ impl Program {
             });
             bases.collect()
         };
-        let functions = (source.ast.functions.iter()).filter(|f| !f.is_imported());
+        let functions = source.ast.functions.iter();
         let lists = (functions.map(|f| &f.override_list))
             .chain(source.ast.tapscripts.iter().map(|t| &t.override_list));
         let members = self.children(owner, DefKind::Function);

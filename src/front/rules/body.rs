@@ -730,7 +730,7 @@ impl<'a> Checker<'a> {
         label: &'static str,
         issues: &mut Vec<ValidationIssue>,
     ) {
-        // Folding put a constant's value in its place.
+        // A constant is always bound.
         if !self.is_constant(place) {
             self.bound(place, name, label, issues);
         }
@@ -1162,7 +1162,6 @@ impl<'a> Checker<'a> {
                     let actual = (&actual).into();
                     issues.push(ValidationError::TunnelIndexType { actual }.into());
                 }
-                // Folding made each constant policy field a literal.
                 let bool_literal =
                     |value: ExprId, wanted: Option<&str>| match constants::evaluate_expr(
                         self.program,

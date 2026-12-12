@@ -119,7 +119,7 @@ pub fn compile_sources_with_options(
 
 /// Parse, resolve imports, type and validate `entry` from an in-memory map of
 /// relative paths to source text, without generating code. Its diagnostics,
-/// typed AST and artifact all come from this one analysis.
+/// AST and artifact all come from this one analysis.
 ///
 /// ```
 /// let files = std::collections::BTreeMap::from([(

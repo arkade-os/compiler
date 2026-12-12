@@ -61,11 +61,6 @@ impl Analysis {
             table.add_references(&program);
         }
         let loaded = loaded.map(|loaded| ModuleGraph { program, ..loaded });
-        // TODO(ir): emission still reads the loader's AST, so debug builds check that the HIR
-        // names and types what it does.
-        if let (true, Ok(loaded)) = (cfg!(debug_assertions), &loaded) {
-            loaded.check_hir(&loaded.program);
-        }
         Analysis {
             entry,
             loaded,

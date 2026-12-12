@@ -163,7 +163,7 @@ impl Contract {
             }
         }
         let mut out = vec![(self.declaration, &self.attributes[..])];
-        for function in self.functions.iter().filter(|f| !f.is_imported()) {
+        for function in &self.functions {
             out.push((function.declaration, &function.attributes));
             walk(&function.statements, &mut out);
         }
@@ -194,7 +194,7 @@ pub enum AttributeArg {
     Text(String, Span),
 }
 
-/// A compile-time constant, folded into every use site before validation.
+/// A compile-time constant.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Constant {
@@ -246,13 +246,6 @@ pub struct Function {
     pub override_list: Vec<Base>,
     /// Whether a contract extending this one may replace this body.
     pub is_virtual: bool,
-}
-
-impl Function {
-    // An imported helper is named `file.name` and was already checked in its defining file.
-    pub(crate) fn is_imported(&self) -> bool {
-        self.name.contains('.')
-    }
 }
 
 /// A statement with the byte range of its source text.
