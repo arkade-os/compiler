@@ -403,6 +403,26 @@ contract TimedForwarder(pubkey ownerPk) {
 }
 
 #[test]
+fn a_constant_member_argument_is_spelled_as_its_value() {
+    let code = r#"
+import "time_locked.ark";
+
+contract TimedForwarder(pubkey ownerPk) {
+  const bytes TAG = 0x1234;
+  function forward() {
+    require(tx.outputs[0].script == new TimeLocked(ownerPk, TAG.length));
+  }
+}
+"#;
+    let result = compile(code).expect("Compile failed");
+    let tokens = arkade_asm_tokens(&result, "forward");
+    assert!(
+        tokens.contains(&"<CONTRACT:TimeLocked(<ownerPk>,2)>".to_string()),
+        "{tokens:?}"
+    );
+}
+
+#[test]
 fn test_function_input_constructor_arg_is_rejected() {
     let code = r#"
 import "single_sig.ark";
