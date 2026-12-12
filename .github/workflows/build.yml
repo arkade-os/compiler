@@ -30,7 +30,9 @@ jobs:
       - name: Clippy with the WASM bindings
         run: cargo clippy --workspace --all-targets --features wasm -- -D warnings
       - name: Run tests
-        run: cargo test --workspace --verbose
+        run: cargo test --workspace --verbose -- --skip timed::
+      - name: Run wall-clock bounded tests alone
+        run: cargo test --workspace --verbose -- timed:: --test-threads=1
 
   e2e:
 

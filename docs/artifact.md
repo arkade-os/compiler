@@ -171,6 +171,8 @@ Every expanded constructor input the Arkade Script reads appears as exactly one 
 - An input read once is pushed where it is read.
 - An input never read from the stack, for example only through `new Child(...)` or an array's `.length`, is omitted.
 
+Instantiation pushes each value canonically: an `int` as its minimal script number, a `bool` as the empty push or `0x01`, a `bytes20` or `bytes32` of exactly that width. The script does not check constructor values, so a non-canonical one changes what the contract does. An `int` pushed as `0x0500` reads as 5 to a lenient decoder, yet the VM rejects every numeric use of it, and a `bool` pushed as `0x02` passes `require(flag)` but fails `require(flag == true)`. A party relying on a contract someone else deployed verifies it by instantiating the artifact with the agreed values and comparing the output key, never by decoding values out of the deployed script.
+
 The VM installs the function witness first, so prologue constructor values sit above function inputs. The body reaches everything through `OP_PICK` and friends and never emits function inputs as placeholders.
 
 After instantiation the only remaining placeholders are `<CONTRACT:Contract(<a>,<b>)>` tokens, which the runtime resolves to the child contract's 32-byte Taproot output key (witness program).

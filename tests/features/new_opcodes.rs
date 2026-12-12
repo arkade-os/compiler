@@ -225,7 +225,7 @@ fn proof_fields_assert_presence_and_has_keeps_the_flag() {
         "{asm}"
     );
     assert!(
-        asm.contains("OP_INSPECTINTENTMESSAGE OP_NIP OP_NOT OP_VERIFY"),
+        asm.contains("0x6d697373696e67 OP_INSPECTINTENTMESSAGE OP_NOT OP_VERIFY OP_DROP"),
         "{asm}"
     );
     assert!(arkade_inputs(&output, "spend").is_empty());
@@ -289,8 +289,7 @@ fn proof_paths_can_be_runtime_bytes() {
     )
     .expect("runtime paths compile");
     let asm = arkade_asm(&output, "spend");
-    assert!(asm.contains("OP_INSPECTINTENTMESSAGE OP_NIP"), "{asm}");
-    assert!(asm.contains("OP_INSPECTINTENTMESSAGE OP_VERIFY"), "{asm}");
+    assert_eq!(asm.matches("OP_INSPECTINTENTMESSAGE").count(), 2, "{asm}");
     assert!(!asm.contains("0x"), "paths come from the stack: {asm}");
 
     let output = compile(
@@ -352,8 +351,8 @@ fn tunnel_defaults_and_constant_policies() {
     )
     .unwrap();
     let asm = arkade_asm(&output, "spend");
-    assert!(asm.contains("0 7 0 OP_TUNNEL OP_VERIFY"), "{asm}");
-    assert!(asm.contains("1 3 0 OP_TUNNEL"), "{asm}");
+    assert!(asm.contains("OP_0 OP_7 OP_0 OP_TUNNEL OP_VERIFY"), "{asm}");
+    assert!(asm.contains("OP_1 OP_3 OP_0 OP_TUNNEL"), "{asm}");
     assert!(arkade_inputs(&output, "spend").is_empty());
     assert!(!group(&output, "spend").leaves[0]
         .asm
@@ -378,11 +377,11 @@ fn tunnel_exceptions_accept_bound_native_and_helper_asset_ids() {
     )
     .unwrap();
     let asm = arkade_asm(&output, "spend");
+    assert!(asm.contains("OP_SWAP OP_SIZE 32 OP_EQUALVERIFY"), "{asm}");
     assert!(
-        asm.contains("OP_INSPECTINASSETAT OP_DROP 3 OP_TUNNEL OP_VERIFY"),
+        asm.contains("OP_7 OP_2OVER OP_SWAP OP_2ROT OP_SWAP OP_0 OP_0 OP_INSPECTINASSETAT OP_DROP OP_3 OP_TUNNEL"),
         "{asm}"
     );
-    assert!(asm.contains("OP_SWAP"), "{asm}");
     assert_eq!(arkade_inputs(&output, "spend"), ["outputIndex", "feeAsset"]);
     assert!(!asm.contains("$call"), "{asm}");
 }
@@ -520,10 +519,10 @@ fn renew_defaults_to_a_day_and_keeps_its_checks_out_of_the_leaf() {
             "0x5b5d",
             "OP_EQUALVERIFY",
             "OP_PUSHCURRENTINPUTINDEX",
-            "1",
+            "OP_1",
             "OP_SUB",
-            "7",
-            "0",
+            "OP_7",
+            "OP_0",
             "OP_TUNNEL",
         ]
     );

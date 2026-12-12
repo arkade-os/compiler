@@ -53,26 +53,30 @@ fn group_lookup_takes_a_literal_typed_by_its_position() {
         }";
     let asm = arkade_asm(src, "f");
     assert!(
-        asm.contains("<fooTxid> 0 OP_FINDASSETGROUPBYASSETID OP_VERIFY"),
+        asm.contains("<fooTxid> OP_0 OP_FINDASSETGROUPBYASSETID OP_VERIFY"),
         "{asm}"
     );
 }
 
 #[test]
-fn bare_group_lookup_requirement_drops_k_and_pushes_true() {
-    // k == 0 is a valid successful lookup but false as a Script boolean, so the
-    // dummy `== true` path must emit `lookup … OP_DROP OP_1`, not leave k.
-    let src = "contract C(AssetId fooId, pubkey pk) {
-            function f(signature sig) {
-                require(tx.assetGroups.lookup(fooId));
-                require(checkSig(sig, pk));
-            }
-        }";
-    let asm = arkade_asm(src, "f");
-    assert!(
-        asm.contains("OP_FINDASSETGROUPBYASSETID OP_VERIFY OP_DROP OP_1"),
-        "bare lookup must emit lookup + OP_DROP OP_1: {asm}"
-    );
+fn a_required_group_lookup_checks_only_that_the_group_exists() {
+    // A found group may be group 0, which is false as a Script boolean.
+    let lookup = "<fooId.txid> <fooId.gidx> OP_FINDASSETGROUPBYASSETID";
+    for (body, expected) in [
+        (
+            "require(tx.assetGroups.lookup(fooId)); require(checkSig(sig, pk));",
+            format!("{lookup} OP_VERIFY OP_DROP <pk> OP_CHECKSIG"),
+        ),
+        (
+            "require(checkSig(sig, pk)); require(tx.assetGroups.lookup(fooId));",
+            format!("<pk> OP_CHECKSIG OP_VERIFY {lookup} OP_NIP"),
+        ),
+    ] {
+        let src = format!(
+            "contract C(AssetId fooId, pubkey pk) {{ function f(signature sig) {{ {body} }} }}"
+        );
+        assert_eq!(arkade_asm(&src, "f"), expected, "{body}");
+    }
 }
 
 // ─── has predicate (presence Bool) ──────────────────────────────────────────
@@ -87,8 +91,14 @@ fn asset_has_keeps_flag_drops_amount() {
             }
         }";
     let asm = arkade_asm(src, "f");
-    assert!(asm.contains("OP_INSPECTOUTASSETLOOKUP OP_NIP"), "{asm}");
-    assert!(asm.contains("OP_INSPECTINASSETLOOKUP OP_NIP"), "{asm}");
+    assert!(
+        asm.contains("OP_INSPECTOUTASSETLOOKUP OP_VERIFY OP_DROP"),
+        "{asm}"
+    );
+    assert!(
+        asm.contains("OP_INSPECTINASSETLOOKUP OP_0 OP_NUMEQUAL OP_VERIFY OP_DROP"),
+        "{asm}"
+    );
 }
 
 #[test]
@@ -100,7 +110,10 @@ fn group_has_keeps_flag_drops_k() {
             }
         }";
     let asm = arkade_asm(src, "f");
-    assert!(asm.contains("OP_FINDASSETGROUPBYASSETID OP_NIP"), "{asm}");
+    assert!(
+        asm.contains("OP_FINDASSETGROUPBYASSETID OP_VERIFY OP_DROP"),
+        "{asm}"
+    );
 }
 
 #[test]
@@ -115,10 +128,7 @@ fn general_expression_parses_group_has_in_if_condition() {
             }
         }";
     let asm = arkade_asm(src, "f");
-    assert!(
-        asm.contains("OP_FINDASSETGROUPBYASSETID OP_NIP OP_IF"),
-        "{asm}"
-    );
+    assert!(asm.contains("OP_FINDASSETGROUPBYASSETID OP_IF"), "{asm}");
 }
 
 // ─── controlIs / hasControl ─────────────────────────────────────────────────
@@ -133,13 +143,15 @@ fn control_is_compares_both_components_without_equalverify() {
             }
         }";
     let asm = arkade_asm(src, "f");
-    // [ctrl_txid, ctrl_gidx, flag] OP_DROP, then compare both, then OP_BOOLAND.
     assert!(
-        asm.contains("OP_INSPECTASSETGROUPCTRL OP_DROP"),
+        asm.contains("OP_INSPECTASSETGROUPCTRL OP_DROP <fooId.gidx> OP_NUMEQUAL"),
         "controlIs must drop the success flag: {asm}"
     );
-    assert!(asm.contains("OP_SWAP"), "{asm}");
-    assert!(asm.contains("OP_BOOLAND"), "{asm}");
+    assert!(asm.contains("<fooId.txid> OP_EQUAL"), "{asm}");
+    assert!(
+        asm.contains("OP_VERIFY OP_VERIFY <pk>"),
+        "both must hold: {asm}"
+    );
     assert!(
         !asm.contains("OP_EQUALVERIFY"),
         "controlIs equality must not abort on mismatch: {asm}"
@@ -157,7 +169,7 @@ fn has_control_is_presence_only() {
         }";
     let asm = arkade_asm(src, "f");
     assert!(
-        asm.contains("OP_INSPECTASSETGROUPCTRL OP_NIP OP_NIP"),
+        asm.contains("OP_INSPECTASSETGROUPCTRL OP_1 OP_NUMEQUAL OP_VERIFY OP_DROP OP_DROP"),
         "{asm}"
     );
 }
@@ -228,7 +240,7 @@ fn literal_zero_gidx_is_minimal() {
     let asm = arkade_asm(src, "f");
     // gidx pushes a single minimal "0" token, not a padded "00 00".
     assert!(
-        asm.contains("<fooTxid> 0 OP_INSPECTOUTASSETLOOKUP"),
+        asm.contains("<fooTxid> OP_0 OP_INSPECTOUTASSETLOOKUP"),
         "{asm}"
     );
     assert!(!asm.contains("00 00"), "{asm}");
@@ -369,10 +381,10 @@ fn computed_indexes_unroll_in_nested_loops() {
         "f",
     );
     for fragment in [
-        "1 1 OP_ADD OP_INSPECTINPUTVALUE 1 2 OP_MUL 1 OP_ADD OP_INSPECTOUTPUTVALUE",
-        "1 OP_1 OP_PICK 1 1 OP_ADD OP_INSPECTOUTASSETLOOKUP",
-        "1 1 OP_ADD OP_DUP OP_1 OP_INSPECTASSETGROUPSUM",
-        "1 OP_ADD 1 OP_INSPECTINPUTPACKET",
+        "OP_1 OP_1 OP_ADD OP_INSPECTINPUTVALUE OP_1 OP_2 OP_MUL OP_1 OP_ADD OP_INSPECTOUTPUTVALUE",
+        "OP_1 OP_1 OP_ADD OP_1 <fooTxid> OP_2 OP_ROLL OP_INSPECTOUTASSETLOOKUP",
+        "OP_1 OP_1 OP_ADD OP_0 OP_PICK OP_1 OP_INSPECTASSETGROUPSUM",
+        "<packetType> OP_1 OP_ADD OP_1 OP_INSPECTINPUTPACKET",
     ] {
         assert!(asm.contains(fragment), "missing `{fragment}` in:\n{asm}");
     }
@@ -444,7 +456,10 @@ fn control_is_accepts_computed_gidx() {
         "f",
     );
     assert!(
-        asm.contains("OP_INSPECTASSETGROUPCTRL OP_DROP") && asm.contains("1 OP_ADD OP_NUMEQUAL"),
+        asm.contains("OP_INSPECTASSETGROUPCTRL OP_DROP")
+            && asm.contains("OP_1 OP_ADD")
+            && asm.contains("OP_NUMEQUAL")
+            && asm.contains("<fooTxid> OP_EQUAL"),
         "{asm}"
     );
 }
@@ -459,8 +474,9 @@ fn control_is_compares_a_computed_asset_id_evaluated_once() {
         }",
         "f",
     );
+    assert_eq!(asm.matches("OP_INSPECTINASSETAT").count(), 1, "{asm}");
     assert!(
-        asm.contains("OP_INSPECTASSETGROUPCTRL OP_DROP 0 1 OP_INSPECTINASSETAT OP_DROP OP_ROT OP_NUMEQUAL OP_SWAP OP_ROT OP_EQUAL OP_BOOLAND"),
+        asm.contains("OP_INSPECTASSETGROUPCTRL OP_DROP OP_0 OP_1 OP_INSPECTINASSETAT OP_DROP OP_2 OP_ROLL OP_NUMEQUAL OP_2 OP_ROLL OP_2 OP_ROLL OP_EQUAL"),
         "{asm}"
     );
 }

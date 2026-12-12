@@ -105,8 +105,7 @@ fn bytes_literals_encode_exact_bytes() {
 
 #[test]
 fn bytes_literals_work_through_expressions_and_named_operands() {
-    let out = compile(
-        r#"
+    let source = r#"
         struct Pair { bytes first; bytes second; }
         contract Demo(pubkey key, bytes32 hash) {
             const bytes MESSAGE = "hello";
@@ -142,12 +141,20 @@ fn bytes_literals_work_through_expressions_and_named_operands() {
                 require(checkSigFromStackVerify(sig, key, sha256(MESSAGE)));
             }
         }
-    "#,
-    )
-    .expect("byte expressions compile");
+    "#;
+    let out = compile(source).expect("byte expressions compile");
     let asm = arkade_asm_tokens(&out, "spend");
+    // Appending "!" to a copy of the pushed "hello" is shorter than pushing "hello!".
+    assert!(
+        !asm.iter().any(|token| token == "0x68656c6c6f21"),
+        "{asm:?}"
+    );
+    assert!(asm.iter().any(|token| token == "0x21"), "{asm:?}");
+    let unoptimized = compile_unoptimized(source).expect("byte expressions compile");
+    assert!(arkade_asm_tokens(&unoptimized, "spend")
+        .iter()
+        .any(|token| token == "OP_CAT"));
     for opcode in [
-        "OP_CAT",
         "OP_SUBSTR",
         "OP_BIN2NUM",
         "OP_REVERSEBYTES",

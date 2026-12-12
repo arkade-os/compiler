@@ -1,5 +1,5 @@
+use arkade_compiler::artifact::Cost;
 use arkade_compiler::compile;
-use arkade_compiler::models::Cost;
 use std::fs;
 use std::process::Command;
 
@@ -37,18 +37,24 @@ fn arkade_scripts_report_resource_usage() {
 
 #[test]
 fn nested_branches_report_each_opcodes_maximum() {
-    let check = "require(checkSig(sig, key));";
+    // Distinct keys, as identical checks share one.
+    let checks = |count: usize| -> String {
+        (0..count)
+            .map(|i| format!("require(checkSig(sig, k{i}));"))
+            .collect()
+    };
     let source = format!(
-        "contract C(pubkey key) {{ function spend(signature sig, int n) {{
+        "contract C(pubkey k0, pubkey k1, pubkey k2, pubkey k3, pubkey k4) {{
+            function spend(signature sig, int n) {{
             if (n > 0) {{
                 if (n > 1) {{ {} }} else {{ {} }}
             }} else {{ {} }}
-            {check}
+            require(checkSig(sig, k4));
             require(n < 9);
         }} }}",
-        check.repeat(2),
-        check.repeat(3),
-        check.repeat(4)
+        checks(2),
+        checks(3),
+        checks(4)
     );
     let output = compile(&source).unwrap();
     let costs = &output.functions[0].arkade.as_ref().unwrap().costs;

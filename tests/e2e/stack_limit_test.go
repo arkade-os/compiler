@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// The compiler's stack bound matches the VM's: 998 witness items peak at exactly
-// 1000 stack items and run, 999 would exceed it and do not compile.
+// The compiler's stack bound matches the VM's: 999 witness items peak at exactly
+// 1000 stack items and run, 1000 would exceed it and do not compile.
 func TestStackLimitMatchesTheVM(t *testing.T) {
 	write := func(items int) string {
 		source := filepath.Join(t.TempDir(), "stack.ark")
@@ -20,21 +20,21 @@ func TestStackLimitMatchesTheVM(t *testing.T) {
 		return source
 	}
 
-	contract := compileArtifact(t, write(998))
+	contract := compileArtifact(t, write(999))
 	serverKey, emulatorKey := fixedPrivateKey(1), fixedPrivateKey(2)
 	group := arkadeScriptGroup(t, contract, "spend")
 	instance := instantiateGroup(t, contract, "spend", nil, serverKey.PubKey(), emulatorKey.PubKey())
 	values := map[string][]byte{}
-	for i := 0; i < 998; i++ {
+	for i := 0; i < 999; i++ {
 		values[fmt.Sprintf("xs.%d", i)] = scriptInt(t, 1)
 	}
 	spend := spendingPSBTWithWitness(t, fundingTx(instance.pkScript, 10_000), instance, 10_000,
 		instance.pkScript, arkadeScriptWitness(t, contract, group, values))
 	requireVMResult(t, spend, emulatorKey.PubKey(), "")
 
-	output, err := compile(t, write(999), filepath.Join(t.TempDir(), "a.json"))
+	output, err := compile(t, write(1000), filepath.Join(t.TempDir(), "a.json"))
 	if err == nil || !strings.Contains(string(output), "above the VM limit of 1000") {
-		t.Fatalf("999 items compiled or failed differently: %v\n%s", err, output)
+		t.Fatalf("1000 items compiled or failed differently: %v\n%s", err, output)
 	}
 }
 

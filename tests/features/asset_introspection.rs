@@ -1,8 +1,8 @@
 use crate::common;
 use crate::common::compile_unoptimized as compile;
-use arkade_compiler::opcodes::{
+use arkade_compiler::vm::{
     OP_INSPECTINASSETAT, OP_INSPECTINASSETCOUNT, OP_INSPECTOUTASSETAT, OP_INSPECTOUTASSETCOUNT,
-    OP_NIP, OP_SWAP,
+    OP_NIP,
 };
 
 /// Test asset count and indexed asset access opcodes
@@ -85,7 +85,9 @@ fn test_asset_at_assetid_returns_struct() {
     let output = compile(code).expect("assetId returns an AssetId struct");
     let asm = common::arkade_asm_tokens(&output, "checkAssetId");
     assert!(asm.iter().any(|token| token == OP_INSPECTOUTASSETAT));
-    assert!(asm.iter().any(|token| token == OP_SWAP));
+    let asm = asm.join(" ");
+    assert!(asm.contains("<expectedTxid> OP_EQUAL OP_VERIFY"), "{asm}");
+    assert!(asm.contains("OP_INSPECTOUTASSETLOOKUP OP_VERIFY"), "{asm}");
 }
 
 #[test]
@@ -166,7 +168,7 @@ fn test_asset_count_with_variable_index() {
 
     let asm_str = common::arkade_asm(&output, "checkAssets");
     assert!(
-        asm_str.contains("OP_ROLL OP_INSPECTOUTASSETCOUNT"),
+        asm_str.contains("OP_CHECKSIG OP_VERIFY OP_INSPECTOUTASSETCOUNT"),
         "Expected symbolic outputIdx read in ASM: {asm_str}"
     );
     assert!(

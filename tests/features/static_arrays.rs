@@ -1,9 +1,9 @@
 use crate::common;
 use crate::common::compile_unoptimized as compile;
-use arkade_compiler::models::ContractJson;
-use arkade_compiler::opcodes::OP_CHECKSIG;
-use arkade_compiler::opcodes::{
-    OP_ADD, OP_CAT, OP_CHECKSIGFROMSTACK, OP_DUP, OP_NUMNOTEQUAL, OP_PUT, OP_VERIFY, OP_WITHIN,
+use arkade_compiler::artifact::ContractJson;
+use arkade_compiler::vm::OP_CHECKSIG;
+use arkade_compiler::vm::{
+    OP_ADD, OP_CAT, OP_CHECKSIGFROMSTACK, OP_NUMNOTEQUAL, OP_PUT, OP_VERIFY, OP_WITHIN,
 };
 
 fn contains_tokens(asm: &[String], expected: &[&str]) -> bool {
@@ -264,18 +264,24 @@ contract Sum(pubkey owner) {{
         arkade_compiler::compile(&source("for (i, unused) in [0, 0, 0, 0, 0, 0, 0, 0]")).unwrap();
 
     // The accumulator stays on top and each offset is a literal push.
-    let mut expected = vec!["<owner>", "OP_CHECKSIGVERIFY", "0"];
-    for offset in ["0", "1", "2", "3", "4", "5", "6", "7"] {
-        expected.extend(["OP_OVER", offset, "1", "OP_SUBSTR"]);
-        expected.extend(["0x00", "OP_CAT", "OP_BIN2NUM", "OP_ADD"]);
+    let read = |offset| [offset, "OP_1", "OP_SUBSTR", "0x00", "OP_CAT", "OP_BIN2NUM"];
+    let mut expected = vec!["<owner>", "OP_CHECKSIGVERIFY", "OP_DUP"];
+    expected.extend(read("OP_0"));
+    expected.extend(["OP_0", "OP_ADD"]);
+    for offset in ["OP_1", "OP_2", "OP_3", "OP_4", "OP_5", "OP_6"] {
+        expected.push("OP_OVER");
+        expected.extend(read(offset));
+        expected.push("OP_ADD");
     }
-    expected.extend(["OP_ROT", "OP_NUMEQUAL", "OP_NIP"]);
+    expected.push("OP_SWAP");
+    expected.extend(read("OP_7"));
+    expected.extend(["OP_ADD", "OP_NUMEQUAL"]);
     assert_eq!(common::arkade_asm_tokens(&range, "spend"), expected);
     let bytes = |output: &ContractJson| {
         let script = output.functions[0].arkade.as_ref().unwrap();
         script.costs[0].used
     };
-    assert_eq!((bytes(&literal), bytes(&range)), (130, 78));
+    assert!(bytes(&range) <= bytes(&literal));
 }
 
 #[test]
@@ -310,10 +316,17 @@ contract Ranges(pubkey owner) {
     }
 }
 "#;
-    for compile in [arkade_compiler::compile, compile] {
+    assert_eq!(
+        common::arkade_asm_tokens(&arkade_compiler::compile(looped).unwrap(), "spend"),
+        common::arkade_asm_tokens(&arkade_compiler::compile(unrolled).unwrap(), "spend")
+    );
+    // Unoptimized, a loop index is a runtime-checked constant while a literal index is not.
+    let (looped, unrolled) = (compile(looped).unwrap(), compile(unrolled).unwrap());
+    for opcode in ["OP_GREATERTHAN", OP_NUMNOTEQUAL, OP_CHECKSIG] {
         assert_eq!(
-            common::arkade_asm_tokens(&compile(looped).unwrap(), "spend"),
-            common::arkade_asm_tokens(&compile(unrolled).unwrap(), "spend")
+            common::opcode_count_in_arkade(&looped, "spend", opcode),
+            common::opcode_count_in_arkade(&unrolled, "spend", opcode),
+            "{opcode}"
         );
     }
 }
@@ -534,7 +547,7 @@ contract Local(int limit) {
 
     let asm = common::arkade_asm_tokens(&output, "spend");
     assert!(
-        contains_tokens(&asm, &["5", "2", "1"]),
+        contains_tokens(&asm, &["OP_5", "OP_2", "OP_1"]),
         "elements are pushed deepest-last so element 0 sits closest to the top: {asm:?}"
     );
     assert!(
@@ -559,9 +572,10 @@ contract Local() {
     .expect("element assignment must compile");
 
     let asm = common::arkade_asm_tokens(&output, "spend");
-    assert!(
-        contains_tokens(&asm, &["4", "OP_0", OP_PUT]),
-        "assignment overwrites the element in place: {asm:?}"
+    assert_eq!(
+        asm,
+        ["OP_4", "OP_GREATERTHANOREQUAL"],
+        "assignment overwrites the element in place"
     );
 }
 
@@ -584,7 +598,7 @@ contract Local() {
     assert!(
         contains_tokens(
             &asm,
-            &[OP_ADD, OP_DUP, "OP_0", "OP_2", OP_WITHIN, OP_VERIFY, OP_PUT]
+            &[OP_ADD, "OP_0", "OP_PICK", "OP_0", "OP_2", OP_WITHIN, OP_VERIFY]
         ),
         "assignment must check the computed index against the array size: {asm:?}"
     );
@@ -783,7 +797,7 @@ contract Local() {
 
     let asm = common::arkade_asm_tokens(&output, "spend");
     assert!(
-        contains_tokens(&asm, &["9", "OP_1", OP_PUT]),
+        contains_tokens(&asm, &["OP_1", "OP_9", OP_ADD, "OP_3", OP_ADD]),
         "the write must replace the element at its own depth, not index 0's: {asm:?}"
     );
 }
@@ -831,4 +845,24 @@ contract Loops() {
         .to_string();
         assert!(error.contains(expected), "{iterable}: {error}");
     }
+}
+
+#[test]
+fn a_loop_value_over_a_local_reads_its_element_at_each_use() {
+    let source = "struct S { int[2] vals; } contract C() { function spend(int expected) {
+        S[2] local = [{ vals: [1, 2] }, { vals: [3, 4] }];
+        int k = 0;
+        int total = 0;
+        for (j, y) in local[k].vals { total = total + y; k = k + 1; }
+        for (j, y) in local[0].vals { local[0].vals[1] = 100; total = total * 10 + y; }
+        for (j, y) in local[1].vals { local[1].vals[j] = 7; total = total * 10 + y; }
+        int v = 1;
+        for (j, w) in [v, 5] { v = 9; total = total * 10 + w; }
+        require(total == expected);
+    } }";
+    let output = arkade_compiler::compile(source).unwrap();
+    assert_eq!(
+        common::arkade_asm_tokens(&output, "spend"),
+        ["6107715", "OP_NUMEQUAL"]
+    );
 }

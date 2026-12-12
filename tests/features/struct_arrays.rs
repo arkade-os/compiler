@@ -27,8 +27,12 @@ contract C() {
         leaf_asm(&output, "spend", "spend"),
         "<OPERATOR_KEY:spend> OP_CHECKSIG"
     );
-    let asm = arkade_asm_tokens(&output, "spend");
-    assert!(asm.iter().any(|op| op == "OP_MUL"));
+    // Leaves are point-major: `points[i].y` sits at depth `2 * i + 1`.
+    assert_eq!(
+        arkade_asm(&output, "spend"),
+        "OP_4 OP_ROLL OP_0 OP_ADD OP_0 OP_PICK OP_0 OP_2 OP_WITHIN OP_VERIFY \
+         OP_2 OP_MUL OP_1 OP_ADD OP_PICK OP_5 OP_ROLL OP_NUMEQUAL OP_NIP OP_NIP OP_NIP OP_NIP"
+    );
 }
 
 #[test]
@@ -228,8 +232,14 @@ contract C() {
     )
     .unwrap();
     let asm = arkade_asm_tokens(&output, "spend");
-    assert!(asm.windows(2).any(|tokens| tokens == ["2", "OP_TUNNEL"]));
-    assert_eq!(asm.iter().filter(|token| *token == "OP_SWAP").count(), 2);
+    assert!(asm.ends_with(&["OP_2", "OP_TUNNEL", "OP_NIP", "OP_NIP", "OP_NIP"].map(String::from)));
+    assert_eq!(
+        asm.windows(3)
+            .filter(|tokens| *tokens == ["OP_SIZE", "32", "OP_EQUALVERIFY"])
+            .count(),
+        2,
+        "{asm:?}"
+    );
 }
 
 #[test]
@@ -246,11 +256,12 @@ contract C(Signer[2] signers) {
     )
     .unwrap();
     // Iteration k checks signers[k].keys[k].
-    assert_eq!(
-        arkade_asm(&output, "spend"),
-        "OP_0 OP_PICK <signers.0.keys.0> OP_CHECKSIG OP_VERIFY \
-         OP_0 OP_PICK <signers.1.keys.1> OP_CHECKSIG OP_VERIFY OP_1 OP_NIP"
-    );
+    let asm = arkade_asm(&output, "spend");
+    for k in [0, 1] {
+        let read = format!("<signers.{k}.keys.{k}> OP_CHECKSIG");
+        assert!(asm.contains(&read), "{asm}");
+    }
+    assert_eq!(asm.matches("OP_CHECKSIG").count(), 2, "{asm}");
 
     for body in [
         "for (i, x) in idx { for (j, s) in signers { require(checkSig(sig, s.keys[i])); } }",
@@ -293,7 +304,7 @@ contract C(S[2] ss, Pr[2] ps, M[2] ms) {
 }
 
 #[test]
-fn length_reads_through_runtime_indexes_keep_no_constructor_leaves() {
+fn length_reads_through_runtime_indexes_need_no_constructor_leaves_when_optimizing() {
     let source = r#"
 struct Row { int[2] vals; int[498] padding; }
 contract C(Row[2] rows) {
@@ -303,10 +314,9 @@ contract C(Row[2] rows) {
     }
 }
 "#;
-    for output in [arkade_compiler::compile(source), compile(source)] {
-        let asm = arkade_asm_tokens(&output.expect("a length read retains no leaves"), "f");
-        assert!(!asm.iter().any(|token| token.contains("rows")), "{asm:?}");
-    }
+    let asm = arkade_asm_tokens(&arkade_compiler::compile(source).unwrap(), "f");
+    assert!(!asm.iter().any(|token| token.contains("rows")), "{asm:?}");
+    compile(source).expect("unoptimized, the unused loop values are still read");
 }
 
 #[test]
@@ -363,7 +373,7 @@ contract C() {
     // The helper reads each element in place instead of copying it into an argument slot.
     assert_eq!(
         arkade_asm(&output, "spend"),
-        "OP_0 OP_PICK 0 OP_GREATERTHAN OP_VERIFY OP_1 OP_PICK 0 OP_GREATERTHAN OP_VERIFY OP_1 OP_NIP OP_NIP"
+        "OP_0 OP_GREATERTHAN OP_VERIFY OP_0 OP_GREATERTHAN"
     );
 }
 

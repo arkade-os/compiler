@@ -12,11 +12,11 @@
 // depend on.
 
 use arkade_compiler::compile;
-use arkade_compiler::opcodes::{
-    OP_BIN2NUM, OP_CAT, OP_EQUALVERIFY, OP_INSPECTINPUTARKADESCRIPTHASH,
-    OP_INSPECTINPUTARKADEWITNESSHASH, OP_INSPECTINPUTPACKET, OP_INSPECTINPUTSCRIPTPUBKEY,
-    OP_INSPECTPACKET, OP_NIP, OP_NUM2BIN, OP_NUMEQUAL, OP_PUSHCURRENTINPUTINDEX, OP_REVERSEBYTES,
-    OP_SHA256, OP_SIZE, OP_SUBSTR, OP_SWAP, OP_TXID,
+use arkade_compiler::vm::{
+    OP_0, OP_BIN2NUM, OP_CAT, OP_EQUALVERIFY, OP_GREATERTHAN, OP_IF,
+    OP_INSPECTINPUTARKADESCRIPTHASH, OP_INSPECTINPUTARKADEWITNESSHASH, OP_INSPECTINPUTPACKET,
+    OP_INSPECTINPUTSCRIPTPUBKEY, OP_INSPECTPACKET, OP_NIP, OP_NOT, OP_NUM2BIN, OP_NUMEQUAL,
+    OP_PUSHCURRENTINPUTINDEX, OP_REVERSEBYTES, OP_SHA256, OP_SIZE, OP_SUBSTR, OP_TXID,
 };
 
 fn compile_first_function_asm(src: &str) -> Vec<String> {
@@ -46,11 +46,10 @@ contract CurrentScript(ScriptPubKey expected) {
 
     let asm = compile_first_function_asm(src);
     assert!(
-        asm.windows(3).any(|ops| {
+        asm.windows(2).any(|ops| {
             ops == [
                 OP_PUSHCURRENTINPUTINDEX.to_string(),
                 OP_INSPECTINPUTSCRIPTPUBKEY.to_string(),
-                OP_SWAP.to_string(),
             ]
         }),
         "expected current-input script inspection; got {asm:?}"
@@ -110,12 +109,12 @@ contract PacketHas() {
   }
 }"#,
     );
-    for opcode in [OP_INSPECTPACKET, OP_INSPECTINPUTPACKET] {
+    for (opcode, flag_use) in [(OP_INSPECTPACKET, OP_IF), (OP_INSPECTINPUTPACKET, OP_NOT)] {
         let at = asm
             .iter()
             .position(|s| s == opcode)
             .unwrap_or_else(|| panic!("{asm:?}"));
-        assert_eq!(asm[at + 1], OP_NIP, "{asm:?}");
+        assert_eq!(asm[at + 1], flag_use, "{asm:?}");
     }
     assert!(!asm.iter().any(|s| s == OP_EQUALVERIFY), "{asm:?}");
 
@@ -230,14 +229,10 @@ contract SizeDemo(int exit) {{
     );
 
     let asm = compile_first_function_asm(&src);
-    let size_idx = asm
-        .iter()
-        .position(|s| s == OP_SIZE)
-        .expect("OP_SIZE missing");
     assert_eq!(
-        asm.get(size_idx + 1).map(String::as_str),
-        Some(OP_NIP),
-        "OP_SIZE must be followed by OP_NIP to leave only the length on the stack"
+        asm,
+        [OP_SIZE, OP_0, OP_GREATERTHAN, OP_NIP],
+        "OP_NIP must drop the data so only the comparison is left on the stack"
     );
 }
 
@@ -327,7 +322,7 @@ contract IndexCheck(int exit) {{
         .expect("expected OP_PUSHCURRENTINPUTINDEX");
     assert_eq!(
         asm[idx + 1],
-        "0",
+        OP_0,
         "literal must be pushed before OP_NUMEQUAL: {asm:?}"
     );
     assert_eq!(

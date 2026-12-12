@@ -137,7 +137,7 @@ fn local_variable_placeholders_are_resolved() {
 
 #[test]
 fn placeholder_in_witness_schema_is_clean() {
-    use arkade_compiler::models::WitnessElement;
+    use arkade_compiler::artifact::WitnessElement;
     let asm = vec!["<sig>".to_string(), "OP_CHECKSIG".to_string()];
     let witness = [WitnessElement {
         name: "sig".to_string(),
@@ -155,7 +155,8 @@ fn placeholder_in_witness_schema_is_clean() {
 
 #[test]
 fn placeholder_in_constructor_inputs_is_clean() {
-    use arkade_compiler::models::{Parameter, WitnessElement};
+    use arkade_compiler::artifact::WitnessElement;
+    use arkade_compiler::ast::Parameter;
     let asm = vec![
         "<owner>".to_string(),
         "<sig>".to_string(),
@@ -247,7 +248,7 @@ contract AlwaysPass(pubkey owner) {
 }"#;
     let err = compile(source).expect_err("bare-path function must be rejected");
     assert!(
-        err.to_string().contains("spend path with no require()"),
+        err.to_string().contains("spending path with no require()"),
         "unexpected error: {err}"
     );
 }
@@ -266,7 +267,7 @@ contract Guarded(pubkey owner) {
 }"#;
     let err = compile(source).expect_err("single-branch require must be rejected");
     assert!(
-        err.to_string().contains("spend path with no require()"),
+        err.to_string().contains("spending path with no require()"),
         "unexpected error: {err}"
     );
 }

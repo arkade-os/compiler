@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use crate::common::{arkade_asm, leaf_asm, project, witness_names};
+use arkade_compiler::ast::Statement;
 use arkade_compiler::diagnostics::{Diagnostic, Severity};
-use arkade_compiler::lint::{Level, Levels};
-use arkade_compiler::models::Statement;
+use arkade_compiler::lints::{Level, Levels};
 use arkade_compiler::{analyze, check, compile_sources, ArkType, ContractJson, Span};
 
 const MUTUAL_EXIT: &str = r#"abstract contract MutualExit(pubkey keyA, pubkey keyB) {
@@ -750,7 +750,7 @@ fn an_importer_calls_a_static_helper_as_the_contract_resolves_its_callees() {
     ])
     .unwrap();
     // `f` runs the override of `h`, and `q` the helper that stays in Base's file.
-    let calls = "OP_DUP 9 OP_ADD 2 OP_MUL OP_OVER 3 OP_SUB OP_ADD 5 OP_GREATERTHAN";
+    let calls = "OP_DUP OP_9 OP_ADD OP_2 OP_MUL OP_SWAP OP_3 OP_SUB OP_ADD OP_5 OP_GREATERTHAN";
     for function in ["a", "b"] {
         let asm = arkade_asm(&output, function);
         assert!(asm.contains(calls), "{function}: {asm}");
@@ -783,7 +783,7 @@ contract Main(pubkey owner, int limit) is Guarded(owner) {
     let output = compile(&[("main.ark", &uses), ("guarded.ark", &constant)]).unwrap();
     let check = arkade_asm(&output, "check");
     assert!(
-        check.contains("<limit>") && check.contains(" 9 "),
+        check.contains("<limit>") && check.contains("OP_9 OP_LESSTHAN"),
         "{check}"
     );
 }
@@ -826,7 +826,7 @@ contract M(pubkey k) is A {
     ])
     .unwrap_err();
     assert!(
-        error.contains("mid.ark") && error.contains("has a spend path with no require()"),
+        error.contains("mid.ark") && error.contains("has a spending path with no require()"),
         "{error}"
     );
 }
@@ -928,12 +928,12 @@ fn a_private_function_has_its_own_script_where_a_kept_tapscript_tweaks_it() {
         (
             tweaked,
             "override private function g(signature s) { if (tx.numInputs == 1) { require(checkSig(s, o)); } }",
-            "function 'g' has a spend path with no require()",
+            "function 'g' has a spending path with no require()",
         ),
         (
             declared,
             "override private function g(signature s) { if (tx.numInputs == 1) { require(checkSig(s, o)); } }",
-            "function 'g' has a spend path with no require()",
+            "function 'g' has a spending path with no require()",
         ),
         (
             tweaked,
@@ -1081,13 +1081,13 @@ fn a_qualified_call_runs_the_body_it_names() {
 }}"
         )
     };
-    let unenforced = "function 'f' has a spend path with no require()";
+    let unenforced = "function 'f' has a spending path with no require()";
     let error = compile(&[("main.ark", &main("A.s(x);")), ("a.ark", a)]).unwrap_err();
     assert!(error.contains(unenforced), "{error}");
     let output = compile(&[("main.ark", &main("s(x); A.s(x);")), ("a.ark", a)]).unwrap();
     let f = arkade_asm(&output, "f");
     assert!(
-        f.contains("0 OP_GREATERTHAN OP_VERIFY") && f.contains("10 OP_LESSTHAN"),
+        f.contains("OP_0 OP_GREATERTHAN OP_DUP OP_VERIFY") && f.contains("OP_10 OP_LESSTHAN"),
         "{f}"
     );
     // No contract extending an abstract one replaces the body a qualified call names.
@@ -1952,7 +1952,7 @@ fn an_abstract_contract_judges_a_final_body_it_inherits() {
     assert!(
         errors.iter().any(|e| e.file == "d.ark"
             && e.message
-                .contains("function 'f' has a spend path with no require()")),
+                .contains("function 'f' has a spending path with no require()")),
         "{errors:?}"
     );
 }
@@ -1989,4 +1989,92 @@ fn a_value_bound_to_a_base_parameter_has_its_width() {
     let main = "import \"h.ark\"; @deny(ambiguous-hash-concat, \"both parts are bound to values\")
 contract M(pubkey o) is H(o, 0x01, 0x02) {}";
     compile(&[("main.ark", main), ("h.ark", h)]).unwrap();
+}
+
+#[test]
+fn an_imported_helper_calls_a_virtual_helper_its_contract_inherited() {
+    let base =
+        "abstract contract Base() { virtual static function f(int a) int { return a + 7; } }";
+    let child = "import \"base.ark\";
+contract Child(pubkey k) is Base {
+  static function g(int a) int { return f(a); }
+  function spend(signature s) { require(checkSig(s, k)); }
+}";
+    let main = "import \"child.ark\";
+contract Main(pubkey k, int n) {
+  function spend(signature s) { require(Child.g(n) == 9); require(checkSig(s, k)); }
+}";
+    let sources =
+        |child: &str| compile(&[("main.ark", main), ("child.ark", child), ("base.ark", base)]);
+    let spend = arkade_asm(&sources(child).unwrap(), "spend");
+    assert!(spend.contains("OP_7 OP_ADD"), "{spend}");
+    // The extender's override is the body the import calls.
+    let overriding = child.replace(
+        "  static function g",
+        "  override static function f(int a) int { return a + 5; }\n  static function g",
+    );
+    let spend = arkade_asm(&sources(&overriding).unwrap(), "spend");
+    assert!(
+        spend.contains("OP_5 OP_ADD") && !spend.contains("OP_7"),
+        "{spend}"
+    );
+}
+
+#[test]
+fn an_imported_helper_calls_a_helper_its_contract_inherited() {
+    let base =
+        "abstract contract Base() { virtual static function f(int a) int { return a + 7; } }";
+    let child = "import \"base.ark\";
+contract Child(pubkey k) is Base {
+  static function g(int a) int { return f(a); }
+  function spend(signature s) { require(checkSig(s, k)); }
+}";
+    let main = "import \"child.ark\";
+contract Main(pubkey k, int n) {
+  function spend(signature s) { require(Child.g(n) == 9); require(checkSig(s, k)); }
+}";
+    let sources =
+        |child: &str| compile(&[("main.ark", main), ("child.ark", child), ("base.ark", base)]);
+    let plain = arkade_asm(&sources(child).unwrap(), "spend");
+    assert!(plain.contains("OP_7 OP_ADD"), "{plain}");
+    // The extender's override is the body the import calls.
+    let overriding = child.replace(
+        "  static function g",
+        "  override static function f(int a) int { return a + 5; }\n  static function g",
+    );
+    let spend = arkade_asm(&sources(&overriding).unwrap(), "spend");
+    assert!(
+        spend.contains("OP_5 OP_ADD") && !spend.contains("OP_7"),
+        "{spend}"
+    );
+}
+
+#[test]
+fn a_base_parameter_passed_to_a_child_contract_takes_the_extender_binding() {
+    let p2pk = "contract P2PK(pubkey owner) { function spend(signature s) { require(checkSig(s, owner)); } }";
+    let base = "import \"p2pk.ark\";
+abstract contract Base(pubkey ownerPk) {
+  function cancel(signature s) { require(checkSig(s, ownerPk)); require(tx.outputs[0].script == new P2PK(ownerPk)); }
+}";
+    let key = "0x0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    for (child, filled) in [
+        (
+            "contract Child(pubkey sellerPk) is Base(sellerPk) {}",
+            "<sellerPk>",
+        ),
+        (&*format!("contract Child() is Base({key}) {{}}"), key),
+    ] {
+        let child = format!("import \"base.ark\";\n{child}");
+        let sources = [
+            ("child.ark", &*child),
+            ("base.ark", base),
+            ("p2pk.ark", p2pk),
+        ];
+        let out = compile(&sources).unwrap_or_else(|error| panic!("{child}: {error}"));
+        let cancel = arkade_asm(&out, "cancel");
+        assert!(
+            cancel.contains(&format!("<CONTRACT:P2PK({filled})>")),
+            "{cancel}"
+        );
+    }
 }

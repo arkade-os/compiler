@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math/big"
 	"os"
@@ -556,13 +555,11 @@ func requireVMResult(
 	if strings.Contains(err.Error(), wantErr) {
 		return
 	}
-	// Unoptimized Arkade Scripts verify with an unfused OP_VERIFY where the optimizer
-	// emits OP_EQUALVERIFY or leaves the result for the final stack check.
-	var execErr *arkade.ExecutionError
-	unfused := os.Getenv("ARKADEC_NO_OPTIMIZE") != "" &&
-		(strings.HasSuffix(wantErr, "VERIFY failed") || wantErr == "false stack entry") &&
-		errors.As(err, &execErr) && execErr.Opcode == "OP_VERIFY"
-	if !unfused {
+	// Which check rejects, a fused VERIFY or the final stack entry, is the scheduler's choice.
+	failedCheck := func(message string) bool {
+		return strings.Contains(message, "VERIFY failed") || strings.Contains(message, "false stack entry")
+	}
+	if !failedCheck(wantErr) || !failedCheck(err.Error()) {
 		t.Fatalf("VM error %q does not contain %q", err, wantErr)
 	}
 }

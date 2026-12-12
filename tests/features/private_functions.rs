@@ -36,11 +36,14 @@ contract Vault(Policy policy, pubkey owner) {
     assert_eq!(arkade_inputs(&output, "spend"), ["sig", "amount"]);
     assert_eq!(witness_names(&output, "spend", "spend"), ["operatorSig"]);
     let asm = arkade_asm_tokens(&output, "spend");
-    // Twice-read leaves keep slots; `owner` is read once and `limits[1]` never.
-    assert_eq!(&asm[..2], ["<policy.limits.0>", "<policy.minimum>"]);
-    assert!(asm.windows(2).any(|w| w == ["<owner>", "OP_CHECKSIG"]));
+    assert_eq!(
+        asm.join(" "),
+        "<owner> OP_CHECKSIG OP_VERIFY OP_1 OP_ADD \
+         <policy.minimum> <policy.limits.0> OP_GREATERTHAN \
+         OP_IF <policy.minimum> OP_ELSE <policy.limits.0> OP_ENDIF \
+         OP_1 OP_ROLL OP_1 OP_ROLL OP_GREATERTHANOREQUAL"
+    );
     assert!(!asm.iter().any(|s| s == "<policy.limits.1>"));
-    assert!(asm.iter().any(|s| s == "OP_PUT"));
     assert!(asm.iter().all(|s| !s.contains('$') && s != "OP_RETURN"));
     assert_eq!(
         leaf_asm(&output, "spend", "spend"),
@@ -131,11 +134,12 @@ contract C() {
 "#,
     )
     .expect("branched composite return");
-    let asm = arkade_asm_tokens(&output, "spend");
-    let end = asm.iter().rposition(|token| token == "OP_ENDIF").unwrap();
+    // `a` lies above `b`, so the taken branch moves it down over `b`'s slots.
     assert_eq!(
-        &asm[end + 1..end + 5],
-        ["OP_1", "OP_ROLL", "OP_1", "OP_ROLL"]
+        arkade_asm_tokens(&output, "spend").join(" "),
+        "OP_0 OP_PICK OP_0NOTEQUAL OP_1 OP_PICK OP_EQUALVERIFY \
+         OP_IF OP_1 OP_PUT OP_1 OP_PUT OP_ELSE OP_DROP OP_DROP OP_ENDIF \
+         OP_NIP OP_0 OP_GREATERTHANOREQUAL"
     );
 }
 
@@ -166,7 +170,7 @@ contract Guards() {{
         let source =
             format!("contract C() {{ function spend(bool skip) {{ checked(skip); }} {helper} }}");
         let error = compile(&source).expect_err("unguarded return").to_string();
-        assert!(error.contains("spend path with no require"), "{error}");
+        assert!(error.contains("spending path with no require"), "{error}");
     }
 }
 
@@ -343,7 +347,7 @@ fn invalid_tweaks_to_private_functions_are_rejected() {
         ),
         (
             format!("private function f(int x) {{ if (x > 5) {{ require(x < limit); }} }} {leaf}"),
-            "line 1, column 42: function 'f' has a spend path with no require()",
+            "line 1, column 42: function 'f' has a spending path with no require()",
         ),
     ] {
         let source = format!("contract C(int limit) {{ {body} }}");

@@ -2,8 +2,8 @@ use crate::common::{
     arkade_asm, arkade_asm_tokens, compile_unoptimized as compile, group, leaf_asm,
     opcode_count_in_arkade, witness_names,
 };
-use arkade_compiler::models::Parameter;
-use arkade_compiler::opcodes::{OP_GREATERTHAN, OP_MUL, OP_PUT};
+use arkade_compiler::ast::Parameter;
+use arkade_compiler::vm::{OP_GREATERTHAN, OP_PUT};
 
 fn contains_tokens(asm: &[String], expected: &[&str]) -> bool {
     asm.windows(expected.len()).any(|window| {
@@ -79,50 +79,23 @@ contract Nested(pubkey[2][2] keys, Board board) {
 }
 
 #[test]
-fn runtime_indexes_scale_by_the_width_of_each_level_and_check_its_bound() {
+fn runtime_indexes_select_at_each_level_and_check_its_bound() {
+    let bound = |size: &'static str| ["OP_0", size, "OP_WITHIN", "OP_VERIFY"];
     for (declaration, read, windows) in [
-        // Two rows of three: the row index is below 2 and scales by 3.
         (
             "int[2][3] values",
             "values[i][j] == 7",
-            &[
-                &["OP_0", "OP_2", "OP_WITHIN", "OP_VERIFY", "OP_3", OP_MUL][..],
-                &["OP_0", "OP_3", "OP_WITHIN", "OP_VERIFY", "OP_ADD"],
-            ][..],
+            vec![bound("OP_2"), bound("OP_3")],
         ),
         (
             "int[2][3][4] values",
             "values[i][j][k] == 7",
-            &[
-                &["OP_0", "OP_2", "OP_WITHIN", "OP_VERIFY", "OP_12", OP_MUL][..],
-                &[
-                    "OP_0",
-                    "OP_3",
-                    "OP_WITHIN",
-                    "OP_VERIFY",
-                    "OP_4",
-                    OP_MUL,
-                    "OP_ADD",
-                ],
-                &["OP_0", "OP_4", "OP_WITHIN", "OP_VERIFY", "OP_ADD"],
-            ],
+            vec![bound("OP_2"), bound("OP_3"), bound("OP_4")],
         ),
-        // A point is two leaves, so a row of three is six.
         (
             "Point[2][3] values",
             "values[i][j].y == 7",
-            &[
-                &["OP_0", "OP_2", "OP_WITHIN", "OP_VERIFY", "OP_6", OP_MUL][..],
-                &[
-                    "OP_0",
-                    "OP_3",
-                    "OP_WITHIN",
-                    "OP_VERIFY",
-                    "OP_2",
-                    OP_MUL,
-                    "OP_ADD",
-                ],
-            ],
+            vec![bound("OP_2"), bound("OP_3")],
         ),
     ] {
         let output = compile(&format!(
@@ -135,7 +108,7 @@ fn runtime_indexes_scale_by_the_width_of_each_level_and_check_its_bound() {
         let asm = arkade_asm_tokens(&output, "spend");
         for window in windows {
             assert!(
-                contains_tokens(&asm, window),
+                contains_tokens(&asm, &window),
                 "{declaration}: {window:?} in {asm:?}"
             );
         }
@@ -161,8 +134,8 @@ contract C() {
 "#,
     )
     .expect("rows are values");
-    // The row write puts three leaves and the element write one.
-    assert_eq!(opcode_count_in_arkade(&output, "spend", OP_PUT), 4);
+    // The row write puts three leaves; the element write puts one into its row and the row's three back.
+    assert_eq!(opcode_count_in_arkade(&output, "spend", OP_PUT), 7);
 }
 
 #[test]

@@ -1,5 +1,5 @@
 use arkade_compiler::compile;
-use arkade_compiler::opcodes::{OP_CHECKSEQUENCEVERIFY, OP_CHECKSIG, OP_CHECKSIGVERIFY, OP_DROP};
+use arkade_compiler::vm::{OP_CHECKSEQUENCEVERIFY, OP_CHECKSIG, OP_CHECKSIGVERIFY, OP_DROP};
 
 use crate::common::{group, leaf_asm, witness_names};
 

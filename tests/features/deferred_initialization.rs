@@ -24,7 +24,7 @@ fn artifact(body: &str, optimize: bool) -> arkade_compiler::ContractJson {
 }
 
 #[test]
-fn deferred_declarations_allocate_on_assignment_and_reduce_assembly() {
+fn deferred_declarations_compile_like_initialized_ones() {
     for optimize in [false, true] {
         for (deferred, filled) in [
             (
@@ -48,7 +48,7 @@ fn deferred_declarations_allocate_on_assignment_and_reduce_assembly() {
             let asm = common::arkade_asm_tokens(&output, "spend");
             let filled = artifact(filled, optimize);
             let filled_asm = common::arkade_asm_tokens(&filled, "spend");
-            assert!(asm.len() < filled_asm.len(), "{deferred}: {asm:?} vs {filled_asm:?}");
+            assert_eq!(asm, filled_asm, "{deferred}");
             assert!(!asm.iter().any(|token| token == "OP_PUT"), "{asm:?}");
             assert_eq!(common::arkade_inputs(&output, "spend"), common::arkade_inputs(&filled, "spend"));
             assert_eq!(common::witness_names(&output, "spend", "spend"), ["operatorSig"]);

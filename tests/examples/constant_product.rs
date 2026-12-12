@@ -1,5 +1,5 @@
 use crate::common;
-use arkade_compiler::models::ContractJson;
+use arkade_compiler::artifact::ContractJson;
 use arkade_compiler::{analyze_file, compile_file};
 
 fn source(name: &str) -> String {

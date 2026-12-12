@@ -1,7 +1,7 @@
 //! The asset groups and extension packets of a transaction, serialized and read as the VM
 //! does.
 
-use arkade_compiler::opcodes::Opcode;
+use arkade_compiler::vm::Opcode;
 use num_bigint::BigInt;
 
 use crate::vm::{encode, pop, pop_int, push_number, sha256, Env, Halt, Item, MAX_ELEMENT_SIZE};

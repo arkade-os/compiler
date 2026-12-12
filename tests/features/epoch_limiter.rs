@@ -1,7 +1,5 @@
 use arkade_compiler::compile;
-use arkade_compiler::opcodes::{
-    OP_ADD, OP_CHECKSIG, OP_ELSE, OP_ENDIF, OP_IF, OP_INSPECTASSETGROUPSUM,
-};
+use arkade_compiler::vm::{OP_ADD, OP_CHECKSIG, OP_ELSE, OP_ENDIF, OP_IF, OP_INSPECTASSETGROUPSUM};
 
 use crate::common::{arkade_asm, arkade_asm_tokens, leaf_asm};
 

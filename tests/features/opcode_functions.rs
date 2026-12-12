@@ -1,9 +1,9 @@
 use crate::common;
 use crate::common::compile_unoptimized as compile;
-use arkade_compiler::opcodes::{
+use arkade_compiler::vm::{
     OP_0, OP_1, OP_ADD, OP_CAT, OP_CHECKSIGFROMSTACK, OP_DIGEST, OP_ECADD, OP_ECMUL,
-    OP_ECMULSCALARVERIFY, OP_ECPAIRING, OP_MODEXP, OP_NEGATE, OP_PICK, OP_ROLL, OP_SHA256FINALIZE,
-    OP_SHA256INITIALIZE, OP_SHA256UPDATE, OP_SIGHASH, OP_SUB, OP_SWAP, OP_TWEAKVERIFY,
+    OP_ECMULSCALARVERIFY, OP_ECPAIRING, OP_MODEXP, OP_NEGATE, OP_ROLL, OP_SHA256FINALIZE,
+    OP_SHA256INITIALIZE, OP_SHA256UPDATE, OP_SIGHASH, OP_SUB, OP_TWEAKVERIFY,
 };
 
 fn contains_tokens(asm: &[String], expected: &[&str]) -> bool {
@@ -231,7 +231,7 @@ fn test_digest() {
     let output = compile(code).expect("compile digest");
     let asm = common::arkade_asm_tokens(&output, "hash");
     assert!(
-        contains_tokens(&asm, &[OP_0, OP_ROLL, "<hashType>", OP_DIGEST]),
+        asm.starts_with(&["<hashType>".to_string(), OP_DIGEST.to_string()]),
         "Expected ordered {OP_DIGEST} operand reads in ASM: {asm:?}"
     );
 }
@@ -252,10 +252,7 @@ fn test_digest_concatenates_bytes_operands() {
     let output = compile(code).expect("compile digest over a concatenation");
     let asm = common::arkade_asm_tokens(&output, "hash");
     assert!(
-        contains_tokens(
-            &asm,
-            &[OP_0, OP_PICK, "<b>", OP_CAT, "<hashType>", OP_DIGEST]
-        ),
+        contains_tokens(&asm, &["<a>", "<b>", OP_CAT, "<hashType>", OP_DIGEST]),
         "Expected digest operands to be concatenated; asm: {asm:?}"
     );
     assert!(
@@ -281,7 +278,7 @@ fn test_unary_minus_negates() {
     let output = compile(code).expect("compile unary minus");
     let asm = common::arkade_asm_tokens(&output, "negateValue");
     assert!(
-        contains_tokens(&asm, &[OP_0, OP_ROLL, OP_NEGATE]),
+        contains_tokens(&asm, &["OP_CHECKSIG", "OP_VERIFY", OP_NEGATE]),
         "Expected unary `-` to read its operand and emit {OP_NEGATE}; asm: {asm:?}"
     );
 }
@@ -350,10 +347,7 @@ fn test_mod_exp() {
     let output = compile(code).expect("compile modExp");
     let asm = common::arkade_asm_tokens(&output, "calculate");
     assert!(
-        contains_tokens(
-            &asm,
-            &[OP_0, OP_ROLL, OP_1, OP_ROLL, "<modulus>", OP_MODEXP]
-        ),
+        contains_tokens(&asm, &[OP_1, OP_ROLL, "<modulus>", OP_MODEXP]),
         "Expected ordered {OP_MODEXP} operand reads in ASM: {asm:?}"
     );
 }
@@ -375,7 +369,15 @@ fn test_ec_add_returns_typed_point() {
     let output = compile(code).expect("ecAdd returns ECPoint");
     let asm = common::arkade_asm_tokens(&output, "add");
     assert!(
-        contains_tokens(&asm, &[OP_ECADD, OP_SWAP, OP_0, OP_ROLL]),
+        contains_tokens(&asm, &["OP_3", OP_ROLL, "<curveId>", OP_ECADD]),
+        "{asm:?}"
+    );
+    // The deeper result is the x field, the first one checked.
+    assert!(
+        contains_tokens(
+            &asm,
+            &[OP_ECADD, OP_1, OP_ROLL, OP_0, "OP_GREATERTHANOREQUAL"]
+        ),
         "EC point output must be normalized to struct field order: {asm:?}"
     );
 }
@@ -490,12 +492,25 @@ fn test_ec_operands_accept_point_values() {
     .expect("ECPoint bindings, fields, helper results, and native results are points");
     let asm = common::arkade_asm_tokens(&output, "spend");
     assert!(
-        contains_tokens(&asm, &[OP_ECADD, OP_SWAP, OP_SWAP]),
-        "helper point must return to native field order: {asm:?}"
+        contains_tokens(
+            &asm,
+            &[
+                "<generator.x>",
+                "<generator.y>",
+                "OP_4",
+                OP_ROLL,
+                OP_0,
+                OP_ECMUL
+            ]
+        ),
+        "{asm:?}"
     );
     assert!(
-        contains_tokens(&asm, &[OP_ECMUL, "0", OP_ECADD]),
-        "nested native point must feed ecAdd unswapped: {asm:?}"
+        contains_tokens(
+            &asm,
+            &[OP_0, OP_ECADD, "OP_DROP", OP_0, "OP_GREATERTHANOREQUAL"]
+        ),
+        "sum.x is the deeper ecAdd result: {asm:?}"
     );
 }
 
@@ -522,11 +537,10 @@ fn test_ec_operands_accept_point_literals() {
             asm.iter().position(|token| token == opcode)
         };
         assert!(at("OP_ABS") < at("OP_MAX"), "{asm:?}");
-        assert!(contains_tokens(&asm, &["OP_MAX", "0", OP_ECADD]), "{asm:?}");
-        assert!(
-            contains_tokens(&asm, &[OP_ADD, "7", "1", OP_ECMUL]),
-            "{asm:?}"
-        );
+        assert!(at("OP_MAX") < at(OP_ECADD), "{asm:?}");
+        assert!(at(OP_ADD) < at(OP_ECMUL), "{asm:?}");
+        assert!(contains_tokens(&asm, &[OP_0, OP_ECADD]), "{asm:?}");
+        assert!(contains_tokens(&asm, &["OP_7", OP_1, OP_ECMUL]), "{asm:?}");
     }
     for (body, message) in [
         (
@@ -594,7 +608,10 @@ fn test_ec_mul_infers_point_type() {
     let output = compile(code).expect("ecMul infers ECPoint");
     let asm = common::arkade_asm_tokens(&output, "multiply");
     assert!(
-        contains_tokens(&asm, &[OP_ECMUL, OP_SWAP]),
+        contains_tokens(
+            &asm,
+            &[OP_ECMUL, OP_1, OP_ROLL, OP_0, "OP_GREATERTHANOREQUAL"]
+        ),
         "EC point output must be normalized to struct field order: {asm:?}"
     );
 }
@@ -641,7 +658,7 @@ fn test_ec_pairing_takes_aligned_point_arrays() {
         "{asm:?}"
     );
     assert!(
-        contains_tokens(&asm, &["OP_2", "2", OP_ECPAIRING]),
+        contains_tokens(&asm, &["OP_2", "OP_2", OP_ECPAIRING]),
         "pair count must precede the curve id: {asm:?}"
     );
 
@@ -669,7 +686,7 @@ fn test_ec_pairing_takes_aligned_point_arrays() {
     .expect_err("point struct literals need a typed declaration")
     .to_string();
     assert!(
-        error.contains("struct literals may only initialize a typed struct declaration"),
+        error.contains("struct literals may only initialize typed struct declarations"),
         "{error}"
     );
 }
@@ -699,7 +716,7 @@ fn test_ec_pairing_evaluates_computed_point_arrays_once() {
                 "each helper runs once, G1 first: {asm:?}"
             );
             assert!(
-                contains_tokens(&asm, &["OP_2", "2", OP_ECPAIRING]),
+                contains_tokens(&asm, &["OP_2", "OP_2", OP_ECPAIRING]),
                 "{asm:?}"
             );
         }
@@ -794,16 +811,19 @@ fn verify_builtins_are_true_as_values_and_only_check_in_require() {
             &[OP_CHECKSIGFROMSTACK, "OP_VERIFY"],
         ),
     ] {
-        let output = compile(&format!(
+        let source = format!(
             "contract C() {{ function spend({params}, bool flag) {{ if (flag) {{ require({call}); }} \
              else {{ let ok = {call}; require(ok || flag); }} }} }}"
-        ))
-        .unwrap_or_else(|error| panic!("{call}: {error}"));
-        let asm = common::arkade_asm_tokens(&output, "spend");
+        );
+        let optimized =
+            arkade_compiler::compile(&source).unwrap_or_else(|error| panic!("{call}: {error}"));
+        let asm = common::arkade_asm_tokens(&optimized, "spend");
         assert!(
             contains_tokens(&asm, &[check, &["OP_ELSE"]].concat()),
             "{call} inside require pushes nothing: {asm:?}"
         );
+        let output = compile(&source).unwrap_or_else(|error| panic!("{call}: {error}"));
+        let asm = common::arkade_asm_tokens(&output, "spend");
         assert!(
             contains_tokens(&asm, &[check, &[OP_1]].concat()),
             "{call} as a value pushes true: {asm:?}"
@@ -894,18 +914,18 @@ fn test_streaming_hash_full_workflow() {
 #[test]
 fn unary_negation_precedence_and_spend_shape() {
     for (expression, expected) in [
-        ("--1", "1 OP_NEGATE OP_NEGATE"),
-        ("-(-1)", "1 OP_NEGATE OP_NEGATE"),
-        ("1 - -2 * 3", "1 2 OP_NEGATE 3 OP_MUL OP_SUB"),
-        ("-(1 + 2) * 3", "1 2 OP_ADD OP_NEGATE 3 OP_MUL"),
+        ("--1", "OP_1NEGATE OP_NEGATE"),
+        ("-(-1)", "OP_1NEGATE OP_NEGATE"),
+        ("1 - -2 * 3", "-2 OP_3 OP_MUL OP_1 OP_1 OP_ROLL OP_SUB"),
+        ("-(1 + 2) * 3", "OP_1 OP_2 OP_ADD OP_NEGATE OP_3 OP_MUL"),
         ("!true", "OP_1 OP_NOT"),
         ("!false", "OP_0 OP_NOT"),
         ("!!true", "OP_1 OP_NOT OP_NOT"),
         ("!!false", "OP_0 OP_NOT OP_NOT"),
-        ("!(1 < 2)", "1 2 OP_LESSTHAN OP_NOT"),
+        ("!(1 < 2)", "OP_1 OP_2 OP_LESSTHAN OP_NOT"),
         ("!true != false", "OP_1 OP_NOT OP_0 OP_NUMNOTEQUAL"),
-        ("int2bytes(-1, 4)", "1 OP_NEGATE 4 OP_NUM2BIN"),
-        ("modExp(-2, 3, 5)", "2 OP_NEGATE 3 5 OP_MODEXP"),
+        ("int2bytes(-1, 4)", "OP_1NEGATE OP_4 OP_NUM2BIN"),
+        ("modExp(-2, 3, 5)", "-2 OP_3 OP_5 OP_MODEXP"),
     ] {
         let source = format!(
             "contract Unary() {{ function spend() {{ let result = {expression}; @allow(self-comparison, \"any result type\") require(result == result); }} }}"
@@ -959,7 +979,7 @@ fn unary_negation_in_loops_and_conditions() {
     let asm = common::arkade_asm(&output, "spend");
     for index in 0..2 {
         assert!(
-            asm.contains(&format!("{index} 1 OP_ADD OP_NEGATE 4 OP_NUM2BIN")),
+            asm.contains(&format!("OP_{index} OP_1 OP_ADD OP_NEGATE OP_4 OP_NUM2BIN")),
             "{asm}"
         );
     }
@@ -1036,43 +1056,43 @@ fn unary_negation_in_builtin_atom_arguments() {
     for (statement, expected) in [
         (
             "let result = int2bytes(-(-1), 4);",
-            "1 OP_NEGATE OP_NEGATE 4 OP_NUM2BIN",
+            "OP_1NEGATE OP_NEGATE OP_4 OP_NUM2BIN",
         ),
         (
             "let result = int2bytes(-value, 4);",
-            "OP_0 OP_ROLL OP_NEGATE 4 OP_NUM2BIN",
+            "OP_NEGATE OP_4 OP_NUM2BIN",
         ),
         (
             "let result = modExp(--value, 2, 3);",
-            "OP_0 OP_ROLL OP_NEGATE OP_NEGATE 2 3 OP_MODEXP",
+            "OP_NEGATE OP_NEGATE OP_2 OP_3 OP_MODEXP",
         ),
         (
             "let result = ecAdd(point, point, --1);",
-            "1 OP_NEGATE OP_NEGATE OP_ECADD",
+            "OP_1NEGATE OP_NEGATE OP_1 OP_PICK OP_3 OP_PICK OP_3 OP_ROLL OP_4 OP_ROLL OP_4 OP_ROLL OP_ECADD",
         ),
         (
             "let result = ecMul(point, -3, 0);",
-            "3 OP_NEGATE 0 OP_ECMUL",
+            "OP_1 OP_ROLL -3 OP_0 OP_ECMUL",
         ),
         (
             "let result = ecPairing(g1s, g2s, --2);",
-            "OP_1 2 OP_NEGATE OP_NEGATE OP_ECPAIRING",
+            "-2 OP_NEGATE OP_1 OP_ROLL OP_2 OP_ROLL OP_3 OP_ROLL OP_4 OP_ROLL OP_5 OP_ROLL OP_6 OP_ROLL OP_1 OP_7 OP_ROLL OP_ECPAIRING",
         ),
         (
             "let result = sighash(--1);",
-            "1 OP_NEGATE OP_NEGATE OP_SIGHASH",
+            "OP_1NEGATE OP_NEGATE OP_SIGHASH",
         ),
         (
             "let result = digest(data, --1);",
-            "1 OP_NEGATE OP_NEGATE OP_DIGEST",
+            "OP_1NEGATE OP_NEGATE OP_1 OP_ROLL OP_1 OP_ROLL OP_DIGEST",
         ),
         (
             "let result = substr(data, -(value + 1), (2 * 3));",
-            "1 OP_ADD OP_NEGATE 2 3 OP_MUL OP_SUBSTR",
+            "OP_1 OP_ADD OP_NEGATE OP_2 OP_3 OP_MUL OP_2 OP_ROLL OP_2 OP_ROLL OP_2 OP_ROLL OP_SUBSTR",
         ),
         (
             "let result = int2bytes(-(value + 1), (2 + 2));",
-            "1 OP_ADD OP_NEGATE 2 2 OP_ADD OP_NUM2BIN",
+            "OP_1 OP_ADD OP_NEGATE OP_2 OP_2 OP_ADD OP_1 OP_ROLL OP_1 OP_ROLL OP_NUM2BIN",
         ),
         (
             "require(tweakVerify(scalar, scalar, (pubkey(data + data))));",
@@ -1080,15 +1100,15 @@ fn unary_negation_in_builtin_atom_arguments() {
         ),
         (
             "let result = substr(data, --0, 1);",
-            "0 OP_NEGATE OP_NEGATE 1 OP_SUBSTR",
+            "OP_0 OP_NEGATE OP_1 OP_ROLL OP_1 OP_ROLL OP_1 OP_SUBSTR",
         ),
         (
             "let result = tx.packet(--1);",
-            "1 OP_NEGATE OP_NEGATE OP_INSPECTPACKET",
+            "OP_1NEGATE OP_NEGATE OP_INSPECTPACKET",
         ),
         (
             "let result = tx.inputs[0].packet(--1);",
-            "1 OP_NEGATE OP_NEGATE 0 OP_INSPECTINPUTPACKET",
+            "OP_1NEGATE OP_NEGATE OP_0 OP_INSPECTINPUTPACKET",
         ),
     ] {
         let params = [
@@ -1146,7 +1166,7 @@ fn logical_negation_preserves_nested_expressions() {
         "{asm:?}"
     );
     assert!(
-        contains_tokens(&asm, &["OP_CHECKSIG", "OP_NOT", "OP_VERIFY"]),
+        asm.ends_with(&["OP_CHECKSIG".into(), "OP_NOT".into()]),
         "{asm:?}"
     );
 }
@@ -1382,25 +1402,46 @@ contract C(pubkey first, pubkey second) {
             .count(),
         3
     );
-    assert!(contains_tokens(
-        &asm,
-        &["OP_SHA256", "OP_SWAP", "OP_CHECKSIGFROMSTACK"]
-    ));
-    assert!(contains_tokens(
-        &asm,
-        &["OP_SHA256", "OP_SWAP", "OP_CHECKSIGFROMSTACK", "OP_VERIFY"]
-    ));
-    assert!(contains_tokens(
-        &asm,
+    assert_eq!(asm.iter().filter(|token| *token == "OP_SHA256").count(), 3);
+    // Signature, then message, then key.
+    for check in [
         &[
-            "OP_DUP",
+            "OP_1",
+            "OP_PICK",
+            "OP_1",
+            "OP_ROLL",
+            "<first>",
+            "OP_CHECKSIGFROMSTACK",
+        ][..],
+        &[
+            "OP_2",
+            "OP_PICK",
+            "OP_1",
+            "OP_ROLL",
+            "<second>",
+            "OP_CHECKSIGFROMSTACK",
+        ],
+        &[
+            "OP_1",
+            "OP_ROLL",
+            "<first>",
+            "OP_CHECKSIGFROMSTACK",
+            "OP_VERIFY",
+        ],
+        &[
+            "OP_4",
+            "OP_PICK",
             "OP_1",
             "OP_3",
             "OP_WITHIN",
             "OP_VERIFY",
-            "OP_GREATERTHANOREQUAL"
-        ]
-    ));
+            "OP_4",
+            "OP_ROLL",
+            "OP_GREATERTHANOREQUAL",
+        ],
+    ] {
+        assert!(contains_tokens(&asm, check), "{check:?}: {asm:?}");
+    }
     assert!(asm.iter().all(|token| !token.contains('$')));
 }
 
@@ -1519,8 +1560,9 @@ fn merkle_root_pushes_operands_in_vm_order() {
     let asm = common::arkade_asm_tokens(&output, "spend");
     assert_eq!(
         asm,
-        "0x6c656166 0x6272616e6368 OP_3 OP_ROLL OP_3 OP_ROLL OP_MERKLEBRANCHROOT <root> OP_EQUAL OP_VERIFY OP_1"
-            .split_whitespace().collect::<Vec<_>>()
+        "0x6c656166 0x6272616e6368 OP_3 OP_ROLL OP_3 OP_ROLL OP_MERKLEBRANCHROOT <root> OP_EQUAL"
+            .split_whitespace()
+            .collect::<Vec<_>>()
     );
 
     assert_eq!(common::arkade_inputs(&output, "spend"), ["leaf", "proof"]);
