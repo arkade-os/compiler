@@ -358,7 +358,7 @@ impl<'a> Declarations<'a> {
                         .push(ValidationError::ReservedTapscriptInput { tapscript, input }.into());
                 }
                 let ty = input.written.expect("an input declares its type").clone();
-                if ty.array_parts().is_some() {
+                if matches!(ty, TypeName::Array(..)) {
                     let (tapscript, input, ty) = (tapscript.clone(), name.clone(), ty.clone());
                     let error = ValidationError::ArrayTapscriptInput {
                         tapscript,
