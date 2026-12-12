@@ -63,7 +63,7 @@ pub(crate) fn build(
         let mut asm = leaf_asm(leaf);
         resolve_constructor_field_placeholders(&mut asm, contract)?;
         grouped
-            .entry(leaf.group().to_string())
+            .entry(leaf.group.clone())
             .or_default()
             .push(AbiLeaf {
                 name: ts.name.clone(),

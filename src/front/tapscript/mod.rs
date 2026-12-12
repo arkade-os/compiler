@@ -2,6 +2,8 @@
 //! shapes the operator accepts and resolves what its leaf pushes. `crate::back::tapscript` spells
 //! the leaf.
 
+pub(crate) mod leaf;
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::{error, fmt};
 
@@ -9,11 +11,11 @@ use crate::diagnostics::Span;
 use crate::front::program::body::Operator;
 use crate::front::program::{DefId, DefKind, Program};
 use crate::front::syntax::ast::{
-    digest_accepts, Contract, HashFn, KeyExpr, NamedTapscript, Path, TapItem, TapOperand, TimeUnit,
+    digest_accepts, Contract, HashFn, KeyExpr, NamedTapscript, TapItem, TapOperand, TimeUnit,
     OPERATOR, OPERATOR_EXIT_DELAY,
 };
 use crate::front::types::legacy_ast;
-use crate::language::types::{bytes_of_width, ArkType};
+use crate::language::types::{bytes_of_width, ArkType, TypeName};
 use crate::vm::limits::MAX_STACK_ITEMS;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,7 +72,7 @@ pub(crate) enum TapscriptError {
     },
     UnknownKey {
         tapscript: String,
-        key: Path,
+        key: String,
     },
     InvalidTweakBase {
         tapscript: String,
@@ -93,7 +95,7 @@ pub(crate) enum TapscriptError {
     },
     UndeclaredSignature {
         tapscript: String,
-        signature: Path,
+        signature: String,
     },
     PreimageNotInput {
         tapscript: String,
@@ -147,6 +149,14 @@ pub(crate) enum TapscriptError {
         tapscript: String,
         key: String,
         bytes: usize,
+    },
+    WitnessInputReused {
+        tapscript: String,
+        input: String,
+    },
+    IndexNotConstant {
+        tapscript: String,
+        binding: String,
     },
 }
 
@@ -364,6 +374,16 @@ impl fmt::Display for TapscriptError {
                 "tapscript `{tapscript}`: key {key} is {bytes} bytes; tapscript keys are 32-byte \
                  x-only public keys"
             ),
+            TapscriptError::WitnessInputReused { tapscript, input } => write!(
+                f,
+                "tapscript `{tapscript}`: input `{input}` is used more than once, but the witness \
+                 carries each input once; declare a separate input for each use"
+            ),
+            TapscriptError::IndexNotConstant { tapscript, binding } => write!(
+                f,
+                "tapscript `{tapscript}`: `{binding}` must be indexed by an integer literal or \
+                 constant"
+            ),
         }
     }
 }
@@ -433,7 +453,7 @@ pub(crate) enum LockValue {
 /// A closure with resolved pushed operands. Its fields are private, so only this module builds
 /// one: `resolve_leaf_script`, once it has refused every tapscript input in a pushed slot, and
 /// the synthesized default leaf.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LeafScript {
     /// The digest, the preimage width it pins, and the hash the preimage must match.
     condition: Option<(HashFn, Option<usize>, Pushed)>,
@@ -730,7 +750,7 @@ pub fn resolve_leaf_script(
                 if fixed(&id.key(), "key")? != Some(ArkType::Bytes) {
                     return Err(TapscriptError::UnknownKey {
                         tapscript: ts.name.clone(),
-                        key: id.clone(),
+                        key: id.key(),
                     });
                 }
                 Pushed::Constructor(id.key())
@@ -795,7 +815,7 @@ pub fn resolve_leaf_script(
                 if !sig_input(&s.key()) {
                     return Err(TapscriptError::UndeclaredSignature {
                         tapscript: ts.name.clone(),
-                        signature: s.clone(),
+                        signature: s.key(),
                     });
                 }
             }
@@ -907,43 +927,17 @@ pub fn resolve_leaf_script(
                         }
                     }
                 };
-                let max = i128::from(u32::MAX);
-                let (valid, expected) = match (kind, unit) {
-                    // BIP68 ignores bits 16-21 and 23-30, and bit 31 disables the lock.
-                    (TimelockKind::Csv, None) => (
-                        n & !(0xffff | 1 << 22) == 0,
-                        "a BIP68 sequence that sets only the 16 value bits and the type flag \
-                         (bit 22); write blocks(n) or seconds(n)",
-                    ),
-                    (TimelockKind::Csv, Some(TimeUnit::Blocks)) => {
-                        ((1..=0xffff).contains(&n), "1..=65535 blocks")
+                match timelock_range(kind, *unit, n) {
+                    Ok(n) => lock(LockValue::Number(n)),
+                    Err(expected) => {
+                        return Err(TapscriptError::TimelockOutOfRange {
+                            tapscript: ts.name.clone(),
+                            call,
+                            operand,
+                            expected,
+                        })
                     }
-                    (TimelockKind::Csv, Some(TimeUnit::Seconds)) => (
-                        (1..=0xffff * 512).contains(&n) && n % 512 == 0,
-                        "a multiple of 512 in 512..=33553920 seconds",
-                    ),
-                    (TimelockKind::Cltv, None) => {
-                        ((0..=max).contains(&n), "a locktime in 0..=4294967295")
-                    }
-                    (TimelockKind::Cltv, Some(TimeUnit::Blocks)) => (
-                        (1..500_000_000).contains(&n),
-                        "a block height in 1..=499999999",
-                    ),
-                    (TimelockKind::Cltv, Some(TimeUnit::Seconds)) => (
-                        (500_000_000..=max).contains(&n),
-                        "a Unix timestamp in 500000000..=4294967295",
-                    ),
-                };
-                if !valid {
-                    return Err(TapscriptError::TimelockOutOfRange {
-                        tapscript: ts.name.clone(),
-                        call,
-                        operand,
-                        expected,
-                    });
                 }
-                let n = u32::try_from(n).expect("every timelock in range fits 32 bits");
-                lock(LockValue::Number(n));
             }
             TapItem::Sig { .. } => {}
         }
@@ -979,18 +973,62 @@ fn timelock_number(value: &str) -> Option<i128> {
     }))
 }
 
+/// `n` as a timelock of `kind` in `unit`, or the range it is out of.
+fn timelock_range(
+    kind: TimelockKind,
+    unit: Option<TimeUnit>,
+    n: i128,
+) -> Result<u32, &'static str> {
+    let (valid, expected) = match (kind, unit) {
+        // BIP68 ignores bits 16-21 and 23-30, and bit 31 disables the lock.
+        (TimelockKind::Csv, None) => (
+            n & !(0xffff | 1 << 22) == 0,
+            "a BIP68 sequence that sets only the 16 value bits and the type flag (bit 22); write \
+             blocks(n) or seconds(n)",
+        ),
+        (TimelockKind::Csv, Some(TimeUnit::Blocks)) => {
+            ((1..=0xffff).contains(&n), "1..=65535 blocks")
+        }
+        (TimelockKind::Csv, Some(TimeUnit::Seconds)) => (
+            (1..=0xffff * 512).contains(&n) && n % 512 == 0,
+            "a multiple of 512 in 512..=33553920 seconds",
+        ),
+        (TimelockKind::Cltv, None) => (n >= 0, "a locktime in 0..=4294967295"),
+        (TimelockKind::Cltv, Some(TimeUnit::Blocks)) => (
+            (1..500_000_000).contains(&n),
+            "a block height in 1..=499999999",
+        ),
+        (TimelockKind::Cltv, Some(TimeUnit::Seconds)) => (
+            n >= 500_000_000,
+            "a Unix timestamp in 500000000..=4294967295",
+        ),
+    };
+    u32::try_from(n).ok().filter(|_| valid).ok_or(expected)
+}
+
 /// An author-written leaf that passed its checks, with what emission needs from them.
+#[derive(Debug, PartialEq)]
 pub(crate) struct CheckedLeaf {
     script: LeafScript,
-    group_key: String,
+    pub(crate) name: String,
+    /// The function whose group the leaf joins, or the leaf's own name when it tweaks none.
+    pub(crate) group: String,
+    pub(crate) witness: Vec<LeafInput>,
+    /// Whether the leaf is an offchain path, which a CSV delay rules out: an offchain spend sets
+    /// nSequence final.
+    pub(crate) forfeit: bool,
+}
+
+/// A value the leaf takes from its witness.
+#[derive(Debug, PartialEq)]
+pub(crate) struct LeafInput {
+    pub(crate) name: String,
+    pub(crate) ty: TypeName,
+    /// Whether the operator supplies it.
+    pub(crate) injected: bool,
 }
 
 impl CheckedLeaf {
-    /// The function whose group the leaf joins, or the leaf's own name when it tweaks none.
-    pub(crate) fn group(&self) -> &str {
-        &self.group_key
-    }
-
     pub(crate) fn script(&self) -> &LeafScript {
         &self.script
     }
@@ -1040,7 +1078,26 @@ pub(crate) fn check_tapscript(
         return Err(TapscriptError::StackLimit { tapscript, items });
     }
     let group_key = tweak_function(&ts.name, &closure.keys)?.unwrap_or_else(|| ts.name.clone());
-    Ok(CheckedLeaf { script, group_key })
+    let sigs = ts.items.iter().find_map(|item| match item {
+        TapItem::Sig { sigs, .. } => Some(sigs),
+        _ => None,
+    });
+    let signed = closure.keys.iter().zip(sigs.into_iter().flatten());
+    let injected: Vec<_> = (signed.filter(|(key, _)| key.is_operator()))
+        .map(|(_, sig)| sig.key())
+        .collect();
+    let witness = ts.inputs.iter().map(|input| LeafInput {
+        name: input.name.clone(),
+        ty: input.param_type.clone(),
+        injected: injected.contains(&input.name),
+    });
+    Ok(CheckedLeaf {
+        script,
+        name: ts.name.clone(),
+        group: group_key,
+        witness: witness.collect(),
+        forfeit: closure.class.is_forfeit(),
+    })
 }
 
 #[cfg(test)]
