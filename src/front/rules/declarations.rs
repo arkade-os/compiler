@@ -8,12 +8,13 @@ use super::error::Declared;
 use super::{default_span, validate_source_identifier, ValidationError, ValidationIssue};
 use crate::diagnostics::Span;
 use crate::front::program::body::{
-    Body, BodySourceMap, Local, LocalId, Res, Root, Stmt, StmtId, TypeRef,
+    ArrayLen, Body, BodySourceMap, Local, LocalId, Res, Root, Stmt, StmtId, TypeRef,
 };
 use crate::front::program::{DefId, DefKind, FileId, Program};
 use crate::front::syntax::ast;
-use crate::front::syntax::ast::RESERVED_NAMES;
+use crate::front::syntax::ast::{RESERVED_NAMES, RESERVED_PLACEHOLDERS};
 use crate::front::syntax::parser;
+use crate::language::constants::ConstantError;
 use crate::language::types::TypeName;
 use crate::support::arena::Arena;
 
@@ -66,6 +67,75 @@ impl<'a> Declarations<'a> {
                 .map(|&local| Input::of(&body.locals, map, local));
             Some((def, inputs.collect()))
         })
+    }
+
+    /// The constants: their names and types, then their values. An error that several constants
+    /// read is reported once, at the first.
+    pub(super) fn constants(&self, issues: &mut Vec<ValidationIssue>) {
+        let callable = self.members(DefKind::Function);
+        let callable = callable.chain(self.members(DefKind::Tapscript));
+        let callable: HashSet<_> = callable.map(|def| self.name(def)).collect();
+        let parameters = self.members(DefKind::Parameter);
+        let parameters: HashSet<_> = parameters.map(|def| self.name(def)).collect();
+        let mut seen = HashSet::new();
+        let mut unsupported = HashSet::new();
+        for constant in self.members(DefKind::Constant) {
+            let name = self.name(constant);
+            let ty = &self.program.written_types[&constant];
+            let mut report = |error: ConstantError| {
+                issues.push(ValidationError::Constant(error).at(self.span(constant)));
+            };
+            if reserved_constant(name) {
+                report(ConstantError::ReservedName { name: name.clone() });
+            } else if !seen.insert(name) {
+                report(ConstantError::Duplicate { name: name.clone() });
+            } else if parameters.contains(name) {
+                report(ConstantError::CollidesWithParameter { name: name.clone() });
+            } else if callable.contains(name) {
+                report(ConstantError::CollidesWithFunction { name: name.clone() });
+            }
+            if !matches!(
+                ty.name(),
+                Some("int" | "bool" | "bytes" | "bytes20" | "bytes32" | "pubkey")
+            ) {
+                unsupported.insert(name);
+                report(ConstantError::UnsupportedType { name: name.clone() });
+            }
+        }
+        let mut reported = Vec::new();
+        for constant in self.members(DefKind::Constant) {
+            let Err(error) = &self.program.constants[&constant] else {
+                continue;
+            };
+            // No value is a literal of a type no constant may have.
+            let unsupported = matches!(error, ConstantError::InvalidLiteral { name, .. } if unsupported.contains(name));
+            if !unsupported && !reported.contains(&error) {
+                reported.push(error);
+                issues.push(ValidationError::Constant(error.clone()).at(self.span(constant)));
+            }
+        }
+    }
+
+    /// Whether an array type the file declares takes its size from a constant without a value.
+    pub(super) fn reads_failed_size(&self) -> bool {
+        let structs = self.program.files[self.file].structs.iter();
+        let fields = structs.flat_map(|&s| self.program.children(s, DefKind::Field));
+        let members = fields.chain(self.members(DefKind::Parameter));
+        let members = members.chain(self.members(DefKind::Function));
+        let mut declared = members.filter_map(|def| self.program.declared_types.get(&def));
+        let locals = self.functions().map(|(_, body, _)| &body.locals);
+        let mut locals = locals.flat_map(|locals| locals.iter());
+        declared.any(|ty| self.size_failed(ty))
+            || locals.any(|(_, local)| local.ty.as_ref().is_some_and(|ty| self.size_failed(ty)))
+    }
+
+    fn size_failed(&self, ty: &TypeRef) -> bool {
+        let TypeRef::Array(element, len) = ty else {
+            return false;
+        };
+        let failed = matches!(len, ArrayLen::Const(Res::Def(constant))
+            if matches!(self.program.constants.get(constant), Some(Err(_))));
+        failed || self.size_failed(element)
     }
 
     /// The struct definitions, then the declared types of parameters, inputs and locals.
@@ -275,7 +345,10 @@ impl<'a> Declarations<'a> {
         let declarations = self
             .owner
             .into_iter()
-            .chain(self.members(DefKind::Constant))
+            .chain(
+                self.members(DefKind::Constant)
+                    .filter(|&c| !reserved_constant(self.name(c))),
+            )
             .chain(self.members(DefKind::Function))
             .chain(self.members(DefKind::Tapscript));
         for def in declarations {
@@ -408,6 +481,13 @@ impl<'a> Input<'a> {
             ty: locals[local].ty.as_ref(),
         }
     }
+}
+
+/// Whether `name` is one [`Declarations::constants`] rejects for a constant.
+fn reserved_constant(name: &str) -> bool {
+    matches!(name, "true" | "false")
+        || RESERVED_NAMES.contains(&name)
+        || RESERVED_PLACEHOLDERS.contains(&name)
 }
 
 fn builtin(name: &str) -> bool {

@@ -380,6 +380,7 @@ pub(crate) enum ValidationError {
     },
     LoopCountNotConstant,
     LoopRange(LoopRangeError),
+    Constant(ConstantError),
     UndefinedName {
         label: &'static str,
         name: String,
@@ -1015,6 +1016,7 @@ impl fmt::Display for ValidationError {
                 f.write_str("loop count must be a non-negative integer compile-time constant")
             }
             ValidationError::LoopRange(error) => error.fmt(f),
+            ValidationError::Constant(error) => error.fmt(f),
             ValidationError::UndefinedName { label, name } => {
                 write!(f, "{label} '{name}' is undefined")
             }

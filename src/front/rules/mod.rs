@@ -86,6 +86,11 @@ pub(crate) fn check(
 ) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
     let declarations = declarations::Declarations::new(program, file);
+    declarations.constants(&mut issues);
+    // Every use of a value whose type has no size would report it again.
+    if !issues.is_empty() && declarations.reads_failed_size() {
+        return issues;
+    }
     declarations.structs(&mut issues);
     declarations.entrypoint(require_entrypoint, &mut issues);
     declarations.names(&mut issues);

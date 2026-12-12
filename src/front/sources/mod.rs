@@ -709,15 +709,13 @@ fn load(
             instance::constants(&collected.program, owner, loaded)
         });
         let inherited_constants = inherited.len();
-        let parsed = parsed.and_then(|mut contract| {
-            contract.constants.splice(0..0, inherited);
-            legacy_ast_folding::evaluate_declarations(&mut contract)?;
-            Ok(contract)
-        });
         let mut contract = match parsed {
             Ok(contract) => contract,
             Err(error) => return Err(failed.unwrap_or_else(|| error.into())),
         };
+        contract.constants.splice(0..0, inherited);
+        // The rules report a constant without a value, and nothing then reads the folded AST.
+        let folds = legacy_ast_folding::evaluate_declarations(&mut contract).is_ok();
         let own_structs: HashSet<_> = contract.structs.iter().map(|s| s.name.clone()).collect();
         let declared = match failed {
             Some(error) => Err(error),
@@ -795,8 +793,11 @@ fn load(
         let hir_file = hir_file.expect("a file that parsed is in the HIR");
         // `scope::check` sees only this file's own members: an inherited body was checked when its
         // own file loaded, since every base is a direct import.
-        let checked = legacy_ast_folding::fold(&mut contract)
-            .and_then(|()| scope::check(&collected.program, hir_file, &unlisted));
+        let folded = match folds {
+            true => legacy_ast_folding::fold(&mut contract),
+            false => Ok(()),
+        };
+        let checked = folded.and_then(|()| scope::check(&collected.program, hir_file, &unlisted));
         if let Err(error) = checked {
             if let Some(on_file) = &mut collected.on_file {
                 on_file(&collected.program, hir_file, &selections);

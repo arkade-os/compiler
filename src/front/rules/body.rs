@@ -175,6 +175,12 @@ impl<'a> Checker<'a> {
         constants::evaluate_in(self.program, self.derived, &self.body.exprs, expr)
     }
 
+    /// Whether `expr` has no value because a constant it reads has none, which that constant's
+    /// declaration reports.
+    fn reads_failed_constant(&self, expr: ExprId) -> bool {
+        self.constant(expr).is_err_and(|e| e.in_declaration())
+    }
+
     /// The contract whose members this body's calls reach: the instance, else its own.
     pub(crate) fn contract(&self) -> DefId {
         self.derived.map_or(self.owner, |derived| derived.contract)
@@ -410,12 +416,9 @@ impl<'a> Checker<'a> {
                 self.frames.pop();
             }
             Stmt::ForCount { count, body } => {
-                let count = self.constant(*count);
-                if count
-                    .ok()
-                    .and_then(|count| count.parse::<usize>().ok())
-                    .is_none()
-                {
+                let value = self.constant(*count).ok();
+                let value = value.and_then(|count| count.parse::<usize>().ok());
+                if value.is_none() && !self.reads_failed_constant(*count) {
                     issues.push(ValidationError::LoopCountNotConstant.into());
                 }
                 self.block(body, issues);
@@ -432,6 +435,12 @@ impl<'a> Checker<'a> {
                     _ => None,
                 };
                 let error = match range {
+                    _ if [*start, *end]
+                        .iter()
+                        .any(|&b| self.reads_failed_constant(b)) =>
+                    {
+                        None
+                    }
                     None => Some(ast::LoopRangeError::NotConstant),
                     Some((start, end)) if start > end => {
                         Some(ast::LoopRangeError::Reversed { start, end })
@@ -1166,16 +1175,18 @@ impl<'a> Checker<'a> {
                         },
                         Err(_) => false,
                     };
-                if policy.iter().any(|&value| !bool_literal(value, None)) {
+                let failed = policy.iter().any(|&v| self.reads_failed_constant(v));
+                if !failed && policy.iter().any(|&value| !bool_literal(value, None)) {
                     issues.push(ValidationError::TunnelPolicyNotConstant.into());
                 }
-                if !policy
-                    .iter()
-                    .any(|&value| bool_literal(value, Some("true")))
+                if !failed
+                    && !policy
+                        .iter()
+                        .any(|&value| bool_literal(value, Some("true")))
                 {
                     issues.push(ValidationError::TunnelPolicyEmpty.into());
                 }
-                if !exceptions.is_empty() && !bool_literal(policy[2], Some("true")) {
+                if !failed && !exceptions.is_empty() && !bool_literal(policy[2], Some("true")) {
                     issues.push(ValidationError::TunnelExceptionsWithoutAssets.into());
                 }
                 for &exception in exceptions {
@@ -1869,6 +1880,7 @@ impl<'a> Checker<'a> {
         match self.constant(gidx) {
             Ok(v) if v.parse::<u16>().is_ok() => {}
             Ok(value) => issues.push(ValidationError::GidxOutOfRange { value }.at(self.span(gidx))),
+            Err(error) if error.in_declaration() => {}
             Err(error) => {
                 let text = self.text(gidx);
                 issues.push(ValidationError::GidxNotConstant { text, error }.at(self.span(gidx)))

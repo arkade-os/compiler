@@ -676,6 +676,76 @@ contract Vault(pubkey owner) {
 }
 
 #[test]
+fn every_constant_error_of_a_file_is_reported_once_beside_its_other_errors() {
+    let source = r#"abstract contract Base(int limit) {
+    function f() { require(tx.locktime < limit); }
+}"#;
+    let main = r#"import "base.ark";
+contract Vault(int fee) is Base(QUOTIENT) {
+    const int A = QUOTIENT + 1;
+    const int QUOTIENT = 1 / 0;
+    const int fee = 1;
+    const int A = 2;
+    const bytes32 HASH = 0xab;
+    const signature SIG = 0x00;
+    const bytes COPY = SIG;
+    const int true = 1;
+    const signature f2 = 0x00;
+    function f2(int n) { require(n > 1); }
+    const int spend = LOOP;
+    const int LOOP = spend;
+    function spend() {
+        for (i) in 0..QUOTIENT { require(i < 4); }
+        for (QUOTIENT) { require(fee > 0); }
+        require(missing > 0);
+    }
+}"#;
+    let files = [("main.ark", main), ("base.ark", source)];
+    let files = files.map(|(path, source)| (path.to_string(), source.to_string()));
+    let errors: Vec<_> = arkade_compiler::check("main.ark", &files.into())
+        .into_iter()
+        .map(|error| {
+            let span = error.span.unwrap();
+            (error.message, main[span.start..span.end].to_string())
+        })
+        .collect();
+    let errors: Vec<_> = (errors.iter())
+        .map(|(message, at)| (message.as_str(), at.as_str()))
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            (
+                "constant 'fee' collides with constructor parameter 'fee'",
+                "fee"
+            ),
+            ("duplicate constant 'A'", "A"),
+            (
+                "constant 'SIG' must be int, bool, bytes, bytes20, bytes32 or pubkey",
+                "SIG"
+            ),
+            ("constant name 'true' is reserved", "true"),
+            ("constant 'f2' collides with function 'f2'", "f2"),
+            (
+                "constant 'f2' must be int, bool, bytes, bytes20, bytes32 or pubkey",
+                "f2",
+            ),
+            ("constant 'spend' collides with function 'spend'", "spend"),
+            (
+                "constant 'QUOTIENT': division by zero in constant expression",
+                "A"
+            ),
+            ("constant 'HASH' is not a valid 'bytes32' literal", "HASH"),
+            (
+                "constant 'LOOP': cyclic constant reference 'spend'",
+                "spend"
+            ),
+            ("binding 'missing' is undefined", "missing"),
+        ]
+    );
+}
+
+#[test]
 fn bindings_may_not_shadow_a_constant() {
     assert!(error(
         r#"

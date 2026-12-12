@@ -12,14 +12,12 @@ use pest::Parser;
 use pest_derive::Parser;
 
 use crate::diagnostics::{Diagnostic, Span};
-use crate::front::constants::legacy_ast_folding;
 use crate::front::syntax::ast::{
     AssignmentTarget, Attribute, AttributeArg, Base, Constant, Contract, ExprKind, Expression,
     Function, LocatedStatement, NamedTapscript, Parameter, Statement, StructDefinition,
 };
-use crate::front::{Error, ErrorKind};
+use crate::front::Error;
 use crate::language::builtins;
-use crate::language::constants::ConstantError;
 use crate::language::limits::{BRACKET_COST, MAX_NESTING_COST};
 use crate::language::types::{ArraySize, TypeName};
 
@@ -40,9 +38,7 @@ use error::Result;
 
 #[cfg(test)]
 pub fn parse(source: &str) -> Result<Contract, Error> {
-    let mut contract = build_ast(parse_main(source)?, &[])?;
-    legacy_ast_folding::evaluate_declarations(&mut contract)?;
-    Ok(contract)
+    build_ast(parse_main(source)?, &[])
 }
 
 /// A name `import { ... } from` lists, with its span, and the alias `as` gives it, with its span.
@@ -664,23 +660,6 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Error
         })
         .collect::<Result<Vec<_>, _>>()?;
     contract.constants.extend(constants);
-    // An invalid constant is reported before the bodies that read it; the HIR takes the
-    // constants unfolded, so only a copy is resolved here. In a contract that extends others, a
-    // name it does not declare may be a constant it inherits, which the loader resolves.
-    // ponytail: the values of the constants after the first that reads such a name are then
-    // checked only after the bases; resolve each on its own if a base argument reading one needs
-    // its error first.
-    if let Err(error) = legacy_ast_folding::evaluate_declarations(&mut contract.clone()) {
-        let unknown = match &error.kind {
-            ErrorKind::Constant(ConstantError::InConstant { error, .. }) => {
-                matches!(**error, ConstantError::UnknownConstant { .. })
-            }
-            _ => false,
-        };
-        if contract.bases.is_empty() || !unknown {
-            return Err(error);
-        }
-    }
 
     let mut attributes = Vec::new();
     for func_pair in inner_pairs {

@@ -7,6 +7,7 @@ use std::{error, fmt};
 
 use super::{LoadError, LoadFailure};
 use crate::diagnostics::{Diagnostic, Span};
+use crate::front::constants;
 use crate::front::program::body::{Key, Place, Res, Root, TapCheck};
 use crate::front::program::ty::Ty;
 use crate::front::program::{Base, Binding, DefId, DefKind, FileId, Program};
@@ -882,7 +883,10 @@ fn arguments(
             let actual = actual.map_or(ArkType::Unknown, |ty| program.ark_type(file, ty));
             let expected = program.ark_type(file, &program.def_ty(parameter));
             let (base, parameter_name) = (base.name.clone(), program.defs[parameter].name.clone());
-            let error = if program.argument(body).is_none() {
+            let constant = constants::evaluate_expr(program, &body.exprs, value);
+            let error = if constant.is_err_and(|error| error.in_declaration()) {
+                continue;
+            } else if program.argument(body).is_none() {
                 InheritanceError::BaseArgumentNotBindable {
                     base,
                     parameter: parameter_name,
