@@ -1,8 +1,8 @@
 //! Drops instructions whose results nothing uses and that cannot fail, and the results of an `if`
-//! nothing reads, with what each arm yields for them. An opcode may fail, as
-//! `OP_ADD` does on an operand over four bytes, so it stays: dropping it would let a spend through
-//! that the source rejects, unless it computes from constants, which `eval` folds only when it
-//! cannot fail. A select or insert cannot fail once lowering has checked its index.
+//! nothing reads, with what each arm yields for them. An opcode may fail, as `OP_ADD` does on a
+//! non-minimally encoded operand, so it stays: dropping it would let a spend through that the
+//! source rejects, unless it computes from constants, which `eval` folds only when it cannot
+//! fail. A select or insert cannot fail once lowering has checked its index.
 
 use std::collections::{HashMap, HashSet};
 

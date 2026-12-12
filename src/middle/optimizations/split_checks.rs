@@ -1,6 +1,6 @@
 //! Splits a check of a conjunction into a check of each part, so each comparison can fuse with
-//! its `OP_VERIFY`. Only conjunctions of 0-or-1 results: `OP_BOOLAND` fails on an operand over
-//! four bytes, where `OP_VERIFY` would not.
+//! its `OP_VERIFY`. Only conjunctions of 0-or-1 results: `OP_BOOLAND` fails on an operand that is
+//! not a minimally encoded number, where `OP_VERIFY` would not.
 
 use std::collections::{HashMap, HashSet};
 
