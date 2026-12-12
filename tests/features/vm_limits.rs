@@ -463,6 +463,36 @@ fn a_constructor_parameter_past_the_vm_stack_limit_does_not_compile() {
 }
 
 #[test]
+fn a_huge_declared_length_is_rejected_without_expanding_it() {
+    let check = "require(checkSig(s, owner));";
+    for (source, expected) in [
+        (
+            format!("contract C(pubkey owner) {{ function spend(signature s, int[10000000] xs) {{ {check} }} }}"),
+            "witness of 10000001 items",
+        ),
+        (
+            format!("contract C(pubkey owner) {{ function spend(signature s, pubkey[9223372036854775807] xs) {{ {check} }} }}"),
+            "witness of 9223372036854775808 items",
+        ),
+        (
+            format!("struct M {{ int a; int b; }} contract C(pubkey owner) {{ function spend(signature s, M[499999999] xs) {{ {check} }} }}"),
+            "witness of 999999999 items",
+        ),
+        (
+            format!("contract C(pubkey owner, int[2147483648] xs) {{ function spend(signature s) {{ {check} }} }}"),
+            "'xs' holds 2147483648 stack items",
+        ),
+        (
+            format!("contract C(pubkey owner) {{ function spend(signature s, int i) {{ int[10000000] xs; require(xs[i] == 0); {check} }} }}"),
+            "once inlined and unrolled",
+        ),
+    ] {
+        let error = compile_error(&source);
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
 fn helper_calls_nested_past_the_limit_do_not_compile() {
     let chain = |depth: usize| {
         let mut helpers = String::from("private function h0(int x) int { return x + 1; }\n");
