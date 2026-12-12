@@ -4,9 +4,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::back::tapscript::{default_leaf_asm, leaf_asm};
+use crate::front::program::{DefId, Program};
 use crate::front::syntax::ast;
-use crate::front::syntax::ast::{Contract, Path};
-use crate::front::tapscript::{has_own_script, CheckedLeaf};
+use crate::front::syntax::ast::{Parameter, Path, StructDefinition};
+use crate::front::tapscript::CheckedLeaf;
 use crate::language::types::ArkType;
 use crate::products::artifact::{AbiFunctionGroup, AbiLeaf, ArkadeScript, Error, WitnessElement};
 
@@ -20,10 +21,14 @@ fn leaf_witness(leaf: &CheckedLeaf) -> Vec<WitnessElement> {
     inputs.collect()
 }
 
-/// One group per function with its own script, then one per standalone leaf. `leaves` are the
-/// contract's tapscripts as `check_module` checked them, in declaration order.
+/// One group per function of `functions`, which each have their own script, then one per
+/// standalone leaf. `leaves` are the contract's tapscripts as `check_module` checked them, in
+/// declaration order, and `parameters` its constructor's.
 pub(crate) fn build(
-    contract: &Contract,
+    program: &Program,
+    functions: &[DefId],
+    parameters: &[Parameter],
+    structs: &[StructDefinition],
     leaves: &[CheckedLeaf],
     mut scripts: HashMap<String, ArkadeScript>,
 ) -> Result<Vec<AbiFunctionGroup>, Error> {
@@ -32,7 +37,7 @@ pub(crate) fn build(
 
     for leaf in leaves {
         let mut asm = leaf_asm(leaf);
-        resolve_constructor_field_placeholders(&mut asm, contract)?;
+        resolve_constructor_field_placeholders(&mut asm, parameters, structs)?;
         grouped
             .entry(leaf.group.clone())
             .or_default()
@@ -47,19 +52,16 @@ pub(crate) fn build(
     let offchain: HashSet<&str> = (leaves.iter().filter(|leaf| leaf.forfeit))
         .map(|leaf| leaf.group.as_str())
         .collect();
-    for f in contract
-        .functions
-        .iter()
-        .filter(|f| has_own_script(f, leaves))
-    {
-        let arkade = scripts.remove(&f.name);
-        let mut leaves = grouped.remove(&f.name).unwrap_or_default();
+    for function in functions {
+        let name = &program.defs[*function].name;
+        let arkade = scripts.remove(name);
+        let mut leaves = grouped.remove(name).unwrap_or_default();
         // A CSV leaf leaves the default beside it, which keeps the script reachable offchain.
-        if !f.is_private && !offchain.contains(f.name.as_str()) {
-            leaves.insert(0, synthesize_default_leaf(&f.name));
+        if !program.private.contains(function) && !offchain.contains(name.as_str()) {
+            leaves.insert(0, synthesize_default_leaf(name));
         }
         groups.push(AbiFunctionGroup {
-            name: f.name.clone(),
+            name: name.clone(),
             arkade,
             leaves,
         });
@@ -85,14 +87,14 @@ pub(crate) fn build(
 
 fn resolve_constructor_field_placeholders(
     asm: &mut [String],
-    contract: &Contract,
+    parameters: &[Parameter],
+    structs: &[StructDefinition],
 ) -> Result<(), Error> {
-    let replacements = contract
-        .parameters
+    let replacements = parameters
         .iter()
         .map(|parameter| {
             let access = Path::new(&parameter.name);
-            ast::flatten_value(&access, &parameter.param_type, &contract.structs)
+            ast::flatten_value(&access, &parameter.param_type, structs)
         })
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()

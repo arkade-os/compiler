@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 
 use crate::diagnostics::{self, Span};
-use crate::front::syntax::ast::{LocatedStatement, Statement};
+use crate::front::program::body::Stmt;
+use crate::front::program::{DefId, Program};
 use crate::products::artifact::SourceRange;
 use crate::vm::assembly::SpannedOp;
 
@@ -40,27 +41,14 @@ pub(crate) fn source_map(
     ranges.into_iter().map(|(_, range)| range).collect()
 }
 
+/// The message of each `require` of `function` that has one, by the statement's span.
 pub(crate) fn require_messages(
-    statements: &[LocatedStatement],
-    messages: &mut HashMap<Span, String>,
-) {
-    for statement in statements {
-        if let Some(message) = &statement.message {
-            messages.insert(statement.span, message.clone());
-        }
-        match &statement.statement {
-            Statement::IfElse {
-                then_body,
-                else_body,
-                ..
-            } => {
-                require_messages(then_body, messages);
-                require_messages(else_body.as_deref().unwrap_or_default(), messages);
-            }
-            Statement::ForIn { body, .. }
-            | Statement::ForCount { body, .. }
-            | Statement::ForRange { body, .. } => require_messages(body, messages),
-            _ => {}
-        }
-    }
+    program: &Program,
+    function: DefId,
+) -> impl Iterator<Item = (Span, String)> + '_ {
+    let (body, map) = &program.bodies[&function];
+    body.stmts.iter().filter_map(|(id, stmt)| match stmt {
+        Stmt::Require { message, .. } => Some((map.stmts[&id], message.clone()?)),
+        _ => None,
+    })
 }

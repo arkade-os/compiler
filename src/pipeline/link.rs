@@ -85,7 +85,6 @@ impl ModuleGraph {
         codegen::build_artifact(
             &self.program,
             file,
-            contract,
             &root.leaves,
             bundle,
             warnings,

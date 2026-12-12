@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use super::body::{ArrayLen, LocalId, Operator, Place, Res, TypeRef};
 use super::{DefId, DefKind, FileId, Program};
 use crate::front::syntax::ast;
-use crate::front::syntax::ast::{group_io_source, Segment};
+use crate::front::syntax::ast::{group_io_source, Parameter, Segment, StructDefinition};
 use crate::language::properties::GroupProperty;
 use crate::language::types::ArkType;
 use crate::language::types::{ArraySize, TypeName};
@@ -217,6 +217,35 @@ impl Program {
             ),
             (TypeName::Named(_), Ty::Struct(_)) => TypeName::from(&self.ark_type(file, ty)),
             _ => written.clone(),
+        }
+    }
+
+    /// The constructor parameters of `contract`, typed as `file` names their types.
+    pub(crate) fn constructor(&self, file: FileId, contract: DefId) -> Vec<Parameter> {
+        let parameters = self.children(contract, DefKind::Parameter);
+        parameters.map(|def| self.parameter(file, def)).collect()
+    }
+
+    /// Each struct `file` names, by the name it uses.
+    pub(crate) fn struct_table(&self, file: FileId) -> Vec<StructDefinition> {
+        let names = self.files[file].names.iter();
+        let structs = names.filter(|(_, &def)| self.defs[def].kind == DefKind::Struct);
+        let structs = structs.map(|(name, &def)| StructDefinition {
+            name: name.clone(),
+            fields: (self.children(def, DefKind::Field))
+                .map(|field| self.parameter(file, field))
+                .collect(),
+            span: self.defs[def].span,
+        });
+        structs.collect()
+    }
+
+    /// `def`, a constructor parameter or struct field, with its type as `file` names it.
+    fn parameter(&self, file: FileId, def: DefId) -> Parameter {
+        Parameter {
+            name: self.defs[def].name.clone(),
+            param_type: self.spelled(file, &self.written_types[&def], &self.def_ty(def)),
+            span: self.defs[def].span,
         }
     }
 
