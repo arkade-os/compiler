@@ -1,0 +1,166 @@
+{
+  "version": 2,
+  "structs": [],
+  "definitions": [
+    {
+      "id": "sale",
+      "name": "Sale",
+      "state": [
+        {
+          "name": "seller",
+          "type": "pubkey"
+        }
+      ],
+      "exit": {
+        "id": "sale-exit",
+        "key": "seller",
+        "delay": {
+          "kind": "operator"
+        }
+      }
+    },
+    {
+      "id": "sold",
+      "name": "Sold",
+      "state": [
+        {
+          "name": "seller",
+          "type": "pubkey"
+        }
+      ],
+      "exit": {
+        "id": "sold-exit",
+        "key": "seller",
+        "delay": {
+          "kind": "operator"
+        }
+      }
+    }
+  ],
+  "cards": [
+    {
+      "id": "sale-card",
+      "definition": {
+        "kind": "graph",
+        "id": "sale"
+      },
+      "bindings": {},
+      "funding": "funding-1",
+      "assumed": {
+        "sats": "10000",
+        "assets": []
+      }
+    },
+    {
+      "id": "sold-card",
+      "definition": {
+        "kind": "graph",
+        "id": "sold"
+      },
+      "bindings": {},
+      "assumed": {
+        "sats": "10000",
+        "assets": []
+      }
+    }
+  ],
+  "recipients": [
+    {
+      "id": "recipient-1",
+      "label": "Buyer",
+      "outputKey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+    }
+  ],
+  "funding": [
+    {
+      "id": "funding-1",
+      "label": "Alice's virtual output",
+      "kind": "arkade",
+      "origin": "fixture",
+      "sats": "10000",
+      "assets": [
+        {
+          "asset": "token",
+          "amount": "12"
+        }
+      ],
+      "packets": []
+    }
+  ],
+  "steps": [
+    {
+      "id": "settle",
+      "name": "settle",
+      "scope": "arkade",
+      "ops": [],
+      "packets": [],
+      "inputs": [
+        {
+          "from": {
+            "kind": "card",
+            "id": "sale-card"
+          },
+          "witness": {},
+          "guard": {
+            "witness": [
+              {
+                "name": "sellerSig",
+                "type": "signature"
+              }
+            ],
+            "authorization": {
+              "signature": "sellerSig",
+              "key": "seller"
+            }
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "target": {
+            "kind": "recipient",
+            "id": "recipient-1"
+          },
+          "sats": "1000",
+          "assets": [
+            {
+              "asset": "token",
+              "amount": "12"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "card",
+            "id": "sold-card"
+          },
+          "sats": "9000",
+          "assets": []
+        }
+      ]
+    }
+  ],
+  "assets": [
+    {
+      "id": "token",
+      "label": "TOKEN",
+      "origin": {
+        "kind": "external",
+        "txid": "abababababababababababababababababababababababababababababababab",
+        "gidx": 0
+      }
+    }
+  ],
+  "scenario": {
+    "height": 100,
+    "tipTime": 1800000000,
+    "now": 1800000000,
+    "blockSeconds": 600,
+    "confirmations": 1,
+    "exitDelay": 1024,
+    "operatorAvailable": true,
+    "executed": {},
+    "published": {}
+  },
+  "positions": {}
+}

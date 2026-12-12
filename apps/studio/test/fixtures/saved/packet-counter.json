@@ -1,0 +1,161 @@
+{
+  "version": 2,
+  "structs": [],
+  "definitions": [],
+  "cards": [
+    {
+      "id": "card-1",
+      "definition": {
+        "kind": "source",
+        "entry": "studio_examples/counter.ark"
+      },
+      "bindings": {},
+      "assumed": {
+        "sats": "10000",
+        "assets": []
+      },
+      "funding": "funding-1"
+    },
+    {
+      "id": "card-2",
+      "definition": {
+        "kind": "source",
+        "entry": "studio_examples/counter.ark"
+      },
+      "bindings": {},
+      "sameAs": "card-1",
+      "assumed": {
+        "sats": "10000",
+        "assets": []
+      }
+    },
+    {
+      "id": "card-3",
+      "definition": {
+        "kind": "source",
+        "entry": "studio_examples/counter.ark"
+      },
+      "bindings": {},
+      "sameAs": "card-1",
+      "assumed": {
+        "sats": "10000",
+        "assets": []
+      }
+    }
+  ],
+  "recipients": [
+    {
+      "id": "recipient-1",
+      "label": "Elsewhere",
+      "outputKey": ""
+    }
+  ],
+  "funding": [
+    {
+      "id": "funding-1",
+      "label": "Counter at 1",
+      "kind": "arkade",
+      "origin": "fixture",
+      "sats": "20000",
+      "assets": [],
+      "packets": [
+        {
+          "type": 2,
+          "format": "counter",
+          "hex": "01"
+        }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "id": "step-1",
+      "name": "increment",
+      "scope": "arkade",
+      "inputs": [
+        {
+          "from": {
+            "kind": "card",
+            "id": "card-1"
+          },
+          "witness": {},
+          "path": "increment"
+        }
+      ],
+      "outputs": [
+        {
+          "sats": "20000",
+          "assets": [],
+          "target": {
+            "kind": "card",
+            "id": "card-2"
+          }
+        }
+      ],
+      "ops": [],
+      "packets": [
+        {
+          "type": 2,
+          "format": "counter",
+          "hex": "02"
+        }
+      ],
+      "state": {
+        "type": 2,
+        "input": 0,
+        "output": 0
+      }
+    },
+    {
+      "id": "step-2",
+      "name": "increment",
+      "scope": "arkade",
+      "inputs": [
+        {
+          "from": {
+            "kind": "card",
+            "id": "card-2"
+          },
+          "witness": {},
+          "path": "increment"
+        }
+      ],
+      "outputs": [
+        {
+          "sats": "20000",
+          "assets": [],
+          "target": {
+            "kind": "card",
+            "id": "card-3"
+          }
+        }
+      ],
+      "ops": [],
+      "packets": [
+        {
+          "type": 2,
+          "format": "counter",
+          "hex": "03"
+        }
+      ],
+      "state": {
+        "type": 2,
+        "input": 0,
+        "output": 0
+      }
+    }
+  ],
+  "assets": [],
+  "scenario": {
+    "height": 100,
+    "tipTime": 1800000000,
+    "now": 1800000000,
+    "blockSeconds": 600,
+    "confirmations": 1,
+    "exitDelay": 1024,
+    "operatorAvailable": true,
+    "executed": {},
+    "published": {}
+  },
+  "positions": {}
+}
