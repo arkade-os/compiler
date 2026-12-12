@@ -2097,3 +2097,41 @@ abstract contract Base(pubkey ownerPk) {
         );
     }
 }
+
+#[test]
+fn an_inherited_leafs_error_names_operands_as_its_own_file_does() {
+    let base = "abstract contract B(bytes h) {
+  function claim(bytes p, signature o) tapscript { require(sha256(p) == h); require(checkSig(o, operator)); }
+}";
+    let main = "import \"b.ark\"; contract M(bytes20 own) is B(own) {}";
+    let sources = files(&[("main.ark", main), ("b.ark", base)]);
+    let [error]: [_; 1] = check("main.ark", &sources).try_into().unwrap();
+    assert_eq!(error.file, "b.ark");
+    let expected = "tapscript `claim`: sha256 value `h` has type 'bytes20', expected bytes32";
+    assert_eq!(error.message, expected);
+}
+
+#[test]
+fn a_leaf_reads_an_inherited_constant_by_the_names_a_function_does() {
+    let base = "abstract contract B(pubkey k) {
+  const int T = 144;
+  function f(signature s) { require(checkSig(s, k)); }
+}";
+    let compiled = |delay: &str| {
+        let main = format!(
+            "import \"b.ark\"; contract M(pubkey k) is B(k) {{
+  function exit(signature s) tapscript {{ require(older(blocks({delay}))); require(checkSig(s, k)); }}
+}}"
+        );
+        compile(&[("main.ark", &main), ("b.ark", base)]).map_err(|e| e.to_string())
+    };
+    for delay in ["T", "B.T"] {
+        let asm = leaf_asm(&compiled(delay).unwrap(), "exit", "exit");
+        assert!(asm.starts_with("144 "), "{asm}");
+    }
+    let error = compiled("M.T").unwrap_err();
+    assert!(
+        error.contains("older(blocks(M.T)) takes an integer literal or constant"),
+        "{error}"
+    );
+}

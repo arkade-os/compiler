@@ -1115,3 +1115,49 @@ require(checkMultisig(
         );
     }
 }
+
+#[test]
+fn operands_that_name_nothing_fixed_are_rejected_where_they_are_used() {
+    for (body, at, expected) in [
+        (
+            "require(checkSig(s, keys[i]));",
+            "checkSig(s, keys[i])",
+            "`keys[i]` must be indexed by an integer literal or constant",
+        ),
+        (
+            "require(sha256(keys[i]) == h); require(checkSig(s, operator));",
+            "sha256(keys[i]) == h",
+            "hash preimage `keys[i]` is not a tapscript input",
+        ),
+        (
+            "require(sha256(0x00) == h); require(checkSig(s, operator));",
+            "sha256(0x00) == h",
+            "hash preimage `0x00` is not a tapscript input",
+        ),
+        (
+            "require(older(n + 1)); require(checkSig(s, owner));",
+            "older(n + 1)",
+            "timelock `n + 1` is not a literal or scalar constructor parameter",
+        ),
+        // A short-circuited operand is still checked, as in a function.
+        (
+            "require(older(true || 144)); require(checkSig(s, owner));",
+            "older(true || 144)",
+            "timelock `true || 144` is not a literal or scalar constructor parameter",
+        ),
+        (
+            "require(checkMultisig([operator, owner], [s, s]));",
+            "s]));",
+            "input `s` is used more than once",
+        ),
+    ] {
+        let src = format!(
+            "contract C(pubkey owner, pubkey[2] keys, bytes32 h, int n, int i) {{ \
+             function leaf(signature s) tapscript {{ {body} }} }}"
+        );
+        let error = compile(&src).unwrap_err();
+        let column = src.find(at).unwrap() + 1;
+        let expected = format!("line 1, column {column}: tapscript `leaf`: {expected}");
+        assert!(error.contains(&expected), "{expected}: {error}");
+    }
+}

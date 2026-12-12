@@ -502,16 +502,6 @@ contract Demo(pubkey[2] keys, Policy[2] ps) {
     }
 
     #[test]
-    fn rejects_a_runtime_index_in_a_tapscript_operand() {
-        let src = "contract Demo(pubkey[2] keys) { function exit(signature s, int i) tapscript { require(checkSig(s, keys[i])); } }";
-        let err = super::super::parse(src).unwrap_err();
-        assert!(
-            matches!(&err.kind, ErrorKind::Parse(ParseError::IndexNotConstant { binding }) if binding == "keys[i]"),
-            "got: {err}"
-        );
-    }
-
-    #[test]
     fn rejects_extra_arguments_to_tapscript_time_locks_and_multisig() {
         for call in [
             "older(exitDelay, extra)",

@@ -17,8 +17,8 @@ use crate::language::types::ArkType;
 type Result<T, E = ParseError> = result::Result<T, E>;
 
 /// Fill each tapscript's items from its requires, with `contract`'s constants, its own also
-/// as `Contract.NAME`.
-pub(crate) fn fill_tap_items(contract: &mut Contract) -> Result<(), Error> {
+/// as `Contract.NAME`; none where the HIR's check reports an operand.
+pub(crate) fn fill_tap_items(contract: &mut Contract) {
     let qualified = contract
         .constants
         .iter()
@@ -35,10 +35,8 @@ pub(crate) fn fill_tap_items(contract: &mut Contract) -> Result<(), Error> {
         .collect();
     for tapscript in &mut contract.tapscripts {
         let (name, inputs) = (&tapscript.name, &tapscript.inputs);
-        tapscript.items = items(name, inputs, &tapscript.requires, &constants)
-            .map_err(|error| error.at(tapscript.declaration))?;
+        tapscript.items = items(name, inputs, &tapscript.requires, &constants).unwrap_or_default();
     }
-    Ok(())
 }
 
 /// The leaf items `requires` of `tapscript` state, with `constants` folded in; a witness input
