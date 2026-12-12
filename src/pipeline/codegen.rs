@@ -115,16 +115,15 @@ pub(crate) fn build_artifact(
             _ => false,
         });
         if oversized {
-            let span = contract
-                .functions
-                .iter()
-                .find(|f| f.name == ir.name)
-                .map(|f| f.span);
+            let function = contract.functions.iter().find(|f| f.name == ir.name);
             let error = CompileError::from(CompileErrorKind::ElementSizeLimit {
                 function: ir.name.clone(),
             });
-            return Err(match span {
-                Some(span) => error.at(span),
+            return Err(match function {
+                Some(function) => CompileError {
+                    file: function.origin.clone(),
+                    ..error.at(function.span)
+                },
                 None => error,
             });
         }
