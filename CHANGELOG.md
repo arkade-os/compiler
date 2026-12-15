@@ -17,6 +17,7 @@ All notable changes to the Arkade Compiler are documented here. The format follo
 - `abstract`, `is`, `override`, `super` and `virtual` are reserved, so a contract, struct, field, constant, function, tapscript, parameter, local, loop variable, tapscript input or import alias can no longer take one of these names.
 - Arkade Script changes for most functions, so a recompiled contract gets a new operator-key tweak, taproot address and `codeHash`, and so does the `contracts` pin of any parent. Tapscript leaves, the ABI and witness layouts are byte-identical. Recompile and redeploy, and regenerate any artifact an SDK or wallet keeps.
 - `--no-optimize` now only lowers and inlines, so its output can be longer than 0.2.0's, which optimized even when asked not to.
+- A constructor placeholder can appear more than once in an Arkade Script, once per read under `--no-optimize`, and placeholders no longer open the `asm` in a fixed order, so instantiation must replace every occurrence with the same push.
 
 ## [0.2.0] - 2026-12-04
 

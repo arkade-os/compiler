@@ -15,8 +15,7 @@ pub(crate) fn violations(output: &ContractJson) -> Vec<ValidationError> {
         issues.push(ValidationError::NoSpendGroups);
     }
 
-    // A constructor placeholder is pushed at most once: in the prologue, or inline
-    // at its single read.
+    // Every placeholder but `<CONTRACT:...>` in an Arkade Script names a constructor input leaf.
     let placeholders: Result<HashSet<_>, _> = output
         .parameters
         .iter()

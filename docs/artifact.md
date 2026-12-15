@@ -165,14 +165,10 @@ Warnings are not serialized into artifacts. They remain available on the Rust co
 
 Clients expand every `arkade.inputs` entry to its scalar leaves in that order, then push the whole list in reverse, so the first scalar ends up on top of the stack.
 
-Every expanded constructor input the Arkade Script reads appears as exactly one `<name>` placeholder, which instantiation replaces with a data push before the Arkade Script hash is computed:
-
-- Inputs read more than once, and every leaf of an input read through a runtime index, open the `asm` in reversed order.
-- An input read once is pushed where it is read.
-- An input never read from the stack, for example only through `new Child(...)` or an array's `.length`, is omitted.
+Every expanded constructor input the Arkade Script reads appears as a `<name>` placeholder, which instantiation replaces with a data push before the Arkade Script hash is computed. The compiler chooses where to push it and how often, for example once per read under `--no-optimize`, so instantiation replaces every occurrence with the same push. An input never read from the stack, for example only through `new Child(...)` or an array's `.length`, does not appear.
 
 Instantiation pushes each value canonically: an `int` as its minimal script number, a `bool` as the empty push or `0x01`, a `bytes20` or `bytes32` of exactly that width. The script does not check constructor values, so a non-canonical one changes what the contract does. An `int` pushed as `0x0500` reads as 5 to a lenient decoder, yet the VM rejects every numeric use of it, and a `bool` pushed as `0x02` passes `require(flag)` but fails `require(flag == true)`. A party relying on a contract someone else deployed verifies it by instantiating the artifact with the agreed values and comparing the output key, never by decoding values out of the deployed script.
 
-The VM installs the function witness first, so prologue constructor values sit above function inputs. The body reaches everything through `OP_PICK` and friends and never emits function inputs as placeholders.
+The VM installs the function witness first, so the constructor values the script pushes sit above function inputs. The body reaches everything through `OP_PICK` and friends and never emits function inputs as placeholders.
 
 After instantiation the only remaining placeholders are `<CONTRACT:Contract(<a>,<b>)>` tokens, which the runtime resolves to the child contract's 32-byte Taproot output key (witness program).
