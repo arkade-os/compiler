@@ -6,9 +6,10 @@ pub mod rules;
 mod tests;
 
 use crate::back::stack_machine::{peephole, stack_layout, validation};
-use crate::back::stack_machine::{Block, OVERFLOW};
+use crate::back::stack_machine::{Block, Item, OVERFLOW};
 use crate::middle::ir::Function;
-use crate::vm::limits::MAX_STACK_ITEMS;
+use crate::vm::limits::{DEFAULT_SIGNATURE_CHECKS, MAX_STACK_ITEMS};
+use crate::vm::Opcode;
 use crate::CompileOptions;
 
 #[cfg(test)]
@@ -58,7 +59,10 @@ pub(crate) fn cheapest(function: &Function, repush: bool) -> Result<Block, Strin
     for strategy in stack_layout::strategies(repush).filter(|s| choice || !s.greedy) {
         match stack_layout::schedule(function, strategy, &size_after_peephole) {
             Err(error) if error == OVERFLOW => continue,
-            block => blocks.push(peephole::peephole(block?, rules::TABLES)),
+            block => blocks.push(spread_signature_checks(peephole::peephole(
+                block?,
+                rules::TABLES,
+            ))),
         }
     }
     blocks.sort_by_key(|block| stack_layout::size(block));
@@ -70,6 +74,52 @@ pub(crate) fn cheapest(function: &Function, repush: bool) -> Result<Block, Strin
         }
     }
     Err(rejected.unwrap_or_else(|| OVERFLOW.to_string()))
+}
+
+/// `block` with its last `OP_CHECKSIGVERIFY`s, along a path that runs the most, turned back into
+/// `OP_CHECKSIG OP_VERIFY` while a path runs more than the default compute limits allow: they cap
+/// the two opcodes separately, so spreading the checks across both fits twice as many.
+fn spread_signature_checks(mut block: Block) -> Block {
+    // ponytail: unoptimized scripts never fuse, so they fit only the `OP_CHECKSIG` cap; fusing
+    // their `OP_CHECKSIG OP_VERIFY`s while that cap is exceeded would lift it.
+    let fused = Opcode::CheckSigVerify;
+    while most_runs(&block, fused) > DEFAULT_SIGNATURE_CHECKS && unfuse_last(&mut block) {}
+    block
+}
+
+/// The most times one path through `block` runs `opcode`.
+fn most_runs(block: &[Item], opcode: Opcode) -> usize {
+    let runs = |item: &Item| match item {
+        Item::Op(op) => usize::from(*op == opcode),
+        Item::If { then, otherwise } => most_runs(then, opcode).max(most_runs(otherwise, opcode)),
+        _ => 0,
+    };
+    block.iter().map(runs).sum()
+}
+
+/// Turns the last `OP_CHECKSIGVERIFY` along a path that runs the most of them into
+/// `OP_CHECKSIG OP_VERIFY`.
+fn unfuse_last(block: &mut Block) -> bool {
+    let fused = Opcode::CheckSigVerify;
+    for at in (0..block.len()).rev() {
+        if block[at] == Item::Op(fused) {
+            block.splice(
+                at..=at,
+                [Item::Op(Opcode::CheckSig), Item::Op(Opcode::Verify)],
+            );
+            return true;
+        }
+        if let Item::If { then, otherwise } = &mut block[at] {
+            let heavier = match most_runs(then, fused) >= most_runs(otherwise, fused) {
+                true => then,
+                false => otherwise,
+            };
+            if unfuse_last(heavier) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub(crate) struct Script {
