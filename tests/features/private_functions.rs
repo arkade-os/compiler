@@ -117,6 +117,21 @@ contract Composite(Pair initial) {
 }
 
 #[test]
+fn statements_after_an_if_whose_arms_both_return_compile() {
+    compile(
+        "contract C() {
+            private function f(bool c) int {
+                int x;
+                if (c) { x = 1; return x; } else { return 2; }
+                return x;
+            }
+            function spend(bool c, int r) { require(f(c) == r); }
+        }",
+    )
+    .expect("the unreachable return is skipped");
+}
+
+#[test]
 fn branched_composite_return_moves_result_slots() {
     let output = compile(
         r#"

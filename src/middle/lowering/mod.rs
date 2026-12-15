@@ -267,6 +267,9 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 .stmts
                 .get(&statement)
                 .map(|&span| (self.file, span));
+            if self.all_returned(&self.vars) {
+                break;
+            }
             if self.vars.contains_key(&Var::Returned) {
                 let rest = &statements[position..];
                 return self.unless_returned(region, |this, arm| this.block(arm, rest));
