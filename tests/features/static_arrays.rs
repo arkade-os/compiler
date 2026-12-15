@@ -430,6 +430,12 @@ fn constant_indexes_past_a_machine_word_are_out_of_range() {
 }
 
 #[test]
+fn an_index_a_check_bounds_to_zero_compiles() {
+    compile("contract C() { function spend(int i, int[2] xs) { require(within(i, 0, 0)); require(xs[i] == 1); } }")
+        .expect("the read after a check that always fails is never reached");
+}
+
+#[test]
 fn unsized_array_types_are_rejected() {
     let error = compile(
         r#"

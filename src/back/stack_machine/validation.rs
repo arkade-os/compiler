@@ -335,10 +335,7 @@ impl Terms {
                     self.phi(cut[&condition], cut[&then], cut[&otherwise])
                 }
                 Term::Select(index, choices) => {
-                    // A bound of 0 fails its check first, so the one choice kept is never read.
-                    let reach = bounded
-                        .get(&index)
-                        .map_or(choices.len(), |&length| length.max(1));
+                    let reach = bounded.get(&index).map_or(choices.len(), |&length| length);
                     let choices = choices[..reach.min(choices.len())].iter();
                     let choices = choices.map(|choice| cut[choice]).collect();
                     self.select(cut[&index], choices)
@@ -507,7 +504,8 @@ impl Terms {
         outs.into_iter().map(out).collect()
     }
 
-    /// The index and length `term` checks for as `OP_WITHIN(index, 0, length)`.
+    /// The index and length `term` checks for as `OP_WITHIN(index, 0, length)`. A length of 0
+    /// fails its check first, so it counts as 1: the one choice kept is never read.
     fn within(&self, term: TermId) -> Option<(TermId, usize)> {
         let Term::Result(applied, 0) = self.terms[term] else {
             return None;
@@ -516,7 +514,7 @@ impl Terms {
             return None;
         };
         let bound = |term| self.literal(term).as_ref().and_then(as_index);
-        (bound(args[1])? == 0).then_some((args[0], bound(args[2])?))
+        (bound(args[1])? == 0).then_some((args[0], bound(args[2])?.max(1)))
     }
 
     /// `c` for an `if` on `c ? 1 : 0`, whose truth is that of `c`.
