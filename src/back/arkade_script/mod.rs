@@ -5,6 +5,8 @@ pub mod rules;
 #[cfg(test)]
 mod tests;
 
+use std::sync::LazyLock;
+
 use crate::back::stack_machine::{peephole, stack_layout, validation};
 use crate::back::stack_machine::{Block, Item, OVERFLOW};
 use crate::middle::ir::Function;
@@ -15,9 +17,12 @@ use crate::CompileOptions;
 #[cfg(test)]
 pub(crate) use crate::back::stack_machine::validation::equivalent;
 
+/// The rule tables indexed once for every block priced.
+static RULES: LazyLock<peephole::Index> = LazyLock::new(|| peephole::Index::new(rules::TABLES));
+
 /// A block's size in Arkade Script: its bytes after peephole.
-pub(crate) fn size_after_peephole(block: Block) -> usize {
-    stack_layout::size(&peephole::peephole(block, rules::TABLES))
+pub(crate) fn size_after_peephole(block: &[Item]) -> usize {
+    peephole::size_after(block, &RULES)
 }
 
 /// The Arkade Script for `function`, checked against it: the shortest order after peephole, or
@@ -54,12 +59,13 @@ pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Sc
 /// The shortest block after peephole that the validator accepts, peepholed, or [`OVERFLOW`] if
 /// every order overflows.
 pub(crate) fn cheapest(function: &Function, repush: bool) -> Result<Block, String> {
+    let facts = stack_layout::Facts::new(function);
     let mut rejected = None;
-    for block in shortest_first(function, repush, false)? {
+    for block in shortest_first(&facts, repush, false)? {
         match validation::checked_peak(function, &block) {
             // Over the stack limit, the retry with repush picks first.
             Ok(peak) if peak > MAX_STACK_ITEMS && !repush => return Ok(block),
-            Ok(_) => return Ok(slotted(function, repush, &block).unwrap_or(block)),
+            Ok(_) => return Ok(slotted(function, &facts, repush, &block).unwrap_or(block)),
             Err(error) => _ = rejected.get_or_insert(error),
         }
     }
@@ -69,7 +75,12 @@ pub(crate) fn cheapest(function: &Function, repush: bool) -> Result<Block, Strin
 /// A block shorter than `than` that an order keeping each variable in its slot gives and the
 /// validator accepts within the stack limit. These orders only add candidates: a failing one is
 /// skipped.
-fn slotted(function: &Function, repush: bool, than: &Block) -> Option<Block> {
+fn slotted(
+    function: &Function,
+    facts: &stack_layout::Facts,
+    repush: bool,
+    than: &Block,
+) -> Option<Block> {
     if !stack_layout::slots_apply(function) {
         return None;
     }
@@ -77,7 +88,7 @@ fn slotted(function: &Function, repush: bool, than: &Block) -> Option<Block> {
         validation::checked_peak(function, block).is_ok_and(|peak| peak <= MAX_STACK_ITEMS)
     };
     let size = stack_layout::size(than);
-    let blocks = shortest_first(function, repush, true).ok()?;
+    let blocks = shortest_first(facts, repush, true).ok()?;
     blocks
         .into_iter()
         .take_while(|block| stack_layout::size(block) < size)
@@ -85,12 +96,16 @@ fn slotted(function: &Function, repush: bool, than: &Block) -> Option<Block> {
 }
 
 /// The blocks the orders with or without `slots` give, peepholed, shortest first.
-fn shortest_first(function: &Function, repush: bool, slots: bool) -> Result<Vec<Block>, String> {
-    let choice = stack_layout::greedy_applies(function);
+fn shortest_first(
+    facts: &stack_layout::Facts,
+    repush: bool,
+    slots: bool,
+) -> Result<Vec<Block>, String> {
+    let choice = stack_layout::greedy_applies(facts);
     let strategies = stack_layout::strategies(repush);
     let mut blocks = Vec::new();
     for strategy in strategies.filter(|s| s.slots == slots && (choice || !s.greedy)) {
-        match stack_layout::schedule(function, strategy, &size_after_peephole) {
+        match facts.schedule(strategy, &size_after_peephole) {
             Err(error) if error == OVERFLOW || slots => continue,
             block => blocks.push(spread_signature_checks(peephole::peephole(
                 block?,

@@ -2,12 +2,9 @@
 //! The candidates and their costs follow solc:
 //! https://github.com/argotorg/solidity/blob/develop/libyul/backends/evm/StackLayoutGenerator.h
 
-use std::collections::{HashMap, HashSet};
 use std::mem;
-use std::rc::Rc;
 
-use super::count_uses;
-use super::{push_bytes, push_int, size, Result, Scheduler, Slot};
+use super::{push_bytes, push_int, size, ArmUses, Result, Scheduler, Slot};
 use crate::back::stack_machine::{Block, Item};
 use crate::middle::ir::{Def, InstId, InstKind, RegionId, ValueId};
 use crate::vm::Opcode;
@@ -40,12 +37,10 @@ pub(super) fn arm_layout(
     live: &dyn Fn(ValueId) -> bool,
 ) -> Vec<Joined> {
     let mut layout = Vec::new();
-    let mut kept = HashSet::new();
     let mut placed = vec![false; yields.len()];
     for &slot in stack {
         let joined = match slot {
-            Slot::Value(v) if live(v) && !kept.contains(&v) => {
-                kept.insert(v);
+            Slot::Value(v) if live(v) && !layout.contains(&Joined::LiveThrough(v)) => {
                 Joined::LiveThrough(v)
             }
             Slot::Value(v) => match (0..yields.len()).find(|&i| yields[i] == v && !placed[i]) {
@@ -76,12 +71,10 @@ pub(super) fn slotted_layout(
 ) -> Vec<Joined> {
     let results = arms[0].len();
     let mut layout = Vec::new();
-    let mut kept = HashSet::new();
     let mut placed = vec![false; results];
     for &slot in entry {
         let joined = match slot {
-            Slot::Value(v) if live(v) && !kept.contains(&v) => {
-                kept.insert(v);
+            Slot::Value(v) if live(v) && !layout.contains(&Joined::LiveThrough(v)) => {
                 Joined::LiveThrough(v)
             }
             Slot::Value(v) => {
@@ -111,26 +104,18 @@ impl Scheduler<'_> {
         out: &mut Block,
     ) -> Result {
         let inst = &self.function.insts[id];
-        let mut then_uses = HashMap::new();
-        count_uses(self.function, then, &mut then_uses);
-        let mut else_uses = HashMap::new();
-        count_uses(self.function, otherwise, &mut else_uses);
+        let touched = &self.facts.arm_uses[id.index()];
         // A constant used here and elsewhere is pushed once before the `if` rather than in each
         // place: one push plus a reach of at most 3 bytes per use.
-        let elsewhere = |value: &ValueId| {
-            let inside = then_uses.get(value).unwrap_or(&0) + else_uses.get(value).unwrap_or(&0);
-            let both = then_uses.contains_key(value) && else_uses.contains_key(value);
-            both || self.remaining.get(value).is_some_and(|&all| all > inside)
+        let elsewhere = |uses: &ArmUses| {
+            let both = uses.then > 0 && uses.otherwise > 0;
+            both || self.left(uses.value) > uses.then + uses.otherwise
         };
-        let mut shared: Vec<ValueId> = then_uses
-            .keys()
-            .chain(else_uses.keys())
-            .filter(|value| elsewhere(value))
-            .filter(|&&value| self.depth(value, self.stack.len()).is_none())
-            .copied()
+        let mut shared: Vec<ValueId> = (touched.iter())
+            .filter(|uses| elsewhere(uses))
+            .map(|uses| uses.value)
+            .filter(|&value| self.depth(value, self.stack.len()).is_none())
             .collect();
-        shared.sort_by_key(|value| value.index());
-        shared.dedup();
         // A table an arm selects from goes first element nearest the top, to be read in place.
         for arm in [then, otherwise] {
             for &inst in &self.function.regions[arm].insts {
@@ -158,44 +143,28 @@ impl Scheduler<'_> {
         }
         self.operands(&inst.args, out)?;
         self.stack.pop();
-        let without = |remaining: &HashMap<ValueId, usize>, uses: &HashMap<ValueId, usize>| {
-            let mut remaining = remaining.clone();
-            for (value, count) in uses {
-                *remaining.get_mut(value).expect("counted") -= count;
-            }
-            remaining
-        };
         // Only the values the arms use change in them; saving every count would cost each `if`
         // time linear in the function.
-        let touched: HashSet<ValueId> = then_uses.keys().chain(else_uses.keys()).copied().collect();
-        let before: HashMap<ValueId, usize> = touched
-            .iter()
-            .filter_map(|&v| Some((v, *self.remaining.get(&v)?)))
-            .collect();
-        let after = without(&without(&before, &then_uses), &else_uses);
-        let restore = |remaining: &mut HashMap<ValueId, usize>, from: &HashMap<ValueId, usize>| {
-            for value in &touched {
-                match from.get(value) {
-                    Some(&count) => remaining.insert(*value, count),
-                    None => remaining.remove(value),
-                };
-            }
-        };
+        let before: Vec<usize> = touched.iter().map(|uses| self.left(uses.value)).collect();
+        let after = |k: usize| before[k] - touched[k].then - touched[k].otherwise;
         let entry = self.stack.clone();
-        let on_entry: HashSet<Slot> = entry.iter().copied().collect();
+        let on_entry = |value: ValueId| entry.contains(&Slot::Value(value));
         let mut arms = Vec::new();
         // Opposite an arm that only yields, the other keeps what dies in it and writes its
         // results in place, as a variable updated in one arm.
         let empty = |arm: RegionId| self.function.regions[arm].insts.is_empty();
         let keeps = empty(then) != empty(otherwise);
-        for (arm, other) in [(then, &else_uses), (otherwise, &then_uses)] {
+        for arm in [then, otherwise] {
             self.stack = entry.clone();
-            restore(&mut self.remaining, &without(&before, other));
+            for (k, uses) in touched.iter().enumerate() {
+                let other = if arm == then {
+                    uses.otherwise
+                } else {
+                    uses.then
+                };
+                self.remaining[uses.value.index()] = before[k] - other;
+            }
             if self.hold_dying {
-                let count = |map: &HashMap<ValueId, usize>, v| map.get(&v).copied().unwrap_or(0);
-                let dying = before
-                    .keys()
-                    .filter(|&&v| count(&before, v) > 0 && count(&after, v) == 0);
                 // With slots, an element an insert in the arm writes over is written in place.
                 let function = self.function;
                 let insts = function.regions[arm]
@@ -203,14 +172,14 @@ impl Scheduler<'_> {
                     .iter()
                     .map(|&i| &function.insts[i]);
                 let inserts = insts.filter(|inst| self.slots && inst.kind == InstKind::Insert);
-                let overwritten: HashSet<ValueId> = inserts
+                let overwritten: Vec<ValueId> = inserts
                     .flat_map(|inst| inst.args[2..].iter().copied())
                     .collect();
-                let held = |v: &&ValueId| {
-                    on_entry.contains(&Slot::Value(**v)) && !overwritten.contains(*v)
-                };
-                for &v in dying.filter(held) {
-                    *self.remaining.get_mut(&v).expect("counted") += 1;
+                for (k, uses) in touched.iter().enumerate() {
+                    let dying = before[k] > 0 && after(k) == 0;
+                    if dying && on_entry(uses.value) && !overwritten.contains(&uses.value) {
+                        self.remaining[uses.value.index()] += 1;
+                    }
                 }
             }
             if keeps && !empty(arm) {
@@ -226,8 +195,8 @@ impl Scheduler<'_> {
                     Def::Param(..) => false,
                 };
                 for (at, &value) in function.regions[other].yields.iter().enumerate() {
-                    if on_entry.contains(&Slot::Value(value)) && !replaced(at, value) {
-                        *self.remaining.entry(value).or_default() += 1;
+                    if on_entry(value) && !replaced(at, value) {
+                        self.remaining[value.index()] += 1;
                     }
                 }
             }
@@ -241,8 +210,10 @@ impl Scheduler<'_> {
             let yields = self.function.regions[arm].yields.clone();
             arms.push((block, mem::take(&mut self.stack), yields));
         }
-        restore(&mut self.remaining, &after);
-        let live = |v: ValueId| self.remaining.get(&v).copied().unwrap_or(0) > 0;
+        for (k, uses) in touched.iter().enumerate() {
+            self.remaining[uses.value.index()] = after(k);
+        }
+        let live = |v: ValueId| self.left(v) > 0;
         let mut candidates: Vec<Vec<Joined>> = Vec::new();
         let slotted = self.slots.then(|| {
             let regions = &self.function.regions;
@@ -311,29 +282,18 @@ impl Scheduler<'_> {
         yields: &[ValueId],
         target: &[Joined],
     ) -> Result<Block> {
-        let rebuilt = self.rebuild(stack, yields, target)?;
-        Ok(match self.put_in_place(stack, &wanted(yields, target)) {
+        let wanted = wanted(yields, target);
+        let rebuilt = self.rebuild(stack, &wanted)?;
+        Ok(match self.put_in_place(stack, &wanted) {
             Some(put) if size(&put) < size(&rebuilt) => put,
             _ => rebuilt,
         })
     }
 
-    pub(super) fn rebuild(
-        &self,
-        stack: &[Slot],
-        yields: &[ValueId],
-        target: &[Joined],
-    ) -> Result<Block> {
-        let wanted: Vec<Option<ValueId>> = target
-            .iter()
-            .map(|slot| match *slot {
-                Joined::LiveThrough(v) => Some(v),
-                Joined::Result(i) => Some(yields[i]),
-                Joined::Junk => None,
-            })
-            .collect();
-        let wanted_values: HashSet<ValueId> = wanted.iter().flatten().copied().collect();
-        let needed = |v: ValueId| wanted_values.contains(&v);
+    /// Builds `wanted` on top of `stack` from its items and pushes, then removes the rest.
+    pub(super) fn rebuild(&self, stack: &[Slot], wanted: &[Option<ValueId>]) -> Result<Block> {
+        // Stacks at a join are short: a scan beats hashing them.
+        let needed = |v: ValueId| wanted.contains(&Some(v));
         let dead = |slot: Slot| match slot {
             Slot::Value(v) => !needed(v),
             Slot::Junk => true,
@@ -351,10 +311,11 @@ impl Scheduler<'_> {
         }
         let mut fitter = Scheduler {
             function: self.function,
-            remaining: HashMap::new(),
+            facts: self.facts,
+            remaining: Vec::new(),
             stack: stack.to_vec(),
             dfs: self.dfs,
-            nested: Rc::default(),
+            nest: false,
             protected: 0,
             estimating: false,
             spent: Vec::new(),
@@ -420,20 +381,18 @@ impl Scheduler<'_> {
     pub(super) fn put_in_place(&self, stack: &[Slot], wanted: &[Option<ValueId>]) -> Option<Block> {
         let mut stack = stack.to_vec();
         let mut out = Block::new();
-        let mut present: HashSet<Slot> = stack.iter().copied().collect();
         for &v in wanted.iter().flatten() {
-            if present.insert(Slot::Value(v)) {
+            if !stack.contains(&Slot::Value(v)) {
                 out.push(Item::Push(self.push_of(v)?));
                 stack.push(Slot::Value(v));
             }
         }
-        let wanted_values: HashSet<ValueId> = wanted.iter().flatten().copied().collect();
         let fits = |stack: &[Slot], at: usize| match wanted[at] {
             Some(v) => stack[at] == Slot::Value(v),
             None => true,
         };
         let unwanted = |slot: Slot| match slot {
-            Slot::Value(v) => !wanted_values.contains(&v),
+            Slot::Value(v) => !wanted.contains(&Some(v)),
             Slot::Junk => true,
         };
         while stack.len() > wanted.len() {

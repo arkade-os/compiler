@@ -2,6 +2,7 @@
 //! Maierhofer and Ertl, CC 1998: https://doi.org/10.1007/BFb0026432
 
 use std::collections::{HashMap, HashSet};
+use std::mem;
 
 use crate::middle::ir::{Def, Function, InstId, InstKind, RegionId, ValueId};
 use crate::vm::Opcode;
@@ -180,29 +181,15 @@ pub(super) fn count_uses(
     }
 }
 
-/// `region`'s instructions in DFS postorder from what nothing else in it uses, in source order,
-/// then from its yields, so each value is computed just before its first use.
-pub(crate) fn inst_order(function: &Function, region: RegionId, dfs: bool) -> Vec<InstId> {
-    if !dfs {
-        return function.regions[region].insts.clone();
-    }
-    let (needs, roots) = dependencies(function, region);
-    let mut ordered = Vec::with_capacity(function.regions[region].insts.len());
-    let mut visited = HashSet::new();
-    for root in roots {
-        postorder(root, &needs, &mut visited, &mut ordered);
-    }
-    ordered
-}
-
-/// The instructions of `region` each one needs computed first, and the roots: what nothing else
-/// in it uses, in source order, then what defines its yields.
+/// Records in `needs`, by instruction index, the instructions of `region` each of its own needs
+/// computed first, and returns its roots: what nothing else in it uses, in source order, then
+/// what defines its yields.
 pub(super) fn dependencies(
     function: &Function,
     region: RegionId,
-) -> (HashMap<InstId, Vec<InstId>>, Vec<InstId>) {
+    needs: &mut [Vec<InstId>],
+) -> Vec<InstId> {
     let insts = &function.regions[region].insts;
-    let mut needs: HashMap<InstId, Vec<InstId>> = HashMap::new();
     let mut used = HashSet::new();
     for &id in insts {
         let inst = &function.insts[id];
@@ -221,7 +208,7 @@ pub(super) fn dependencies(
             });
         let local: Vec<InstId> = local.collect();
         used.extend(local.iter().copied());
-        needs.insert(id, local);
+        needs[id.index()] = local;
     }
     let yields = function.regions[region].yields.iter();
     let yielded = yields.filter_map(|&value| match function.values[value].def {
@@ -229,25 +216,26 @@ pub(super) fn dependencies(
         _ => None,
     });
     let roots = insts.iter().copied().filter(|id| !used.contains(id));
-    (needs, roots.chain(yielded).collect())
+    roots.chain(yielded).collect()
 }
 
-/// Appends `root` and what it needs that is not `visited` yet, each after what it needs.
+/// Appends `root` and what it needs that is not `visited` yet, each after what it needs; both
+/// are by instruction index.
 pub(super) fn postorder(
     root: InstId,
-    needs: &HashMap<InstId, Vec<InstId>>,
-    visited: &mut HashSet<InstId>,
+    needs: &[Vec<InstId>],
+    visited: &mut [bool],
     ordered: &mut Vec<InstId>,
 ) {
     let mut stack = vec![(root, 0)];
     while let Some((id, next)) = stack.pop() {
-        if next == 0 && !visited.insert(id) {
+        if next == 0 && mem::replace(&mut visited[id.index()], true) {
             continue;
         }
-        match needs[&id].get(next) {
+        match needs[id.index()].get(next) {
             Some(&dep) => {
                 stack.push((id, next + 1));
-                if !visited.contains(&dep) {
+                if !visited[dep.index()] {
                     stack.push((dep, 0));
                 }
             }

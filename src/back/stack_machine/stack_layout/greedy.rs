@@ -5,10 +5,10 @@
 
 use std::collections::HashSet;
 
-use super::ordering::{dependencies, postorder};
-use super::{Result, Scheduler};
+use super::ordering::postorder;
+use super::{Facts, Result, Scheduler};
 use crate::back::stack_machine::Block;
-use crate::middle::ir::{Function, InstId, RegionId};
+use crate::middle::ir::{InstId, RegionId};
 
 /// The roots each step weighs, which bounds the work to this many trial schedules per root.
 const WINDOW: usize = 8;
@@ -21,13 +21,10 @@ const MAX_TRIAL: usize = 64;
 /// this the trials cost more time than the bytes they win.
 const MAX_INSTS: usize = 1024;
 
-/// Whether greedy may order `function` otherwise than DFS: some region has two roots to order.
-pub(crate) fn applies(function: &Function) -> bool {
-    function.insts.iter().count() <= MAX_INSTS
-        && function.regions.iter().any(|(region, _)| {
-            let roots = dependencies(function, region).1;
-            roots.iter().collect::<HashSet<_>>().len() > 1
-        })
+/// Whether greedy may order the function otherwise than DFS: some region has two roots to order.
+pub(crate) fn applies(facts: &Facts) -> bool {
+    facts.needs.len() <= MAX_INSTS
+        && (facts.roots.iter()).any(|roots| roots.iter().collect::<HashSet<_>>().len() > 1)
 }
 
 impl Scheduler<'_> {
@@ -38,27 +35,32 @@ impl Scheduler<'_> {
         region: RegionId,
         out: &mut Block,
     ) -> Result<Vec<InstId>> {
-        let (needs, roots) = dependencies(self.function, region);
+        let needs = &self.facts.needs;
+        let roots = &self.facts.roots[region.index()];
         let mut seen = HashSet::new();
-        let mut pending: Vec<InstId> = roots.into_iter().filter(|&r| seen.insert(r)).collect();
+        let mut pending: Vec<InstId> = roots.iter().copied().filter(|&r| seen.insert(r)).collect();
         // The arms of `if`s scheduled while weighing keep their fixed order, so the trials do
         // not multiply with each level of nesting.
         self.greedy = false;
-        let mut visited = HashSet::new();
+        let mut visited = vec![false; needs.len()];
         let mut rest = Vec::new();
         while let Some(&first) = pending.first() {
             if pending.len() == 1 {
-                postorder(first, &needs, &mut visited, &mut rest);
+                postorder(first, needs, &mut visited, &mut rest);
                 break;
             }
             let mut best: Option<(usize, usize, Scheduler, Block, Vec<InstId>)> = None;
             let mut failure = None;
-            let segments = pending.iter().take(WINDOW).map(|&root| {
+            let mut segments: Vec<(usize, Vec<InstId>)> = Vec::new();
+            for (at, &root) in pending.iter().take(WINDOW).enumerate() {
                 let mut segment = Vec::new();
-                postorder(root, &needs, &mut visited.clone(), &mut segment);
-                segment
-            });
-            let mut segments: Vec<(usize, Vec<InstId>)> = segments.enumerate().collect();
+                postorder(root, needs, &mut visited, &mut segment);
+                // Weighed, not scheduled: what it newly visited is all it visited.
+                for inst in &segment {
+                    visited[inst.index()] = false;
+                }
+                segments.push((at, segment));
+            }
             if segments
                 .iter()
                 .any(|(_, segment)| segment.len() <= MAX_TRIAL)
@@ -70,16 +72,11 @@ impl Scheduler<'_> {
             for (at, segment) in segments {
                 let mut trial = self.clone();
                 let mut block = Block::new();
-                let nested = trial.nested.clone();
-                let scheduled = segment
-                    .iter()
-                    .filter(|inst| !nested.contains(inst))
-                    .try_for_each(|&inst| trial.inst(inst, &mut block));
-                if let Err(error) = scheduled {
+                if let Err(error) = trial.insts(&segment, &mut block) {
                     failure.get_or_insert(error);
                     continue;
                 }
-                let cost = (self.cost)(block.clone());
+                let cost = (self.cost)(&block);
                 if best.as_ref().is_none_or(|(least, ..)| cost < *least) {
                     best = Some((cost, at, trial, block, segment));
                 }
@@ -90,7 +87,9 @@ impl Scheduler<'_> {
             pending.remove(at);
             *self = trial;
             out.extend(block);
-            visited.extend(segment);
+            for inst in segment {
+                visited[inst.index()] = true;
+            }
         }
         self.greedy = true;
         Ok(rest)

@@ -1,6 +1,5 @@
 //! Bringing operands to the top: copying, moving or repushing each, whichever is shorter.
 
-use std::collections::{HashMap, HashSet};
 use std::mem;
 
 use super::{push_bytes, push_int, Result, Scheduler, Slot};
@@ -15,7 +14,7 @@ impl Scheduler<'_> {
         let mut gathered = (self.clone(), Block::new());
         gathered.0.gather(id, &mut gathered.1)?;
         let mut placed = (self.clone(), Block::new());
-        let cost = |block: &Block| (self.cost)(block.clone());
+        let cost = |block: &Block| (self.cost)(block);
         if placed.0.in_place(id, &mut placed.1).is_ok() && cost(&placed.1) <= cost(&gathered.1) {
             gathered = placed;
         }
@@ -64,7 +63,7 @@ impl Scheduler<'_> {
         let (index, elements) = inst.args.split_first().expect("an index");
         let width = inst.results.len();
         if let Def::Result(def, _) = self.function.values[*index].def {
-            if self.nested.contains(&def) && self.depth(*index, self.stack.len()).is_none() {
+            if self.nested(def) && self.depth(*index, self.stack.len()).is_none() {
                 self.inst(def, out)?;
             }
         }
@@ -82,7 +81,7 @@ impl Scheduler<'_> {
                 &mut gathered.1,
             )?;
             let mut placed = (self.clone(), Block::new());
-            let cost = |block: &Block| (self.cost)(block.clone());
+            let cost = |block: &Block| (self.cost)(block);
             let lies =
                 placed
                     .0
@@ -167,11 +166,11 @@ impl Scheduler<'_> {
         let inst = &self.function.insts[id];
         let width = inst.results.len();
         let nested = |value: &ValueId| match self.function.values[*value].def {
-            Def::Result(def, _) => self.nested.contains(&def),
+            Def::Result(def, _) => self.nested(def),
             Def::Param(..) => false,
         };
         let skipped = |at: usize| {
-            self.remaining.get(&inst.results[at]).copied().unwrap_or(0) == 0
+            self.left(inst.results[at]) == 0
                 && !inst.args[1..].iter().skip(at).step_by(width).any(nested)
         };
         let mut live: Vec<usize> = (0..width).filter(|&at| !skipped(at)).collect();
@@ -196,10 +195,10 @@ impl Scheduler<'_> {
         for element in elements {
             *self
                 .remaining
-                .get_mut(element)
+                .get_mut(element.index())
                 .ok_or("a use was not counted")? -= 1;
         }
-        if !select && elements.iter().any(|element| self.remaining[element] > 0) {
+        if !select && elements.iter().any(|&element| self.left(element) > 0) {
             return Err("an element written in place is used later".to_string());
         }
         for (brought, &arg) in taken.iter().rev().enumerate() {
@@ -235,13 +234,7 @@ impl Scheduler<'_> {
             out.extend([push_int(stride), Item::Op(Opcode::Mul)]);
         }
         let live: Vec<usize> = (0..width)
-            .filter(|&at| {
-                width == 1
-                    || self
-                        .remaining
-                        .get(&inst.results[at])
-                        .is_some_and(|&n| n > 0)
-            })
+            .filter(|&at| width == 1 || self.left(inst.results[at]) > 0)
             .collect();
         let live = if live.is_empty() { vec![0] } else { live };
         for (read, &column) in live.iter().enumerate() {
@@ -307,19 +300,15 @@ impl Scheduler<'_> {
     /// Puts `args` on top in order. A large constant used again later is pushed first, so its
     /// copies come from below the operands.
     pub(super) fn operands(&mut self, args: &[ValueId], out: &mut Block) -> Result {
-        let mut later: HashMap<ValueId, usize> = HashMap::new();
-        for &arg in args {
-            *later.entry(arg).or_default() += 1;
-        }
-        let mut seen = HashSet::new();
-        for &arg in args {
-            let later = later.get_mut(&arg).expect("counted");
-            let uses = *later;
-            *later -= 1;
-            let first = !seen.insert(arg);
-            let kept = self.remaining.get(&arg).copied().unwrap_or(0) > uses;
-            let free = self.protected == 0;
-            if free && !first && kept && self.depth(arg, self.stack.len()).is_none() {
+        for (at, &arg) in args.iter().enumerate() {
+            // Kept past these operands, cheapest check first: each use here is not.
+            let kept = |taken: usize| self.left(arg) > taken;
+            if self.protected == 0
+                && kept(1)
+                && !args[..at].contains(&arg)
+                && kept(args[at..].iter().filter(|&&other| other == arg).count())
+                && self.depth(arg, self.stack.len()).is_none()
+            {
                 if let Some(push) = self.reusable_push(arg) {
                     out.push(Item::Push(push));
                     self.stack.push(Slot::Value(arg));
@@ -328,14 +317,14 @@ impl Scheduler<'_> {
         }
         for (taken, &arg) in args.iter().enumerate() {
             match self.function.values[arg].def {
-                Def::Result(def, 1..) if self.nested.contains(&def) => {}
-                Def::Result(def, _) if self.nested.contains(&def) => {
+                Def::Result(def, 1..) if self.nested(def) => {}
+                Def::Result(def, _) if self.nested(def) => {
                     self.protected += taken;
                     self.inst(def, out)?;
                     self.protected -= taken;
                     let function = self.function;
                     for &result in &function.insts[def].results {
-                        if self.remaining.get(&result).is_some_and(|&left| left > 0) {
+                        if self.left(result) > 0 {
                             self.spend(result)?;
                         }
                     }
@@ -356,10 +345,10 @@ impl Scheduler<'_> {
         opcode: Opcode,
         args: &[ValueId],
     ) -> Result<Vec<ValueId>> {
-        let reversed: Vec<ValueId> = args.iter().rev().copied().collect();
         if !opcode.is_commutative() || self.estimating {
             return Ok(args.to_vec());
         }
+        let reversed: Vec<ValueId> = args.iter().rev().copied().collect();
         Ok(match self.estimate(&reversed)? < self.estimate(args)? {
             true => reversed,
             false => args.to_vec(),
@@ -375,17 +364,19 @@ impl Scheduler<'_> {
         let fetched = self.operands(args, &mut block);
         self.estimating = false;
         for value in mem::take(&mut self.spent) {
-            *self.remaining.get_mut(&value).expect("spent") += 1;
+            self.remaining[value.index()] += 1;
         }
-        (self.stack, self.protected) = (stack, protected);
-        fetched.map(|()| (self.cost)(block))
+        // Restored into its own buffer, which keeps the room it grew.
+        self.stack.clone_from(&stack);
+        self.protected = protected;
+        fetched.map(|()| (self.cost)(&block))
     }
 
     /// Takes one use of `value`, returning the uses left.
     pub(super) fn spend(&mut self, value: ValueId) -> Result<usize> {
         let remaining = self
             .remaining
-            .get_mut(&value)
+            .get_mut(value.index())
             .ok_or("a use was not counted")?;
         *remaining -= 1;
         if self.estimating {
@@ -420,15 +411,17 @@ impl Scheduler<'_> {
     /// The top `taken` items are operands already brought, which stay where they are.
     pub(super) fn bring(&mut self, value: ValueId, taken: usize, out: &mut Block) -> Result {
         let last = self.spend(value)? == 0;
-        let push = self.push_of(value);
-        let cheap = |push: &&Push| {
+        let cheap = |push: &Push| {
             push_bytes(push) <= 2 || self.repush && !matches!(push, Push::Constructor(_))
         };
-        if let Some(push) = push.as_ref().filter(cheap) {
-            out.push(Item::Push(push.clone()));
-            self.stack.push(Slot::Value(value));
-            return Ok(());
-        }
+        let push = match self.push_of(value) {
+            Some(push) if cheap(&push) => {
+                out.push(Item::Push(push));
+                self.stack.push(Slot::Value(value));
+                return Ok(());
+            }
+            push => push,
+        };
         let skipped = taken + self.protected;
         let mut below = self.stack.iter().rev().skip(skipped);
         match below.position(|&slot| slot == Slot::Value(value)) {

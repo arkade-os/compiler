@@ -259,10 +259,15 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
                 assert_eq!(validate(function, &optimized), Ok(()), "{}", function.name);
                 let without = super::peephole::peephole(unmarked(&script), super::rules::TABLES);
                 assert_eq!(unmarked(&optimized), without, "{}", function.name);
-                let cost = |script| size(&super::peephole::peephole(script, super::rules::TABLES));
+                let cost = |script: &[Item]| {
+                    size(&super::peephole::peephole(
+                        script.to_vec(),
+                        super::rules::TABLES,
+                    ))
+                };
                 let costs = strategies(false).map(|strategy| schedule(function, strategy, &cost));
-                let costs = costs.map(|block| block.map(cost).expect("an order fails"));
-                assert_eq!(cost(script), costs.min().unwrap());
+                let costs = costs.map(|block| cost(&block.expect("an order fails")));
+                assert_eq!(cost(&script), costs.min().unwrap());
                 scheduled += 1;
             }
         }
@@ -281,7 +286,7 @@ fn source_order_wins_where_dfs_moves_a_read_before_another() {
             dfs,
             ..Strategy::default()
         };
-        size_after_peephole(schedule(spend(&module), strategy, &size_after_peephole).unwrap())
+        size_after_peephole(&schedule(spend(&module), strategy, &size_after_peephole).unwrap())
     };
     assert!(size(false) < size(true), "{} {}", size(false), size(true));
 }
@@ -377,20 +382,67 @@ fn the_peephole_rewrites_each_straight_run_of_the_tree() {
 }
 
 #[test]
+fn a_block_is_priced_at_the_bytes_its_peephole_leaves() {
+    fn pick(state: &mut u64, below: usize) -> usize {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        usize::try_from(*state % u64::try_from(below).unwrap()).unwrap()
+    }
+    fn block(state: &mut u64, depth: usize) -> Block {
+        let len = pick(state, 12);
+        (0..len).map(|_| item(state, depth)).collect()
+    }
+    fn item(state: &mut u64, depth: usize) -> Item {
+        let rules = super::rules::TABLES.iter().copied().flatten();
+        let mut opcodes: Vec<Opcode> = rules
+            .flat_map(|rule| rule.from.iter().chain(rule.to))
+            .copied()
+            .collect();
+        opcodes.extend([NotEqual0, Equal, Not, Verify, Add, False]);
+        let numbers = [
+            "-1", "0", "1", "2", "3", "4", "5", "16", "17", "+1", "01", "-0", "x",
+        ];
+        match pick(state, 20) {
+            0..=9 => Item::Op(opcodes[pick(state, opcodes.len())]),
+            10..=13 => int(numbers[pick(state, numbers.len())]),
+            14 => {
+                let bytes = [vec![], vec![0], vec![5], vec![0x81], vec![7; 32]];
+                let bytes = bytes[pick(state, bytes.len())].clone();
+                Item::Push(Push::Literal(Literal::Bytes(bytes)))
+            }
+            15 => Item::Push(Push::Constructor("c".to_string())),
+            16 => Item::GroupInput { field: None },
+            17 | 18 if depth < 2 => Item::If {
+                then: block(state, depth + 1),
+                otherwise: block(state, depth + 1),
+            },
+            _ => Item::Loc(None),
+        }
+    }
+    let mut state = 0x2545_f491_4f6c_dd1d;
+    for _ in 0..20_000 {
+        let block = block(&mut state, 0);
+        let peepholed = peephole(block.clone(), rules::TABLES);
+        assert_eq!(size_after_peephole(&block), size(&peepholed), "{block:?}");
+    }
+}
+
+#[test]
 fn dfs_order_computes_each_value_just_before_its_first_use() {
     let source = "contract C() { function spend(int a, int b) {
         int x = a * 2; require(b > 1); require(x > 3);
     } }";
     let sunk_module = module(source);
     let function = spend(&sunk_module);
+    let facts = stack_layout::Facts::new(function);
     let opcodes = |dfs| {
-        let order = stack_layout::inst_order(function, function.body, dfs);
-        let ops = order
-            .iter()
-            .filter_map(|&id| match function.insts[id].kind {
+        let ops = (facts.order(function.body, dfs).iter()).filter_map(|&id| {
+            match function.insts[id].kind {
                 InstKind::Op(opcode) => Some(opcode),
                 _ => None,
-            });
+            }
+        });
         ops.collect::<Vec<_>>()
     };
     let checks = [GreaterThan, Verify, GreaterThan, Verify];
@@ -402,8 +454,8 @@ fn dfs_order_computes_each_value_just_before_its_first_use() {
     } }";
     let guarded = module(source);
     let function = spend(&guarded);
-    let order = stack_layout::inst_order(function, function.body, true);
-    let kinds = order.iter().map(|&id| &function.insts[id].kind);
+    let facts = stack_layout::Facts::new(function);
+    let kinds = (facts.order(function.body, true).iter()).map(|&id| &function.insts[id].kind);
     let kinds: Vec<_> = kinds
         .filter(|kind| !matches!(kind, InstKind::Const(_)))
         .collect();

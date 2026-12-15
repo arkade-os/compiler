@@ -62,23 +62,37 @@ impl Op {
     pub(crate) fn min_size(&self, param_width: &dyn Fn(&str) -> usize) -> usize {
         match self {
             Op::Opcode(_) => 1,
-            Op::Push(value) => match value.strip_prefix("0x") {
-                // Of one-byte values, only 0x01…0x10 and 0x81 push as a single opcode.
-                Some(hex) if hex.len() == 2 => match u8::from_str_radix(hex, 16) {
-                    Ok(0x01..=0x10 | 0x81) => 1,
-                    _ => 2,
-                },
-                Some(hex) => data_push_size(hex.len() / 2),
-                None => match value.parse::<i64>() {
-                    Ok(-1..=16) => 1,
-                    Ok(number) => 1 + scriptnum_len(number),
-                    // The element limit rejects a longer push, so counting stops just past it.
-                    Err(_) => data_push_size(decimal_scriptnum_len(value, MAX_ELEMENT_SIZE)),
-                },
-            },
+            Op::Push(value) => push_min_size(value),
             Op::Param(name) => data_push_size(param_width(name)),
             Op::Contract { .. } => data_push_size(32),
         }
+    }
+}
+
+/// The fewest bytes a push of `value`, a number or `0x` bytes, takes.
+pub(crate) fn push_min_size(value: &str) -> usize {
+    match value.strip_prefix("0x") {
+        Some(hex) if hex.len() == 2 => match u8::from_str_radix(hex, 16) {
+            Ok(byte) => bytes_push_size(&[byte]),
+            Err(_) => 2,
+        },
+        Some(hex) => data_push_size(hex.len() / 2),
+        None => match value.parse::<i64>() {
+            Ok(-1..=16) => 1,
+            Ok(number) => 1 + scriptnum_len(number),
+            // The element limit rejects a longer push, so counting stops just past it.
+            Err(_) => data_push_size(decimal_scriptnum_len(value, MAX_ELEMENT_SIZE)),
+        },
+    }
+}
+
+/// The fewest bytes a push of `bytes` takes.
+pub(crate) fn bytes_push_size(bytes: &[u8]) -> usize {
+    match bytes {
+        // Of one-byte values, only 0x01…0x10 and 0x81 push as a single opcode.
+        [0x01..=0x10 | 0x81] => 1,
+        [_] => 2,
+        _ => data_push_size(bytes.len()),
     }
 }
 

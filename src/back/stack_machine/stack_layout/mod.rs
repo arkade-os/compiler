@@ -1,8 +1,7 @@
 //! Turns an inlined IR function into a stack machine `Block`: each instruction's operands are
 //! copied or moved to the top of the stack, and the arms of each `if` meet on one layout.
 
-use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::collections::HashMap;
 use std::result;
 
 use super::{Block, Item, Push, OVERFLOW};
@@ -19,13 +18,13 @@ mod ordering;
 mod shuffling;
 
 pub(crate) use greedy::applies as greedy_applies;
-use ordering::{count_uses, nestable};
-pub(crate) use ordering::{inst_order, slots_apply, strategies, Strategy};
+use ordering::{count_uses, dependencies, nestable, postorder};
+pub(crate) use ordering::{slots_apply, strategies, Strategy};
 
 pub(super) type Result<T = ()> = result::Result<T, String>;
 
 /// What a schedule costs; the scheduler keeps the cheapest.
-pub(crate) type SizeFn<'a> = &'a dyn Fn(Block) -> usize;
+pub(crate) type SizeFn<'a> = &'a dyn Fn(&[Item]) -> usize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Slot {
@@ -33,71 +32,160 @@ pub(super) enum Slot {
     Junk,
 }
 
+/// Schedules `function` in `strategy`; [`Facts::schedule`] schedules one in several.
 pub(crate) fn schedule(function: &Function, strategy: Strategy, cost: SizeFn) -> Result<Block> {
-    let mut uses = HashMap::new();
-    count_uses(function, function.body, &mut uses);
-    let nested = match strategy.nested {
-        true => nestable(function, &uses),
-        false => HashSet::new(),
-    };
-    let params = function
-        .params()
-        .iter()
-        .rev()
-        .map(|&v| Slot::Value(v))
-        .collect();
-    let mut scheduler = Scheduler {
-        function,
-        remaining: uses,
-        stack: params,
-        dfs: strategy.dfs,
-        nested: Rc::new(nested),
-        protected: 0,
-        estimating: false,
-        spent: Vec::new(),
-        hold_dying: strategy.hold_dying,
-        repush: strategy.repush,
-        greedy: strategy.greedy,
-        slots: strategy.slots,
-        floor: 0,
-        cost,
-    };
-    let mut out = Block::new();
-    let insts = match strategy.greedy {
-        true => scheduler.greedy_prefix(function.body, &mut out)?,
-        false => inst_order(function, function.body, strategy.dfs),
-    };
-    let (last, body) = match insts.split_last() {
-        Some((&last, body)) => (Some(last), body),
-        None => (None, &insts[..]),
-    };
-    for &inst in body {
-        if !scheduler.nested.contains(&inst) {
-            scheduler.inst(inst, &mut out)?;
+    Facts::new(function).schedule(strategy, cost)
+}
+
+/// What scheduling a function looks up, worked out once for every strategy rather than at each
+/// `if` of each order weighed.
+pub(crate) struct Facts<'a> {
+    function: &'a Function,
+    /// Each value's uses, by value index.
+    uses: Vec<usize>,
+    /// The values each `if`'s arms use, by instruction index, in value order.
+    arm_uses: Vec<Vec<ArmUses>>,
+    /// The instructions of its region each instruction needs computed first, by instruction
+    /// index.
+    needs: Vec<Vec<InstId>>,
+    /// Each region's roots, by region index, as `dependencies` gives them.
+    roots: Vec<Vec<InstId>>,
+    /// Each region's instructions in DFS postorder, by region index: see [`Facts::order`].
+    dfs_order: Vec<Vec<InstId>>,
+    /// Whether each instruction, by index, can be computed when its user takes its operands.
+    nestable: Vec<bool>,
+}
+
+/// A value an `if`'s arms use, with its uses in each.
+pub(super) struct ArmUses {
+    value: ValueId,
+    then: usize,
+    otherwise: usize,
+}
+
+impl<'a> Facts<'a> {
+    pub(crate) fn new(function: &'a Function) -> Facts<'a> {
+        let mut uses = HashMap::new();
+        count_uses(function, function.body, &mut uses);
+        let count =
+            |uses: &HashMap<ValueId, usize>, value: ValueId| uses.get(&value).copied().unwrap_or(0);
+        let arm_uses = function.insts.iter().map(|(_, inst)| {
+            let InstKind::If { then, otherwise } = inst.kind else {
+                return Vec::new();
+            };
+            let (mut in_then, mut in_else) = (HashMap::new(), HashMap::new());
+            count_uses(function, then, &mut in_then);
+            count_uses(function, otherwise, &mut in_else);
+            let mut values: Vec<ValueId> = in_then.keys().chain(in_else.keys()).copied().collect();
+            values.sort_by_key(|value| value.index());
+            values.dedup();
+            let arm_uses = values.into_iter().map(|value| ArmUses {
+                value,
+                then: count(&in_then, value),
+                otherwise: count(&in_else, value),
+            });
+            arm_uses.collect()
+        });
+        let insts = function.insts.iter().count();
+        let regions: Vec<RegionId> = function.regions.iter().map(|(region, _)| region).collect();
+        let mut needs = vec![Vec::new(); insts];
+        let roots: Vec<Vec<InstId>> = (regions.iter())
+            .map(|&region| dependencies(function, region, &mut needs))
+            .collect();
+        let dfs_order = regions.iter().map(|&region| {
+            let mut ordered = Vec::with_capacity(function.regions[region].insts.len());
+            let mut visited = vec![false; insts];
+            for &root in &roots[region.index()] {
+                postorder(root, &needs, &mut visited, &mut ordered);
+            }
+            ordered
+        });
+        let nestable = nestable(function, &uses);
+        Facts {
+            function,
+            uses: (function.values.iter())
+                .map(|(value, _)| count(&uses, value))
+                .collect(),
+            arm_uses: arm_uses.collect(),
+            dfs_order: dfs_order.collect(),
+            needs,
+            roots,
+            nestable: (function.insts.iter())
+                .map(|(inst, _)| nestable.contains(&inst))
+                .collect(),
         }
     }
-    let mut endings = Vec::new();
-    for end_on_check in [true, false] {
-        let mut ending = scheduler.clone();
-        let mut block = Block::new();
-        if ending.finish(last, end_on_check, &mut block)? {
-            endings.push(block);
+
+    /// `region`'s instructions in source order, or with `dfs` in DFS postorder from what nothing
+    /// else in it uses, in source order, then from its yields, so each value is computed just
+    /// before its first use.
+    pub(crate) fn order(&self, region: RegionId, dfs: bool) -> &[InstId] {
+        match dfs {
+            true => &self.dfs_order[region.index()],
+            false => &self.function.regions[region].insts,
         }
     }
-    let ending = endings.into_iter().min_by_key(|block| cost(block.clone()));
-    out.extend(ending.expect("the ending that verifies always applies"));
-    Ok(out)
+
+    /// Schedules the function in `strategy`.
+    pub(crate) fn schedule(&self, strategy: Strategy, cost: SizeFn) -> Result<Block> {
+        let function = self.function;
+        let params = function
+            .params()
+            .iter()
+            .rev()
+            .map(|&v| Slot::Value(v))
+            .collect();
+        let mut scheduler = Scheduler {
+            function,
+            facts: self,
+            remaining: self.uses.clone(),
+            stack: params,
+            dfs: strategy.dfs,
+            nest: strategy.nested,
+            protected: 0,
+            estimating: false,
+            spent: Vec::new(),
+            hold_dying: strategy.hold_dying,
+            repush: strategy.repush,
+            greedy: strategy.greedy,
+            slots: strategy.slots,
+            floor: 0,
+            cost,
+        };
+        let mut out = Block::new();
+        let insts = match strategy.greedy {
+            true => scheduler.greedy_prefix(function.body, &mut out)?,
+            false => self.order(function.body, strategy.dfs).to_vec(),
+        };
+        let (last, body) = match insts.split_last() {
+            Some((&last, body)) => (Some(last), body),
+            None => (None, &insts[..]),
+        };
+        scheduler.insts(body, &mut out)?;
+        let mut endings = Vec::new();
+        for end_on_check in [true, false] {
+            let mut ending = scheduler.clone();
+            let mut block = Block::new();
+            if ending.finish(last, end_on_check, &mut block)? {
+                endings.push(block);
+            }
+        }
+        let ending = endings.into_iter().min_by_key(|block| cost(block));
+        out.extend(ending.expect("the ending that verifies always applies"));
+        Ok(out)
+    }
 }
 
 #[derive(Clone)]
 pub(super) struct Scheduler<'a> {
     function: &'a Function,
-    /// Uses of each value not yet scheduled on this path.
-    remaining: HashMap<ValueId, usize>,
+    facts: &'a Facts<'a>,
+    /// Uses of each value not yet scheduled on this path, by value index.
+    remaining: Vec<usize>,
     stack: Vec<Slot>,
     dfs: bool,
-    /// Instructions computed when their user takes its operands.
-    nested: Rc<HashSet<InstId>>,
+    /// Whether what can be is computed when its user takes its operands.
+    nest: bool,
     /// Operands on top that an instruction computed for them must not move.
     protected: usize,
     /// Pricing an operand order, so nested operands keep theirs: trying both at every level
@@ -118,7 +206,7 @@ pub(super) struct Scheduler<'a> {
     cost: SizeFn<'a>,
 }
 
-impl Scheduler<'_> {
+impl<'a> Scheduler<'a> {
     /// Schedules the function's last instruction and empties the stack but for one true item:
     /// the last check's result, or `OP_1` after it. False if `end_on_check` does not apply.
     fn finish(
@@ -170,16 +258,32 @@ impl Scheduler<'_> {
     }
 
     fn region(&mut self, region: RegionId, out: &mut Block) -> Result {
-        let order = match self.greedy {
-            true => self.greedy_prefix(region, out)?,
-            false => inst_order(self.function, region, self.dfs),
-        };
-        for inst in order {
-            if !self.nested.contains(&inst) {
+        if self.greedy {
+            let order = self.greedy_prefix(region, out)?;
+            return self.insts(&order, out);
+        }
+        let facts = self.facts;
+        self.insts(facts.order(region, self.dfs), out)
+    }
+
+    /// Schedules `insts` in order but those computed where they are used.
+    fn insts(&mut self, insts: &[InstId], out: &mut Block) -> Result {
+        for &inst in insts {
+            if !self.nested(inst) {
                 self.inst(inst, out)?;
             }
         }
         Ok(())
+    }
+
+    /// Whether `inst` is computed when its user takes its operands.
+    fn nested(&self, inst: InstId) -> bool {
+        self.nest && self.facts.nestable[inst.index()]
+    }
+
+    /// Uses of `value` not yet scheduled on this path.
+    fn left(&self, value: ValueId) -> usize {
+        self.remaining.get(value.index()).copied().unwrap_or(0)
     }
 
     fn inst(&mut self, id: InstId, out: &mut Block) -> Result {
@@ -256,7 +360,7 @@ impl Scheduler<'_> {
 
     fn or_junk(&self, slot: Slot) -> Slot {
         match slot {
-            Slot::Value(v) if self.remaining.get(&v).copied().unwrap_or(0) > 0 => slot,
+            Slot::Value(v) if self.left(v) > 0 => slot,
             _ => Slot::Junk,
         }
     }
