@@ -61,6 +61,8 @@ contract GroupControl() {
 		{"control by id", asset.Packet{issuance(byId)}, controlId, ""},
 		{"control by group", asset.Packet{issuance(byGroup), transfer}, otherId, ""},
 		{"wrong control", asset.Packet{issuance(byId)}, otherId, "OP_EQUALVERIFY failed"},
+		{"wrong control txid", asset.Packet{issuance(byId)}, asset.AssetId{Txid: otherId.Txid, Index: controlId.Index}, "OP_EQUALVERIFY failed"},
+		{"wrong control gidx", asset.Packet{issuance(byId)}, asset.AssetId{Txid: controlId.Txid, Index: otherId.Index}, "OP_NUMEQUALVERIFY failed"},
 		{"no control", asset.Packet{issuance(nil)}, controlId, "OP_VERIFY failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -108,7 +110,7 @@ contract ComputedTxid() {
 	}
 	control := asset.AssetId{Txid: txid, Index: 2}
 	other := []byte("other")
-	// The literal check reads the control id field by field; the helper's id is compared whole.
+	// A wrong control id fails both controlIs checks, unless the helper's id is the control's.
 	for _, tc := range []struct {
 		name     string
 		preimage []byte
@@ -119,10 +121,12 @@ contract ComputedTxid() {
 	}{
 		{"computed ids", preimage, preimage, 2, control, ""},
 		{"wrong preimage", other, preimage, 2, control, "OP_VERIFY failed"},
-		{"wrong control txid", preimage, preimage, 2, asset.AssetId{Txid: chainhash.Hash{9}, Index: 2}, "OP_VERIFY failed"},
-		{"wrong control gidx", preimage, preimage, 2, asset.AssetId{Txid: txid, Index: 1}, "OP_VERIFY failed"},
+		{"wrong control txid", preimage, preimage, 2, asset.AssetId{Txid: chainhash.Hash{9}, Index: 2}, "OP_EQUALVERIFY failed"},
+		{"wrong control gidx", preimage, preimage, 2, asset.AssetId{Txid: txid, Index: 1}, "OP_NUMEQUALVERIFY failed"},
+		{"only the literal misses the control txid", preimage, other, 2, asset.AssetId{Txid: sha256.Sum256(other), Index: 2}, "OP_EQUALVERIFY failed"},
+		{"only the literal misses the control gidx", preimage, preimage, 1, asset.AssetId{Txid: txid, Index: 1}, "OP_NUMEQUALVERIFY failed"},
 		{"wrong helper txid", preimage, other, 2, control, "false stack entry"},
-		{"wrong helper gidx", preimage, preimage, 1, control, "false stack entry"},
+		{"wrong helper gidx", preimage, preimage, 1, control, "OP_NUMEQUALVERIFY failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			control, err := asset.NewAssetRefFromId(tc.control)

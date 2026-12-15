@@ -121,6 +121,17 @@ func TestCompiledEscrow(t *testing.T) {
 			)
 		})
 
+		t.Run("party A cannot be shorted of the surplus", func(t *testing.T) {
+			const surplus = int64(20_000)
+			requireVMResult(
+				t, attested(amount+surplus, oracleMsg[:], oracleKey, []*wire.TxOut{
+					{Value: amount, PkScript: p2trTo(partyBProgram)},
+					{Value: surplus - 1, PkScript: p2trTo(partyAProgram)},
+				}),
+				emulatorKey.PubKey(), "OP_VERIFY failed",
+			)
+		})
+
 		t.Run("a sub-dust surplus does not block the release", func(t *testing.T) {
 			requireVMResult(
 				t, attested(amount+100, oracleMsg[:], oracleKey, toPartyB),

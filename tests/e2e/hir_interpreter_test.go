@@ -97,7 +97,7 @@ func TestHIRInterpreterMatchesVM(t *testing.T) {
 					witness[input] = signArkadeSighash(t, unsigned, 0, fixedPrivateKey(hirKey(key)))
 				}
 			}
-			err := executeArkadeScripts(spending(witness), emulatorKey.PubKey())
+			_, err := executeArkadeScripts(spending(witness), emulatorKey.PubKey())
 			if vector.Accept && err != nil {
 				t.Errorf("the VM rejected, the interpreter accepted: %v\n%s", err, lines.Text())
 			}

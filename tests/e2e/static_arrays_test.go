@@ -77,8 +77,8 @@ func TestStaticArrays(t *testing.T) {
 			wantErr: "OP_VERIFY failed",
 		},
 		{
-			// A negative index isolates the lower bound check: without it,
-			// OP_PICK would fail on the negative depth rather than OP_VERIFY.
+			// Unchecked, index -1 picks a neighbouring stack item and fails the
+			// total check, not OP_VERIFY.
 			name:    "negative index fails the bound check",
 			index:   -1,
 			samples: [5]int64{1, 2, 3, 4, 5},

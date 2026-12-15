@@ -92,6 +92,12 @@ contract C() {
 			witness := arkadeScriptWitness(t, contract, arkadeScriptGroup(t, contract, name), map[string][]byte{
 				"expected.program": program, "expected.version": scriptInt(t, 1),
 			})
+			// When the version and the program both differ, the scheduler picks which check rejects:
+			// the version, but the program for a ScriptPubKey from the witness.
+			bothDiffer := "OP_NUMEQUALVERIFY failed"
+			if name == "supplied" {
+				bothDiffer = "OP_EQUALVERIFY failed"
+			}
 			for _, tc := range []struct {
 				name     string
 				pkScript []byte
@@ -101,8 +107,8 @@ contract C() {
 				{"same program v0", append([]byte{0x00, 0x20}, expectedProgram...), "OP_NUMEQUALVERIFY failed"},
 				{"same program v2", append([]byte{0x52, 0x20}, expectedProgram...), "OP_NUMEQUALVERIFY failed"},
 				{"wrong program v1", p2trTo(otherProgram), "OP_EQUALVERIFY failed"},
-				{"wrong program v0", append([]byte{0x00, 0x20}, otherProgram...), "OP_EQUALVERIFY failed"},
-				{"non-witness script", []byte{0x51}, "OP_EQUALVERIFY failed"},
+				{"wrong program v0", append([]byte{0x00, 0x20}, otherProgram...), bothDiffer},
+				{"non-witness script", []byte{0x51}, bothDiffer},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					wantErr := tc.wantErr
