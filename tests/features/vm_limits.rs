@@ -603,6 +603,18 @@ mod timed {
     use super::*;
 
     #[test]
+    fn nested_conditional_writes_in_a_loop_validate_without_doubling() {
+        let source = "contract Flags() { function spend(int x, bool[30] cs, bool[30] ds) {
+            bool ok = x > 0;
+            for (i, c) in cs { if (c) { if (ds[i]) { ok = false; } } }
+            require(!ok);
+        } }";
+        let started = Instant::now();
+        compile(source).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
     fn a_struct_doubling_at_each_level_is_rejected_without_expanding_it() {
         let mut source = String::from("struct S0 { int a; }\n");
         for level in 1..40 {

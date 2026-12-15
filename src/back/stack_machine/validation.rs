@@ -3,7 +3,7 @@
 //! Pnueli, Siegel and Singerman, TACAS 1998: https://doi.org/10.1007/BFb0054170
 //! Necula, PLDI 2000: https://doi.org/10.1145/349299.349314
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::result;
 
 use super::{Item, Push};
@@ -39,6 +39,8 @@ pub(crate) enum Term {
 pub(crate) struct Terms {
     terms: Arena<Term>,
     ids: HashMap<Term, TermId>,
+    /// The terms certain to be a minimal 0 or 1, decided once as each is built.
+    booleans: HashSet<TermId>,
 }
 
 impl Terms {
@@ -52,6 +54,9 @@ impl Terms {
         }
         let id = self.terms.alloc(term.clone());
         self.ids.insert(term, id);
+        if self.builds_boolean(id) {
+            self.booleans.insert(id);
+        }
         id
     }
 
@@ -362,6 +367,11 @@ impl Terms {
 
     /// Whether `term` is certain to be a minimal 0 or 1.
     fn boolean(&self, term: TermId) -> bool {
+        self.booleans.contains(&term)
+    }
+
+    /// Whether the newly built `term` is certain to be a minimal 0 or 1, given its operands.
+    fn builds_boolean(&self, term: TermId) -> bool {
         match self.terms[term] {
             Term::Result(applied, 0) => matches!(
                 self.terms[applied],
