@@ -134,15 +134,17 @@ impl Verifier<'_> {
                     !results.is_empty()
                         && !elements.is_empty()
                         && elements.len() % results.len() == 0
-                        && elements.chunks(results.len()).all(|row| row == results)
+                        && elements
+                            .chunks(results.len())
+                            .all(|row| fits(row, &results))
                 }
                 _ => false,
             },
             InstKind::Insert => match args.as_slice() {
                 [Ty::Int, element, elements @ ..] => {
                     !elements.is_empty()
-                        && elements.iter().all(|ty| ty == element)
-                        && results == elements
+                        && fits(elements, &results)
+                        && results.iter().all(|&result| fits(&[*element], &[result]))
                 }
                 _ => false,
             },

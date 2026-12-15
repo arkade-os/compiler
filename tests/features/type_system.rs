@@ -576,6 +576,19 @@ fn pubkeys_and_signatures_widen_to_bytes_in_bindings_and_arguments() {
 }
 
 #[test]
+fn a_pubkey_stored_as_bytes_widens_wherever_values_merge() {
+    for body in [
+        "bytes key = data; if (i > 0) { key = owner; } require(key == data);",
+        "bytes[2] keys = [data, data]; keys[i] = owner; require(keys[0] == data);",
+        "bytes[2] keys = [data, data]; keys[0] = owner; require(keys[i] == data);",
+    ] {
+        compile_ok(&format!(
+            "contract Widen(pubkey owner) {{ function spend(int i, bytes data) {{ {body} }} }}"
+        ));
+    }
+}
+
+#[test]
 fn signature_byte_casts_add_no_opcodes() {
     let asm = |value| {
         let output = common::compile_unoptimized(&format!(

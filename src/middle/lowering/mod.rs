@@ -530,8 +530,10 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 .extend(&then_leaves);
             self.function.regions[else_region]
                 .yields
-                .extend(else_leaves);
-            types.extend(then_leaves.iter().map(|&v| self.function.values[v].ty));
+                .extend(&else_leaves);
+            let ty = |value: ValueId| self.function.values[value].ty;
+            let joined = then_leaves.iter().zip(&else_leaves);
+            types.extend(joined.map(|(&a, &b)| ty(a).join(ty(b))));
         }
         for ty in types {
             let def = ir::Def::Result(branch, self.function.insts[branch].results.len());
@@ -666,10 +668,11 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         let mut updated = vec![Vec::new(); elements.len()];
         for (leaf, &new) in value.leaves().iter().enumerate() {
             let column: Vec<ValueId> = columns.iter().map(|leaves| leaves[leaf]).collect();
-            let ty = self.function.values[new].ty;
+            let ty = |value: ValueId| self.function.values[value].ty;
+            let types: Vec<Ty> = column.iter().map(|&old| ty(old).join(ty(new))).collect();
             let mut args = vec![index, new];
             args.extend(&column);
-            let inst = self.push(region, InstKind::Insert, args, &vec![ty; column.len()]);
+            let inst = self.push(region, InstKind::Insert, args, &types);
             let results = self.function.insts[inst].results.clone();
             for (element, result) in updated.iter_mut().zip(results) {
                 element.push(result);
@@ -1136,9 +1139,9 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         let index = self.bounded_index(region, index, elements.len(), array)?;
         let leaves: Vec<ValueId> = elements.iter().flat_map(Tree::leaves).collect();
         let width = elements[0].leaves().len();
-        let types: Vec<Ty> = (leaves[..width].iter())
-            .map(|&leaf| self.function.values[leaf].ty)
-            .collect();
+        let ty = |leaf: &ValueId| self.function.values[*leaf].ty;
+        let column = |at: usize| leaves[at..].iter().step_by(width).map(ty).reduce(Ty::join);
+        let types: Vec<Ty> = (0..width).map(|at| column(at).expect("a row")).collect();
         let param = |leaf: &ValueId| match self.function.values[*leaf].def {
             ir::Def::Param(_, at) => Some(at),
             ir::Def::Result(..) => None,

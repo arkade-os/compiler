@@ -220,4 +220,13 @@ impl Ty {
             Ty::Signature => "signature",
         }
     }
+
+    /// The type values of `self` and of `other` both fit: the same type, or else bytes.
+    pub(crate) fn join(self, other: Ty) -> Ty {
+        if self == other {
+            self
+        } else {
+            Ty::Bytes
+        }
+    }
 }
