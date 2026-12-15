@@ -2050,6 +2050,25 @@ contract Main(pubkey k, int n) {
 }
 
 #[test]
+fn a_literal_bound_to_a_base_parameter_keeps_its_member_reads() {
+    let base = "abstract contract Base(bytes data) { function spend(int n) { require(n <= data.length); } }";
+    let child = compile(&[
+        (
+            "child.ark",
+            "import \"base.ark\";\ncontract Child() is Base(0x010203) {}",
+        ),
+        ("base.ark", base),
+    ])
+    .unwrap();
+    let flat = compile(&[(
+        "flat.ark",
+        "contract Flat() { function spend(int n) { bytes data = 0x010203; require(n <= data.length); } }",
+    )])
+    .unwrap();
+    assert_eq!(arkade_asm(&child, "spend"), arkade_asm(&flat, "spend"));
+}
+
+#[test]
 fn a_base_parameter_passed_to_a_child_contract_takes_the_extender_binding() {
     let p2pk = "contract P2PK(pubkey owner) { function spend(signature s) { require(checkSig(s, owner)); } }";
     let base = "import \"p2pk.ark\";

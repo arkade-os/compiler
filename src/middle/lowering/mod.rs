@@ -869,17 +869,19 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             Res::Def(def) => match self.program.defs[def].kind {
                 DefKind::Parameter => {
                     let bound = self.derived().and_then(|i| i.bindings.get(&def));
-                    let def = match bound {
-                        Some(Binding::Parameter(own)) => *own,
-                        Some(Binding::Value(value)) => {
-                            let ty = scalar_ty(&self.program.def_ty(def))?;
-                            return Ok(Tree::Leaf(self.constant(region, value, ty)?));
-                        }
-                        None => def,
-                    };
-                    let (leaves, used) = self.constructor_leaves(region, def, &place.segments)?;
-                    projected = used;
-                    leaves
+                    if let Some(Binding::Value(value)) = bound {
+                        let ty = scalar_ty(&self.program.def_ty(def))?;
+                        Tree::Leaf(self.constant(region, value, ty)?)
+                    } else {
+                        let def = match bound {
+                            Some(Binding::Parameter(own)) => *own,
+                            _ => def,
+                        };
+                        let (leaves, used) =
+                            self.constructor_leaves(region, def, &place.segments)?;
+                        projected = used;
+                        leaves
+                    }
                 }
                 DefKind::Constant => {
                     let ty = scalar_ty(&self.program.def_ty(def))?;
