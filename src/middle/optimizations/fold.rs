@@ -156,7 +156,10 @@ impl Folder {
             Literal::Bytes(_) => return None,
         };
         match kind {
-            InstKind::Select => Some(args.get(1 + at * width..1 + (at + 1) * width)?.to_vec()),
+            InstKind::Select => {
+                let start = at.checked_mul(width)?.checked_add(1)?;
+                Some(args.get(start..start.checked_add(width)?)?.to_vec())
+            }
             _ => {
                 let mut elements = args[2..].to_vec();
                 *elements.get_mut(at)? = args[1];

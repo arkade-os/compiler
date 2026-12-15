@@ -418,6 +418,18 @@ contract Bounds() {
 }
 
 #[test]
+fn constant_indexes_past_a_machine_word_are_out_of_range() {
+    for source in [
+        "contract C() { function spend(int[3] xs) { int i = 18446744073709551615; require(xs[i] == 1); } }",
+        "struct P { int x; int y; }
+         contract C() { function spend(P[3] ps) { int i = 9223372036854775808; require(ps[i].x == 1); } }",
+    ] {
+        let error = compile(source).expect_err(source).to_string();
+        assert!(error.contains("out of range"), "unexpected error: {error}");
+    }
+}
+
+#[test]
 fn unsized_array_types_are_rejected() {
     let error = compile(
         r#"
