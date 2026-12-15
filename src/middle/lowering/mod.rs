@@ -1218,6 +1218,8 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         match &self.body.exprs[expr] {
             Expr::Literal(text) => text.parse().ok(),
             Expr::Path(place) if place.segments.is_empty() => match place.res {
+                // A loop value names its element in place, which the body may have rewritten.
+                Res::Local(local) if self.aliases.contains_key(&local) => None,
                 Res::Local(local) => {
                     let Some(Some(Tree::Leaf(value))) = self.vars.get(&Var::Local(local)) else {
                         return None;

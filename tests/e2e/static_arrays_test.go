@@ -280,6 +280,41 @@ contract Writes() {
 	}
 }
 
+// A loop value used as an index reads the element the body wrote, not the one the loop started with.
+func TestLoopValuesIndexWhatTheBodyWrote(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "alias.ark")
+	err := os.WriteFile(source, []byte(`
+contract Alias() {
+    function spend(int x) {
+        int[2] arr = [0, 0];
+        int[3] other = [10, 20, 30];
+        for (i, v) in arr { arr[i] = 2; require(other[v] == x); }
+    }
+}`), 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract := compileArtifact(t, source)
+	serverKey, emulatorKey := fixedPrivateKey(1), fixedPrivateKey(2)
+	group := arkadeScriptGroup(t, contract, "spend")
+	instance := instantiateGroup(t, contract, "spend", nil, serverKey.PubKey(), emulatorKey.PubKey())
+	deployment := fundingTx(instance.pkScript, 10_000)
+	for _, tc := range []struct {
+		name    string
+		x       int64
+		wantErr string
+	}{
+		{"written element", 30, ""},
+		{"element before the write", 10, "OP_NUMEQUALVERIFY failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := map[string][]byte{"x": scriptInt(t, tc.x)}
+			spend := spendingPSBTWithWitness(t, deployment, instance, 10_000, instance.pkScript, arkadeScriptWitness(t, contract, group, values))
+			requireVMResult(t, spend, emulatorKey.PubKey(), tc.wantErr)
+		})
+	}
+}
+
 // A loop whose body writes its iterable reads elements in place, yet checks its index when the
 // loop starts, so a spend that reads no element still fails on a bad index.
 func TestInPlaceLoopsCheckTheirIndexAtEntry(t *testing.T) {
