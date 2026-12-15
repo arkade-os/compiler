@@ -493,6 +493,19 @@ fn a_constructor_parameter_past_the_vm_stack_limit_does_not_compile() {
 }
 
 #[test]
+fn a_constructor_value_is_not_pushed_at_each_read_to_fit_the_stack() {
+    // 999 pushes of `owner` would fit the stack, but as 32-byte keys they pass the script size
+    // limit, which counts a `pubkey` as its shortest push.
+    let source = "contract C(pubkey owner) { function spend(pubkey[999] keys) {
+        for (i, k) in keys { require(k != owner); } } }";
+    let error = compile_error(source);
+    assert!(
+        error.contains("stack items, above the VM limit of 1000"),
+        "{error}"
+    );
+}
+
+#[test]
 fn a_huge_declared_length_is_rejected_without_expanding_it() {
     let check = "require(checkSig(s, owner));";
     for (source, expected) in [

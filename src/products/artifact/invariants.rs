@@ -15,7 +15,8 @@ pub(crate) fn violations(output: &ContractJson) -> Vec<ValidationError> {
         issues.push(ValidationError::NoSpendGroups);
     }
 
-    // Every placeholder but `<CONTRACT:...>` in an Arkade Script names a constructor input leaf.
+    // Every placeholder but `<CONTRACT:...>` in an Arkade Script names a constructor input leaf,
+    // and an optimized script pushes each at most once.
     let placeholders: Result<HashSet<_>, _> = output
         .parameters
         .iter()
@@ -28,6 +29,11 @@ pub(crate) fn violations(output: &ContractJson) -> Vec<ValidationError> {
             Err(error) => vec![Err(error)],
         })
         .collect();
+    let optimized = output
+        .compiler
+        .as_ref()
+        .and_then(|compiler| compiler.options)
+        .is_some_and(|options| options.optimize);
 
     for group in &output.functions {
         let name = || group.name.clone();
@@ -48,6 +54,7 @@ pub(crate) fn violations(output: &ContractJson) -> Vec<ValidationError> {
                     continue;
                 }
             };
+            let mut pushed = HashSet::new();
             if arkade
                 .asm
                 .iter()
@@ -56,7 +63,7 @@ pub(crate) fn violations(output: &ContractJson) -> Vec<ValidationError> {
                         && token.ends_with('>')
                         && !token.starts_with("<CONTRACT:")
                 })
-                .any(|token| !placeholders.contains(token))
+                .any(|token| !placeholders.contains(token) || optimized && !pushed.insert(token))
             {
                 issues.push(ValidationError::InvalidPlaceholder { group: name() });
             }
@@ -112,15 +119,19 @@ mod tests {
             output.functions[0].arkade.as_ref().unwrap().asm,
             ["<values.0>", "<limit>", "OP_GREATERTHAN"]
         );
-        for (placeholders, valid) in [
-            (["<values.0>", "<limit>"], true),
-            (["<limit>", "<limit>"], true),
-            (["<unknown>", "<limit>"], false),
+        for (placeholders, optimize, valid) in [
+            (["<values.0>", "<limit>"], true, true),
+            (["<limit>", "<limit>"], true, false),
+            (["<limit>", "<limit>"], false, true),
+            (["<unknown>", "<limit>"], false, false),
         ] {
             let mut output = output.clone();
+            let compiler = output.compiler.as_mut().unwrap();
+            compiler.options.as_mut().unwrap().optimize = optimize;
             let asm = &mut output.functions[0].arkade.as_mut().unwrap().asm;
             asm.splice(..2, placeholders.into_iter().map(String::from));
-            assert_eq!(violations(&output).is_empty(), valid, "{placeholders:?}");
+            let result = violations(&output).is_empty();
+            assert_eq!(result, valid, "{placeholders:?} optimize: {optimize}");
         }
     }
 

@@ -257,10 +257,13 @@ impl Scheduler<'_> {
         Ok(())
     }
 
-    /// The push of a constant worth keeping on the stack for its later uses.
+    /// The push of a constant worth keeping on the stack for its later uses. A constructor value
+    /// is kept even under `repush`: the script size check counts a variable-width one as its
+    /// shortest push, so it could not see what a push at each use adds.
     pub(super) fn reusable_push(&self, value: ValueId) -> Option<Push> {
         let push = self.push_of(value)?;
-        (!self.repush && push_bytes(&push) > 2).then_some(push)
+        let repushed = self.repush && !matches!(push, Push::Constructor(_));
+        (!repushed && push_bytes(&push) > 2).then_some(push)
     }
 
     /// The push that makes `value`, if a constant defines it.
@@ -402,7 +405,9 @@ impl Scheduler<'_> {
     pub(super) fn bring(&mut self, value: ValueId, taken: usize, out: &mut Block) -> Result {
         let last = self.spend(value)? == 0;
         let push = self.push_of(value);
-        let cheap = |push: &&Push| push_bytes(push) <= 2 || self.repush;
+        let cheap = |push: &&Push| {
+            push_bytes(push) <= 2 || self.repush && !matches!(push, Push::Constructor(_))
+        };
         if let Some(push) = push.as_ref().filter(cheap) {
             out.push(Item::Push(push.clone()));
             self.stack.push(Slot::Value(value));

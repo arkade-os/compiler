@@ -15,7 +15,8 @@ pub(crate) struct Strategy {
     /// A value that dies in an `if` stays until the join rather than moving out in one arm, so
     /// the arms leave the stack below their results alike.
     pub(crate) hold_dying: bool,
-    /// Every constant is pushed at each use, which no copy of it then holds the stack for.
+    /// Every constant but a constructor value is pushed at each use, which no copy of it then
+    /// holds the stack for.
     pub(crate) repush: bool,
     /// Roots are taken cheapest first from the stack at hand rather than in source order.
     pub(crate) greedy: bool,
