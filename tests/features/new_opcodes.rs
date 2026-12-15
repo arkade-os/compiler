@@ -289,7 +289,8 @@ fn proof_paths_can_be_runtime_bytes() {
     )
     .expect("runtime paths compile");
     let asm = arkade_asm(&output, "spend");
-    assert_eq!(asm.matches("OP_INSPECTINTENTMESSAGE").count(), 2, "{asm}");
+    assert!(asm.contains("OP_INSPECTINTENTMESSAGE OP_NIP"), "{asm}");
+    assert!(asm.contains("OP_INSPECTINTENTMESSAGE OP_VERIFY"), "{asm}");
     assert!(!asm.contains("0x"), "paths come from the stack: {asm}");
 
     let output = compile(
