@@ -625,6 +625,69 @@ fn an_arm_writes_variables_updated_in_it_in_place() {
 }
 
 #[test]
+fn an_unused_result_is_dropped_in_an_arm_that_took_from_its_stack() {
+    let source = "contract C() { function spend(int a, int b, int c, bytes32 x) {
+        if (c > 0) { require(a == b); require(tx.inputs[0].outpoint.txid == x); }
+    } }";
+    let module = module(source);
+    for bits in 0..16 {
+        let strategy = Strategy {
+            dfs: bits & 1 != 0,
+            nested: bits & 2 != 0,
+            hold_dying: bits & 4 != 0,
+            repush: bits & 8 != 0,
+            greedy: false,
+            slots: true,
+        };
+        let block = schedule(spend(&module), strategy, &size_after_peephole).expect("schedules");
+        validate(spend(&module), &block).expect("validates");
+    }
+}
+
+#[test]
+fn the_arms_of_an_if_meet_with_each_variable_in_its_slot() {
+    let source = "contract C() { function spend(int a, int b) {
+        int x = a + 1; int y = a + 2; int z = a + 3;
+        if (a > 0) { x = y + b; y = x * 2; } else { z = x - b; }
+        if (a > 1) { y = z + b; z = y * 2; } else { x = y - b; }
+        require(x != 1); require(y != 2); require(z != 3);
+    } }";
+    let module = module(source);
+    let script = compile(spend(&module), CompileOptions::default())
+        .unwrap()
+        .block;
+    let expected = "OP_DUP OP_1ADD OP_OVER OP_2 OP_ADD OP_2 OP_PICK OP_3 OP_ADD OP_3 OP_PICK OP_0 \
+        OP_GREATERTHAN OP_IF OP_OVER OP_5 OP_PICK OP_ADD OP_DUP OP_2 OP_MUL OP_2 OP_PUT OP_2 OP_PUT \
+        OP_ELSE OP_2 OP_PICK OP_5 OP_PICK OP_SUB OP_NIP OP_ENDIF OP_3 OP_ROLL OP_1 OP_GREATERTHAN \
+        OP_IF OP_DUP OP_4 OP_PICK OP_ADD OP_DUP OP_2 OP_MUL OP_1 OP_PUT OP_1 OP_PUT OP_ELSE OP_OVER \
+        OP_4 OP_PICK OP_SUB OP_2 OP_PUT OP_ENDIF OP_ROT OP_1 OP_NUMNOTEQUAL OP_VERIFY OP_SWAP OP_2 \
+        OP_NUMNOTEQUAL OP_VERIFY OP_3 OP_NUMNOTEQUAL OP_NIP";
+    assert_eq!(print(&script), expected);
+}
+
+#[test]
+fn a_field_of_an_array_of_structs_is_read_and_written_where_it_lies() {
+    let read = "struct T { int p; int q; } contract C() { function spend(T[4] ts, int i, int v) {
+        require(ts[i].q > v);
+    } }";
+    let write = "struct T { int p; int q; } contract C() { function spend(T[4] ts, int i, int v) {
+        ts[i].q = v; require(ts[0].q + ts[1].q + ts[2].q + ts[3].q > 9);
+    } }";
+    let read_in_place = "OP_8 OP_PICK OP_0 OP_4 OP_WITHIN OP_VERIFY OP_DROP OP_7 OP_ROLL OP_2 \
+        OP_MUL OP_PICK OP_8 OP_ROLL OP_GREATERTHAN OP_VERIFY OP_2DROP OP_2DROP OP_2DROP OP_DROP OP_1";
+    let write_in_place = "OP_8 OP_PICK OP_0 OP_4 OP_WITHIN OP_VERIFY OP_DROP OP_8 OP_ROLL OP_8 \
+        OP_ROLL OP_2 OP_MUL OP_PUT OP_ROT OP_ADD OP_3 OP_ROLL OP_ADD OP_4 OP_ROLL OP_ADD OP_9 \
+        OP_GREATERTHAN OP_NIP OP_NIP OP_NIP";
+    for (source, expected) in [(read, read_in_place), (write, write_in_place)] {
+        let module = module(source);
+        let script = compile(spend(&module), CompileOptions::default())
+            .unwrap()
+            .block;
+        assert_eq!(print(&script), expected);
+    }
+}
+
+#[test]
 fn an_arm_writes_constants_into_the_variables_it_sets() {
     let source = "contract C() { function spend(int a, int b, int c, int d) {
         int r = a; int s = b;

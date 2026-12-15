@@ -54,11 +54,44 @@ pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Sc
 /// The shortest block after peephole that the validator accepts, peepholed, or [`OVERFLOW`] if
 /// every order overflows.
 pub(crate) fn cheapest(function: &Function, repush: bool) -> Result<Block, String> {
-    let mut blocks = Vec::new();
+    let mut rejected = None;
+    for block in shortest_first(function, repush, false)? {
+        match validation::checked_peak(function, &block) {
+            // Over the stack limit, the retry with repush picks first.
+            Ok(peak) if peak > MAX_STACK_ITEMS && !repush => return Ok(block),
+            Ok(_) => return Ok(slotted(function, repush, &block).unwrap_or(block)),
+            Err(error) => _ = rejected.get_or_insert(error),
+        }
+    }
+    Err(rejected.unwrap_or_else(|| OVERFLOW.to_string()))
+}
+
+/// A block shorter than `than` that an order keeping each variable in its slot gives and the
+/// validator accepts within the stack limit. These orders only add candidates: a failing one is
+/// skipped.
+fn slotted(function: &Function, repush: bool, than: &Block) -> Option<Block> {
+    if !stack_layout::slots_apply(function) {
+        return None;
+    }
+    let fits = |block: &Block| {
+        validation::checked_peak(function, block).is_ok_and(|peak| peak <= MAX_STACK_ITEMS)
+    };
+    let size = stack_layout::size(than);
+    let blocks = shortest_first(function, repush, true).ok()?;
+    blocks
+        .into_iter()
+        .take_while(|block| stack_layout::size(block) < size)
+        .find(fits)
+}
+
+/// The blocks the orders with or without `slots` give, peepholed, shortest first.
+fn shortest_first(function: &Function, repush: bool, slots: bool) -> Result<Vec<Block>, String> {
     let choice = stack_layout::greedy_applies(function);
-    for strategy in stack_layout::strategies(repush).filter(|s| choice || !s.greedy) {
+    let strategies = stack_layout::strategies(repush);
+    let mut blocks = Vec::new();
+    for strategy in strategies.filter(|s| s.slots == slots && (choice || !s.greedy)) {
         match stack_layout::schedule(function, strategy, &size_after_peephole) {
-            Err(error) if error == OVERFLOW => continue,
+            Err(error) if error == OVERFLOW || slots => continue,
             block => blocks.push(spread_signature_checks(peephole::peephole(
                 block?,
                 rules::TABLES,
@@ -66,14 +99,7 @@ pub(crate) fn cheapest(function: &Function, repush: bool) -> Result<Block, Strin
         }
     }
     blocks.sort_by_key(|block| stack_layout::size(block));
-    let mut rejected = None;
-    for block in blocks {
-        match validation::checked_peak(function, &block) {
-            Ok(_) => return Ok(block),
-            Err(error) => _ = rejected.get_or_insert(error),
-        }
-    }
-    Err(rejected.unwrap_or_else(|| OVERFLOW.to_string()))
+    Ok(blocks)
 }
 
 /// `block` with its last `OP_CHECKSIGVERIFY`s, along a path that runs the most, turned back into

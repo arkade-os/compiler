@@ -67,6 +67,41 @@ pub(super) fn arm_layout(
     layout
 }
 
+/// The `entry` stack with each result where a value an arm yields for it lies, as a variable
+/// either arm assigns keeps its slot, and the other results on top.
+pub(super) fn slotted_layout(
+    entry: &[Slot],
+    arms: [&[ValueId]; 2],
+    live: &dyn Fn(ValueId) -> bool,
+) -> Vec<Joined> {
+    let results = arms[0].len();
+    let mut layout = Vec::new();
+    let mut kept = HashSet::new();
+    let mut placed = vec![false; results];
+    for &slot in entry {
+        let joined = match slot {
+            Slot::Value(v) if live(v) && !kept.contains(&v) => {
+                kept.insert(v);
+                Joined::LiveThrough(v)
+            }
+            Slot::Value(v) => {
+                let yielded = |i: usize| !placed[i] && arms.iter().any(|yields| yields[i] == v);
+                match (0..results).find(|&i| yielded(i)) {
+                    Some(i) => {
+                        placed[i] = true;
+                        Joined::Result(i)
+                    }
+                    None => Joined::Junk,
+                }
+            }
+            Slot::Junk => Joined::Junk,
+        };
+        layout.push(joined);
+    }
+    layout.extend((0..results).filter(|&i| !placed[i]).map(Joined::Result));
+    layout
+}
+
 impl Scheduler<'_> {
     pub(super) fn schedule_if(
         &mut self,
@@ -161,7 +196,20 @@ impl Scheduler<'_> {
                 let dying = before
                     .keys()
                     .filter(|&&v| count(&before, v) > 0 && count(&after, v) == 0);
-                for &v in dying.filter(|&&v| on_entry.contains(&Slot::Value(v))) {
+                // With slots, an element an insert in the arm writes over is written in place.
+                let function = self.function;
+                let insts = function.regions[arm]
+                    .insts
+                    .iter()
+                    .map(|&i| &function.insts[i]);
+                let inserts = insts.filter(|inst| self.slots && inst.kind == InstKind::Insert);
+                let overwritten: HashSet<ValueId> = inserts
+                    .flat_map(|inst| inst.args[2..].iter().copied())
+                    .collect();
+                let held = |v: &&ValueId| {
+                    on_entry.contains(&Slot::Value(**v)) && !overwritten.contains(*v)
+                };
+                for &v in dying.filter(held) {
                     *self.remaining.get_mut(&v).expect("counted") += 1;
                 }
             }
@@ -184,15 +232,29 @@ impl Scheduler<'_> {
                 }
             }
             let mut block = Block::new();
+            let floor = match self.slots {
+                true => mem::replace(&mut self.floor, entry.len()),
+                false => self.floor,
+            };
             self.region(arm, &mut block)?;
+            self.floor = floor;
             let yields = self.function.regions[arm].yields.clone();
             arms.push((block, mem::take(&mut self.stack), yields));
         }
         restore(&mut self.remaining, &after);
         let live = |v: ValueId| self.remaining.get(&v).copied().unwrap_or(0) > 0;
         let mut candidates: Vec<Vec<Joined>> = Vec::new();
-        for (_, stack, yields) in &arms {
-            let mut natural = arm_layout(stack, yields, &live);
+        let slotted = self.slots.then(|| {
+            let regions = &self.function.regions;
+            let yields = [&regions[then].yields[..], &regions[otherwise].yields[..]];
+            slotted_layout(&entry, yields, &live)
+        });
+        let ends = arms
+            .iter()
+            .map(|(_, stack, yields)| arm_layout(stack, yields, &live));
+        for mut natural in ends.chain(slotted) {
+            // With slots, the arms may also meet on the junk they got, dropped once after.
+            let whole = self.slots.then(|| natural.clone());
             while natural.last() == Some(&Joined::Junk) {
                 natural.pop();
             }
@@ -201,7 +263,7 @@ impl Scheduler<'_> {
                 .copied()
                 .filter(|&slot| slot != Joined::Junk)
                 .collect();
-            for candidate in [natural, compact] {
+            for candidate in [natural, compact].into_iter().chain(whole) {
                 if !candidates.contains(&candidate) {
                     candidates.push(candidate);
                 }
@@ -299,6 +361,8 @@ impl Scheduler<'_> {
             hold_dying: false,
             repush: self.repush,
             greedy: false,
+            slots: false,
+            floor: 0,
             cost: self.cost,
         };
         let mut out = Block::new();

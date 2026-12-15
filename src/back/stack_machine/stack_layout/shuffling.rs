@@ -206,17 +206,33 @@ impl Scheduler<'_> {
             self.bring(arg, brought, out)?;
         }
         let above = taken.len();
-        let lies = |from: usize| {
-            elements.iter().enumerate().all(|(k, &element)| {
-                let slot = self.stack.len().checked_sub(above + from + k + 1);
-                slot.is_some_and(|slot| self.stack[slot] == Slot::Value(element))
-            })
-        };
-        let from = (0..self.stack.len()).find(|&from| lies(from));
-        let from = from.ok_or("the elements do not lie in order")?;
         let width = if select { inst.results.len() } else { 1 };
-        if width > 1 {
-            out.extend([push_int(width), Item::Op(Opcode::Mul)]);
+        // Each row lies `stride` items below the one before it; with slots, a column of an array
+        // of structs lies further apart than its width.
+        let depth = |from: usize, stride: usize, k: usize| from + k / width * stride + k % width;
+        let holds = |at: usize, element: ValueId| {
+            let slot = self.stack.len().checked_sub(above + at + 1);
+            slot.is_some_and(|slot| self.stack[slot] == Slot::Value(element))
+        };
+        let lies = |from: usize, stride: usize| {
+            let mut elements = elements.iter().enumerate();
+            elements.all(|(k, &element)| holds(depth(from, stride, k), element))
+        };
+        let strides = |from: usize| -> Vec<usize> {
+            match elements.get(width) {
+                Some(&next) if self.slots => (from + width..self.stack.len())
+                    .filter(|&at| holds(at, next))
+                    .map(|at| at - from)
+                    .collect(),
+                _ => vec![width],
+            }
+        };
+        let placed = (0..self.stack.len())
+            .filter(|&from| holds(from, elements[0]))
+            .find_map(|from| Some((from, strides(from).into_iter().find(|&s| lies(from, s))?)));
+        let (from, stride) = placed.ok_or("the elements do not lie in order")?;
+        if stride > 1 {
+            out.extend([push_int(stride), Item::Op(Opcode::Mul)]);
         }
         let live: Vec<usize> = (0..width)
             .filter(|&at| {
@@ -244,7 +260,7 @@ impl Scheduler<'_> {
         }
         self.stack.truncate(self.stack.len() - above);
         for (k, _) in elements.iter().enumerate() {
-            let slot = self.stack.len() - 1 - from - k;
+            let slot = self.stack.len() - 1 - depth(from, stride, k);
             self.stack[slot] = match select {
                 true => self.or_junk(self.stack[slot]),
                 false => Slot::Value(inst.results[k]),

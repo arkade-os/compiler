@@ -20,6 +20,10 @@ pub(crate) struct Strategy {
     pub(crate) repush: bool,
     /// Roots are taken cheapest first from the stack at hand rather than in source order.
     pub(crate) greedy: bool,
+    /// Each variable keeps its slot: the arms of an `if` may also meet with each result where
+    /// the value it replaces lies, an element of an array of structs is read and written where
+    /// it lies, and an element an insert writes over is not held.
+    pub(crate) slots: bool,
 }
 
 impl Strategy {
@@ -30,6 +34,7 @@ impl Strategy {
         hold_dying: true,
         repush: false,
         greedy: false,
+        slots: false,
     };
 }
 
@@ -40,6 +45,7 @@ pub(crate) fn strategies(repush: bool) -> impl Iterator<Item = Strategy> {
         hold_dying: bits & 4 != 0,
         repush,
         greedy: false,
+        slots: false,
     });
     let greedy = (0..4).map(move |bits| Strategy {
         dfs: true,
@@ -47,8 +53,29 @@ pub(crate) fn strategies(repush: bool) -> impl Iterator<Item = Strategy> {
         hold_dying: bits & 2 != 0,
         repush,
         greedy: true,
+        slots: false,
     });
-    fixed.chain(greedy)
+    // ponytail: of the orders with slots, only the one most often shortest, for compile time; the
+    // others rarely save more. Add them if compile time allows.
+    let slotted = Strategy {
+        nested: true,
+        hold_dying: true,
+        repush,
+        slots: true,
+        ..Strategy::default()
+    };
+    fixed.chain(greedy).chain([slotted])
+}
+
+/// Whether keeping each variable in its slot may change how `function` is ordered: only at an
+/// `if`, or where an element is read or written at a runtime index.
+pub(crate) fn slots_apply(function: &Function) -> bool {
+    function.insts.iter().any(|(_, inst)| {
+        matches!(
+            inst.kind,
+            InstKind::If { .. } | InstKind::Select | InstKind::Insert
+        )
+    })
 }
 
 /// Opcodes whose used results one opcode in the same region takes once, in order and in a row.

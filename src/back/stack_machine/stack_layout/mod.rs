@@ -20,7 +20,7 @@ mod shuffling;
 
 pub(crate) use greedy::applies as greedy_applies;
 use ordering::{count_uses, nestable};
-pub(crate) use ordering::{inst_order, strategies, Strategy};
+pub(crate) use ordering::{inst_order, slots_apply, strategies, Strategy};
 
 pub(super) type Result<T = ()> = result::Result<T, String>;
 
@@ -58,6 +58,8 @@ pub(crate) fn schedule(function: &Function, strategy: Strategy, cost: SizeFn) ->
         hold_dying: strategy.hold_dying,
         repush: strategy.repush,
         greedy: strategy.greedy,
+        slots: strategy.slots,
+        floor: 0,
         cost,
     };
     let mut out = Block::new();
@@ -106,6 +108,13 @@ pub(super) struct Scheduler<'a> {
     hold_dying: bool,
     repush: bool,
     greedy: bool,
+    slots: bool,
+    /// The items under which nothing is dropped: an arm leaves what it got for the join. Results
+    /// are pushed above it.
+    // ponytail: a height lowered only as results are pushed, so it can still cover a result pushed
+    // before the arm takes an item from under it; an order that fails on that is skipped. Lowering
+    // it at each take under it would make it exact.
+    floor: usize,
     cost: SizeFn<'a>,
 }
 
@@ -239,6 +248,7 @@ impl Scheduler<'_> {
 
     /// Pushes `results`, all at once as an opcode does, then drops any unused one on top.
     fn define(&mut self, results: &[ValueId], out: &mut Block) {
+        self.floor = self.floor.min(self.stack.len());
         self.stack
             .extend(results.iter().map(|&value| Slot::Value(value)));
         self.drop_dead(out);
@@ -253,7 +263,7 @@ impl Scheduler<'_> {
 
     fn drop_dead(&mut self, out: &mut Block) {
         while let Some(&top) = self.stack.last() {
-            if self.or_junk(top) != Slot::Junk {
+            if self.or_junk(top) != Slot::Junk || self.stack.len() <= self.floor {
                 break;
             }
             self.stack.pop();
