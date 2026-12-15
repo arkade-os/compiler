@@ -78,13 +78,22 @@ pub(crate) fn cheapest(function: &Function, repush: bool) -> Result<Block, Strin
 
 /// `block` with its last `OP_CHECKSIGVERIFY`s, along a path that runs the most, turned back into
 /// `OP_CHECKSIG OP_VERIFY` while a path runs more than the default compute limits allow: they cap
-/// the two opcodes separately, so spreading the checks across both fits twice as many.
-fn spread_signature_checks(mut block: Block) -> Block {
+/// the two opcodes separately, so spreading the checks across both fits twice as many. A block
+/// whose every path cannot fit both caps is kept as it is.
+fn spread_signature_checks(block: Block) -> Block {
     // ponytail: unoptimized scripts never fuse, so they fit only the `OP_CHECKSIG` cap; fusing
     // their `OP_CHECKSIG OP_VERIFY`s while that cap is exceeded would lift it.
     let fused = Opcode::CheckSigVerify;
-    while most_runs(&block, fused) > DEFAULT_SIGNATURE_CHECKS && unfuse_last(&mut block) {}
-    block
+    if most_runs(&block, fused) <= DEFAULT_SIGNATURE_CHECKS {
+        return block;
+    }
+    let mut spread = block.clone();
+    while most_runs(&spread, fused) > DEFAULT_SIGNATURE_CHECKS && unfuse_last(&mut spread) {}
+    let fits = |opcode| most_runs(&spread, opcode) <= DEFAULT_SIGNATURE_CHECKS;
+    match fits(fused) && fits(Opcode::CheckSig) {
+        true => spread,
+        false => block,
+    }
 }
 
 /// The most times one path through `block` runs `opcode`.

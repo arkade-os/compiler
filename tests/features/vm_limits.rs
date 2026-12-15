@@ -25,6 +25,17 @@ fn signature_checks_spread_across_the_default_compute_limits() {
     assert_eq!(runs("OP_CHECKSIG") + runs("OP_CHECKSIGVERIFY"), 60);
     assert!(runs("OP_CHECKSIG") <= 50, "{asm:?}");
     assert!(runs("OP_CHECKSIGVERIFY") <= 50, "{asm:?}");
+
+    // 101 checks fit neither split, so every check stays fused but the last.
+    let output = compile(
+        "contract C() { function spend(signature[101] s, pubkey[101] k) {
+            for (i) in 0..101 { require(checkSig(s[i], k[i])); }
+        } }",
+    )
+    .unwrap();
+    let asm = &output.functions[0].arkade.as_ref().unwrap().asm;
+    let runs = |opcode: &str| asm.iter().filter(|token| *token == opcode).count();
+    assert_eq!((runs("OP_CHECKSIG"), runs("OP_CHECKSIGVERIFY")), (1, 100));
 }
 
 #[test]
