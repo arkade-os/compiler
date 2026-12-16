@@ -71,7 +71,7 @@ A test is not part of its contract: the contract's artifact, its spend groups, l
 
 - It may extend any contract that is not a library or a test contract, abstract or not; only a test contract may extend a contract that is not abstract. The other [`is` rules](modules.md#extending) apply: the file imports each base directly, and each base's parameters are bound exactly once.
 - It inherits its bases' constants and helpers as a contract inherits an abstract contract's, and no spend group: its test artifact lists only its tests.
-- A base left unbound is bound by the test contract's own parameters, which are the test artifact's `constructorInputs`.
+- A base's array and struct parameters bind to array and struct literals as its scalars bind to literals, as in `is Limits([1, 2], Policy { cap: 5, fee: 1 })`, so a test contract can give a base's whole state in source. A base left unbound is bound by the test contract's own parameters, which are the test artifact's `constructorInputs`.
 - It cannot be the entry of a normal compile, which fails with an error that names `--tests`, and it cannot be instantiated with `new`. Only a test contract may import a file that declares one.
 
 ## Visibility

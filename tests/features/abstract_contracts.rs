@@ -2097,3 +2097,218 @@ abstract contract Base(pubkey ownerPk) {
         );
     }
 }
+
+const LITERAL_BASE: &str = "struct Policy { int cap; int fee; }
+struct Bag { int[2] xs; Policy p; }
+abstract contract Base(int[2] limits, Policy policy, pubkey[2] keys, Bag bag, Policy[2] ps, int[3][2] grid) {
+  function spend(int amount, int i) {
+    require(amount <= limits[0] + limits[1]);
+    require(amount <= policy.cap);
+    require(amount != limits[i]);
+    require(amount <= bag.xs[1] + bag.p.fee + ps[1].cap + grid[2][1]);
+    require(amount != grid[i][0]);
+  }
+  function exit(signature a, signature b) tapscript {
+    require(older(grid[1][1]));
+    require(checkMultisig([keys[0], keys[1]], [a, b]));
+  }
+}";
+
+const KEY_1: &str = "0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+const KEY_2: &str = "0xc6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+
+/// A contract binding `LITERAL_BASE` to `args`.
+fn literal_child(args: &str) -> Result<ContractJson, String> {
+    let child = format!("import \"base.ark\";\ncontract Child() is Base({args}) {{}}");
+    compile(&[("child.ark", &child), ("base.ark", LITERAL_BASE)])
+}
+
+/// `LITERAL_BASE`'s arguments, with `policy` and `keys` as given.
+fn literal_args(policy: &str, keys: &str) -> String {
+    format!(
+        "[1, 2], {policy}, {keys}, Bag {{ xs: [3, 4], p: Policy {{ cap: 5, fee: 6 }} }}, \
+         [Policy {{ cap: 7, fee: 8 }}, {{ cap: 9, fee: 10 }}], [[11, 12], [13, 144], [15, 16]]"
+    )
+}
+
+#[test]
+fn array_and_struct_literal_arguments_read_as_if_written_in_place() {
+    let args = literal_args("{ fee: 1, cap: 5 }", &format!("[{KEY_1}, {KEY_2}]"));
+    let child = literal_child(&args).unwrap();
+    assert!(child.parameters.is_empty());
+    let flat = format!(
+        "struct Policy {{ int cap; int fee; }}
+struct Bag {{ int[2] xs; Policy p; }}
+contract Flat() {{
+  const pubkey K1 = {KEY_1};
+  const pubkey K2 = {KEY_2};
+  function spend(int amount, int i) {{
+    int[2] limits = [1, 2];
+    Policy policy = Policy {{ cap: 5, fee: 1 }};
+    Bag bag = Bag {{ xs: [3, 4], p: Policy {{ cap: 5, fee: 6 }} }};
+    Policy[2] ps = [Policy {{ cap: 7, fee: 8 }}, Policy {{ cap: 9, fee: 10 }}];
+    int[3][2] grid = [[11, 12], [13, 144], [15, 16]];
+    require(amount <= limits[0] + limits[1]);
+    require(amount <= policy.cap);
+    require(amount != limits[i]);
+    require(amount <= bag.xs[1] + bag.p.fee + ps[1].cap + grid[2][1]);
+    require(amount != grid[i][0]);
+  }}
+  function exit(signature a, signature b) tapscript {{
+    require(older(144));
+    require(checkMultisig([K1, K2], [a, b]));
+  }}
+}}"
+    );
+    let flat = compile(&[("flat.ark", &flat)]).unwrap();
+    let spend = arkade_asm(&child, "spend");
+    assert_eq!(spend, arkade_asm(&flat, "spend"));
+    // A runtime index into a bound array keeps its bounds check.
+    assert_eq!(spend.matches("OP_WITHIN OP_VERIFY").count(), 2, "{spend}");
+    assert_eq!(
+        leaf_asm(&child, "exit", "exit"),
+        leaf_asm(&flat, "exit", "exit")
+    );
+    assert_eq!(
+        leaf_asm(&child, "exit", "exit"),
+        format!("144 OP_CHECKSEQUENCEVERIFY OP_DROP {KEY_1} OP_CHECKSIGVERIFY {KEY_2} OP_CHECKSIG")
+    );
+}
+
+#[test]
+fn a_bound_element_or_field_meets_the_checks_of_the_builtins_it_reaches() {
+    let base = "struct W { int window; bytes msg; }
+abstract contract B(int[2] windows, W w, pubkey k, AssetId id) {
+  function renew() { requireRenewal(windows[1]); }
+  function renew2() { requireRenewal(w.window); }
+  function sign(signature s) { require(checkSigFromStack(s, k, w.msg)); }
+  function has() { require(tx.outputs[0].assets.has(id)); }
+}";
+    let message = format!("0x{}", "cd".repeat(32));
+    let txid = format!("0x{}", "ab".repeat(32));
+    let key = format!("0x02{}", &KEY_1[2..]);
+    let main = |windows: &str, window: &str, msg: &str, gidx: &str| {
+        format!(
+            "import \"b.ark\"; contract M() is B([{windows}], W {{ window: {window}, msg: {msg} }}, \
+             {key}, AssetId {{ txid: {txid}, gidx: {gidx} }}) {{}}"
+        )
+    };
+    let compiled = |main: &str| compile(&[("main.ark", main), ("b.ark", base)]);
+    compiled(&main("1, 2", "3", &message, "1")).unwrap();
+    for (main, expected) in [
+        (
+            main("1, 0", "3", &message, "1"),
+            "b.ark: validation error: line 3, column 37: requireRenewal window must be at least 1, got 0",
+        ),
+        (
+            main("1, 2", "0", &message, "1"),
+            "b.ark: validation error: line 4, column 38: requireRenewal window must be at least 1, got 0",
+        ),
+        (
+            main("1, 2", "3", "0x01", "1"),
+            "b.ark: validation error: line 5, column 40: checkSigFromStack message must be 32 bytes, got 1",
+        ),
+        (
+            main("1, 2", "3", &message, "70000"),
+            "base 'B' argument 'id.gidx' is 70000, out of the asset id gidx range 0..65535",
+        ),
+    ] {
+        let error = compiled(&main).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+    // A tapscript key read from a bound array has its width checked, where the leaf uses it.
+    let args = literal_args("Policy { cap: 5, fee: 1 }", &format!("[{KEY_1}, {key}]"));
+    let error = literal_child(&args).unwrap_err();
+    assert!(
+        error.starts_with("base.ark: ")
+            && error.contains(&format!(
+                "key {key} is 33 bytes; tapscript keys are 32-byte"
+            )),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_array_or_struct_argument_names_the_part_that_does_not_bind() {
+    let keys = format!("[{KEY_1}, {KEY_2}]");
+    let policy = "Policy { cap: 5, fee: 1 }";
+    for (args, wrong, expected) in [
+        (
+            literal_args(policy, &keys).replacen("[1, 2]", "[1, 2, 3]", 1),
+            "[1, 2, 3]",
+            "base 'Base' argument 'limits' expects int[2], got int[3]",
+        ),
+        (
+            literal_args(policy, &keys).replacen("[1, 2]", "[1, true]", 1),
+            "true",
+            "base 'Base' argument 'limits[1]' expects int, got bool",
+        ),
+        (
+            literal_args("Policy { cap: 0x05, fee: 1 }", &keys),
+            "0x05",
+            "base 'Base' argument 'policy.cap' expects int, got bytes",
+        ),
+        (
+            literal_args("Policy { cap: 5 }", &keys),
+            "Policy { cap: 5 }",
+            "base 'Base' argument 'policy' is missing the field 'fee'",
+        ),
+        (
+            literal_args("Policy { cap: 5, fee: 1, tip: 2 }", &keys),
+            "2",
+            "base 'Base' argument 'policy' has no field 'tip'",
+        ),
+        (
+            literal_args("Policy { cap: 5, cap: 6, fee: 1 }", &keys),
+            "6",
+            "base 'Base' argument 'policy' sets the field 'cap' twice",
+        ),
+        (
+            literal_args("Polcy { cap: 5, fee: 1 }", &keys),
+            "Polcy { cap: 5, fee: 1 }",
+            "unknown type 'Polcy'; import its defining file",
+        ),
+        (
+            literal_args("[5, 1]", &keys),
+            "[5, 1]",
+            "base 'Base' argument 'policy' expects Policy, got int[2]",
+        ),
+        (
+            literal_args(policy, "[1, 2]"),
+            "1",
+            "base 'Base' argument 'keys[0]' expects pubkey, got int",
+        ),
+        (
+            literal_args(policy, &keys).replacen("{ cap: 9, fee: 10 }", "{ cap: 9, fee: o }", 1),
+            "o",
+            "base 'Base' argument 'ps[1].fee' must be a constant or a literal; only a whole \
+             argument can be a constructor parameter",
+        ),
+        (
+            literal_args(policy, &keys).replacen("[13, 144]", "[13, tx.inputs[0].value]", 1),
+            "tx.inputs[0].value",
+            "base 'Base' argument 'grid[1][1]' must be a constant or a literal; only a whole \
+             argument can be a constructor parameter",
+        ),
+        (
+            "[1, 2]".to_string(),
+            "Base",
+            "base 'Base' expects 6 arguments, got 1",
+        ),
+    ] {
+        let child = format!("import \"base.ark\";\ncontract Child(int o) is Base({args}) {{}}");
+        let sources = files(&[("child.ark", &child), ("base.ark", LITERAL_BASE)]);
+        let [error]: [_; 1] = check("child.ark", &sources).try_into().unwrap();
+        assert_eq!(error.message, expected);
+        let span = error.span.unwrap();
+        assert_eq!(&child[span.start..span.end], wrong, "{expected}");
+    }
+    // An unnamed struct literal binds only a struct.
+    let base = "abstract contract B(int n) { function f(int a) { require(a == n); } }";
+    let main = "import \"b.ark\"; contract M() is B({ cap: 1 }) {}";
+    let error = compile(&[("main.ark", main), ("b.ark", base)]).unwrap_err();
+    assert!(
+        error.contains("base 'B' argument 'n' expects int, got a struct literal"),
+        "{error}"
+    );
+}

@@ -14,7 +14,7 @@ use crate::front::program::body::{
 };
 use crate::front::program::body::{StmtId, Target};
 use crate::front::program::ty::Ty as HirTy;
-use crate::front::program::{Binding, DefId, DefKind, Derived, FileId, Program};
+use crate::front::program::{self, Binding, DefId, DefKind, Derived, FileId, Program};
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{group_io_source, GroupIOSource, Segment};
 use crate::front::types::typeck::Types;
@@ -902,9 +902,14 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             Res::Def(def) => match self.program.defs[def].kind {
                 DefKind::Parameter => {
                     let bound = self.derived().and_then(|i| i.bindings.get(&def));
-                    if let Some(Binding::Value(value)) = bound {
-                        let ty = scalar_ty(&self.program.def_ty(def))?;
-                        Tree::Leaf(self.constant(region, value, ty)?)
+                    if let Some(Binding::Value(literal)) = bound {
+                        let (scalars, used) =
+                            bound_scalars(self.program, def, literal, &place.segments)?;
+                        projected = used;
+                        let values = (scalars.leaves().into_iter())
+                            .map(|(text, ty)| self.constant(region, text, ty))
+                            .collect::<Result<Vec<_>>>()?;
+                        scalars.refill(&mut values.into_iter())
                     } else {
                         let def = match bound {
                             Some(Binding::Parameter(own)) => *own,
@@ -1413,6 +1418,44 @@ where
         };
     }
     Ok(tree)
+}
+
+/// The scalars of `literal`, which the instance binds the parameter `def` to, each with its type,
+/// under the constant indexes and fields `segments` start with, and how many of those it follows.
+fn bound_scalars<'l>(
+    program: &Program,
+    def: DefId,
+    literal: &'l program::Literal,
+    segments: &[Segment],
+) -> Result<(Tree<(&'l str, Ty)>, usize)> {
+    let (literal, used) = literal.follow(segments);
+    let layout = leaf_types(program, &program.def_ty(def))?;
+    let layout = subtree(&layout, &segments[..used])?;
+    Ok((laid_out(literal, layout)?, used))
+}
+
+/// `literal`'s scalars laid out as `layout`, each with its type there.
+fn laid_out<'l>(literal: &'l program::Literal, layout: &Tree<Ty>) -> Result<Tree<(&'l str, Ty)>> {
+    let part = |segment: Segment, layout| match literal.part(&segment) {
+        Some(part) => laid_out(part, layout),
+        None => unsupported("a literal that is not of its parameter's type"),
+    };
+    Ok(match layout {
+        Tree::Leaf(ty) => match literal.scalar() {
+            Some(text) => Tree::Leaf((text, *ty)),
+            None => return unsupported("a literal that is not of its parameter's type"),
+        },
+        Tree::Elements(elements) => Tree::Elements(
+            (elements.iter().enumerate())
+                .map(|(index, element)| part(Segment::Index(index), element))
+                .collect::<Result<_>>()?,
+        ),
+        Tree::Fields(fields) => Tree::Fields(
+            (fields.iter())
+                .map(|(name, field)| Ok((name.clone(), part(Segment::Field(name.clone()), field)?)))
+                .collect::<Result<_>>()?,
+        ),
+    })
 }
 
 /// `tree` with the part at `segments` replaced by `value`.

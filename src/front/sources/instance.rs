@@ -51,8 +51,8 @@ pub(super) fn inherit(
         for parameter in program.children(program.owner(member), DefKind::Parameter) {
             let name = program.defs[parameter].name.clone();
             match bindings.and_then(|bindings| bindings.get(&parameter)) {
-                Some(Binding::Value(value)) => {
-                    literals.insert(name, value.clone());
+                Some(Binding::Value(literal)) => {
+                    literals.extend(literal.scalars(Path::new(name)));
                 }
                 Some(Binding::Parameter(own)) => {
                     names.insert(name, program.defs[*own].name.clone());
@@ -177,15 +177,15 @@ fn rename_bindings(statements: &mut [LocatedStatement], names: &HashMap<String, 
     }
 }
 
-/// Replace each base parameter `item` reads by the literal in `literals` or the constructor
-/// parameter in `names` it is bound to.
+/// Replace each base parameter `item` reads by the scalar in `literals`, keyed by the path that
+/// reads it, or the constructor parameter in `names` it is bound to.
 fn bind_item(
     item: &mut TapItem,
     literals: &HashMap<String, String>,
     names: &HashMap<String, String>,
 ) {
-    // The literal `path` is bound to, if it is; otherwise `path` renamed.
-    let bind = |path: &mut Path| match literals.get(&path.root) {
+    // The scalar `path` reads, if it is bound to one; otherwise `path` renamed.
+    let bind = |path: &mut Path| match literals.get(&path.key()) {
         Some(literal) => Some(literal.clone()),
         None => {
             rename(&mut path.root, names);
