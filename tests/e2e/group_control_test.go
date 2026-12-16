@@ -195,3 +195,48 @@ contract ControlGate(AssetId banned) {
 		})
 	}
 }
+
+// A require on a lookup checks only that the group exists, so the group at index 0 passes it.
+func TestRequireOnALookupAcceptsTheGroupAtIndexZero(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "group_lookup.ark")
+	err := os.WriteFile(source, []byte(`
+contract GroupLookup() {
+    function spend(AssetId id) {
+        require(tx.assetGroups.lookup(id));
+    }
+}`), 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract := compileArtifact(t, source)
+	serverKey, emulatorKey := fixedPrivateKey(1), fixedPrivateKey(2)
+	group := arkadeScriptGroup(t, contract, "spend")
+	instance := instantiateGroup(t, contract, "spend", nil, serverKey.PubKey(), emulatorKey.PubKey())
+	deployment := fundingTx(instance.pkScript, 10_000)
+
+	wanted := asset.AssetId{Txid: chainhash.Hash{4}, Index: 3}
+	transfer := asset.AssetGroup{
+		AssetId: &wanted,
+		Inputs:  []asset.AssetInput{{Type: asset.AssetInputTypeLocal, Vin: 0, Amount: 7}},
+		Outputs: []asset.AssetOutput{{Type: asset.AssetOutputTypeLocal, Vout: 0, Amount: 7}},
+	}
+	issuance := asset.AssetGroup{
+		Outputs: []asset.AssetOutput{{Type: asset.AssetOutputTypeLocal, Vout: 0, Amount: 5}},
+	}
+	for _, tc := range []struct {
+		name    string
+		packet  asset.Packet
+		wantErr string
+	}{
+		{"group at index 0", asset.Packet{transfer}, ""},
+		{"group at index 1", asset.Packet{issuance, transfer}, ""},
+		{"no such group", asset.Packet{issuance}, "false stack entry"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := map[string][]byte{"id.txid": wanted.Txid[:], "id.gidx": scriptInt(t, int64(wanted.Index))}
+			spend := spendingPSBTWithWitness(t, deployment, instance, 10_000, instance.pkScript,
+				arkadeScriptWitness(t, contract, group, values), extension.Packet(tc.packet))
+			requireVMResult(t, spend, emulatorKey.PubKey(), tc.wantErr)
+		})
+	}
+}
