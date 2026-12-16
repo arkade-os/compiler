@@ -42,9 +42,9 @@ fn compiled(optimize: bool) -> ContractJson {
 }
 
 /// The source text of each range, the tokens it covers and its message.
-fn lines(output: &ContractJson) -> Vec<(String, String, Option<String>)> {
+fn lines(source: &str, output: &ContractJson) -> Vec<(String, String, Option<String>)> {
     let script = output.functions[0].arkade.as_ref().unwrap();
-    let at = |[line, column]: [usize; 2]| offset(MAIN, line, column).unwrap();
+    let at = |[line, column]: [usize; 2]| offset(source, line, column).unwrap();
     script
         .source_map
         .iter()
@@ -55,7 +55,7 @@ fn lines(output: &ContractJson) -> Vec<(String, String, Option<String>)> {
                  end,
                  message,
              }| {
-                let text = MAIN[at(*start)..at(*end)].to_string();
+                let text = source[at(*start)..at(*end)].to_string();
                 let tokens = script.asm[asm[0]..asm[1]].join(" ");
                 (text, tokens, message.clone())
             },
@@ -74,7 +74,7 @@ fn every_statement_maps_its_tokens_and_requires_carry_their_messages() {
             assert!(range.asm[1] <= script.asm.len());
             previous_end = range.asm[1];
         }
-        let lines = lines(&output);
+        let lines = lines(MAIN, &output);
         let first = &lines[0];
         assert_eq!(
             first.0, "require(checkSig(sig, owner), \"not the owner\");",
@@ -124,7 +124,7 @@ fn every_statement_maps_its_tokens_and_requires_carry_their_messages() {
 #[test]
 fn rewritten_instructions_keep_their_statement() {
     let output = compiled(true);
-    let lines = lines(&output);
+    let lines = lines(MAIN, &output);
     let (_, tokens, _) = lines
         .iter()
         .find(|(line, _, _)| line.starts_with("require(checkSig(sig, owner)"))
@@ -134,6 +134,46 @@ fn rewritten_instructions_keep_their_statement() {
     // A final stack cleanup is not mapped.
     let last = script.source_map.last().unwrap().asm[1];
     assert!(last <= script.asm.len());
+}
+
+#[test]
+fn a_statement_keeps_its_tokens_past_a_cancelled_shuffle_or_a_nested_operand() {
+    for (source, statement, opcode, message) in [
+        // The moves that bring `a` and `b` up cancel out.
+        (
+            "contract C(int c) { function spend(int a, int b) {
+                int x = a + b;
+                require(x == c, \"sum\");
+            } }",
+            "int x = a + b;",
+            "OP_ADD",
+            None,
+        ),
+        // `x` is computed where the comparison takes it.
+        (
+            "contract C() { function spend(int a, int b) {
+                int x = b + 1;
+                require(a < x, \"small\");
+            } }",
+            "require(a < x, \"small\");",
+            "OP_LESSTHAN",
+            Some("small"),
+        ),
+    ] {
+        for optimize in [true, false] {
+            let files = BTreeMap::from([("main.ark".to_string(), source.to_string())]);
+            let output =
+                compile_sources_with_options("main.ark", &files, common::options(optimize))
+                    .unwrap();
+            let lines = lines(source, &output);
+            assert!(
+                lines.iter().any(|(text, tokens, found)| text == statement
+                    && tokens.contains(opcode)
+                    && found.as_deref() == message),
+                "{statement} maps {opcode} (optimize {optimize}): {lines:?}"
+            );
+        }
+    }
 }
 
 #[test]

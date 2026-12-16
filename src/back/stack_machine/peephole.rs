@@ -101,9 +101,13 @@ fn rewrite(block: Block, rules: &Index) -> Block {
                 to.iter().map(pair).collect()
             },
         );
-        // Marks are in order, so those past a shortened end are the last ones.
-        while marks.last().is_some_and(|&(at, _)| at >= optimized.len()) {
-            marks.pop();
+        // Marks are in order, so those past a shortened end are the last ones; they mark what
+        // follows it.
+        for (at, _) in marks.iter_mut().rev() {
+            if *at <= optimized.len() {
+                break;
+            }
+            *at = optimized.len();
         }
     }
     let mut marked = Vec::with_capacity(optimized.len() + marks.len());
