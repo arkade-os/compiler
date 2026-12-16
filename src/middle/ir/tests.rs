@@ -262,6 +262,9 @@ fn lowered_examples_verify() {
                 assert_eq!(inlined.verify(true), Ok(()), "{}", path.display());
                 let numbered = module.inline_and_optimize(CompileOptions::default());
                 assert_eq!(numbered.verify(true), Ok(()), "{}", path.display());
+                let names =
+                    |m: &Module| Vec::from_iter(m.functions.iter().map(|(_, f)| f.name.clone()));
+                assert_eq!(names(&inlined), names(&numbered), "{}", path.display());
                 let pairs = inlined.functions.iter().zip(numbered.functions.iter());
                 for ((_, before), (_, after)) in pairs {
                     let result = arkade_script::equivalent(before, after);
