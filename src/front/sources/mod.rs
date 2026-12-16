@@ -227,7 +227,8 @@ impl fmt::Display for LoadError {
                 "entry file must declare a contract, not an abstract contract, which is only extended",
             ),
             LoadError::TestContractEntry => f.write_str(
-                "entry file declares a test contract, which compiles only with `--tests`",
+                "entry file declares a test contract, which compiles only into a test artifact, with \
+                 `--tests`, `compile_tests` or `compileTests`",
             ),
             LoadError::TestContractImported { import } => write!(
                 f,

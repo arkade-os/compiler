@@ -246,19 +246,30 @@ pub(crate) fn build_tests(
         .map_err(|error| error.at(function.span))?;
         let (asm, runs) = back::stack_machine::assembly::tokens_and_runs(&block);
         let asserts = back::stack_machine::assembly::asserts(&block);
-        let checks = asserts.into_iter().filter_map(|(at, statement)| {
-            let message = messages.get(&statement)?.clone();
-            Some(TestCheck { at, message })
-        });
+        let checks: Vec<_> = (asserts.into_iter())
+            .filter_map(|(at, statement)| {
+                let message = messages.get(&statement)?.clone();
+                Some(TestCheck { at, message })
+            })
+            .collect();
         let owner = program.files[entry].contract;
         let def = owner.and_then(|o| program.member(o, program::DefKind::Function, &ir.name));
-        let fails = match def
-            .and_then(|def| program.fails.get(&def))
-            .map(|f| &f[0].args[..])
-        {
+        let attribute = def.and_then(|def| program.fails.get(&def)).map(|f| &f[0]);
+        let fails = match attribute.map(|attribute| &attribute.args[..]) {
             Some([ast::AttributeArg::Text(message, _)]) => Some(message.clone()),
             _ => None,
         };
+        // Analysis finds the one `require` with this message among the statements the test
+        // reaches; lowering drops one that never runs, such as one after a `return`.
+        if let (Some(message), Some(attribute)) = (&fails, attribute) {
+            if !checks.iter().any(|check| check.message == *message) {
+                let message = message.clone();
+                return Err(
+                    CompileError::from(CompileErrorKind::FailsUnreached { message })
+                        .at(attribute.span),
+                );
+            }
+        }
         tests.push(TestCase {
             name: function.name.clone(),
             fails,
@@ -268,7 +279,7 @@ pub(crate) fn build_tests(
                 source_map: Vec::new(),
                 costs,
             },
-            checks: checks.collect(),
+            checks,
             source_map: test_source_map(&runs, &files, &messages),
         });
     }
@@ -281,7 +292,21 @@ pub(crate) fn build_tests(
     );
     let mut contracts = BTreeMap::new();
     for name in children(tests.iter().map(|test| &test.arkade)) {
-        let hash = child_code_hash(&name)?;
+        let hash = child_code_hash(&name).map_err(|error| match error.span {
+            Some(_) => error,
+            // A test reaches `new` through a helper of another file, so locate the test.
+            None => {
+                let test = (tests.iter())
+                    .find(|test| children([&test.arkade].into_iter()).contains(&name));
+                let function = test.and_then(|test| {
+                    (contract.functions.iter()).find(|f| f.is_test && f.name == test.name)
+                });
+                match function {
+                    Some(function) => error.at(function.span),
+                    None => error,
+                }
+            }
+        })?;
         contracts.insert(name, hash);
     }
     Ok(TestArtifact {

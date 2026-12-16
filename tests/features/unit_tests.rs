@@ -475,7 +475,9 @@ fn a_test_contract_compiles_only_into_a_test_artifact() {
     let project = files(&vault_project());
     let error = arkade_compiler::compile_sources("vault.t.ark", &project).unwrap_err();
     assert!(
-        error.to_string().contains("compiles only with `--tests`"),
+        error
+            .to_string()
+            .contains("compiles only into a test artifact"),
         "{error}"
     );
     // Checking it is not an error, as for a library.
@@ -648,4 +650,110 @@ fn tests_are_called_by_no_one_and_bound_by_no_leaf() {
         .unwrap_err()
         .to_string()
         .contains("must declare at least one"));
+}
+
+#[test]
+fn a_test_cannot_take_the_name_of_a_member_its_contract_inherits() {
+    let base = r#"abstract contract B(int k) {
+    virtual private function guard(int x) { require(x > k, "guarded"); }
+    function spend(int x) { guard(x); }
+    function other(int x) { require(x > 1); }
+}"#;
+    let replaced = "has the name of a member inherited from 'B', which it would replace";
+    // A test taking the place of a helper a spend path calls, or of a spend path, would change
+    // the contract's scripts.
+    for name in ["guard", "other"] {
+        let source = format!(
+            "import \"b.ark\";\ncontract C(int k) is B(k) {{\n    test function {name}(int x) {{ require(x > 0); }}\n}}"
+        );
+        let project = [("c.ark", source.as_str()), ("b.ark", base)];
+        let error = failure("c.ark", &project);
+        assert!(error.contains(replaced), "{name}: {error}");
+        let production = arkade_compiler::compile_sources("c.ark", &files(&project));
+        assert!(production.unwrap_err().to_string().contains(replaced));
+    }
+    // In a test contract it would take the place of a helper the base's helpers call.
+    let tested = r#"import "b.ark";
+test contract T() is B(1) { test function guard(int x) { require(x > 0); } }"#;
+    let error = failure("t.t.ark", &[("t.t.ark", tested), ("b.ark", base)]);
+    assert!(error.contains(replaced), "{error}");
+}
+
+#[test]
+fn fails_names_a_require_the_test_script_runs() {
+    let source = r#"library L {
+    private function stop() { return; require(false, "never"); }
+    @fails("never")
+    test function t() { stop(); require(true); }
+}"#;
+    let error = failure("l.ark", &[("l.ark", source)]);
+    assert!(
+        error.contains(r#"the `require` with the message "never" never runs in this test"#),
+        "{error}"
+    );
+}
+
+#[test]
+fn tests_trigger_no_spend_path_lint_and_read_no_constructor_parameter() {
+    let warnings = |entry: &str, sources: &[(&str, &str)]| -> Vec<String> {
+        (analyze(entry, &files(sources)).diagnostics().into_iter())
+            .filter(|d| d.severity == Severity::Warning)
+            .map(|d| d.message)
+            .collect()
+    };
+    let source = r#"contract C(pubkey k, int unread) {
+    function spend(signature s) { require(checkSig(s, k)); }
+    test function same() {
+        require(tx.outputs[0].script == tx.input.current.script, "same");
+        require(unread > 0);
+    }
+}"#;
+    let found = warnings("c.ark", &[("c.ark", source)]);
+    // `unread` is read only by a test, which is no spend path.
+    assert!(
+        found.contains(&"constructor parameter 'unread' is never used".to_string()),
+        "{found:?}"
+    );
+    assert!(!found.iter().any(|w| w.contains("'same'")), "{found:?}");
+    // A test contract reads what it passes to a base, which its tests reach through its helpers.
+    let tested = r#"import "vault.ark";
+test contract T(int offset) is Vault(5, offset) {
+    test function t() { require(Vault.bump(1) == 4); }
+}"#;
+    let found = warnings("t.t.ark", &[("t.t.ark", tested), ("vault.ark", VAULT)]);
+    assert!(!found.iter().any(|w| w.contains("never used")), "{found:?}");
+}
+
+#[test]
+fn a_child_failing_behind_a_base_helper_is_located_at_the_test() {
+    let vault = r#"import "child.ark";
+contract Vault(pubkey owner) {
+    private function pays() bool { return tx.outputs[0].script == new Child(owner); }
+    function spend() { require(pays()); }
+}"#;
+    let child = r#"contract Child(pubkey owner) {
+    private function at(int i) int { int[2] a = [1, 2]; return a[i]; }
+    function spend() { require(at(5) == 1); }
+}"#;
+    let tested = r#"import "vault.ark";
+test contract T(pubkey k) is Vault(k) {
+    test function pays() { require(Vault.pays()); }
+}"#;
+    let project = files(&[
+        ("t.t.ark", tested),
+        ("vault.ark", vault),
+        ("child.ark", child),
+    ]);
+    let analysis = analyze("t.t.ark", &project);
+    let errors = analysis
+        .compile_tests_with(options(true), &Default::default())
+        .unwrap_err();
+    assert!(
+        errors[0]
+            .message
+            .contains("contract 'Child' does not compile on its own"),
+        "{errors:?}"
+    );
+    let span = errors[0].span.expect("located");
+    assert_eq!(&tested[span.start..span.end], "pays");
 }

@@ -46,7 +46,7 @@ The returned `Analysis` gives:
 | `compile_with_contracts(options, &levels)` | The artifact, and the artifact of every contract it instantiates, directly or through another one, once per `codeHash`; each is what its own file compiles to as the entry, with the same include paths, so its `source` holds only the files it reaches |
 | `compile_tests(options)` | The [test artifact](artifact.md#test-artifact), `artifact::TestArtifact`, with the entry file's unit tests compiled unoptimized whatever `options` says; its errors are `Diagnostic`s with spans |
 | `compile_tests_with(options, &levels)` | The test artifact, and the artifact of every contract a test instantiates, compiled with `options` as `compile_with_contracts` compiles them |
-| `check(options)` | The diagnostics plus, for a contract that is not abstract, code generation's first error |
+| `check(options)` | The diagnostics plus, for a contract that is neither abstract nor a test contract, code generation's first error |
 | `symbols()` | Every definition, with its type and, for locals, where it is visible, and every reference to one, by file and byte span |
 | `source(file)` | The text of each file the analysis read, to place those spans |
 
@@ -69,7 +69,7 @@ The `wasm` feature exposes `compile`, `compile_sources`, `compile_sources_with_d
 | `compile_sources(entry, files, optimize?)` | The artifact JSON |
 | `compile_sources_with_diagnostics(entry, files, optimize?, debug?)` | `{ artifact: string \| null, debug: string \| null, contracts: string \| null, contractsDebug: string \| null, diagnostics }`; `contracts` is a JSON array of the artifacts `compile_with_contracts` returns with `artifact`, and `contractsDebug` one of their debug files in the same order; `debug` and `contractsDebug` are `null` when the `debug` argument is `false` |
 | `compile_tests_with_diagnostics(entry, files, optimize?)` | `{ artifact: string \| null, contracts: string \| null, diagnostics }`: the test artifact `compile_tests_with` returns and, as a JSON array, the artifacts of the contracts its tests instantiate, compiled with `optimize`; both are `null` on an error |
-| `check_sources(entry, files, optimize?)` | The diagnostics alone, as `Analysis::check` does, so a library or abstract contract entry is not an error |
+| `check_sources(entry, files, optimize?)` | The diagnostics alone, as `Analysis::check` does, so a library, abstract contract or test contract entry is not an error |
 | `symbol_at(entry, files, line, column)` | The name at a position with its kind, type, definition and references |
 | `completions_at(entry, files, line, column)` | The names usable at a position, with library members and struct fields |
 
@@ -78,7 +78,7 @@ The `wasm` feature exposes `compile`, `compile_sources`, `compile_sources_with_d
 `compile_sources_with_diagnostics` and `compile_tests_with_diagnostics` report compilation errors as diagnostics with a `null` artifact, not a thrown error. Each diagnostic has:
 
 - `severity`, `message` and `file`;
-- `code`: a lint's id, an error code's id such as `unknown-name`, or else the pass that raised it (`validation`, `type`, `emission` or `internal`), and `null` for file, pragma, syntax and import errors and for a library or abstract contract compiled as the entry;
+- `code`: a lint's id, an error code's id such as `unknown-name`, or else the pass that raised it (`validation`, `type`, `emission` or `internal`), and `null` for file, pragma, syntax and import errors and for a library, abstract contract or test contract compiled as the entry;
 - 1-based `start` and `end` `{ line, column }` positions with UTF-16 columns, or `null` when the diagnostic has no location;
 - `suggestions`: fix-its, each `{ message, start, end, replacement }`.
 

@@ -22,6 +22,7 @@ pub(crate) enum CompileErrorKind {
     StackOverflow { function: String },
     ScriptSizeLimit { function: String, size: usize },
     ElementSizeLimit { function: String },
+    FailsUnreached { message: String },
     InvalidArtifact { errors: Vec<ValidationError> },
     UnassignedTapscriptGroups,
     Serialize { message: String },
@@ -65,6 +66,11 @@ impl fmt::Display for CompileErrorKind {
                 f,
                 "function '{function}' pushes a value above the VM element limit of \
                  {MAX_ELEMENT_SIZE}"
+            ),
+            CompileErrorKind::FailsUnreached { message } => write!(
+                f,
+                "the `require` with the message \"{message}\" never runs in this test, as after \
+                 a `return`, so @fails cannot expect it to fail"
             ),
             CompileErrorKind::InvalidArtifact { errors } => {
                 for (index, error) in errors.iter().enumerate() {

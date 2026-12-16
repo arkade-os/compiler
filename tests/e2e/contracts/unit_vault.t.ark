@@ -16,6 +16,11 @@ test contract VaultTest() is Vault(5, 3) {
         require(a < b || Vault.bump(a) >= Vault.bump(b));
     }
 
+    // Passes only when the runner pushes `a` and `b` in the order the artifact lists them.
+    test function ordered(int a, int b) {
+        require(a < b, "ordered");
+    }
+
     // Fails: "negative rate" fails before "rate above basis" runs.
     @fails("rate above basis")
     test function wrong_message() {

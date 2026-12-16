@@ -59,7 +59,7 @@ A contract that uses `new Child(...)` pins the child's `codeHash` in its `contra
 `arkadec <file> --tests` compiles the [unit tests](language/testing.md) the file declares, in a contract, a library or a test contract, and writes the [test artifact](artifact.md#test-artifact) to `<ContractName>.tests.json`, or to the path `-o` gives. A file with no tests, or an abstract contract, writes one with an empty `tests`.
 
 - Test scripts are never optimized. `--no-optimize` applies only to the contracts the tests instantiate, whose artifacts `--out-dir` writes beside `<ContractName>.tests.json`, each the one compiling its own file with the same options writes.
-- It takes `--include-path` and the lint flags, and cannot be combined with `--check`, `--debug` or `--report`. `--check` already checks a file's tests.
+- It takes `--include-path` and the lint flags, and cannot be combined with `--check`, `--debug` or `--report`. `--check` checks a file's tests as source but does not compile their scripts, so only `--tests` reports what code generation finds in them.
 - A test contract compiles only with `--tests`; without it, compiling one is an error that names the flag.
 
 ## Packages
