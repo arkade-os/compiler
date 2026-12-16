@@ -56,8 +56,9 @@ contract C() {
 					inspections++
 				}
 			}
-			if inspections != 2 {
-				t.Fatalf("comparison operands evaluated %d times, want 2", inspections)
+			// Two calls of `checked`; optimizing merges their identical reads into one.
+			if inspections < 1 || inspections > 2 {
+				t.Fatalf("comparison operands evaluated %d times, want 1 or 2", inspections)
 			}
 			instance := instantiateGroup(t, contract, "spend", nil, serverKey.PubKey(), emulatorKey.PubKey())
 			deployment := fundingTx(instance.pkScript, 10_000)

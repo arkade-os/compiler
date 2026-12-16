@@ -26,7 +26,7 @@ arkadec contract.ark --check             # diagnostics only, no artifact
 | `--out-dir <dir>` | Writes `<ContractName>.json` into `<dir>` for the contract and for every contract it instantiates with `new`, directly or through another one; see [Instantiated contracts](#instantiated-contracts) |
 | `--no-optimize` | Skips constant folding, static branch removal, and assembly optimization |
 | `--include-path <dir>` | Looks up an import that does not start with `./` or `../`, and names no file next to its importing file, under `<dir>`; repeat it to search several folders in order. See [Packages](#packages) |
-| `--check` | Prints every error and warning as `file:line:column` and writes no artifact |
+| `--check` | Prints every error and warning as `file:line:column`, the column in characters, and writes no artifact |
 | `--check --json` | Prints the same diagnostics as a JSON array |
 | `--debug` | Also writes `<name>.debug.json` with Arkade Script source maps; see [Debug file](artifact.md#debug-file) |
 | `--report` | Prints each Arkade Script's bytes, stack peak and opcode execution counts; see [Script report](#script-report) |

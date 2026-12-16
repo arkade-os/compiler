@@ -1,8 +1,6 @@
 use crate::common;
 use arkade_compiler::compile;
-use arkade_compiler::opcodes::{
-    OP_CHECKSIGFROMSTACK, OP_GREATERTHANOREQUAL, OP_INSPECTINASSETLOOKUP,
-};
+use arkade_compiler::vm::{OP_CHECKSIGFROMSTACK, OP_GREATERTHANOREQUAL, OP_INSPECTINASSETLOOKUP};
 
 use crate::common::{arkade_asm, arkade_inputs};
 

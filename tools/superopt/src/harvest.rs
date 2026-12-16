@@ -76,7 +76,7 @@ pub fn rewrite(
 mod tests {
     use super::*;
     use crate::vm::script;
-    use arkade_compiler::opcodes::Opcode::*;
+    use arkade_compiler::vm::Opcode::*;
 
     #[test]
     fn unmodelled_tokens_end_a_run() {

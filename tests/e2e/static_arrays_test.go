@@ -77,8 +77,8 @@ func TestStaticArrays(t *testing.T) {
 			wantErr: "OP_VERIFY failed",
 		},
 		{
-			// A negative index isolates the lower bound check: without it,
-			// OP_PICK would fail on the negative depth rather than OP_VERIFY.
+			// Unchecked, index -1 picks a neighbouring stack item and fails the
+			// total check, not OP_VERIFY.
 			name:    "negative index fails the bound check",
 			index:   -1,
 			samples: [5]int64{1, 2, 3, 4, 5},
@@ -274,6 +274,41 @@ contract Writes() {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := map[string][]byte{"k": scriptInt(t, tc.k), "expected": scriptInt(t, tc.expected)}
+			spend := spendingPSBTWithWitness(t, deployment, instance, 10_000, instance.pkScript, arkadeScriptWitness(t, contract, group, values))
+			requireVMResult(t, spend, emulatorKey.PubKey(), tc.wantErr)
+		})
+	}
+}
+
+// A loop value used as an index reads the element the body wrote, not the one the loop started with.
+func TestLoopValuesIndexWhatTheBodyWrote(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "alias.ark")
+	err := os.WriteFile(source, []byte(`
+contract Alias() {
+    function spend(int x) {
+        int[2] arr = [0, 0];
+        int[3] other = [10, 20, 30];
+        for (i, v) in arr { arr[i] = 2; require(other[v] == x); }
+    }
+}`), 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract := compileArtifact(t, source)
+	serverKey, emulatorKey := fixedPrivateKey(1), fixedPrivateKey(2)
+	group := arkadeScriptGroup(t, contract, "spend")
+	instance := instantiateGroup(t, contract, "spend", nil, serverKey.PubKey(), emulatorKey.PubKey())
+	deployment := fundingTx(instance.pkScript, 10_000)
+	for _, tc := range []struct {
+		name    string
+		x       int64
+		wantErr string
+	}{
+		{"written element", 30, ""},
+		{"element before the write", 10, "OP_NUMEQUALVERIFY failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := map[string][]byte{"x": scriptInt(t, tc.x)}
 			spend := spendingPSBTWithWitness(t, deployment, instance, 10_000, instance.pkScript, arkadeScriptWitness(t, contract, group, values))
 			requireVMResult(t, spend, emulatorKey.PubKey(), tc.wantErr)
 		})

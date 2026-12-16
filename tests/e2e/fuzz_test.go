@@ -107,7 +107,8 @@ func runArkadeScript(t *testing.T, contract artifact, values map[string][]byte) 
 	instance := instantiateGroup(t, contract, "spend", nil, serverKey.PubKey(), emulatorKey.PubKey())
 	spend := spendingPSBTWithWitness(t, fundingTx(instance.pkScript, 10_000), instance, 10_000,
 		instance.pkScript, arkadeScriptWitness(t, contract, group, values))
-	return executeArkadeScripts(spend, emulatorKey.PubKey())
+	_, err := executeArkadeScripts(spend, emulatorKey.PubKey())
+	return err
 }
 
 type program struct {

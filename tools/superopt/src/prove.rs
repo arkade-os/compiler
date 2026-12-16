@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use arkade_compiler::opcodes::Opcode;
+use arkade_compiler::vm::Opcode;
 use num_bigint::BigInt;
 
 use crate::search::{Domain, MAX_DEPTH};
@@ -27,7 +27,6 @@ const PRELUDE: &str = "\
 (declare-fun enc (Int) Item)
 (declare-fun cat (Item Item) Item)
 (declare-const MAX Int)
-(assert (>= MAX 18446744073709551615))
 (declare-fun substr (Item Int Int) Item)
 (declare-fun rev (Item) Item)
 (declare-fun inv (Item) Item)
@@ -72,7 +71,6 @@ const PRELUDE: &str = "\
 (declare-fun out_program (Int) Item)
 (declare-fun out_version (Int) Int)
 (declare-fun out_script_ok (Int) Bool)
-(assert (and (<= 0 current) (< current inputs) (<= inputs 2147483647) (<= 0 outputs)))
 (declare-const assets Bool)
 (declare-const groups Int)
 (declare-fun group_id_ok (Int) Bool)
@@ -184,14 +182,40 @@ fn literal(value: impl Into<BigInt>) -> Int {
     Int::literal(value)
 }
 
+/// `fact`, or nothing or its negation while a test mutates the fact `name`.
+#[cfg_attr(not(test), allow(unused_variables))]
+fn fact(name: &'static str, fact: Bool) -> Bool {
+    #[cfg(test)]
+    if let Some((mutant, negated)) = tests::MUTANT.get() {
+        if mutant == name {
+            return if negated {
+                fact.not()
+            } else {
+                Bool::constant(true)
+            };
+        }
+    }
+    fact
+}
+
 /// How a number relates to the size of its encoding, as far as one and two bytes.
 fn size_facts(number: &Int, size: &Int) -> Bool {
+    let (one, two) = (literal(1), literal(2));
     Bool::and(&[
-        literal(0).le(size),
-        size.le(&literal(MAX_ELEMENT_SIZE)),
-        number.is(0).iff(&size.is(0)),
-        number.abs().le(&literal(127)).iff(&size.le(&literal(1))),
-        number.abs().le(&literal(32767)).iff(&size.le(&literal(2))),
+        fact("number size not negative", literal(0).le(size)),
+        fact(
+            "number size at most 520",
+            size.le(&literal(MAX_ELEMENT_SIZE)),
+        ),
+        fact("only 0 is empty", number.is(0).iff(&size.is(0))),
+        fact(
+            "one byte",
+            number.abs().le(&literal(127)).iff(&size.le(&one)),
+        ),
+        fact(
+            "two bytes",
+            number.abs().le(&literal(32767)).iff(&size.le(&two)),
+        ),
     ])
 }
 
@@ -228,16 +252,19 @@ impl Machine<'_> {
         }
         let (value, size) = (item.val(), item.size());
         let number = Bool::and(&[
-            self.in_range(&value),
-            item.truthy().iff(&value.is(0).not()),
+            fact("number in range", self.in_range(&value)),
+            fact("number truth", item.truthy().iff(&value.is(0).not())),
             size_facts(&value, &size),
         ]);
-        self.facts.insert(exists.implies(&Bool::and(&[
-            literal(0).le(&size),
-            size.le(&literal(MAX_ELEMENT_SIZE)),
-            size.is(0).implies(&item.isnum()),
-            item.isnum().implies(&number),
-        ])));
+        self.facts.insert(
+            exists.implies(&Bool::and(&[
+                fact("item size not negative", literal(0).le(&size)),
+                fact("item size at most 520", size.le(&literal(MAX_ELEMENT_SIZE))),
+                size.is(0)
+                    .implies(&fact("empty item is a number", item.isnum())),
+                item.isnum().implies(&number),
+            ])),
+        );
     }
 
     fn pop(&mut self) -> Result<Slot, Stop> {
@@ -272,7 +299,10 @@ impl Machine<'_> {
         let item = Item::enc(&number);
         let range = self.in_range(&number);
         self.know(&item, &range);
-        let encodes = Bool::and(&[item.isnum(), item.val().equals(&number)]);
+        let encodes = Bool::and(&[
+            fact("encoding is a number", item.isnum()),
+            fact("encoding value", item.val().equals(&number)),
+        ]);
         self.facts.insert(range.implies(&encodes));
         item
     }
@@ -337,7 +367,10 @@ impl Machine<'_> {
 
     /// Pushes a number the transaction holds, which is between `least` and `most`.
     fn read(&mut self, number: Int, least: i64, most: u64) {
-        let bounds = [literal(least).le(&number), number.le(&literal(most))];
+        let bounds = [
+            fact("read least", literal(least).le(&number)),
+            fact("read most", number.le(&literal(most))),
+        ];
         self.facts.insert(Bool::and(&bounds));
         self.stack.push(Slot::Num(number));
     }
@@ -345,7 +378,8 @@ impl Machine<'_> {
     /// Pushes an item of `size` bytes that is a function of other items or the transaction.
     fn derive(&mut self, item: Item, size: usize) {
         self.know(&item, &Bool::constant(true));
-        self.facts.insert(item.size().equals(&literal(size)));
+        let sized = item.size().equals(&literal(size));
+        self.facts.insert(fact("derived size", sized));
         self.stack.push(Slot::Raw(item));
     }
 
@@ -366,8 +400,8 @@ impl Machine<'_> {
         let program = Item::of(&format!("{side}_program"), index);
         let version = Int::of(&format!("{side}_version"), index);
         self.know(&program, &Bool::constant(true));
-        self.facts
-            .insert(version.is(-1).implies(&program.size().is(32)));
+        let hashed = fact("hashed script size", program.size().is(32));
+        self.facts.insert(version.is(-1).implies(&hashed));
         self.stack.push(Slot::Raw(program));
         self.read(version, -1, 16);
     }
@@ -380,15 +414,17 @@ impl Machine<'_> {
             let code = literal(BigInt::from_bytes_le(num_bigint::Sign::Plus, &marked));
             let item = Item::of("bytes", &code);
             self.know(&item, &Bool::constant(true));
+            let truth = Bool::constant(vm::is_true(bytes));
             self.facts.insert(Bool::and(&[
-                Int::call("code", &[&item]).equals(&code),
-                item.size().equals(&literal(bytes.len())),
-                item.isnum().not(),
-                item.truthy().iff(&Bool::constant(vm::is_true(bytes))),
+                fact("constant code", Int::call("code", &[&item]).equals(&code)),
+                fact("constant size", item.size().equals(&literal(bytes.len()))),
+                fact("constant not a number", item.isnum().not()),
+                fact("constant truth", item.truthy().iff(&truth)),
             ]));
             return self.stack.push(Slot::Raw(item));
         };
-        self.facts.insert(self.in_range(&literal(number.clone())));
+        let range = self.in_range(&literal(number.clone()));
+        self.facts.insert(fact("constant in range", range));
         self.stack.push(match i64::try_from(&number) {
             Ok(value) => Slot::Const(value),
             Err(_) => Slot::Num(literal(number)),
@@ -469,10 +505,11 @@ impl Machine<'_> {
                     false => Bool::constant(true),
                 };
                 self.know(&joined, &fits);
+                let (left_empty, right_empty) = (left_size.is(0), right_size.is(0));
                 self.facts.insert(fits.implies(&Bool::and(&[
-                    joined.size().equals(&total),
-                    left_size.is(0).implies(&joined.equals(&right)),
-                    right_size.is(0).implies(&joined.equals(&left)),
+                    fact("cat size", joined.size().equals(&total)),
+                    left_empty.implies(&fact("cat empty left", joined.equals(&right))),
+                    right_empty.implies(&fact("cat empty right", joined.equals(&left))),
                 ])));
                 self.ok.push(fits);
                 self.stack.push(Slot::Raw(joined));
@@ -512,7 +549,7 @@ impl Machine<'_> {
     fn built(&mut self, mark: usize, item: Item, size: &Int, facts: &[Bool]) {
         let exists = Bool::all(&self.ok[mark..]);
         self.know(&item, &exists);
-        let facts = [&[item.size().equals(size)], facts].concat();
+        let facts = [&[fact("built size", item.size().equals(size))], facts].concat();
         self.facts.insert(exists.implies(&Bool::and(&facts)));
         self.stack.push(Slot::Raw(item));
     }
@@ -537,7 +574,7 @@ impl Machine<'_> {
                 self.ok.push(Bool::and(&inside));
                 let whole = Bool::and(&[begin.is(0), count.equals(&size)]);
                 let slice = item.substr(&begin, &count);
-                let same = whole.implies(&slice.equals(&item));
+                let same = whole.implies(&fact("whole slice", slice.equals(&item)));
                 self.built(mark, slice, &count, &[same]);
             }
             Opcode::ReverseBytes | Opcode::Invert => {
@@ -545,7 +582,7 @@ impl Machine<'_> {
                 let top = self.pop()?;
                 let (size, item) = (self.size(&top), self.item(&top));
                 let mapped = item.map(function);
-                let back = mapped.map(function).equals(&item);
+                let back = fact("involution", mapped.map(function).equals(&item));
                 self.built(mark, mapped, &size, &[back]);
             }
             Opcode::And | Opcode::Or | Opcode::Xor => {
@@ -559,9 +596,11 @@ impl Machine<'_> {
                 let (left, right) = (self.item(&left), self.item(&right));
                 self.ok.push(size.equals(&other));
                 let joined = left.pair(function, &right);
-                let mut facts = vec![joined.equals(&right.pair(function, &left))];
+                let swapped = right.pair(function, &left);
+                let mut facts = vec![fact("bitwise commutes", joined.equals(&swapped))];
                 if op != Opcode::Xor {
-                    facts.push(left.equals(&right).implies(&joined.equals(&left)));
+                    let same = fact("bitwise idempotent", joined.equals(&left));
+                    facts.push(left.equals(&right).implies(&same));
                 }
                 self.built(mark, joined, &size, &facts);
             }
@@ -570,11 +609,12 @@ impl Machine<'_> {
                 let (size, item) = (self.size(&top), self.item(&top));
                 let number = item.number();
                 let encoded = smt::nsize(&number);
+                let kept = fact("bin2num keeps a number", number.equals(&item.val()));
                 self.facts.insert(Bool::and(&[
-                    self.in_range(&number),
+                    fact("bin2num in range", self.in_range(&number)),
                     size_facts(&number, &encoded),
-                    encoded.le(&size),
-                    item.isnum().implies(&number.equals(&item.val())),
+                    fact("bin2num shrinks", encoded.le(&size)),
+                    item.isnum().implies(&kept),
                 ]));
                 self.stack.push(Slot::Num(number));
             }
@@ -588,9 +628,10 @@ impl Machine<'_> {
                 let limits = [encoded.le(&size), size.le(&literal(MAX_ELEMENT_SIZE))];
                 self.ok.push(Bool::and(&limits));
                 let fixed = Item::fixed(&number, &size);
+                let own = fact("num2bin own size", fixed.equals(&item));
                 let facts = [
-                    size.equals(&encoded).implies(&fixed.equals(&item)),
-                    fixed.number().equals(&number),
+                    size.equals(&encoded).implies(&own),
+                    fact("num2bin value", fixed.number().equals(&number)),
                 ];
                 self.built(mark, fixed, &size, &facts);
             }
@@ -687,9 +728,10 @@ impl Machine<'_> {
                 let found = Bool::of("ctrl_found", &group);
                 let (txid, index) = (Item::of("ctrl_txid", &group), Int::of("ctrl_gidx", &group));
                 self.know(&txid, &Bool::constant(true));
+                let size = txid.size().equals(&literal(32).mul(&found.flag()));
                 self.facts.insert(Bool::and(&[
-                    txid.size().equals(&literal(32).mul(&found.flag())),
-                    found.not().implies(&index.is(0)),
+                    fact("control txid size", size),
+                    found.not().implies(&fact("no control index", index.is(0))),
                 ]));
                 self.stack.push(Slot::Raw(txid));
                 self.read(index, 0, short);
@@ -717,7 +759,10 @@ impl Machine<'_> {
                 self.ok.push(Bool::constant(!sides.is_empty()));
                 for side in sides {
                     let total = Int::of(&format!("group_{side}_{total}"), &group);
-                    let bounds = [literal(0).le(&total), self.in_range(&total)];
+                    let bounds = [
+                        fact("group total not negative", literal(0).le(&total)),
+                        fact("group total in range", self.in_range(&total)),
+                    ];
                     self.facts.insert(Bool::and(&bounds));
                     self.stack.push(Slot::Num(total));
                 }
@@ -740,9 +785,10 @@ impl Machine<'_> {
                 let id: [&dyn std::fmt::Display; 2] = [&txid, &index];
                 self.ok.push(Bool::call("find_ok", &id));
                 let (group, found) = (Int::call("find", &id), Bool::call("find_found", &id));
+                let exists = fact("found group exists", group.lt(&Int::named("groups")));
                 self.facts.insert(Bool::and(&[
-                    found.implies(&group.lt(&Int::named("groups"))),
-                    found.not().implies(&group.is(0)),
+                    found.implies(&exists),
+                    found.not().implies(&fact("no group is 0", group.is(0))),
                 ]));
                 self.read(group, 0, count);
                 self.push_bool(&found);
@@ -771,7 +817,8 @@ impl Machine<'_> {
                 let read = |field: &str| format!("{side}_lookup{field}");
                 self.ok.push(Bool::call(&read("_ok"), &at));
                 let (held, found) = (Int::call(&read(""), &at), Bool::call(&read("_found"), &at));
-                self.facts.insert(found.not().implies(&held.is(0)));
+                let none = fact("no lookup amount", held.is(0));
+                self.facts.insert(found.not().implies(&none));
                 self.read(held, 0, amount);
                 self.push_bool(&found);
             }
@@ -973,6 +1020,19 @@ fn names(depth: usize) -> Vec<Item> {
 /// The declarations, what is assumed about the inputs, and every fact gathered.
 fn assumptions(kinds: &[Kind], facts: &BTreeSet<Bool>, items: &BTreeSet<Item>) -> String {
     let mut smt = PRELUDE.to_string();
+    let (current, inputs) = (Int::named("current"), Int::named("inputs"));
+    for fact in [
+        fact("MAX", Int::named("MAX").ge(&literal(u64::MAX))),
+        fact("current not negative", literal(0).le(&current)),
+        fact("current input exists", current.lt(&inputs)),
+        fact("inputs fit 4 bytes", inputs.le(&literal(i32::MAX))),
+        fact(
+            "outputs not negative",
+            literal(0).le(&Int::named("outputs")),
+        ),
+    ] {
+        smt += &fact.assert();
+    }
     for (input, kind) in names(kinds.len()).iter().zip(kinds) {
         smt += &input.declare();
         let flag = Bool::or(&[input.val().is(0), input.val().is(1)]);
@@ -989,7 +1049,8 @@ fn assumptions(kinds: &[Kind], facts: &BTreeSet<Bool>, items: &BTreeSet<Item>) -
     for (index, left) in items.iter().enumerate() {
         for right in &items[index + 1..] {
             let same = [left.isnum(), right.isnum(), left.val().equals(&right.val())];
-            smt += &Bool::and(&same).implies(&left.equals(right)).assert();
+            let one = fact("equal numbers are one item", left.equals(right));
+            smt += &Bool::and(&same).implies(&one).assert();
         }
     }
     smt
@@ -1071,19 +1132,47 @@ fn solve(smt: &str) -> Result<Vec<String>, String> {
     Ok(answer.lines().map(str::to_string).collect())
 }
 
-fn holds(lhs: &[Token], rhs: &[Token], assumed: &Assumption) -> Result<(), String> {
-    let answers = solve(&query(lhs, rhs, assumed)?)?;
+/// Why Z3 did not prove a rewrite.
+#[derive(Debug, Clone)]
+pub enum Unproven {
+    /// Z3 found items on which the two sides differ.
+    Refuted,
+    /// Z3 answered neither way.
+    GaveUp,
+    /// The rewrite or the solver could not be set up.
+    Failed(String),
+}
+
+impl std::fmt::Display for Unproven {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unproven::Refuted => f.write_str("the solver found items it cannot tell apart"),
+            Unproven::GaveUp => f.write_str("the solver gave up"),
+            Unproven::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+impl From<Unproven> for String {
+    fn from(unproven: Unproven) -> String {
+        unproven.to_string()
+    }
+}
+
+fn holds(lhs: &[Token], rhs: &[Token], assumed: &Assumption) -> Result<(), Unproven> {
+    let query = query(lhs, rhs, assumed).map_err(Unproven::Failed)?;
+    let answers = solve(&query).map_err(Unproven::Failed)?;
     match answers.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["sat", "unsat"] => Ok(()),
-        ["sat", "sat"] => Err("the solver found items it cannot tell apart".to_string()),
-        _ => Err("the solver gave up".to_string()),
+        ["sat", "sat"] => Err(Unproven::Refuted),
+        _ => Err(Unproven::GaveUp),
     }
 }
 
 /// When Z3 proves that `rhs` can replace `lhs` in `domain`, the least it had to assume about
 /// each item; else why the rewrite is not proven.
-pub fn prove(lhs: &[Token], rhs: &[Token], domain: Domain) -> Result<Assumption, String> {
-    let mut assumed = Assumption::uniform(domain, depth(lhs)?);
+pub fn prove(lhs: &[Token], rhs: &[Token], domain: Domain) -> Result<Assumption, Unproven> {
+    let mut assumed = Assumption::uniform(domain, depth(lhs).map_err(Unproven::Failed)?);
     holds(lhs, rhs, &assumed)?;
     let weaker = |assumed: &Assumption| holds(lhs, rhs, assumed).is_ok();
     if assumed.fits {
@@ -1110,12 +1199,17 @@ pub fn prove(lhs: &[Token], rhs: &[Token], domain: Domain) -> Result<Assumption,
 mod tests {
 
     use super::*;
-    use crate::search::Outcome;
+    use crate::search::{Outcome, Verdict};
     use crate::vm::script;
+    use std::cell::Cell;
     use Opcode::*;
 
+    thread_local! {
+        pub(super) static MUTANT: Cell<Option<(&'static str, bool)>> = const { Cell::new(None) };
+    }
+
     fn prove(lhs: &[Opcode], rhs: &[Opcode], domain: Domain) -> Result<Assumption, String> {
-        super::prove(&script(lhs), &script(rhs), domain)
+        super::prove(&script(lhs), &script(rhs), domain).map_err(String::from)
     }
 
     fn solver() -> bool {
@@ -1428,12 +1522,26 @@ mod tests {
         if !solver() {
             return;
         }
-        let dropped = arkade_compiler::BOOLEAN_RESULTS.map(|op| (vec![op, NotEqual0], vec![op]));
-        let table = arkade_compiler::REWRITES
+        let dropped = Opcode::ALL.iter().filter(|op| op.pushes_bool()).map(|&op| {
+            (
+                vec![op, NotEqual0],
+                vec![op],
+                arkade_compiler::Domain::Bytes,
+            )
+        });
+        let table = arkade_compiler::TABLES
             .iter()
-            .map(|(from, to)| (from.to_vec(), to.to_vec()));
-        for (from, to) in table.chain(dropped) {
-            let assumed = prove(&from, &to, Domain::Bytes);
+            .copied()
+            .flatten()
+            .map(|rule| (rule.from.to_vec(), rule.to.to_vec(), rule.domain));
+        for (from, to, domain) in table.chain(dropped) {
+            let domain = match domain {
+                arkade_compiler::Domain::Bytes => Domain::Bytes,
+                arkade_compiler::Domain::Num => Domain::Num,
+                arkade_compiler::Domain::Int => Domain::Int,
+                arkade_compiler::Domain::Bool => Domain::Bool,
+            };
+            let assumed = prove(&from, &to, domain);
             assert_eq!(
                 assumed.map(|assumed| assumed.to_string()),
                 Ok(String::new()),
@@ -1621,5 +1729,261 @@ mod tests {
             prove(&[], &[Swap, Swap], Domain::Bytes),
             Err("the right side reads deeper".to_string())
         );
+    }
+
+    type Law = (Vec<Token>, Vec<Token>, Domain, Option<Domain>);
+
+    /// The laws `src/back/stack_machine/validation.rs` normalizes terms by: each holds in its domain and,
+    /// when it has a side condition, the VM breaks it in the weaker domain given.
+    fn validator_laws() -> Vec<Law> {
+        let ops = |ops: &[Opcode]| script(ops);
+        let n = |value: i64| Token::push(&vm::encode(&BigInt::from(value)).unwrap());
+        // The arms of an `OP_IF` under minimal if, which takes only 1 or the empty item.
+        let (first, second) = (ops(&[Int1, EqualVerify]), ops(&[Int0, EqualVerify]));
+        let check = [ops(&[Dup, Int0]), vec![n(1 << 15)], ops(&[Within, Verify])].concat();
+        let sum = [
+            ops(&[Dup]),
+            vec![n(1 << 15), Mul.into(), n(1 << 30)],
+            ops(&[Add, Drop]),
+        ];
+        let sum = sum.concat();
+        let (bytes, num, flag) = (Domain::Bytes, Domain::Num, Domain::Bool);
+        let mut laws = vec![
+            (ops(&[Add1]), ops(&[Int1, Add]), bytes, None),
+            (ops(&[Sub1]), ops(&[Int1, Sub]), bytes, None),
+            (ops(&[NotEqual0]), ops(&[Not, Not]), bytes, None),
+            (ops(&[EqualVerify]), ops(&[Equal, Verify]), bytes, None),
+            (
+                ops(&[NumEqualVerify]),
+                ops(&[NumEqual, Verify]),
+                bytes,
+                None,
+            ),
+            (
+                ops(&[CheckSigVerify]),
+                ops(&[CheckSig, Verify]),
+                bytes,
+                None,
+            ),
+            (ops(&[Equal, Drop]), ops(&[Drop2]), bytes, None),
+            (ops(&[Int1, Verify]), vec![], bytes, None),
+            (ops(&[Not, Drop]), ops(&[Drop]), flag, Some(bytes)),
+            (
+                ops(&[InspectPacket, NotEqual0]),
+                ops(&[InspectPacket]),
+                bytes,
+                None,
+            ),
+            (
+                ops(&[InspectInputPacket, NotEqual0]),
+                ops(&[InspectInputPacket]),
+                bytes,
+                None,
+            ),
+            (ops(&[Not, Not]), vec![], flag, Some(num)),
+            (ops(&[Dup, Equal]), ops(&[Drop, Int1]), bytes, None),
+            (
+                ops(&[InspectPacket, Int1, Equal]),
+                ops(&[InspectPacket]),
+                bytes,
+                None,
+            ),
+            (
+                ops(&[InspectInputPacket, Int1, Equal]),
+                ops(&[InspectInputPacket]),
+                bytes,
+                None,
+            ),
+            (ops(&[Int1, Equal]), vec![], flag, Some(num)),
+            (ops(&[BoolAnd, Drop]), ops(&[Drop2]), flag, Some(bytes)),
+            (
+                ops(&[BoolAnd, Verify]),
+                ops(&[Dup2, BoolAnd, Drop, Verify, Verify]),
+                bytes,
+                None,
+            ),
+            (
+                ops(&[BoolAnd, Verify]),
+                ops(&[Verify, Verify]),
+                flag,
+                Some(bytes),
+            ),
+            (
+                [ops(&[Not]), first.clone()].concat(),
+                second.clone(),
+                bytes,
+                None,
+            ),
+            (
+                [ops(&[Not]), second.clone()].concat(),
+                first.clone(),
+                flag,
+                Some(num),
+            ),
+            (
+                [ops(&[Dup]), first.clone()].concat(),
+                [first, ops(&[Int1])].concat(),
+                bytes,
+                None,
+            ),
+            (
+                [ops(&[Dup]), second.clone()].concat(),
+                [second, ops(&[Int0])].concat(),
+                bytes,
+                None,
+            ),
+            (ops(&[Dup, Verify]), ops(&[Verify, Int1]), flag, Some(num)),
+            (
+                [check.clone(), sum.clone()].concat(),
+                check.clone(),
+                bytes,
+                None,
+            ),
+            ([sum.clone(), check.clone()].concat(), check, bytes, None),
+            (sum, vec![], Domain::Int, Some(bytes)),
+            (
+                vec![n(3), Add.into(), n(5), Add.into()],
+                vec![n(8), Add.into()],
+                bytes,
+                None,
+            ),
+            (
+                vec![n(3), Mul.into(), n(5), Mul.into()],
+                vec![n(15), Mul.into()],
+                bytes,
+                None,
+            ),
+            (ops(&[Dup2, Div, Drop, Div]), ops(&[Div]), bytes, None),
+            (
+                ops(&[Dup2, CheckSig, Drop, CheckSig]),
+                ops(&[CheckSig]),
+                bytes,
+                None,
+            ),
+            (
+                ops(&[Dup, InspectInputValue, Drop, InspectInputValue]),
+                ops(&[InspectInputValue]),
+                bytes,
+                None,
+            ),
+        ];
+        let commutative = [
+            Add,
+            Mul,
+            BoolAnd,
+            BoolOr,
+            Equal,
+            EqualVerify,
+            NumEqual,
+            NumEqualVerify,
+            NumNotEqual,
+            Min,
+            Max,
+            And,
+            Or,
+            Xor,
+        ];
+        laws.extend(commutative.map(|op| (ops(&[Swap, op]), ops(&[op]), bytes, None)));
+        laws
+    }
+
+    #[test]
+    fn proves_the_laws_the_translation_validator_normalizes_by() {
+        if !solver() {
+            return;
+        }
+        for (lhs, rhs, holds, breaks) in validator_laws() {
+            let proof = super::prove(&lhs, &rhs, holds);
+            assert!(proof.is_ok(), "{lhs:?} => {rhs:?}: {proof:?}");
+            if let Some(weaker) = breaks {
+                let proof = super::prove(&lhs, &rhs, weaker);
+                assert!(proof.is_err(), "{lhs:?} => {rhs:?} in {weaker:?}");
+                let verdict = crate::search::check(&lhs, &rhs, weaker);
+                let differs = matches!(verdict, Verdict::Differs { .. });
+                assert!(differs, "{lhs:?} => {rhs:?} in {weaker:?}: {verdict:?}");
+            }
+        }
+    }
+
+    /// Mutants of `fact`, dropped or negated, that no test tells from the model. A solver
+    /// timeout under load can still catch one, so only a mutant missing here must be caught.
+    const UNDETECTED: &[(&str, bool)] = &[
+        ("bin2num shrinks", false),
+        ("cat empty left", false),
+        ("cat empty left", true),
+        ("cat size", false),
+        ("constant not a number", false),
+        ("control txid size", false),
+        ("current not negative", false),
+        ("derived size", false),
+        ("empty item is a number", false),
+        ("found group exists", false),
+        ("group total in range", false),
+        ("group total in range", true),
+        ("group total not negative", false),
+        ("group total not negative", true),
+        ("hashed script size", false),
+        ("hashed script size", true),
+        ("no control index", false),
+        ("no group is 0", false),
+        ("no group is 0", true),
+        ("no lookup amount", false),
+        ("no lookup amount", true),
+        ("num2bin own size", false),
+        ("num2bin own size", true),
+        ("num2bin value", false),
+        ("num2bin value", true),
+        ("number size at most 520", false),
+        ("number size not negative", false),
+        ("outputs not negative", false),
+        ("read most", false),
+    ];
+
+    #[test]
+    fn every_fact_is_needed() {
+        if !solver() {
+            return;
+        }
+        let names: BTreeSet<&str> = include_str!("prove.rs")
+            .split("fact(\"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .collect();
+        let ops = [Negate1, Int0, Int1, Int2].into_iter().chain(vm::opcodes());
+        let pushes = [&[17][..], &[0]].map(Token::push);
+        let pushes = pushes.into_iter().chain([Token::Param(0), Token::Param(1)]);
+        let alphabet: Vec<Token> = ops.map(Token::from).chain(pushes).collect();
+        let refuted = crate::search::learn(&alphabet, 2, 1).refuted;
+        let detectors: [fn(); 12] = [
+            proves_the_laws_the_translation_validator_normalizes_by,
+            proves_the_rewrites_the_compiler_applies,
+            proves_rewrites_with_arithmetic_and_failure,
+            proves_rewrites_that_read_the_transaction_or_hash,
+            proves_rewrites_with_pushes,
+            proves_rewrites_that_read_assets,
+            proves_rewrites_over_slices_and_conversions,
+            opaque_opcodes_are_functions_of_what_they_pop,
+            a_proof_assumes_no_more_than_it_needs,
+            does_not_prove_what_does_not_hold,
+            a_placeholder_is_an_unknown_item,
+            the_model_admits_what_the_vm_does,
+        ];
+        let mutants = names.iter().flat_map(|&name| [(name, false), (name, true)]);
+        let mutants: Vec<_> = mutants.collect();
+        let detected = |&(name, negated): &(&'static str, bool)| {
+            MUTANT.set(Some((name, negated)));
+            let caught = detectors
+                .iter()
+                .any(|&test| std::panic::catch_unwind(test).is_err())
+                || (refuted.iter())
+                    .any(|(domain, lhs, rhs)| super::prove(lhs, rhs, *domain).is_ok());
+            MUTANT.set(None);
+            caught
+        };
+        let caught = crate::jobs::each(4, &mutants, detected);
+        let missed: Vec<_> = (mutants.iter().zip(caught))
+            .filter(|(mutant, caught)| !caught && !UNDETECTED.contains(mutant))
+            .collect();
+        assert!(missed.is_empty(), "{missed:?}");
     }
 }

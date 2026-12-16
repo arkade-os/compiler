@@ -51,6 +51,15 @@ fn check_reports_every_error_with_its_location_and_fails() {
 }
 
 #[test]
+fn check_counts_columns_in_characters_as_compile_errors_do() {
+    let source = "contract C() {\n  function f(int x) {\n    /* 😀 */ require(x > y);\n  }\n}\n";
+    let (_, stdout) = check(&["main.ark", "--check"], &[("main.ark", source)]);
+    assert!(stdout.starts_with("main.ark:3:25: error"), "{stdout}");
+    let error = arkade_compiler::compile(source).unwrap_err().to_string();
+    assert!(error.contains("line 3, column 25"), "{error}");
+}
+
+#[test]
 fn check_gives_file_and_import_errors_no_code() {
     let (status, stdout) = check(&["nothere.ark", "--check"], &[]);
     assert_eq!(status, 1);

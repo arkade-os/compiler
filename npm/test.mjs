@@ -145,8 +145,9 @@ try {
         await assert.rejects(esm.symbolAt(input, bad), TypeError);
         await assert.rejects(esm.completionsAt(input, bad), TypeError);
     }
-    // A trap leaves the instance unusable; the next call loads a fresh one.
-    await assert.rejects(esm.symbolAt(nested, { line: 1, column: 1 }), error => !(error instanceof TypeError));
+    // Nesting past the limit is a diagnostic, not a stack overflow that traps the instance.
+    assert.equal(await esm.symbolAt(nested, { line: 1, column: 1 }), null);
+    assert((await esm.check(nested)).some(d => d.message.startsWith('nested too deeply')));
     assert.deepEqual(await esm.symbolAt(input, position), symbol);
 
     const typecheck = `import { compile, check, symbolAt, completionsAt, builtinDocs, version, type BuiltinDocs, type CompileInput, type CompilerArtifact, type CompileOptions, type CompileResult, type Completions, type DebugInfo, type Diagnostic, type Position, type Suggestion, type SymbolInfo } from '@arkade-os/compiler';
@@ -229,7 +230,7 @@ if (narrowed.artifact !== null) {
     assert.deepEqual(browserResult.parseFailure, parseFailure);
     for (const result of browserResult.results) assert.deepEqual(normalized(result.artifact), normalized(artifact));
     assert.equal(served.filter(file => file.endsWith('.wasm')).length, 1, 'concurrent browser initialization fetched WASM more than once');
-    console.log(`Packed @arkade-os/compiler ${manifest.version}: Node ESM and require(), declarations, trap recovery, and browser loading passed.`);
+    console.log(`Packed @arkade-os/compiler ${manifest.version}: Node ESM and require(), declarations, nesting diagnostics, and browser loading passed.`);
 } finally {
     await browser?.close();
     rmSync(temporary, { recursive: true, force: true });

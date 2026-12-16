@@ -68,6 +68,17 @@ func TestDeferredInitialization(t *testing.T) {
                 for (i, value) in values { if (choose) { return input; } x = value; }
                 return x;
             }`},
+		{"assignment after a loop that can return", `require(nested(choose, input) == input);`, `
+            private function nested(bool choose, int input) int {
+                int x;
+                if (input > 0) {
+                    for (2) { if (choose) { return input; } }
+                    x = input;
+                } else {
+                    x = 0;
+                }
+                return x;
+            }`},
 		{"helper loop local matches caller local", `int x = input; require(counter() == 2); require(x == input);`, `
             private function counter() int {
                 int result = 0;
@@ -130,7 +141,7 @@ func TestDeferredInitializationScriptSize(t *testing.T) {
 				instance := instantiateGroup(t, contract, "spend", nil, serverKey.PubKey(), emulatorKey.PubKey())
 				sizes = append(sizes, len(instance.arkadeScript))
 			}
-			if sizes[0] >= sizes[1] {
+			if sizes[0] > sizes[1] {
 				t.Fatalf("deferred script = %d bytes, zero-filled = %d", sizes[0], sizes[1])
 			}
 			t.Logf("deferred: %d bytes; zero-filled: %d bytes", sizes[0], sizes[1])

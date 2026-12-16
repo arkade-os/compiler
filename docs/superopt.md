@@ -2,12 +2,12 @@
 
 `superopt` learns peephole rewrites for Arkade Script by exhaustive search. It is an offline
 tool in `tools/superopt`: the compiler never runs it, and a rewrite it finds reaches the
-compiler only when someone adds it to the rewrite table in `src/compiler/optimization.rs`.
+compiler only when someone adds it to a rule table in `src/back/arkade_script/rules/`.
 
 It is a Cargo workspace of its own, so the compiler's builds, tests and CI leave it out.
 `tools/superopt/check.sh` says whether it still agrees with the compiler and the VM: it runs
-the tool's tests, which prove every entry of the compiler's rewrite table, and replays the
-interpreter's results on the Arkade VM. Run it after changing the rewrite table or an opcode
+the tool's tests, which prove every rule of the compiler's tables in its domain, and replays the
+interpreter's results on the Arkade VM. Run it after changing a rule table or an opcode
 the tool models. It needs Z3 and Go.
 
 ```bash
@@ -19,7 +19,7 @@ cargo run --release --manifest-path tools/superopt/Cargo.toml -- harvest example
 
 - `learn` lists every rewrite from a script of at most `--max-len` bytes to a shorter one, and
   the shortest scripts that always fail. `--consts` names the constants the scripts may push.
-  `--rust` prints the rewrites made of opcodes alone as rewrite table entries.
+  `--rust` prints the rewrites made of opcodes alone as `rules!` entries.
 - `check` reports the weakest domain in which the second script can replace the first, and a
   stack that tells them apart in each domain where it cannot.
 - `optimize` searches for the shortest replacement of one script in each domain.
@@ -40,6 +40,10 @@ They also take `--record FILE`, which appends the proven rewrites of the run to 
 a line, and leaves out a rewrite whose left side the file already holds. `learn` only proves
 with `--prove`, and `harvest` only proves the rewrites it matched. `tools/superopt/rewrites.txt`
 is such a file, kept from runs over the example contracts.
+
+`emit FILE` proves each rewrite of such a file again and prints it as a whole `rules!` table.
+A rewrite the peephole cannot apply anywhere is commented with why, and one whose left side the
+compiler's tables hold is left out, so a reviewed rule moves to those tables by hand.
 
 A script is opcodes and pushes, spelled as the compiler's assembly spells them: a number in
 decimal, other bytes as `0x` and hex digits. A push of an item that an opcode pushes is that
@@ -128,7 +132,9 @@ emits, so a rewrite that needs one item to be a number can be applied where that
 The solver sees items as opaque values with a numeric reading, a size and a truth value, and
 only the facts about them that `prove.rs` asserts. Every such fact must hold in the VM. Hashes
 and reads of the transaction, its packets and its assets are unknown functions with known sizes
-and ranges. The tests also prove every entry of the compiler's own rewrite table.
+and ranges. The tests also prove every rule of the compiler's own tables, and the laws
+the IR translation validator in `src/back/stack_machine/validation.rs` normalizes terms by, each with a
+side condition shown necessary by a stack the interpreter tells apart.
 
 `OP_CHECKSIG`, `OP_CHECKSIGVERIFY` and `OP_CHECKSIGFROMSTACK` exist only in the solver's model,
 as unknown functions of the items they pop and of the transaction. The interpreter does not run
@@ -147,3 +153,7 @@ the facts must admit what the VM does: for the vectors that `tools/superopt/chec
 with every item pinned to its real value, the solver must find the VM's result possible.
 `SUPEROPT_AUDIT_EVERY=1` checks every vector instead of one in a hundred, and
 `SUPEROPT_AUDIT_LEN=3` refutes candidates up to three bytes.
+
+A third test drops and negates each fact in turn and requires some other test to fail. The
+mutants no test catches are listed in `UNDETECTED` in `tools/superopt/src/prove.rs`: a fact
+there is unused or untested.

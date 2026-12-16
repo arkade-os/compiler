@@ -1,6 +1,6 @@
 use crate::common;
 use arkade_compiler::compile;
-use arkade_compiler::opcodes::{
+use arkade_compiler::vm::{
     OP_INSPECTLOCKTIME, OP_INSPECTNUMINPUTS, OP_INSPECTNUMOUTPUTS, OP_INSPECTVERSION, OP_TXWEIGHT,
 };
 

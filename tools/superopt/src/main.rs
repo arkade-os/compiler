@@ -1,5 +1,6 @@
 //! Learns peephole rewrites for Arkade Script: `learn` lists every rewrite up to a length,
 //! `check` compares two scripts, `optimize` searches for a shorter equivalent of one.
+//! Bansal and Aiken, ASPLOS 2006: https://doi.org/10.1145/1168857.1168906
 
 mod assets;
 mod harvest;
@@ -15,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use arkade_compiler::opcodes::Opcode;
+use arkade_compiler::vm::Opcode;
 use clap::Parser;
 use num_bigint::BigInt;
 use serde_json::json;
@@ -40,7 +41,7 @@ enum Command {
             allow_negative_numbers = true
         )]
         consts: Vec<String>,
-        /// Print the rewrites as entries of the compiler's rewrite table.
+        /// Print the rewrites as entries of the compiler's `rules!` tables.
         #[arg(long)]
         rust: bool,
         /// Ask Z3 to prove each rewrite that moves alone do not prove.
@@ -72,6 +73,9 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         record: Option<PathBuf>,
     },
+    /// Print the rewrites RECORD holds as the compiler's `rules!` table, proving each again; a
+    /// rewrite the peephole cannot apply anywhere is printed commented, with why.
+    Emit { record: PathBuf },
     /// Print scripts with their results as JSON lines, to compare against the VM.
     #[command(hide = true)]
     Vectors,
@@ -232,6 +236,162 @@ impl Record {
     }
 }
 
+/// The compiler's learned rules, from the rewrites `record` holds, each proven again: the rules
+/// the peephole may apply anywhere first, by bytes saved, then the others commented with why.
+/// A rewrite the compiler's tables already hold is left out.
+fn emit(record: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(record).map_err(|e| format!("{}: {e}", record.display()))?;
+    let held: HashSet<&[Opcode]> = arkade_compiler::TABLES
+        .iter()
+        .copied()
+        .flatten()
+        .map(|rule| rule.from)
+        .collect();
+    let (mut rules, mut candidates) = (Vec::new(), Vec::new());
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let malformed = || format!("malformed record line: {line}");
+        let (domain, rest) = line.split_once(": ").ok_or_else(malformed)?;
+        let rule = rest.split_once("  //").map_or(rest, |(rule, _)| rule);
+        let (lhs, rhs) = rule.split_once(" => ").ok_or_else(malformed)?;
+        let named = Domain::ALL.into_iter().find(|d| d.name() == domain);
+        let domain = named.ok_or_else(malformed)?;
+        let mut names = Vec::new();
+        let mut side = |asm: &str| match asm {
+            "(nothing)" => Ok(Vec::new()),
+            asm => parse(asm, &mut names),
+        };
+        let (lhs, rhs) = (side(lhs)?, side(rhs)?);
+        let Verdict::Equivalent {
+            depth,
+            raise,
+            proven,
+        } = search::check(&lhs, &rhs, domain)
+        else {
+            return Err(format!("no longer equivalent: {line}"));
+        };
+        let saved = vm::size(&lhs) - vm::size(&rhs);
+        let (kinds, mut why) = match proven {
+            true => (vec![prove::Kind::Bytes; depth], None),
+            false => match prove::prove(&lhs, &rhs, domain) {
+                Ok(assumed) if assumed.fits => (
+                    assumed.kinds,
+                    Some("assumes no result outgrows an item, which the IR cannot show".into()),
+                ),
+                Ok(assumed) => (assumed.kinds, None),
+                Err(prove::Unproven::Refuted) => continue,
+                Err(prove::Unproven::GaveUp) => {
+                    (vec![prove::Kind::Bytes; depth], Some("Z3 gave up".into()))
+                }
+                Err(prove::Unproven::Failed(why)) => return Err(format!("{line}: {why}")),
+            },
+        };
+        let (from, to) = (opcodes(&lhs), opcodes(&rhs));
+        if from.as_deref().is_some_and(|from| held.contains(from)) {
+            continue;
+        }
+        why = why
+            .or_else(|| needs(&kinds))
+            .or_else(|| {
+                (from.is_none() || to.is_none())
+                    .then(|| "pushes data or a placeholder, which a rule cannot spell".into())
+            })
+            .or_else(|| {
+                (raise > 0).then(|| {
+                    format!("raises the stack peak by {raise}, which the peephole does not check")
+                })
+            });
+        let how = match proven {
+            true => "proven by moves",
+            false => "proven by z3",
+        };
+        let rule = format!(
+            "{}: {} =>{};",
+            domain_of(&kinds),
+            spell(&lhs),
+            match rhs.is_empty() {
+                true => String::new(),
+                false => format!(" {}", spell(&rhs)),
+            }
+        );
+        match why {
+            None => rules.push((
+                saved,
+                format!("    // saves {saved} B, {how}\n    {rule}\n"),
+            )),
+            Some(why) => candidates.push((
+                saved,
+                format!("    // saves {saved} B; {why}\n    // {rule}\n"),
+            )),
+        }
+    }
+    let by_saving = |rules: &mut Vec<(usize, String)>| {
+        rules.sort_by(|(a, x), (b, y)| b.cmp(a).then_with(|| x.cmp(y)));
+    };
+    by_saving(&mut rules);
+    by_saving(&mut candidates);
+    let mut table = String::from(
+        "//! Generated by `superopt emit tools/superopt/rewrites.txt`; do not edit. A commented rule\n\
+         //! is proven but needs what the peephole cannot see, as the item types it reads.\n\n\
+         use crate::back::stack_machine::peephole::{rules, Rule};\n\n\
+         pub(crate) const RULES: &[Rule] = rules! {\n",
+    );
+    rules
+        .iter()
+        .chain(&candidates)
+        .for_each(|(_, rule)| table.push_str(rule));
+    table.push_str("};\n");
+    Ok(table)
+}
+
+/// What a rule needs of the items it reads beyond being items, by `kinds` bottom first.
+fn needs(kinds: &[prove::Kind]) -> Option<String> {
+    let needs: Vec<String> = (0..kinds.len())
+        .rev()
+        .filter_map(|index| {
+            let top = kinds.len() - 1 - index;
+            match kinds[index] {
+                prove::Kind::Bytes => None,
+                prove::Kind::Num => Some(format!("item {top} from the top to be a number")),
+                prove::Kind::Bool => Some(format!("item {top} from the top to be 0 or 1")),
+            }
+        })
+        .collect();
+    (!needs.is_empty()).then(|| format!("needs {}", needs.join(", ")))
+}
+
+/// The weakest domain that holds every kind in `kinds`.
+fn domain_of(kinds: &[prove::Kind]) -> &'static str {
+    match kinds {
+        kinds if kinds.contains(&prove::Kind::Bool) => "bool",
+        kinds if kinds.contains(&prove::Kind::Num) => "num",
+        _ => "bytes",
+    }
+}
+
+/// The opcodes `script` is, a small number's push being its opcode; None if it pushes other data.
+fn opcodes(script: &[Token]) -> Option<Vec<Opcode>> {
+    script
+        .iter()
+        .map(|token| match token {
+            Token::Op(op) => Some(*op),
+            Token::Push(item) => {
+                let number = vm::decode(item).ok()?;
+                let index = usize::try_from(number).ok()?;
+                SMALL_INTS.get(index).copied()
+            }
+            Token::Param(_) => None,
+        })
+        .collect()
+}
+
+/// `script` as assembly.
+fn spell(script: &[Token]) -> String {
+    match opcodes(script) {
+        Some(ops) => ops.iter().map(|op| op.name()).collect::<Vec<_>>().join(" "),
+        None => asm(script),
+    }
+}
+
 struct Run<'a> {
     jobs: usize,
     record: Option<&'a Path>,
@@ -252,7 +412,8 @@ fn learn(
     let learned = search::learn(&alphabet, max_len, jobs);
     let asked = |rule: &search::Rule| {
         let by_moves = matches!(rule.verdict, Verdict::Equivalent { proven: true, .. });
-        (prove && !rust && !by_moves).then(|| prove::prove(&rule.lhs, &rule.rhs, rule.domain))
+        (prove && !rust && !by_moves)
+            .then(|| prove::prove(&rule.lhs, &rule.rhs, rule.domain).map_err(String::from))
     };
     let proofs = jobs::each(jobs, &learned.rules, asked);
     for domain in Domain::ALL {
@@ -262,7 +423,11 @@ fn learn(
             let proof = proof.clone();
             let mut tokens = rule.lhs.iter().chain(&rule.rhs);
             if rust && tokens.all(|token| matches!(token, Token::Op(_))) {
-                println!("(&{:?}, &{:?}),", rule.lhs, rule.rhs);
+                let rhs = match rule.rhs.is_empty() {
+                    true => String::new(),
+                    false => format!(" {}", asm(&rule.rhs)),
+                };
+                println!("{}: {} =>{rhs};", domain.name(), asm(&rule.lhs));
             } else if !rust {
                 let holds = matches!(rule.verdict, Verdict::Equivalent { proven: true, .. })
                     || matches!(proof, Some(Ok(_)));
@@ -295,7 +460,7 @@ fn check(lhs: &str, rhs: &str) -> Result<(), String> {
     let (lhs, rhs) = (parse(lhs, &mut names)?, parse(rhs, &mut names)?);
     for domain in Domain::ALL {
         let verdict = search::check(&lhs, &rhs, domain);
-        let solver = || Some(prove::prove(&lhs, &rhs, domain));
+        let solver = || Some(prove::prove(&lhs, &rhs, domain).map_err(String::from));
         println!("{}: {}", domain.name(), describe(&verdict, solver));
         if matches!(verdict, Verdict::Equivalent { .. }) {
             break;
@@ -328,7 +493,7 @@ fn optimize(script: &str) -> Result<(), String> {
         let found = search::optimize(&script, domain, &alphabet, below)
             .map_err(|_| format!("the script reads more than {MAX_DEPTH} items"))?;
         if let Some((shorter, verdict)) = found {
-            let solver = || Some(prove::prove(&script, &shorter, domain));
+            let solver = || Some(prove::prove(&script, &shorter, domain).map_err(String::from));
             let spelled: Vec<String> = shorter.iter().map(named).collect();
             let spelled = match spelled.is_empty() {
                 true => asm(&shorter),
@@ -440,7 +605,8 @@ fn harvest(contracts: &[PathBuf], max_len: usize, Run { jobs, record }: Run) -> 
             .collect();
         let ask = |rule: &&search::Rule| {
             let by_moves = matches!(rule.verdict, Verdict::Equivalent { proven: true, .. });
-            (!by_moves).then(|| prove::prove(&rule.lhs, &rule.rhs, rule.domain))
+            (!by_moves)
+                .then(|| prove::prove(&rule.lhs, &rule.rhs, rule.domain).map_err(String::from))
         };
         let answers = jobs::each(jobs, &unasked, ask);
         let keys = unasked.iter().map(|rule| (rule.domain, rule.lhs.clone()));
@@ -593,6 +759,7 @@ fn main() -> ExitCode {
             harvest(&contracts, max_len, Run { jobs, record })
         }
         Command::Optimize { script } => optimize(&script),
+        Command::Emit { record } => emit(&record).map(|table| print!("{table}")),
         Command::Vectors => {
             vectors();
             Ok(())
@@ -651,6 +818,32 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let proven = "bool: OP_0NOTEQUAL => (nothing)";
         assert!(text.lines().any(|line| line.starts_with(proven)), "{text}");
+    }
+
+    #[test]
+    fn emit_activates_only_rules_the_peephole_can_apply_and_skips_held_ones() {
+        if std::process::Command::new("z3").output().is_err() {
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("superopt-emit-{}", std::process::id()));
+        let record = "bytes: OP_6 OP_PICK OP_DROP => (nothing)  // proven by moves\n\
+                      num: OP_0 OP_ADD => (nothing)  // proven by z3\n\
+                      bytes: OP_SWAP OP_SWAP => (nothing)  // proven by moves\n";
+        std::fs::write(&path, record).unwrap();
+        let table = emit(&path);
+        std::fs::remove_file(&path).unwrap();
+        let table = table.unwrap();
+        let lines: Vec<&str> = table.lines().map(str::trim).collect();
+        let active = lines
+            .iter()
+            .position(|l| *l == "bytes: OP_6 OP_PICK OP_DROP =>;");
+        let typed = lines.iter().position(|l| *l == "// num: OP_0 OP_ADD =>;");
+        assert!(active.unwrap() < typed.unwrap(), "{table}");
+        assert!(
+            lines[typed.unwrap() - 1].contains("to be a number"),
+            "{table}"
+        );
+        assert!(!table.contains("OP_SWAP OP_SWAP"), "{table}");
     }
 
     #[test]

@@ -47,7 +47,7 @@ The returned `Analysis` gives:
 
 Files that fail validation still get symbols. On the returned `Symbols`, `definition_at(file, offset)` resolves the name under a cursor, and `visible_at(file, offset)` lists every name usable there.
 
-`diagnostics_with(&levels)`, `compile_with(options, &levels)`, `compile_with_contracts(options, &levels)` and `check_with(options, &levels)` take [lint levels](lints.md) as a `lint::Levels`. Build one with `Levels::default()` and `set_named(id, level)`, which accepts the same names as the CLI's lint flags.
+`diagnostics_with(&levels)`, `compile_with(options, &levels)`, `compile_with_contracts(options, &levels)` and `check_with(options, &levels)` take [lint levels](lints.md) as a `lints::Levels`. Build one with `Levels::default()` and `set_named(id, level)`, which accepts the same names as the CLI's lint flags.
 
 ### Other functions
 

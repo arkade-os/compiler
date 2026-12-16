@@ -131,7 +131,7 @@ func TestTweakedPrivateFunction(t *testing.T) {
 		{"tweaked, wrong signer", "pay", map[string]int64{"parts.0": 8, "parts.1": 3}, 9_000, serverKey, "signature not empty on failed checksig"},
 		{"called", "spend", map[string]int64{"part": 6}, 10_000, ownerKey, ""},
 		{"called, helper fails", "spend", map[string]int64{"part": 7}, 10_000, ownerKey, "OP_NUMEQUALVERIFY failed"},
-		{"called, caller fails", "spend", map[string]int64{"part": 6}, 9_000, ownerKey, "false stack entry"},
+		{"called, caller fails", "spend", map[string]int64{"part": 6}, 9_000, ownerKey, "OP_NUMEQUALVERIFY failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			instance := groups[tc.function]

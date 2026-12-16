@@ -6,9 +6,10 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::{env, fs, iter, process};
 
-use arkade_compiler::errors::ErrorCode;
-use arkade_compiler::lint::{Level, Levels, Lint};
-use arkade_compiler::models::ContractJson;
+use arkade_compiler::artifact::ContractJson;
+use arkade_compiler::diagnostics::codes::ErrorCode;
+use arkade_compiler::diagnostics::Lines;
+use arkade_compiler::lints::{Level, Levels, Lint};
 use arkade_compiler::{
     analyze_file_with_include_paths, diagnostics, Analysis, CompileOptions, Severity,
 };
@@ -261,10 +262,13 @@ fn check(
 ) -> Result<(), Box<dyn Error>> {
     let diagnostics = analysis.check_with(options, levels);
     if json {
+        let mut index = HashMap::new();
         let diagnostics: Vec<_> = diagnostics
             .iter()
             .map(|d| {
-                let mut json = diagnostics::to_json(d, analysis.source(&d.file));
+                let source = analysis.source(&d.file);
+                let lines = source.map(|s| &*index.entry(&d.file).or_insert_with(|| Lines::new(s)));
+                let mut json = diagnostics::to_json_in(d, lines);
                 json["file"] = shown(&d.file).into();
                 json
             })
@@ -315,11 +319,15 @@ fn print_diagnostics(
     diagnostics: &[arkade_compiler::Diagnostic],
     out: &mut impl Write,
 ) -> io::Result<()> {
+    let mut index = HashMap::new();
     for d in diagnostics {
         let mut location = shown(&d.file);
-        let start = d.span.zip(analysis.source(&d.file));
-        if let Some((line, column)) =
-            start.and_then(|(span, source)| diagnostics::position(source, span.start))
+        let source = analysis.source(&d.file);
+        let lines = source.map(|s| &*index.entry(&d.file).or_insert_with(|| Lines::new(s)));
+        if let Some((line, column)) = d
+            .span
+            .zip(lines)
+            .and_then(|(span, lines)| lines.char_position(span.start))
         {
             location.push_str(&format!(":{line}:{column}"));
         }

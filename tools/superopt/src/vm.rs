@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::sync::LazyLock;
 
-use arkade_compiler::opcodes::Opcode;
+use arkade_compiler::vm::Opcode;
 use num_bigint::{BigInt, Sign};
 
 use crate::assets::{self, AssetId, AssetInput, AssetOutput, Control, Group, Packet};

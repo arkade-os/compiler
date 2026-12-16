@@ -136,7 +136,7 @@ func TestCompiledVHTLC(t *testing.T) {
 			}{
 				{"whole value", []*wire.TxOut{{Value: 10_000, PkScript: tc.payout}}, nil, ""},
 				{"maxFee", []*wire.TxOut{{Value: 10_000 - maxFee, PkScript: tc.payout}}, nil, ""},
-				{"above maxFee", []*wire.TxOut{{Value: 10_000 - maxFee - 1, PkScript: tc.payout}}, nil, "OP_VERIFY failed"},
+				{"above maxFee", []*wire.TxOut{{Value: 10_000 - maxFee - 1, PkScript: tc.payout}}, nil, "OP_GREATERTHANOREQUAL OP_VERIFY failed"},
 				{"other program", []*wire.TxOut{{Value: 10_000, PkScript: tc.other}}, nil, "OP_EQUALVERIFY failed"},
 				{"payout not at input index", []*wire.TxOut{
 					{Value: 10_000, PkScript: tc.other}, {Value: 10_000, PkScript: tc.payout},
@@ -167,7 +167,7 @@ func TestCompiledVHTLC(t *testing.T) {
 				{"payout at input index", []*wire.TxOut{
 					{Value: 10_000, PkScript: tc.other}, {Value: 10_000, PkScript: tc.payout},
 				}, nil, "OP_EQUALVERIFY failed"},
-				{"above maxFee", []*wire.TxOut{{Value: 10_000 - maxFee - 1, PkScript: tc.payout}}, nil, "OP_VERIFY failed"},
+				{"above maxFee", []*wire.TxOut{{Value: 10_000 - maxFee - 1, PkScript: tc.payout}}, nil, "OP_GREATERTHANOREQUAL OP_VERIFY failed"},
 				{"assets kept", []*wire.TxOut{
 					{Value: 10_000, PkScript: tc.payout}, {Value: 330, PkScript: tc.other},
 				}, []extension.Packet{assets(1, 0)}, ""},

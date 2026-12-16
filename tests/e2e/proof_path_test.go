@@ -39,6 +39,7 @@ contract ProofPath() {
 		{"wrong value", "spend", "type", "redeem", 1, "OP_EQUALVERIFY failed"},
 		{"invalid path", "spend", "Type", "", 0, "invalid intent message path"},
 		{"invalid field path", "read", "Type", "", 0, "invalid intent message path"},
+		{"missing field read", "read", "fee", "", 0, "OP_VERIFY failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			group := arkadeScriptGroup(t, contract, tc.function)

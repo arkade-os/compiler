@@ -14,7 +14,7 @@
 //! broken output without failing.
 
 use crate::common;
-use arkade_compiler::models::ContractJson;
+use arkade_compiler::artifact::ContractJson;
 use arkade_compiler::{analyze_file, compile_file};
 use std::fs;
 use std::path::Path;
@@ -155,7 +155,7 @@ fn fingerprint_identifies_artifact_content() {
     pinned.compiler.as_mut().unwrap().version = "0.0.0".into();
     assert_eq!(
         digest(&pinned),
-        "sha256:7d5202a2912d27e3bb85c10cd4f3a0b6b84431ab3296390b0f4bfb8d5f60e79f"
+        "sha256:ea4dbb4ba8761429938b10e1ddd34a1dbe4fc65d1baa2436287699bea8246e2f"
     );
     assert_eq!(first.fingerprint, second.fingerprint);
     let commented = arkade_compiler::compile(&format!("{source}\n// comment\n")).unwrap();
@@ -315,7 +315,7 @@ fn all_examples_compile_and_satisfy_invariants() {
 
 #[test]
 fn no_example_has_a_security_finding() {
-    use arkade_compiler::lint::Category;
+    use arkade_compiler::lints::Category;
     for path in collect_ark_files(&examples_dir()) {
         let findings: Vec<_> = arkade_compiler::analyze_file(&path)
             .diagnostics()

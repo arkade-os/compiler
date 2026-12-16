@@ -1,6 +1,6 @@
 use crate::common;
-use arkade_compiler::errors::ErrorCode;
-use arkade_compiler::lint::{Level, Levels, Lint};
+use arkade_compiler::diagnostics::codes::ErrorCode;
+use arkade_compiler::lints::{Level, Levels, Lint};
 use arkade_compiler::{analyze, Diagnostic, Severity};
 use std::collections::BTreeMap;
 use std::fs;
@@ -90,6 +90,14 @@ fn security_lints_report_unauthorized_and_half_constrained_spends() {
         ),
         (
             "function f(signature s, pubkey a, signature b) { require(checkSig(s, owner)); require(sha256(a + b) == hash); }",
+            &["ambiguous-hash-concat"],
+        ),
+        (
+            "function f(signature s, bytes a, bytes b) { require(checkSig(s, owner)); require(size(sha1(a + b)) == 20); }",
+            &["ambiguous-hash-concat"],
+        ),
+        (
+            "function f(signature s, bytes a, bytes b) { require(checkSig(s, owner)); require(digest(a + b, 1) == hash); }",
             &["ambiguous-hash-concat"],
         ),
         (
@@ -526,7 +534,7 @@ fn a_helper_call_counts_as_a_use_and_an_empty_branch_does_not() {
         "{error}"
     );
     let output = arkade_compiler::compile(&checked(r#"@allow(unused-variable, "r")"#)).unwrap();
-    assert!(common::arkade_asm(&output, "spend").contains("<owner> OP_CHECKSIGVERIFY"));
+    assert_eq!(common::arkade_asm(&output, "spend"), "<owner> OP_CHECKSIG");
 
     for (parameter, body, unread) in [
         (
@@ -570,7 +578,7 @@ fn an_allowed_unused_local_is_dropped_from_the_arkade_script_stack() {
     let output = arkade_compiler::compile(source).unwrap();
     assert_eq!(
         common::arkade_asm(&output, "spend"),
-        "OP_OVER 2 OP_MUL OP_ROT 0 OP_GREATERTHAN OP_VERIFY OP_SWAP <owner> OP_CHECKSIG OP_NIP"
+        "OP_OVER OP_2 OP_MUL OP_DROP OP_SWAP OP_0 OP_GREATERTHAN OP_VERIFY <owner> OP_CHECKSIG"
     );
 }
 
