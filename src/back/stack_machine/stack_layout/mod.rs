@@ -6,7 +6,7 @@ use std::result;
 
 use super::{Block, Item, Push, OVERFLOW};
 use crate::language::properties::GroupIoProperty;
-use crate::middle::ir::{Function, InstId, InstKind, RegionId, ValueId};
+use crate::middle::ir::{Function, InstId, InstKind, Origin, RegionId, ValueId};
 use crate::vm::eval::push_size;
 use crate::vm::limits::MAX_STACK_ITEMS;
 use crate::vm::Literal;
@@ -150,6 +150,7 @@ impl<'a> Facts<'a> {
             greedy: strategy.greedy,
             slots: strategy.slots,
             floor: 0,
+            at: None,
             cost,
         };
         let mut out = Block::new();
@@ -203,6 +204,9 @@ pub(super) struct Scheduler<'a> {
     // before the arm takes an item from under it; an order that fails on that is skipped. Lowering
     // it at each take under it would make it exact.
     floor: usize,
+    /// The statement of the instruction taking its operands, marked again after one computed
+    /// for it.
+    at: Origin,
     cost: SizeFn<'a>,
 }
 
@@ -231,6 +235,7 @@ impl<'a> Scheduler<'a> {
             };
             let args = self.cheaper_order(fused, &inst.args)?;
             out.push(Item::Loc(inst.origin));
+            self.at = inst.origin;
             self.operands(&args, out)?;
             if let Some(opcode) = unverified {
                 out.push(Item::Op(opcode));
@@ -293,6 +298,7 @@ impl<'a> Scheduler<'a> {
         }
         let inst = &self.function.insts[id];
         out.push(Item::Loc(inst.origin));
+        self.at = inst.origin;
         match &inst.kind {
             InstKind::Const(_) | InstKind::Constructor(_) | InstKind::Contract { .. } => Ok(()),
             InstKind::Cast => {
@@ -348,6 +354,15 @@ impl<'a> Scheduler<'a> {
             }
             kind => Err(format!("scheduling {kind:?} is not supported yet")),
         }
+    }
+
+    /// Schedules `inst` for the instruction taking its operands, whose statement then goes on.
+    fn nested_inst(&mut self, inst: InstId, out: &mut Block) -> Result {
+        let at = self.at;
+        self.inst(inst, out)?;
+        self.at = at;
+        out.push(Item::Loc(at));
+        Ok(())
     }
 
     /// Pushes `results`, all at once as an opcode does, then drops any unused one on top.

@@ -64,7 +64,7 @@ impl Scheduler<'_> {
         let width = inst.results.len();
         if let Def::Result(def, _) = self.function.values[*index].def {
             if self.nested(def) && self.depth(*index, self.stack.len()).is_none() {
-                self.inst(def, out)?;
+                self.nested_inst(def, out)?;
             }
         }
         let live = self.live_columns(id);
@@ -320,7 +320,7 @@ impl Scheduler<'_> {
                 Def::Result(def, 1..) if self.nested(def) => {}
                 Def::Result(def, _) if self.nested(def) => {
                     self.protected += taken;
-                    self.inst(def, out)?;
+                    self.nested_inst(def, out)?;
                     self.protected -= taken;
                     let function = self.function;
                     for &result in &function.insts[def].results {

@@ -324,6 +324,7 @@ impl Scheduler<'_> {
             greedy: false,
             slots: false,
             floor: 0,
+            at: None,
             cost: self.cost,
         };
         let mut out = Block::new();

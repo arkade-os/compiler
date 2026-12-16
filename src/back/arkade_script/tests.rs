@@ -996,6 +996,30 @@ fn each_statement_maps_its_run_of_tokens_and_the_cleanup_none() {
 }
 
 #[test]
+fn an_opcode_maps_to_its_statement_after_an_operand_computed_for_it() {
+    let source = "contract C() { function spend(int a, int b) {
+        int x = b + 1;
+        require(a < x);
+    } }";
+    let module = module(source);
+    let require = source.find("require").unwrap();
+    for strategy in strategies(false) {
+        let block = schedule(spend(&module), strategy, &size_after_peephole).unwrap();
+        let (tokens, runs) = tokens_and_runs(&peephole(block, rules::TABLES));
+        let at = tokens.iter().position(|token| token == "OP_LESSTHAN");
+        let run = runs
+            .iter()
+            .find(|([first, last], _)| at.is_some_and(|at| (*first..*last).contains(&at)));
+        let nested = strategy.nested;
+        assert_eq!(
+            run.map(|(_, (_, span))| span.start),
+            Some(require),
+            "nested {nested}: {tokens:?} {runs:?}"
+        );
+    }
+}
+
+#[test]
 fn the_size_of_a_value_computed_once_schedules_in_every_order() {
     let module = module(
         "contract C() { function spend(bytes d, int n) {
