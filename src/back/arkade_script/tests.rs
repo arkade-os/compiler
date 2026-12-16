@@ -1238,6 +1238,10 @@ fn the_peak_counts_both_stacks_and_a_group_records_size_check() {
         require(tx.assetGroups[g].inputs[i].amount > 0);
     } }";
     assert_eq!(peak(record), 5);
+    let kind = "contract C() { function spend(int g, int i) {
+        require(tx.assetGroups[g].inputs[i].type == 1);
+    } }";
+    assert_eq!(peak(kind), 4);
 }
 
 #[test]

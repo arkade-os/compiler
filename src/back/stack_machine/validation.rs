@@ -747,9 +747,15 @@ impl ScriptTracer<'_> {
     fn block(&mut self, block: &[Item]) -> Result {
         for item in block {
             if let Item::GroupInput { field } = item {
-                // A proof input's record and its size check, above the two operands it takes.
+                // A proof input's record and its size check, above the two operands it takes; a
+                // type or txid drops two fields before the check.
                 let held = self.stack.len() + self.alt.len() - 2;
-                self.peak = self.peak.max(held + if field.is_some() { 5 } else { 6 });
+                let above = match field {
+                    None => 6,
+                    Some(GroupIoProperty::Type | GroupIoProperty::Txid) => 4,
+                    Some(GroupIoProperty::Amount | GroupIoProperty::Index) => 5,
+                };
+                self.peak = self.peak.max(held + above);
             }
             self.item(item)?;
             self.peak = self.peak.max(self.stack.len() + self.alt.len());
