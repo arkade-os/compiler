@@ -68,6 +68,17 @@ func TestDeferredInitialization(t *testing.T) {
                 for (i, value) in values { if (choose) { return input; } x = value; }
                 return x;
             }`},
+		{"assignment after a loop that can return", `require(nested(choose, input) == input);`, `
+            private function nested(bool choose, int input) int {
+                int x;
+                if (input > 0) {
+                    for (2) { if (choose) { return input; } }
+                    x = input;
+                } else {
+                    x = 0;
+                }
+                return x;
+            }`},
 		{"helper loop local matches caller local", `int x = input; require(counter() == 2); require(x == input);`, `
             private function counter() int {
                 int result = 0;

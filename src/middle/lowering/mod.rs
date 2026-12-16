@@ -490,8 +490,10 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             after_then.remove(&Var::Returned);
             after_else.remove(&Var::Returned);
         }
+        // The then arm of an `if` on the returned flag runs only where a path has returned.
+        let flagged = after_then.get(&Var::Returned) == Some(&Some(Tree::Leaf(condition)));
         let (then_returned, else_returned) = (
-            self.all_returned(&after_then),
+            flagged || self.all_returned(&after_then),
             self.all_returned(&after_else),
         );
         let mut filled: Vec<Var> = after_then

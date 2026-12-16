@@ -148,6 +148,17 @@ fn deferred_initialization_after_conditional_return_in_loops() {
             function spend(bool choose, int input) {
                 require(counted(choose, input) == input);
                 require(arrays(choose, input) == input);
+                require(nested(choose, input) == input);
+            }
+            private function nested(bool choose, int input) int {
+                int x;
+                if (input > 0) {
+                    for (2) { if (choose) { return input; } }
+                    x = input;
+                } else {
+                    x = 0;
+                }
+                return x;
             }
             private function counted(bool choose, int input) int {
                 int x;
