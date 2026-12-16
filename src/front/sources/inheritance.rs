@@ -27,6 +27,9 @@ pub(crate) enum InheritanceError {
     NotAbstractBase {
         name: String,
     },
+    TestContractExtended {
+        name: String,
+    },
     ExtendedTwice {
         name: String,
     },
@@ -161,8 +164,12 @@ impl fmt::Display for InheritanceError {
             ),
             InheritanceError::NotAbstractBase { name } => write!(
                 f,
-                "contract '{name}' is not abstract; only an abstract contract can be extended"
+                "contract '{name}' is not abstract; only an abstract contract can be extended, \
+                 except by a `test contract`"
             ),
+            InheritanceError::TestContractExtended { name } => {
+                write!(f, "test contract '{name}' cannot be extended")
+            }
             InheritanceError::ExtendedTwice { name } => write!(f, "'{name}' is extended twice"),
             InheritanceError::ExtendsItself { name } => {
                 write!(f, "contract '{name}' cannot extend itself")
@@ -444,7 +451,9 @@ fn resolve(program: &Program, own: DefId, bases: &[Base]) -> Result<Vec<DefId>, 
             InheritanceError::ExtendsItself { name }
         } else if program.defs[def].kind == DefKind::Library {
             InheritanceError::LibraryExtended { name }
-        } else if !program.abstracts.contains(&def) {
+        } else if program.test_contracts.contains(&def) {
+            InheritanceError::TestContractExtended { name }
+        } else if !program.extendable(own, def) {
             InheritanceError::NotAbstractBase { name }
         } else if direct.contains(&def) {
             InheritanceError::ExtendedTwice { name }
@@ -520,9 +529,19 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
         false => span(own),
     };
     let has_body = |member: DefId| !program.bodiless.contains(&member);
-    let shared = |&(_, member): &(DefId, DefId)| !program.file_scoped.contains(&member);
+    let shared = |&(_, member): &(DefId, DefId)| !program.stays_in_file(own, member);
+    // A test contract inherits no spend path, and no contract inherits a test.
+    let test = program.test_contracts.contains(&own);
+    let inheritable = |&member: &DefId| {
+        !program.tests.contains(&member)
+            && (!test || program.defs[member].kind == DefKind::Function)
+            && (!test || program.private.contains(&member))
+    };
     let members: Vec<(DefId, DefId)> = (program.ancestry(own).into_iter())
-        .flat_map(|section| callable(program, section).map(move |member| (section, member)))
+        .flat_map(|section| {
+            let callable = callable(program, section).filter(inheritable);
+            callable.map(move |member| (section, member))
+        })
         .collect();
     // The functions a tapscript tweaks a key to, whose spend group it joins.
     let tweaks = |tapscript: DefId| {
@@ -567,7 +586,7 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
                 for base in bases.filter_map(|base| base.def) {
                     if base == section
                         || reached.contains(&base)
-                        || !program.abstracts.contains(&base)
+                        || !program.extendable(contract, base)
                     {
                         continue;
                     }

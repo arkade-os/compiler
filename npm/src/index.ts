@@ -147,6 +147,51 @@ export interface SourceRange {
     message?: string;
 }
 
+/** A `SourceRange` in a test, with the path in `source` of the file its statement is in. */
+export interface TestSourceRange extends SourceRange {
+    file: string;
+}
+
+/** The `OP_VERIFY` that checks a `require`, by its index in `asm`, and the `require`'s message. */
+export interface TestCheck {
+    at: number;
+    message: string;
+}
+
+/**
+ * A test function: it passes when its Arkade Script succeeds with its inputs as the witness, or,
+ * with `fails`, when the VM fails the `OP_VERIFY` of the check whose message is `fails`.
+ */
+export interface TestCase {
+    name: string;
+    fails?: string;
+    arkade: ArkadeScript;
+    checks: TestCheck[];
+    sourceMap: TestSourceRange[];
+}
+
+/** The tests a file declares, compiled unoptimized; it has `tests` where a contract artifact has `functions`. */
+export interface TestArtifact {
+    formatVersion: number;
+    contractName: string;
+    structs?: StructDefinition[];
+    constructorInputs: Parameter[];
+    tests: TestCase[];
+    /** The `codeHash` of each contract a `<CONTRACT:Name(...)>` placeholder names, by name. */
+    contracts?: Record<string, string>;
+    source?: SourceBundle;
+    compiler?: CompilerInfo;
+    updatedAt?: string;
+}
+
+/**
+ * Source errors are diagnostics with a `null` artifact, not a rejection. `contracts` holds the
+ * artifact of every contract a test instantiates, compiled with `optimize`.
+ */
+export type CompileTestsResult =
+    | { artifact: TestArtifact; contracts: CompilerArtifact[]; diagnostics: Diagnostic[] }
+    | { artifact: null; contracts: null; diagnostics: Diagnostic[] };
+
 /** Arkade Script source maps, linked to their artifact by its fingerprint. */
 export interface DebugInfo {
     formatVersion: number;
@@ -228,6 +273,20 @@ export async function compile(input: CompileInput, options?: CompileOptions): Pr
     return artifact === null
         ? { artifact: null, debug: null, diagnostics }
         : { artifact: JSON.parse(artifact), debug: parse(debug), contracts: parse(contracts), contractsDebug: parse(contractsDebug), diagnostics };
+}
+
+/**
+ * Compile the tests of a virtual source project's entry file into a test artifact. Tests always
+ * compile unoptimized; `optimize` applies to the contracts they instantiate, and `debug` is ignored.
+ */
+export async function compileTests(input: CompileInput, options?: CompileOptions): Promise<CompileTestsResult> {
+    const { entry, files } = serializeInput(input);
+    const optimize = options?.optimize;
+    const { artifact, contracts, diagnostics } = await call<{ artifact: string | null; contracts: string | null; diagnostics: Diagnostic[] }>(
+        wasm => wasm.compile_tests_with_diagnostics(entry, files, optimize));
+    return artifact === null || contracts === null
+        ? { artifact: null, contracts: null, diagnostics }
+        : { artifact: JSON.parse(artifact), contracts: JSON.parse(contracts), diagnostics };
 }
 
 /** Every diagnostic of a project without generating an artifact; a library or abstract contract entry is not an error. */

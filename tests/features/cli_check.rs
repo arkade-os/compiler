@@ -541,3 +541,58 @@ fn builtins_prints_the_builtin_docs_without_a_file() {
     assert_eq!(docs["functions"]["sha256"]["result"], "bytes32");
     assert_eq!(docs["members"]["this.tunnel"]["result"], "bool");
 }
+
+#[test]
+fn tests_flag_writes_the_test_artifact_and_with_out_dir_each_instantiated_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let grand =
+        "contract Grand(pubkey k) { function go(signature s) { require(checkSig(s, k)); } }";
+    let tests = "import \"grand.ark\";\ntest contract GrandTest(pubkey k) {\n  test function pins() { require(tx.outputs[0].script == new Grand(k)); }\n}";
+    for (path, source) in [("grand.ark", grand), ("grand.t.ark", tests)] {
+        fs::write(dir.path().join(path), source).unwrap();
+    }
+    fs::create_dir(dir.path().join("out")).unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_arkadec"))
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        (output.status.code().unwrap(), stderr)
+    };
+    let read = |path: &str| -> serde_json::Value {
+        let mut json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join(path)).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("updatedAt");
+        json
+    };
+
+    assert_eq!(run(&["grand.t.ark", "--tests"]).0, 0);
+    let artifact = read("GrandTest.tests.json");
+    assert_eq!(artifact["tests"][0]["name"], "pins");
+    assert!(artifact.get("functions").is_none() && artifact.get("codeHash").is_none());
+    assert_eq!(run(&["grand.t.ark", "--tests", "-o", "t.json"]).0, 0);
+    assert_eq!(read("t.json"), artifact);
+
+    assert_eq!(run(&["grand.t.ark", "--tests", "--out-dir", "out"]).0, 0);
+    let mut written: Vec<_> = fs::read_dir(dir.path().join("out"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    written.sort();
+    assert_eq!(written, ["Grand.json", "GrandTest.tests.json"]);
+    assert_eq!(run(&["grand.ark", "-o", "alone.json"]).0, 0);
+    assert_eq!(read("out/Grand.json"), read("alone.json"));
+    assert_eq!(
+        artifact["contracts"]["Grand"],
+        read("alone.json")["codeHash"]
+    );
+
+    let (status, stderr) = run(&["grand.t.ark"]);
+    assert_eq!(status, 1);
+    assert!(stderr.contains("compiles only with `--tests`"), "{stderr}");
+    for conflicting in ["--check", "--debug", "--report"] {
+        assert_eq!(run(&["grand.t.ark", "--tests", conflicting]).0, 2);
+    }
+}

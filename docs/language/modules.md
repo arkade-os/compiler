@@ -128,7 +128,7 @@ contract Vault(Policy policy, SpellPolicy spell) {
 
 A `library Name { ... }` groups reusable constants and functions without constructor parameters or spend entrypoints. Import its `.ark` file and call exported functions as `Name.function(...)`.
 
-A library cannot be instantiated with `new`, declare tapscripts, or serve as the compilation entry file.
+A library cannot be instantiated with `new`, declare tapscripts, or serve as the compilation entry file, except to compile its [tests](testing.md) with `arkadec --tests`.
 
 ```solidity
 library Fees {
@@ -148,7 +148,7 @@ library Fees {
 
 ### Library functions
 
-- A plain `function` is exported; a `private function` is callable only within its defining library.
+- A plain `function` is exported; a `private function` is callable only within its defining library and, qualified, from a [test contract](testing.md#visibility).
 - Local helper calls can be unqualified or use the library's own name, including calls to private helpers.
 - Library functions take no `static` modifier, since all of them are stateless. They see their parameters, locals, and constants, and can inspect the transaction and enforce `require` checks.
 - They cannot capture a calling contract's constructor state. Pass any required contract state as arguments.
@@ -194,8 +194,8 @@ contract Escrow(pubkey partyAPk, pubkey partyBPk, ..., ScriptPubKey partyAScript
 
 ### Extending
 
-- Only an abstract contract can follow `is`, and the file must import it directly. Extending a contract that is not abstract, a library, or an unknown name is an error.
-- An abstract contract cannot be the compilation entry or be instantiated with `new`. Checked directly or loaded as an import, it is checked on its own, as a library is.
+- Only an abstract contract can follow `is`, and the file must import it directly. Extending a contract that is not abstract, a library, or an unknown name is an error. A [test contract](testing.md#test-contracts) may also extend a contract that is not abstract, and calls the helpers of the contracts it extends, `private` included, qualified, as `Vault.bump(1)`, along with every function of a library it imports.
+- An abstract contract cannot be the compilation entry or be instantiated with `new`. Checked directly or loaded as an import, it is checked on its own, as a library is. With `arkadec --tests` it compiles to a test artifact with no tests, since it cannot hold any.
 - `Base(args)` binds the base's parameters to the arguments, by position, with counts and types checked as for `new`. Each argument is a constructor parameter of the contract whose `is` clause names the base, a constant, or a literal.
 - `Base` without arguments leaves it unbound, for a contract that extends this one to bind. A base with parameters is bound exactly once across the hierarchy; a contract that is not abstract fails when one is never bound.
 - Every inherited body, tapscripts included, reads its base's parameters as the arguments bound to them, struct field paths too. The artifact lists only the compiled contract's own parameters.

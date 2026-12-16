@@ -93,7 +93,7 @@ pub(super) fn inherit(
         let contract_name = &module.contract.name;
         let owner_name = declarations.get(contract_name).unwrap_or(contract_name);
         let helpers: HashMap<_, _> = (program.children(program.owner(member), DefKind::Function))
-            .filter(|helper| program.file_scoped.contains(helper))
+            .filter(|&helper| program.stays_in_file(owner, helper))
             .map(|helper| {
                 let name = &program.defs[helper].name;
                 (name.clone(), format!("{name}#{owner_name}"))

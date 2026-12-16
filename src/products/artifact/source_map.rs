@@ -2,9 +2,11 @@
 
 use std::collections::HashMap;
 
+use crate::back::stack_machine::assembly::SourceRun;
 use crate::diagnostics::{self, Span};
+use crate::front::program::FileId;
 use crate::front::syntax::ast::{LocatedStatement, Statement};
-use crate::products::artifact::SourceRange;
+use crate::products::artifact::{SourceRange, TestSourceRange};
 use crate::vm::assembly::SpannedOp;
 
 /// Runs of `ops` from one statement, located in `source`.
@@ -38,6 +40,27 @@ pub(crate) fn source_map(
         ranges.push((span, range));
     }
     ranges.into_iter().map(|(_, range)| range).collect()
+}
+
+/// Each of a test's `runs` located in its file, which `files` gives by its path in the artifact's
+/// `source` and its lines, with the message of its statement's `require` in `messages`.
+pub(crate) fn test_source_map(
+    runs: &[SourceRun],
+    files: &HashMap<FileId, (String, diagnostics::Lines)>,
+    messages: &HashMap<(FileId, Span), String>,
+) -> Vec<TestSourceRange> {
+    let range = |&(asm, (file, span)): &SourceRun| {
+        let (path, lines) = files.get(&file)?;
+        let position = |offset| lines.position(offset).map(<[usize; 2]>::from);
+        Some(TestSourceRange {
+            asm,
+            file: path.clone(),
+            start: position(span.start)?,
+            end: position(span.end)?,
+            message: messages.get(&(file, span)).cloned(),
+        })
+    };
+    runs.iter().filter_map(range).collect()
 }
 
 pub(crate) fn require_messages(

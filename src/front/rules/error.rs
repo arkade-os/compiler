@@ -59,6 +59,13 @@ pub(crate) enum ValidationError {
     UnknownAttribute {
         name: String,
     },
+    FailsPlacement,
+    FailsArguments,
+    FailsRepeated,
+    FailsTarget {
+        message: String,
+        found: usize,
+    },
     AttributeWithoutLint {
         name: String,
     },
@@ -146,6 +153,13 @@ pub(crate) enum ValidationError {
     },
     EntrypointCalled {
         name: String,
+    },
+    TestCalled {
+        name: String,
+    },
+    QualifyHelper {
+        name: String,
+        owner: String,
     },
     StaticCallsNonStatic {
         caller: String,
@@ -497,9 +511,9 @@ impl ValidationError {
             | ValidationError::RequireConditionNotBool { .. }
             | ValidationError::UndefinedComparison { .. }
             | ValidationError::ConcatenateNonBytes { .. } => "type",
-            ValidationError::UnknownFunction { .. } | ValidationError::FileScopedHelper { .. } => {
-                ErrorCode::UnknownFunction.id()
-            }
+            ValidationError::UnknownFunction { .. }
+            | ValidationError::FileScopedHelper { .. }
+            | ValidationError::QualifyHelper { .. } => ErrorCode::UnknownFunction.id(),
             ValidationError::UndefinedName { .. } => ErrorCode::UnknownName.id(),
             ValidationError::AlreadyReported => "reported",
             _ => "validation",
@@ -575,9 +589,26 @@ impl fmt::Display for ValidationError {
             ValidationError::DuplicateTapscriptInput { input, tapscript } => {
                 write!(f, "duplicate input '{input}' in tapscript '{tapscript}'")
             }
+            ValidationError::FailsPlacement => {
+                f.write_str("@fails applies only to a test function")
+            }
+            ValidationError::FailsArguments => {
+                f.write_str("@fails takes one message: @fails(\"message\")")
+            }
+            ValidationError::FailsRepeated => f.write_str("a test function takes one @fails"),
+            ValidationError::FailsTarget { message, found: 0 } => write!(
+                f,
+                "no `require` this test runs, directly or through the functions it calls, has \
+                 the message \"{message}\""
+            ),
+            ValidationError::FailsTarget { message, found } => write!(
+                f,
+                "{found} `require` statements this test runs have the message \"{message}\"; give \
+                 the one this test expects to fail a message of its own"
+            ),
             ValidationError::UnknownAttribute { name } => write!(
                 f,
-                "unknown attribute '@{name}'; expected @allow, @warn, @deny or @expect"
+                "unknown attribute '@{name}'; expected @allow, @warn, @deny, @expect or @fails"
             ),
             ValidationError::AttributeWithoutLint { name } => {
                 write!(f, "@{name} needs a lint to name")
@@ -680,6 +711,13 @@ impl fmt::Display for ValidationError {
                 "private function '{name}' in '{owner}' is not virtual, so no contract extending \
                  '{owner}' inherits it; mark it `virtual`"
             ),
+            ValidationError::QualifyHelper { name, owner } => write!(
+                f,
+                "helper '{name}' stays in the file of '{owner}'; call it as '{owner}.{name}(...)'"
+            ),
+            ValidationError::TestCalled { name } => {
+                write!(f, "test function '{name}' cannot be called")
+            }
             ValidationError::EntrypointCalled { name } => write!(
                 f,
                 "Arkade Script function '{name}' is an entrypoint and cannot be called"

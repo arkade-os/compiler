@@ -179,6 +179,74 @@ impl ContractJson {
     }
 }
 
+/// The test artifact `--tests` writes: a file's tests, each an Arkade Script a runner executes.
+/// It has the envelope of [`ContractJson`], with `tests` for `functions` and no `codeHash` or
+/// `fingerprint`, so it never passes for a deployable contract.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct TestArtifact {
+    #[serde(rename = "formatVersion")]
+    pub format_version: u32,
+    #[serde(rename = "contractName")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structs: Vec<StructDefinition>,
+    /// The parameters whose placeholders the runner fills, as for a contract.
+    #[serde(rename = "constructorInputs")]
+    pub parameters: Vec<Parameter>,
+    /// The entry file's own tests, in declaration order.
+    pub tests: Vec<TestCase>,
+    /// The `codeHash` of each contract a `<CONTRACT:Name(...)>` placeholder names, by name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub contracts: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceBundle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compiler: Option<CompilerInfo>,
+    #[serde(rename = "updatedAt", skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(skip_serializing, default)]
+    pub warnings: Vec<String>,
+}
+
+/// A test function: it passes when its Arkade Script succeeds with its inputs as the witness, or
+/// with `fails`, when the VM fails the `OP_VERIFY` of a check with that message.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct TestCase {
+    pub name: String,
+    /// The message of the `require` the test expects to fail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fails: Option<String>,
+    /// The test's inputs and assembly, compiled unoptimized.
+    pub arkade: ArkadeScript,
+    /// The `OP_VERIFY` of each `require` with a message, in assembly order.
+    pub checks: Vec<TestCheck>,
+    /// The statement, in any file of `source`, each run of `asm` tokens comes from.
+    #[serde(rename = "sourceMap")]
+    pub source_map: Vec<TestSourceRange>,
+}
+
+/// The `OP_VERIFY` that checks a `require`'s condition, by its index in `asm`, and its message.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct TestCheck {
+    pub at: usize,
+    pub message: String,
+}
+
+/// A [`SourceRange`] in a test, with the path in `source` of the file its statement is in.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TestSourceRange {
+    /// Half-open range of indexes into `asm`.
+    pub asm: [usize; 2],
+    pub file: String,
+    /// 1-based `[line, column]` of the statement's start and end, with columns in UTF-16
+    /// code units.
+    pub start: [usize; 2],
+    pub end: [usize; 2],
+    /// The statement's `require` message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
 /// Original files needed to reproduce a compilation without filesystem access.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct SourceBundle {

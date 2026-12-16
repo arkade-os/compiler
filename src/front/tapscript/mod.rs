@@ -49,6 +49,10 @@ pub(crate) enum TapscriptError {
         func: String,
         is_static: bool,
     },
+    TestBinding {
+        tapscript: String,
+        func: String,
+    },
     TweakToOtherFunction {
         tapscript: String,
         func: String,
@@ -201,6 +205,11 @@ impl fmt::Display for TapscriptError {
                 } else {
                     "returns a value"
                 }
+            ),
+            TapscriptError::TestBinding { tapscript, func } => write!(
+                f,
+                "tapscript `{tapscript}` cannot bind to test function `{func}`, which is never a \
+                 spend path"
             ),
             TapscriptError::TweakToOtherFunction { tapscript, func } => write!(
                 f,
@@ -560,9 +569,13 @@ fn tweak_target(
     ts: &NamedTapscript,
     name: &str,
 ) -> Result<Option<bool>, TapscriptError> {
+    let own = contract.functions.iter().find(|f| f.name == name);
+    if own.is_some_and(|f| f.is_test) {
+        let (tapscript, func) = (ts.name.clone(), name.to_string());
+        return Err(TapscriptError::TestBinding { tapscript, func });
+    }
     // Whether it is private, static, and returns a value.
-    let own = (contract.functions.iter().find(|f| f.name == name))
-        .map(|f| (f.is_private, f.is_static, f.return_type.is_some()));
+    let own = own.map(|f| (f.is_private, f.is_static, f.return_type.is_some()));
     let inherited = || {
         let (program, owner) = inherited?;
         let f = program.inherited_member(owner, DefKind::Function, name)?;

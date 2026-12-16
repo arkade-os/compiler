@@ -771,7 +771,7 @@ impl ScriptTracer<'_> {
                     self.stack.push(term);
                 }
                 Item::Op(opcode) => self.op(*opcode)?,
-                Item::Loc(_) => {}
+                Item::Loc(_) | Item::Assert(_) => {}
                 Item::GroupInput { field } => {
                     let index = self.pop()?;
                     let group = self.pop()?;

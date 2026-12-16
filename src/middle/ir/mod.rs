@@ -78,6 +78,8 @@ pub(crate) struct Inst {
     pub(crate) origin: Origin,
     /// The source check a `WITHIN` makes, which is an error where it fails on constants.
     pub(crate) check: Option<Check>,
+    /// In a test, the `require` at this statement whose own check this `OP_VERIFY` is.
+    pub(crate) asserts: Origin,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,6 +165,7 @@ impl Function {
             region,
             origin: None,
             check: None,
+            asserts: None,
         });
         for (index, &ty) in results.iter().enumerate() {
             let value = self.values.alloc(Value {

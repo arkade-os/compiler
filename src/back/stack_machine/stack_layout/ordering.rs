@@ -25,6 +25,9 @@ pub(crate) struct Strategy {
     /// the value it replaces lies, an element of an array of structs is read and written where
     /// it lies, and an element an insert writes over is not held.
     pub(crate) slots: bool,
+    /// The last check is verified and `OP_1` ends the script, so each `require` of a test keeps
+    /// its own `OP_VERIFY`.
+    pub(crate) verify_last: bool,
 }
 
 impl Strategy {
@@ -36,6 +39,13 @@ impl Strategy {
         repush: false,
         greedy: false,
         slots: false,
+        verify_last: false,
+    };
+
+    /// A test's order: [`Strategy::UNOPTIMIZED`], verifying the last check.
+    pub(crate) const TEST: Strategy = Strategy {
+        verify_last: true,
+        ..Strategy::UNOPTIMIZED
     };
 }
 
@@ -47,6 +57,7 @@ pub(crate) fn strategies(repush: bool) -> impl Iterator<Item = Strategy> {
         repush,
         greedy: false,
         slots: false,
+        verify_last: false,
     });
     let greedy = (0..4).map(move |bits| Strategy {
         dfs: true,
@@ -55,6 +66,7 @@ pub(crate) fn strategies(repush: bool) -> impl Iterator<Item = Strategy> {
         repush,
         greedy: true,
         slots: false,
+        verify_last: false,
     });
     // ponytail: of the orders with slots, only the one most often shortest, for compile time; the
     // others rarely save more. Add them if compile time allows.

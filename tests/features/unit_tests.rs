@@ -1,0 +1,651 @@
+//! Tests written in Arkade Language: `test function`, `test contract` and `@fails`, compiled into
+//! a test artifact beside, never inside, the contract artifact.
+
+use std::collections::BTreeMap;
+
+use crate::common::*;
+use arkade_compiler::artifact::{ContractJson, TestArtifact, TestCase};
+use arkade_compiler::{analyze, Severity};
+
+const FEES: &str = r#"library Fees {
+    const int BASIS = 10000;
+
+    function calculate(int amount, int bps) int {
+        checkRate(bps);
+        return amount * bps / BASIS;
+    }
+
+    private function checkRate(int bps) {
+        require(bps >= 0, "negative rate");
+        require(bps <= BASIS, "rate above basis");
+    }
+
+    test function calculates_half() {
+        require(calculate(100, 5000) == 50);
+    }
+
+    @fails("rate above basis")
+    test function rejects_rate_above_basis() {
+        checkRate(BASIS + 1);
+    }
+}"#;
+
+const VAULT: &str = r#"contract Vault(int minimum, int offset) {
+    private function bump(int value) int {
+        return value + offset;
+    }
+
+    function spend(int amount) {
+        require(bump(amount) >= minimum, "too small");
+    }
+}"#;
+
+const VAULT_TEST: &str = r#"import "./vault.ark";
+import "./fees.ark";
+
+test contract VaultTest() is Vault(5, 3) {
+    test function bump_adds_offset() {
+        require(Vault.bump(1) == 4);
+    }
+
+    @fails("negative rate")
+    test function vault_rejects_negative_rate() {
+        Fees.checkRate(-1);
+    }
+
+    test function bump_is_monotonic(int a, int b) {
+        require(a < b || Vault.bump(a) >= Vault.bump(b));
+    }
+}"#;
+
+fn files(sources: &[(&str, &str)]) -> BTreeMap<String, String> {
+    (sources.iter())
+        .map(|(path, source)| (path.to_string(), source.to_string()))
+        .collect()
+}
+
+/// The test artifact of `entry`, and the contracts its tests instantiate, with `optimize`.
+fn tests_with(
+    entry: &str,
+    sources: &[(&str, &str)],
+    optimize: bool,
+) -> Result<(TestArtifact, Vec<ContractJson>), String> {
+    let analysis = analyze(entry, &files(sources));
+    let errors: Vec<_> = (analysis.diagnostics().into_iter())
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| d.message)
+        .collect();
+    if !errors.is_empty() {
+        return Err(errors.join("; "));
+    }
+    let compiled = analysis.compile_tests_with(options(optimize), &Default::default());
+    compiled.map_err(|errors| {
+        let messages: Vec<_> = errors.into_iter().map(|d| d.message).collect();
+        messages.join("; ")
+    })
+}
+
+fn tests(entry: &str, sources: &[(&str, &str)]) -> TestArtifact {
+    tests_with(entry, sources, true).unwrap().0
+}
+
+fn failure(entry: &str, sources: &[(&str, &str)]) -> String {
+    tests_with(entry, sources, true).unwrap_err()
+}
+
+fn case<'a>(artifact: &'a TestArtifact, name: &str) -> &'a TestCase {
+    let found = artifact.tests.iter().find(|test| test.name == name);
+    found.unwrap_or_else(|| panic!("no test {name}"))
+}
+
+fn asm(test: &TestCase) -> Vec<&str> {
+    test.arkade.asm.iter().map(String::as_str).collect()
+}
+
+fn checks(test: &TestCase) -> Vec<(usize, &str)> {
+    (test.checks.iter())
+        .map(|check| (check.at, check.message.as_str()))
+        .collect()
+}
+
+fn vault_project() -> [(&'static str, &'static str); 3] {
+    [
+        ("vault.t.ark", VAULT_TEST),
+        ("vault.ark", VAULT),
+        ("fees.ark", FEES),
+    ]
+}
+
+#[test]
+fn test_contract_artifact_lists_its_tests_with_checks_and_source_map() {
+    let artifact = tests("vault.t.ark", &vault_project());
+    let json = serde_json::to_value(&artifact).unwrap();
+    let keys: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(
+        keys,
+        [
+            "compiler",
+            "constructorInputs",
+            "contractName",
+            "formatVersion",
+            "source",
+            "tests",
+            "updatedAt"
+        ]
+    );
+    assert_eq!(json["compiler"]["options"]["optimize"], false);
+    let names: Vec<_> = artifact.tests.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "bump_adds_offset",
+            "vault_rejects_negative_rate",
+            "bump_is_monotonic"
+        ]
+    );
+
+    // `Vault.bump` reads `offset` as the `3` that `is Vault(5, 3)` binds.
+    let bump = case(&artifact, "bump_adds_offset");
+    assert_eq!(
+        asm(bump),
+        [
+            "OP_1",
+            "OP_3",
+            "OP_ADD",
+            "OP_4",
+            "OP_NUMEQUAL",
+            "OP_VERIFY",
+            "OP_1"
+        ]
+    );
+    assert!(bump.checks.is_empty() && bump.fails.is_none());
+
+    let rejects = case(&artifact, "vault_rejects_negative_rate");
+    assert_eq!(rejects.fails.as_deref(), Some("negative rate"));
+    assert_eq!(
+        asm(rejects),
+        [
+            "OP_1NEGATE",
+            "OP_0",
+            "OP_GREATERTHANOREQUAL",
+            "OP_VERIFY",
+            "OP_1NEGATE",
+            "10000",
+            "OP_LESSTHANOREQUAL",
+            "OP_VERIFY",
+            "OP_1"
+        ]
+    );
+    assert_eq!(
+        checks(rejects),
+        [(3, "negative rate"), (7, "rate above basis")]
+    );
+    // Code inlined from another file maps to its own statement there.
+    let map = serde_json::to_value(&rejects.source_map).unwrap();
+    assert_eq!(
+        map,
+        serde_json::json!([
+            { "asm": [0, 4], "file": "fees.ark", "start": [10, 9], "end": [10, 44], "message": "negative rate" },
+            { "asm": [4, 8], "file": "fees.ark", "start": [11, 9], "end": [11, 51], "message": "rate above basis" },
+        ])
+    );
+
+    let monotonic = case(&artifact, "bump_is_monotonic");
+    let inputs: Vec<_> = (monotonic.arkade.inputs.iter())
+        .map(|input| (input.name.as_str(), input.param_type.as_str()))
+        .collect();
+    assert_eq!(inputs, [("a", "int"), ("b", "int")]);
+    // `||` short-circuits: the helper runs only in the arm where `a < b` is false.
+    let tokens = asm(monotonic);
+    let branch = tokens.iter().position(|t| *t == "OP_IF").unwrap();
+    let adds = tokens.iter().position(|t| *t == "OP_ADD").unwrap();
+    assert!(tokens[..branch].contains(&"OP_LESSTHAN") && adds > branch);
+    assert_eq!(tokens[tokens.len() - 2..], ["OP_VERIFY", "OP_1"]);
+}
+
+#[test]
+fn library_tests_run_the_helper_arithmetic_and_verify_each_require() {
+    let artifact = tests("fees.ark", &[("fees.ark", FEES)]);
+    assert_eq!(artifact.name, "Fees");
+    assert!(artifact.parameters.is_empty());
+    let half = case(&artifact, "calculates_half");
+    // The literal arguments do not fold away the helper's checks or arithmetic.
+    let tokens = asm(half);
+    for opcode in [
+        "OP_MUL",
+        "OP_DIV",
+        "OP_GREATERTHANOREQUAL",
+        "OP_LESSTHANOREQUAL",
+    ] {
+        assert!(tokens.contains(&opcode), "{opcode} in {tokens:?}");
+    }
+    assert_eq!(tokens.iter().filter(|t| **t == "OP_VERIFY").count(), 3);
+    assert_eq!(tokens[tokens.len() - 2..], ["OP_VERIFY", "OP_1"]);
+    assert_eq!(
+        checks(half),
+        [(5, "negative rate"), (10, "rate above basis")]
+    );
+    for check in &half.checks {
+        assert_eq!(tokens[check.at], "OP_VERIFY");
+    }
+    let above = case(&artifact, "rejects_rate_above_basis");
+    assert_eq!(above.fails.as_deref(), Some("rate above basis"));
+    // A library is an entry only with `--tests`.
+    let error = arkade_compiler::compile_sources("fees.ark", &files(&[("fees.ark", FEES)]));
+    assert!(error.unwrap_err().to_string().contains("not a library"));
+}
+
+#[test]
+fn inline_tests_leave_the_production_artifact_unchanged() {
+    let with_tests = r#"contract Vault(pubkey owner, int offset) {
+    private function bump(int value) int { return value + offset; }
+    function spend(signature sig, int amount) {
+        require(checkSig(sig, owner));
+        require(bump(amount) > 10, "too small");
+    }
+    function exit(signature sig) tapscript {
+        require(older(144));
+        require(checkSig(sig, owner));
+    }
+    test function bumps() { require(bump(1) == offset + 1, "bumped"); }
+    @fails("too small")
+    test function rejects() { require(bump(0) > 10, "too small"); }
+}"#;
+    let without: String = with_tests
+        .lines()
+        .filter(|line| !line.contains("test function") && !line.contains("@fails"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for optimize in [true, false] {
+        let compile = |source: &str| {
+            arkade_compiler::compile_sources_with_options(
+                "vault.ark",
+                &files(&[("vault.ark", source)]),
+                options(optimize),
+            )
+            .unwrap()
+        };
+        let (a, b) = (compile(with_tests), compile(&without));
+        assert_eq!(a.code_hash, b.code_hash);
+        let groups = |json: &ContractJson| serde_json::to_value(&json.functions).unwrap();
+        assert_eq!(groups(&a), groups(&b));
+        assert_eq!(a.debug_info()["functions"], b.debug_info()["functions"]);
+        assert_eq!(
+            a.functions.iter().map(|g| &g.name).collect::<Vec<_>>(),
+            ["spend", "exit"]
+        );
+    }
+    // Inline tests compile with the constructor's placeholders, which the runner fills.
+    let artifact = tests("vault.ark", &[("vault.ark", with_tests)]);
+    let names: Vec<_> = (artifact.parameters.iter())
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(names, ["owner", "offset"]);
+    assert!(asm(case(&artifact, "bumps")).contains(&"<offset>"));
+    // `@fails` names a `require` of the test itself here.
+    let rejects = case(&artifact, "rejects");
+    assert_eq!(rejects.checks.len(), 1);
+    assert_eq!(rejects.checks[0].message, "too small");
+    assert_eq!(asm(rejects)[rejects.checks[0].at], "OP_VERIFY");
+}
+
+#[test]
+fn optimize_applies_only_to_the_contracts_tests_instantiate() {
+    let sources = [
+        (
+            "child.t.ark",
+            r#"import "child.ark";
+test contract ChildTest(pubkey k) {
+    test function pins() {
+        require(tx.outputs[0].script == new Child(k, 5));
+        require(tx.outputs[0].value >= 1);
+    }
+}"#,
+        ),
+        (
+            "child.ark",
+            r#"contract Child(pubkey k, int n) {
+    function spend(signature s) { require(checkSig(s, k)); require(n * 2 + 1 > 0); }
+}"#,
+        ),
+    ];
+    let (optimized, optimized_children) = tests_with("child.t.ark", &sources, true).unwrap();
+    let (plain, plain_children) = tests_with("child.t.ark", &sources, false).unwrap();
+    assert_eq!(
+        serde_json::to_value(&optimized.tests).unwrap(),
+        serde_json::to_value(&plain.tests).unwrap()
+    );
+    for (children, optimize) in [(optimized_children, true), (plain_children, false)] {
+        let alone = arkade_compiler::compile_sources_with_options(
+            "child.ark",
+            &files(&sources),
+            options(optimize),
+        )
+        .unwrap();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].code_hash, alone.code_hash);
+        assert_eq!(
+            serde_json::to_value(&children[0].functions).unwrap(),
+            serde_json::to_value(&alone.functions).unwrap()
+        );
+        let pinned = match optimize {
+            true => &optimized.contracts,
+            false => &plain.contracts,
+        };
+        assert_eq!(pinned.get("Child"), alone.code_hash.as_ref());
+    }
+}
+
+#[test]
+fn test_contracts_reach_helpers_through_every_base_and_their_bindings() {
+    let sources = [
+        (
+            "base.ark",
+            r#"abstract contract Base(int x) {
+    private function scaled(int v) int { return v * x; }
+    virtual private function bonus() int { return x + 1; }
+    function spend() { require(scaled(1) > bonus()); }
+}"#,
+        ),
+        (
+            "vault.ark",
+            r#"import "base.ark";
+contract Vault(pubkey k, int m) is Base(m) {
+    private function own(int v) int { return bonus() * v + m; }
+    function go(signature s) { require(checkSig(s, k)); require(own(1) > 0); }
+}"#,
+        ),
+        (
+            "vault.t.ark",
+            r#"import "base.ark";
+import "vault.ark";
+test contract VaultTest(pubkey k) is Vault(k, 7) {
+    test function scales() { require(Base.scaled(2) == 14, "scaled"); }
+    test function inherits() { require(bonus() == 8, "bonus"); }
+    test function owns() { require(Vault.own(1) == 15, "own"); }
+}"#,
+        ),
+    ];
+    let artifact = tests("vault.t.ark", &sources);
+    assert_eq!(artifact.parameters.len(), 1);
+    assert_eq!(
+        asm(case(&artifact, "scales")),
+        [
+            "OP_2",
+            "OP_7",
+            "OP_MUL",
+            "OP_14",
+            "OP_NUMEQUAL",
+            "OP_VERIFY",
+            "OP_1"
+        ]
+    );
+    let owns = case(&artifact, "owns");
+    let files: Vec<_> = owns.source_map.iter().map(|r| r.file.as_str()).collect();
+    assert_eq!(files, ["base.ark", "vault.ark", "vault.t.ark"]);
+    // A helper that stays in its base's file is called qualified.
+    let unqualified = sources[2].1.replace("Base.scaled(2)", "scaled(2)");
+    let error = failure(
+        "vault.t.ark",
+        &[sources[0], sources[1], ("vault.t.ark", &unqualified)],
+    );
+    assert!(
+        error
+            .contains("helper 'scaled' stays in the file of 'Base'; call it as 'Base.scaled(...)'"),
+        "{error}"
+    );
+}
+
+#[test]
+fn private_helpers_stay_private_outside_test_contracts() {
+    let caller = r#"import "fees.ark";
+contract Caller(pubkey k) {
+    function spend(signature s) { require(checkSig(s, k)); Fees.checkRate(1); }
+}"#;
+    let error = failure("caller.ark", &[("caller.ark", caller), ("fees.ark", FEES)]);
+    assert!(
+        error.contains("library function 'Fees.checkRate' is private"),
+        "{error}"
+    );
+    let caller = r#"import "vault.ark";
+contract Caller(pubkey k) {
+    function spend(signature s) { require(checkSig(s, k)); require(Vault.bump(1) > 0); }
+}"#;
+    let error = failure(
+        "caller.ark",
+        &[("caller.ark", caller), ("vault.ark", VAULT)],
+    );
+    assert!(
+        error.contains("'Vault.bump' is not a static function"),
+        "{error}"
+    );
+}
+
+#[test]
+fn production_files_cannot_reach_a_test_contract() {
+    let tested = r#"test contract Helpers() {
+    static function twice(int a) int { return a * 2; }
+    test function doubles() { require(twice(2) == 4); }
+}"#;
+    for import in [
+        r#"import "helpers.t.ark";"#,
+        r#"import { Helpers as H } from "helpers.t.ark";"#,
+    ] {
+        for kind in ["contract", "abstract contract"] {
+            let source = format!(
+                "{import}\n{kind} P(pubkey k) {{ function spend(signature s) {{ require(checkSig(s, k)); }} }}"
+            );
+            let error = failure("p.ark", &[("p.ark", &source), ("helpers.t.ark", tested)]);
+            assert!(
+                error.contains("'helpers.t.ark' declares a test contract"),
+                "{error}"
+            );
+        }
+    }
+    // Nor through a production file a test imports.
+    let middle = r#"import "helpers.t.ark";
+library Middle { function f(int a) int { return a; } }"#;
+    let test = r#"import "middle.ark";
+test contract T() { test function t() { require(Middle.f(1) == 1); } }"#;
+    let error = failure(
+        "t.t.ark",
+        &[
+            ("t.t.ark", test),
+            ("middle.ark", middle),
+            ("helpers.t.ark", tested),
+        ],
+    );
+    assert!(error.contains("declares a test contract"), "{error}");
+
+    // A test contract may import one, but not instantiate it.
+    let other = r#"import "helpers.t.ark";
+test contract Other(int x) { test function t() { require(tx.outputs[0].script == new Helpers()); } }"#;
+    let error = failure(
+        "other.t.ark",
+        &[("other.t.ark", other), ("helpers.t.ark", tested)],
+    );
+    assert!(
+        error.contains("test contract 'Helpers' cannot be instantiated"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_test_contract_compiles_only_into_a_test_artifact() {
+    let project = files(&vault_project());
+    let error = arkade_compiler::compile_sources("vault.t.ark", &project).unwrap_err();
+    assert!(
+        error.to_string().contains("compiles only with `--tests`"),
+        "{error}"
+    );
+    // Checking it is not an error, as for a library.
+    let analysis = analyze("vault.t.ark", &project);
+    let errors: Vec<_> = (analysis.check(options(true)).into_iter())
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    // A test contract inherits no spend path of its base.
+    let extended = r#"import "vault.ark";
+test contract T() is Vault(1, 2) { test function t() { spend(1); } }"#;
+    let error = failure("t.t.ark", &[("t.t.ark", extended), ("vault.ark", VAULT)]);
+    assert!(error.contains("unknown function 'spend'"), "{error}");
+}
+
+#[test]
+fn an_abstract_contract_or_a_file_without_tests_has_no_tests() {
+    let base = "abstract contract A(int x) { function spend() { require(x > 0); } }";
+    let artifact = tests("a.ark", &[("a.ark", base)]);
+    assert!(artifact.tests.is_empty());
+    assert_eq!(artifact.parameters.len(), 1);
+    let artifact = tests("vault.ark", &[("vault.ark", VAULT)]);
+    assert!(artifact.tests.is_empty());
+    assert_eq!(artifact.name, "Vault");
+}
+
+#[test]
+fn each_require_keeps_its_own_verify_and_checks_skip_internal_guards() {
+    let source = r#"contract C(pubkey k) {
+    private function first(int[3] values, int i) int {
+        require(values[i] > 0, "positive");
+        return values[i];
+    }
+    test function ordered(int i) {
+        int[3] values = [1, 2, 3];
+        require(first(values, i) > 0 && i < 2, "compound");
+        require(first(values, 0) == 1, "again");
+        require(i >= 0, "last");
+    }
+    function spend(signature s) { require(checkSig(s, k)); }
+}"#;
+    let artifact = tests("c.ark", &[("c.ark", source)]);
+    let ordered = case(&artifact, "ordered");
+    let tokens = asm(ordered);
+    let messages: Vec<_> = checks(ordered).into_iter().map(|(_, m)| m).collect();
+    assert_eq!(
+        messages,
+        ["positive", "compound", "positive", "again", "last"]
+    );
+    for check in &ordered.checks {
+        assert_eq!(tokens[check.at], "OP_VERIFY");
+    }
+    // The bounds check of `values[i]` verifies too, but is no `require`'s.
+    let verifies = tokens.iter().filter(|t| **t == "OP_VERIFY").count();
+    assert!(verifies > ordered.checks.len(), "{tokens:?}");
+    let last = ordered.checks.last().unwrap();
+    assert_eq!(last.at, tokens.len() - 2);
+    assert_eq!(tokens[tokens.len() - 1], "OP_1");
+    // The helper's statement keeps its location at each call.
+    let positive: Vec<_> = (ordered.source_map.iter())
+        .filter(|r| r.message.as_deref() == Some("positive"))
+        .map(|r| (r.start, r.end))
+        .collect();
+    assert_eq!(positive.len(), 2);
+    assert_eq!(positive[0], positive[1]);
+    assert_eq!(positive[0].0, [3, 9]);
+}
+
+#[test]
+fn known_invalid_indexes_stay_compile_errors() {
+    let source = r#"library L {
+    private function at(int[2] values, int i) int { return values[i]; }
+    test function reads() { require(at([1, 2], 3) == 1); }
+}"#;
+    let error = failure("l.ark", &[("l.ark", source)]);
+    assert!(error.contains("array index '3' is out of range"), "{error}");
+}
+
+#[test]
+fn fails_names_exactly_one_require_the_test_runs() {
+    let compile = |fails: &str, body: &str| {
+        let source = format!(
+            r#"import "other.ark";
+contract C(pubkey k) {{
+    private function check(int a) {{ require(a > 0, "positive"); }}
+    {fails}
+    test function t() {{ {body} }}
+    function spend(signature s) {{ require(checkSig(s, k)); }}
+}}"#
+        );
+        let other = r#"library Other { function check(int a) { require(a < 10, "positive"); } }"#;
+        tests_with("c.ark", &[("c.ark", &source), ("other.ark", other)], true)
+    };
+    // Repeated calls run one statement.
+    let artifact = compile(r#"@fails("positive")"#, "check(1); check(0);")
+        .unwrap()
+        .0;
+    assert_eq!(artifact.tests[0].fails.as_deref(), Some("positive"));
+    for (fails, body, message) in [
+        (
+            r#"@fails("missing")"#,
+            "check(1);",
+            r#"no `require` this test runs, directly or through the functions it calls, has the message "missing""#,
+        ),
+        (
+            r#"@fails("positive")"#,
+            "check(1); Other.check(1);",
+            r#"2 `require` statements this test runs have the message "positive""#,
+        ),
+        (
+            r#"@fails("positive")"#,
+            r#"check(1); require(true, "positive");"#,
+            "2 `require` statements",
+        ),
+        (
+            r#"@fails("positive") @fails("positive")"#,
+            "check(1);",
+            "a test function takes one @fails",
+        ),
+        (
+            r#"@fails("positive", "again")"#,
+            "check(1);",
+            r#"@fails takes one message: @fails("message")"#,
+        ),
+        (
+            r#"@fails(positive)"#,
+            "check(1);",
+            "@fails takes one message",
+        ),
+    ] {
+        let error = compile(fails, body).unwrap_err();
+        assert!(error.contains(message), "{fails} {body}: {error}");
+    }
+    let source = r#"contract C(pubkey k) {
+    @fails("x")
+    function spend(signature s) { require(checkSig(s, k), "x"); }
+}"#;
+    let error = failure("c.ark", &[("c.ark", source)]);
+    assert!(
+        error.contains("@fails applies only to a test function"),
+        "{error}"
+    );
+}
+
+#[test]
+fn tests_are_called_by_no_one_and_bound_by_no_leaf() {
+    let called = r#"contract C(pubkey k) {
+    test function t() { require(true); }
+    function spend(signature s) { t(); require(checkSig(s, k)); }
+}"#;
+    let error = failure("c.ark", &[("c.ark", called)]);
+    assert!(
+        error.contains("test function 't' cannot be called"),
+        "{error}"
+    );
+    let tweaked = r#"contract C(pubkey k) {
+    test function t() { require(true); }
+    function spend(signature s) { require(checkSig(s, k)); }
+    function leaf(signature s) tapscript { require(checkSig(s, tweak(operator, t))); }
+}"#;
+    let error = failure("c.ark", &[("c.ark", tweaked)]);
+    assert!(
+        error.contains("cannot bind to test function `t`, which is never a spend path"),
+        "{error}"
+    );
+    // A contract still needs a spend path besides its tests.
+    let only = "contract C() { test function t() { require(true); } }";
+    let error = arkade_compiler::compile_sources("c.ark", &files(&[("c.ark", only)]));
+    assert!(error
+        .unwrap_err()
+        .to_string()
+        .contains("must declare at least one"));
+}

@@ -121,7 +121,9 @@ pub struct Contract {
     pub is_library: bool,
     /// Whether this contract is abstract: only extended, never deployed or instantiated.
     pub is_abstract: bool,
-    /// The abstract contracts its `is` clause extends, in order.
+    /// Whether this is a `test contract`: it holds tests and compiles only to a test artifact.
+    pub is_test: bool,
+    /// The contracts its `is` clause extends, in order.
     pub bases: Vec<Base>,
     /// Struct types available to this contract.
     pub structs: Vec<StructDefinition>,
@@ -142,10 +144,14 @@ pub struct Contract {
 
 impl Contract {
     /// Whether `function` compiles to an Arkade Script of its own: always without a modifier, and
-    /// as a private function that returns no value once a tapscript tweaks a key to it.
+    /// as a private function that returns no value once a tapscript tweaks a key to it. A test
+    /// never does: it compiles only into a test artifact.
     pub(crate) fn has_own_script(&self, function: &Function) -> bool {
         let tweaks =
             |key: &KeyExpr| matches!(key, KeyExpr::Tweak { func, .. } if *func == function.name);
+        if function.is_test {
+            return false;
+        }
         !function.is_private
             || !function.is_static
                 && function.return_type.is_none()
@@ -249,6 +255,8 @@ pub struct Function {
     pub is_static: bool,
     /// Whether this helper can be called from a directly importing file.
     pub is_exported: bool,
+    /// Whether this is a `test function`, which compiles only into a test artifact.
+    pub is_test: bool,
     /// Explicit result type; None means the function returns no value.
     pub return_type: Option<TypeName>,
     pub attributes: Vec<Attribute>,

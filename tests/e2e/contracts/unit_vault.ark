@@ -1,0 +1,14 @@
+contract Vault(int minimum, int offset) {
+    private function bump(int value) int {
+        return value + offset;
+    }
+
+    function spend(int amount) {
+        require(bump(amount) >= minimum, "too small");
+    }
+
+    // Reads the constructor's placeholder, which the runner fills.
+    test function bump_reads_offset() {
+        require(bump(1) == offset + 1, "offset");
+    }
+}

@@ -172,3 +172,52 @@ Instantiation pushes each value canonically: an `int` as its minimal script numb
 The VM installs the function witness first, so the constructor values the script pushes sit above function inputs. The body reaches everything through `OP_PICK` and friends and never emits function inputs as placeholders.
 
 After instantiation the only remaining placeholders are `<CONTRACT:Contract(<a>,<b>)>` tokens, which the runtime resolves to the child contract's 32-byte Taproot output key (witness program).
+
+## Test artifact
+
+`arkadec --tests` writes a test artifact instead of the contract artifact: each of the entry file's [unit tests](language/testing.md), compiled to an Arkade Script a test runner executes. For the `VaultTest` contract that page declares, with `"..."` marking omitted values:
+
+```json
+{
+  "formatVersion": 1,
+  "contractName": "VaultTest",
+  "constructorInputs": [],
+  "tests": [
+    { "name": "bump_adds_offset", "arkade": { "inputs": [], "asm": ["..."] }, "checks": [], "sourceMap": ["..."] },
+    {
+      "name": "vault_rejects_negative_rate",
+      "fails": "negative rate",
+      "arkade": {
+        "inputs": [],
+        "asm": ["OP_1NEGATE", "OP_0", "OP_GREATERTHANOREQUAL", "OP_VERIFY", "OP_1NEGATE", "10000", "OP_LESSTHANOREQUAL", "OP_VERIFY", "OP_1"]
+      },
+      "checks": [{ "at": 3, "message": "negative rate" }, { "at": 7, "message": "rate above basis" }],
+      "sourceMap": [
+        { "asm": [0, 4], "file": "fees.ark", "start": [11, 9], "end": [11, 44], "message": "negative rate" },
+        { "asm": [4, 8], "file": "fees.ark", "start": [12, 9], "end": [12, 51], "message": "rate above basis" }
+      ]
+    },
+    { "name": "bump_is_monotonic", "arkade": { "inputs": [{ "name": "a", "type": "int" }, { "name": "b", "type": "int" }], "asm": ["..."] }, "checks": [], "sourceMap": ["..."] }
+  ],
+  "source": { "entry": "vault.t.ark", "files": { "vault.t.ark": "...", "vault.ark": "...", "fees.ark": "..." } },
+  "compiler": { "name": "arkadec", "version": "...", "options": { "optimize": false } },
+  "updatedAt": "2026-12-16T00:00:00Z"
+}
+```
+
+It has the contract artifact's envelope, with `tests` in place of `functions` and no `codeHash` or `fingerprint`: `formatVersion`, `contractName`, `structs`, `constructorInputs`, `tests`, `contracts`, `source`, `compiler` and `updatedAt`. A client tells the two apart by `tests` and `functions`.
+
+| Field | Meaning |
+|---|---|
+| `structs`, `contracts` | As in a contract artifact, for the test contract's parameters and the tests' inputs and `<CONTRACT:...>` placeholders; absent when empty |
+| `constructorInputs` | The parameters of the test contract, or of the contract whose inline tests these are |
+| `tests[]` | The entry file's own tests, in declaration order, not those of the files it imports: `{ name, fails?, arkade, checks, sourceMap }` |
+| `fails` | The message of the `require` an [`@fails`](language/testing.md#expected-failures) test expects to fail |
+| `arkade` | `{ inputs, asm }`, as a spend group's, following the [Arkade Script stack ABI](#arkade-script-stack-abi) |
+| `checks[]` | `{ at, message }` for each `OP_VERIFY` of a `require` with a message, in assembly order; `at` is its zero-based index in `asm`. Other `OP_VERIFY`s, such as an index's bounds check, are not listed |
+| `sourceMap[]` | `{ asm: [from, to), file, start, end, message? }`, the [debug file](#debug-file)'s entry with `file`, the path in `source` of the statement's file; code inlined from another file maps to its own statement there |
+| `compiler.options` | Always `{ "optimize": false }`: test scripts are never optimized, whatever `--no-optimize` or the `optimize` option says |
+
+- A runner instantiates a test as a spend group's Arkade Script: it replaces the constructor placeholders, resolves each `<CONTRACT:...>` token from `contracts`, and pushes `inputs` as the witness.
+- An `@fails` test passes when the VM fails with its verify error, `ErrVerify` on the Arkade VM, at an `OP_VERIFY` whose `checks` entry has the `fails` message. The VM reports a byte offset: decode the instantiated script up to it and count instructions, each push once whatever its length, to get the index `at` compares with. Use `checks` to match and `sourceMap` to report where a test failed.
+- A file with no tests, or an abstract contract, gives an empty `tests`, so tooling can compile every file alike.

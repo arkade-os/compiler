@@ -1,0 +1,193 @@
+package e2e
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/arkade-os/emulator/pkg/arkade"
+	"github.com/btcsuite/btcd/txscript/v2"
+)
+
+// testArtifact is what `arkadec --tests` writes: a contract artifact's envelope with tests in
+// place of spend groups.
+type testArtifact struct {
+	Name              string             `json:"contractName"`
+	Structs           []structDefinition `json:"structs"`
+	ConstructorInputs []abiInput         `json:"constructorInputs"`
+	Tests             []testCase         `json:"tests"`
+	Functions         json.RawMessage    `json:"functions"`
+	CodeHash          *string            `json:"codeHash"`
+}
+
+type testCase struct {
+	Name      string            `json:"name"`
+	Fails     *string           `json:"fails"`
+	Arkade    assembly          `json:"arkade"`
+	Checks    []testCheck       `json:"checks"`
+	SourceMap []testSourceRange `json:"sourceMap"`
+}
+
+type testCheck struct {
+	At      int    `json:"at"`
+	Message string `json:"message"`
+}
+
+type testSourceRange struct {
+	ASM     [2]int `json:"asm"`
+	File    string `json:"file"`
+	Message string `json:"message"`
+}
+
+func compileTests(t *testing.T, source string) testArtifact {
+	t.Helper()
+
+	output := filepath.Join(t.TempDir(), "tests.json")
+	if combined, err := compile(t, source, output, "--tests"); err != nil {
+		t.Fatalf("compile %s --tests: %v\n%s", source, err, combined)
+	}
+	data, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatalf("read test artifact: %v", err)
+	}
+	var tests testArtifact
+	if err := json.Unmarshal(data, &tests); err != nil {
+		t.Fatalf("decode test artifact: %v", err)
+	}
+	if tests.Functions != nil || tests.CodeHash != nil {
+		t.Fatalf("test artifact %s passes for a contract artifact", source)
+	}
+	return tests
+}
+
+func testNamed(t *testing.T, tests testArtifact, name string) testCase {
+	t.Helper()
+
+	for _, test := range tests.Tests {
+		if test.Name == name {
+			return test
+		}
+	}
+	t.Fatalf("%s has no test %s", tests.Name, name)
+	return testCase{}
+}
+
+// runTest runs a test's Arkade Script as a runner does, with values filling the constructor
+// placeholders and the test's inputs: on a minimal default transaction that spends a virtual
+// output its default leaf locks back to the same script. It returns the script and the VM's error.
+func runTest(t *testing.T, tests testArtifact, test testCase, values map[string][]byte) ([]byte, error) {
+	t.Helper()
+
+	serverKey, emulatorKey := fixedPrivateKey(1), fixedPrivateKey(2)
+	contract := artifact{
+		Name:    tests.Name,
+		Structs: tests.Structs,
+		Functions: []functionGroup{{
+			Name:   test.Name,
+			Arkade: &test.Arkade,
+			Leaves: []leafArtifact{{Name: test.Name, ASM: []string{"<OPERATOR_KEY:" + test.Name + ">", "OP_CHECKSIG"}}},
+		}},
+	}
+	group := instantiateGroup(t, contract, test.Name, values, serverKey.PubKey(), emulatorKey.PubKey())
+	witness := arkadeScriptWitness(t, contract, &contract.Functions[0], values)
+	ptx := spendingPSBTWithWitness(t, fundingTx(group.pkScript, 10_000), group, 10_000, group.pkScript, witness)
+	_, err := executeArkadeScripts(ptx, emulatorKey.PubKey())
+	return group.arkadeScript, err
+}
+
+// passed reports whether a test passed, as the test artifact tells a runner to decide: with no
+// `fails`, when its script succeeds; with `fails`, when the VM fails with ErrVerify at the
+// OP_VERIFY of a check whose message is `fails`.
+func passed(test testCase, script []byte, err error) bool {
+	if test.Fails == nil {
+		return err == nil
+	}
+	var execErr *arkade.ExecutionError
+	var scriptErr txscript.Error
+	if !errors.As(err, &execErr) || !errors.As(execErr.Err, &scriptErr) || scriptErr.ErrorCode != txscript.ErrVerify {
+		return false
+	}
+	at := instructionIndex(script, execErr.Position)
+	return slices.ContainsFunc(test.Checks, func(check testCheck) bool {
+		return check.At == at && check.Message == *test.Fails
+	})
+}
+
+// instructionIndex is the index in `asm` of the instruction at byte offset position of script:
+// each push counts once, whatever its length.
+func instructionIndex(script []byte, position int) int {
+	index := 0
+	for tokenizer := arkade.MakeScriptTokenizer(0, script); int(tokenizer.ByteIndex()) < position && tokenizer.Next(); {
+		index++
+	}
+	return index
+}
+
+func TestUnitTests(t *testing.T) {
+	fees := compileTests(t, "contracts/unit_fees.ark")
+	vault := compileTests(t, "contracts/unit_vault.ark")
+	vaultTest := compileTests(t, "contracts/unit_vault.t.ark")
+
+	ints := func(pairs ...any) map[string][]byte {
+		values := map[string][]byte{}
+		for i := 0; i < len(pairs); i += 2 {
+			values[pairs[i].(string)] = scriptInt(t, int64(pairs[i+1].(int)))
+		}
+		return values
+	}
+	for _, tc := range []struct {
+		tests  testArtifact
+		name   string
+		values map[string][]byte
+		pass   bool
+	}{
+		{fees, "calculates_half", nil, true},
+		{fees, "rejects_rate_above_basis", nil, true},
+		{vault, "bump_reads_offset", ints("minimum", 5, "offset", 3), true},
+		{vaultTest, "bump_adds_offset", nil, true},
+		// A helper in another file fails its own assertion.
+		{vaultTest, "vault_rejects_negative_rate", nil, true},
+		{vaultTest, "bump_is_monotonic", ints("a", 1, "b", 2), true},
+		{vaultTest, "bump_is_monotonic", ints("a", 2, "b", 1), true},
+		{vaultTest, "wrong_message", nil, false},
+		{vaultTest, "second_fails", ints("a", 1), true},
+		{vaultTest, "second_fails", ints("a", 0), false},
+		{vaultTest, "bounded", ints("i", 0), true},
+		{vaultTest, "bounded", ints("i", 5), false},
+	} {
+		t.Run(tc.tests.Name+"/"+tc.name, func(t *testing.T) {
+			test := testNamed(t, tc.tests, tc.name)
+			script, err := runTest(t, tc.tests, test, tc.values)
+			if passed(test, script, err) != tc.pass {
+				t.Fatalf("passed = %v, want %v; VM error: %v", !tc.pass, tc.pass, err)
+			}
+		})
+	}
+
+	// The expected failure is located in the file of the helper that holds it.
+	rejects := testNamed(t, vaultTest, "vault_rejects_negative_rate")
+	located := slices.ContainsFunc(rejects.SourceMap, func(r testSourceRange) bool {
+		return r.File == "unit_fees.ark" && r.Message == "negative rate"
+	})
+	if !located {
+		t.Fatalf("source map does not locate the helper's require: %+v", rejects.SourceMap)
+	}
+
+	// Another error at the expected OP_VERIFY is not the expected failure.
+	script, err := runTest(t, vaultTest, rejects, nil)
+	var execErr *arkade.ExecutionError
+	if !errors.As(err, &execErr) || !passed(rejects, script, err) {
+		t.Fatalf("expected failure not recognized: %v", err)
+	}
+	other := &arkade.ExecutionError{
+		Position: execErr.Position,
+		Opcode:   execErr.Opcode,
+		Err:      txscript.Error{ErrorCode: txscript.ErrInvalidStackOperation},
+	}
+	if passed(rejects, script, other) {
+		t.Fatal("a different error code at the expected OP_VERIFY passed")
+	}
+}

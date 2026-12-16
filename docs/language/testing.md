@@ -1,0 +1,107 @@
+# Unit tests
+
+A `test function` is a unit test written in Arkade Language. `arkadec --tests` compiles a file's tests to a [test artifact](../artifact.md#test-artifact), and a test runner executes each test's Arkade Script on the Arkade VM.
+
+## Declaring tests
+
+A test sits beside the code it tests, in a contract or a library:
+
+```solidity
+// fees.ark
+library Fees {
+    const int BASIS = 10000;
+
+    function calculate(int amount, int bps) int {
+        checkRate(bps);
+        return amount * bps / BASIS;
+    }
+
+    private function checkRate(int bps) {
+        require(bps >= 0, "negative rate");
+        require(bps <= BASIS, "rate above basis");
+    }
+
+    test function calculates_half() {
+        require(calculate(100, 5000) == 50);
+    }
+
+    @fails("rate above basis")
+    test function rejects_rate_above_basis() {
+        checkRate(BASIS + 1);
+    }
+}
+```
+
+Or in a `test contract`, in a file of its own:
+
+```solidity
+// vault.t.ark, for
+// contract Vault(int minimum, int offset) { private function bump(int value) int { return value + offset; } ... }
+import "./vault.ark";
+import "./fees.ark";
+
+test contract VaultTest() is Vault(5, 3) {
+    test function bump_adds_offset() {
+        require(Vault.bump(1) == 4);
+    }
+
+    @fails("negative rate")
+    test function vault_rejects_negative_rate() {
+        Fees.checkRate(-1);
+    }
+
+    // The runner supplies fixed or fuzzed inputs in either order.
+    test function bump_is_monotonic(int a, int b) {
+        require(a < b || Vault.bump(a) >= Vault.bump(b));
+    }
+}
+```
+
+- `test function name(<params>) { ... }` declares a test. It has no return type, is not `tapscript`, `private`, `static`, `virtual` or `override`, and cannot be called. A tapscript cannot tweak a key to it.
+- A contract that is not abstract, a library and a test contract may hold tests. A test in an abstract contract is an error: test it from a test contract that extends it.
+- A test follows the rules of an Arkade Script function: types, a `require` on every path, no `return`, the 10,000-iteration unroll limit, and the [lints](../lints.md).
+- `test` is a keyword only before `function` or `contract` at the start of a declaration, so an existing name such as `function test()` stays valid.
+- By convention, a test contract's file is named `<name>.t.ark`.
+
+A test is not part of its contract: the contract's artifact, its spend groups, leaves, debug file and `codeHash` are the same with or without it. `arkadec --check` and a normal compile still check tests, so an error in one fails the build.
+
+## Test contracts
+
+`test contract Name(<params>) is Base(args), ... { ... }` declares a test contract. It holds tests, private and static helpers and constants, and no Arkade Script function or tapscript.
+
+- It may extend any contract that is not a library or a test contract, abstract or not; only a test contract may extend a contract that is not abstract. The other [`is` rules](modules.md#extending) apply: the file imports each base directly, and each base's parameters are bound exactly once.
+- It inherits its bases' constants and helpers as a contract inherits an abstract contract's, and no spend group: its test artifact lists only its tests.
+- A base left unbound is bound by the test contract's own parameters, which are the test artifact's `constructorInputs`.
+- It cannot be the entry of a normal compile, which fails with an error that names `--tests`, and it cannot be instantiated with `new`. Only a test contract may import a file that declares one.
+
+## Visibility
+
+A test in a contract or library sees what an Arkade Script function there sees: its helpers unqualified, private ones included, and its constructor state. A contract's tests compile with its constructor parameters as placeholders, which the runner fills.
+
+A test contract calls a helper of a contract it extends, directly or through other bases, and any function of a library it imports, `private` included, qualified by the contract or library that declares it: `Vault.bump(1)`, `Fees.checkRate(-1)`. The call runs the body it names.
+
+- A helper of a contract that is not abstract, and a helper of an abstract contract that [stays in its file](modules.md#order-and-scope), must be called qualified, so two bases' helpers of one name are never ambiguous. A helper the test contract inherits, such as a `virtual` one, can be called unqualified too.
+- A helper reads its contract's constructor state through the base's binding: in `VaultTest() is Vault(5, 3)`, `Vault.bump` reads `offset` as `3`.
+- Outside a test contract, private visibility is unchanged.
+
+## Expected failures
+
+`@fails("message")` on a test expects it to fail at the `require` with that message:
+
+- It takes exactly one string and appears at most once, on a test function only.
+- The message must name exactly one `require` statement that the test runs, in its body or in a function it calls, directly or through others. No match is an error, and so are two statements with that message, also in different files; give the one the test expects to fail a message of its own.
+- The statement may run more than once, through repeated calls or unrolled loops; a failure at any of its runs satisfies `@fails`.
+
+The test then passes only when the VM fails with a verify error at that statement's `OP_VERIFY`. It fails when the script succeeds, when another `require` fails first, when the VM fails with another error there, or when evaluating the condition fails, as an out-of-range index does.
+
+## How a test compiles
+
+A test compiles to an Arkade Script with the usual lowering, inlining and [stack ABI](../artifact.md#arkade-script-stack-abi), its parameters as its inputs. Test scripts are never optimized, so each operation in the source runs on the VM: `calculate(100, 5000)` executes its `OP_MUL` and `OP_DIV`. Each `require` keeps its own `OP_VERIFY`, the last one included, in source order across helper calls, and the script ends with `OP_1`. Constant declarations, loop bounds, literal-only builtin arguments and known out-of-range indexes are still checked when the test compiles, and so are the VM's element, stack and script size limits.
+
+## What the runner supplies
+
+A test passes when its Arkade Script, run as an input's Arkade Script, succeeds within the default compute limits with a clean stack and a true result, or, with `@fails`, fails as above. The runner supplies:
+
+- the test's inputs as the witness, fixed or fuzzed. A failed `require` never discards a fuzzed input, so write a conditional property as an implication, as `bump_is_monotonic` does, or generate only inputs that meet its precondition;
+- the test contract's constructor values, or the contract's for an inline test, in place of its placeholders, and the output key of each contract a `<CONTRACT:...>` placeholder names, from `contracts`;
+- the transaction the script runs in, which `tx` and `this` read.

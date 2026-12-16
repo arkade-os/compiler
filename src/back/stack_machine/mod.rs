@@ -6,6 +6,8 @@ pub(crate) mod peephole;
 pub(crate) mod stack_layout;
 pub(crate) mod validation;
 
+use crate::diagnostics::Span;
+use crate::front::program::FileId;
 use crate::language::properties::GroupIoProperty;
 use crate::middle::ir::Origin;
 use crate::vm::Literal;
@@ -32,6 +34,9 @@ pub(crate) enum Item {
     /// The statement the items after it come from, or none for those the compiler adds, as an
     /// assembler's `.loc`; it emits no bytes.
     Loc(Origin),
+    /// In a test, the `require` at this statement whose own check the op after this is; it
+    /// emits no bytes.
+    Assert((FileId, Span)),
 }
 
 /// What a push puts on the stack; constructor arguments and child contracts are filled in when
