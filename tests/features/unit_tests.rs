@@ -691,6 +691,16 @@ fn fails_names_a_require_the_test_script_runs() {
         error.contains(r#"the `require` with the message "never" never runs in this test"#),
         "{error}"
     );
+    // An asset group lookup verifies inside the `require`, which keeps its check.
+    let lookup = r#"contract G(AssetId id) {
+    function spend() { require(tx.assetGroups.lookup(id), "no group"); }
+    @fails("no group")
+    test function t() { require(tx.assetGroups.lookup(id), "no group"); }
+}"#;
+    let artifact = tests("g.ark", &[("g.ark", lookup)]);
+    let test = case(&artifact, "t");
+    assert_eq!(checks(test), [(3, "no group")]);
+    assert_eq!(asm(test)[3], "OP_VERIFY");
 }
 
 #[test]
