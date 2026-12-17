@@ -70,7 +70,7 @@ impl<'a> Declarations<'a> {
     }
 
     /// The constants: their names and types, then their values. An error that several constants
-    /// read is reported once, at the first.
+    /// read is reported once, at the constant whose value fails.
     pub(super) fn constants(&self, issues: &mut Vec<ValidationIssue>) {
         let callable = self.members(DefKind::Function);
         let callable = callable.chain(self.members(DefKind::Tapscript));
@@ -115,7 +115,11 @@ impl<'a> Declarations<'a> {
             };
             if !unsupported.contains(subject) && !reported.contains(&error) {
                 reported.push(error);
-                issues.push(ValidationError::Constant(error.clone()).at(self.span(constant)));
+                let failing = self.members(DefKind::Constant).find(|c| {
+                    self.name(*c) == subject && self.program.constants[c].as_ref() == Err(error)
+                });
+                let at = self.span(failing.unwrap_or(constant));
+                issues.push(ValidationError::Constant(error.clone()).at(at));
             }
         }
     }

@@ -749,13 +749,10 @@ contract Vault(int fee) is Base(QUOTIENT) {
             ("constant 'spend' collides with function 'spend'", "spend"),
             (
                 "constant 'QUOTIENT': division by zero in constant expression",
-                "A"
+                "QUOTIENT"
             ),
             ("constant 'HASH' is not a valid 'bytes32' literal", "HASH"),
-            (
-                "constant 'LOOP': cyclic constant reference 'spend'",
-                "spend"
-            ),
+            ("constant 'LOOP': cyclic constant reference 'spend'", "LOOP"),
             ("binding 'missing' is undefined", "missing"),
         ]
     );
