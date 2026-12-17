@@ -3,6 +3,7 @@
 //! `ContractJson`. Code that compiles but is likely wrong is a [`crate::front::lints`] warning
 //! instead.
 
+use std::collections::HashSet;
 use std::fmt;
 
 use crate::diagnostics::Span;
@@ -15,6 +16,7 @@ mod attributes;
 pub(crate) mod body;
 mod declarations;
 pub(crate) mod error;
+mod fails;
 mod functions;
 pub(crate) mod liveness;
 mod operands;
@@ -102,13 +104,19 @@ pub(crate) fn check(
     check_unused(program, file, &mut issues);
     body::check(program, file, &mut issues);
     assets::check(program, file, &mut issues);
+    let own = |def: &&program::DefId| program.defs[**def].file == file;
+    let on_tests: HashSet<Span> = (program.fails.iter().filter(|(def, _)| own(def)))
+        .flat_map(|(_, attributes)| attributes.iter().map(|attribute| attribute.span))
+        .collect();
     for (_, attributes) in &program.files[file].attributes {
         for attribute in attributes {
-            if let Some((error, span)) = attributes::error(attribute) {
+            let on_test = on_tests.contains(&attribute.span);
+            if let Some((error, span)) = attributes::error(attribute, on_test) {
                 issues.push(error.at(span));
             }
         }
     }
+    fails::check(program, file, &mut issues);
     // Errors leave their expressions `Unknown`, so this backstop runs only on a clean contract.
     issues.retain(|issue| issue.kind != ValidationError::AlreadyReported);
     if issues.is_empty() {
@@ -464,6 +472,7 @@ contract Demo() {
             name: name.to_string(),
             is_library: false,
             is_abstract: false,
+            is_test: false,
             bases: vec![],
             declaration: Default::default(),
             attributes: vec![],
@@ -502,6 +511,7 @@ contract Demo() {
                 is_private: false,
                 is_static: false,
                 is_exported: false,
+                is_test: false,
                 return_type: None,
                 attributes: vec![],
                 has_body: true,

@@ -84,8 +84,9 @@ func (f *testPrevOutFetcher) FetchVtxoPrevOutPkScript(outpoint wire.OutPoint) []
 	return tx.TxOut[outpoint.Index].PkScript
 }
 
-// compile writes the artifact for source to output and returns the compiler's messages.
-func compile(t *testing.T, source, output string) ([]byte, error) {
+// compile writes the artifact for source to output, compiled with flags, and returns the
+// compiler's messages.
+func compile(t *testing.T, source, output string, flags ...string) ([]byte, error) {
 	t.Helper()
 
 	compiler := os.Getenv("ARKADEC")
@@ -95,7 +96,7 @@ func compile(t *testing.T, source, output string) ([]byte, error) {
 			t.Fatalf("compiler unavailable; run scripts/e2e.sh or set ARKADEC: %v", err)
 		}
 	}
-	args := []string{source, "-o", output}
+	args := append([]string{source, "-o", output}, flags...)
 	if os.Getenv("ARKADEC_NO_OPTIMIZE") != "" {
 		args = append(args, "--no-optimize")
 	}

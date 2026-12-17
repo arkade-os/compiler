@@ -119,7 +119,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
         let items = params.fold(0, |all: usize, ty| {
             all.saturating_add(witness_items(program, &program.ty(ty), &mut sizes))
         });
-        if program.has_own_script(derived, function) && items > MAX_STACK_ITEMS {
+        if program.is_entry(derived, function) && items > MAX_STACK_ITEMS {
             issues.push(checker.issue(ValidationError::WitnessLimit { items }, span));
         }
     }
@@ -138,7 +138,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
                 function: name.clone(),
             }));
         }
-        if program.has_own_script(derived, function) && flow.has_unenforced() {
+        if program.is_entry(derived, function) && flow.has_unenforced() {
             issues.push(at(ValidationError::UnenforcedPath { function: name }));
         }
     }
@@ -200,7 +200,7 @@ impl Checker<'_> {
             let function = self.function_name();
             match &self.body.stmts[statement] {
                 Stmt::Return(value) => {
-                    if self.program.has_own_script(self.derived, self.function) {
+                    if self.program.is_entry(self.derived, self.function) {
                         let function = function.clone();
                         issues.push(ValidationError::ReturnInEntrypoint { function }.into());
                     }
@@ -273,16 +273,21 @@ impl Checker<'_> {
             args,
         } = self.node(expr)
         {
-            // Another file lends only its static helpers, and the members its contract inherits.
+            // Another file lends only its static helpers, and the members its contract inherits;
+            // a test contract also reaches the helpers it names qualified, as `Vault.bump`.
             let program = self.program;
             let contract = program.files[self.file].contract;
             let inherited = |def: &DefId| contract.is_some_and(|c| program.inherits(c, *def));
+            let tested = |def: &DefId| {
+                name.contains('.') && contract.is_some_and(|c| program.test_reaches(c, *def))
+            };
             let callee = match function {
                 Res::Def(def)
                     if program.defs[*def].kind == DefKind::Function
                         && (program.defs[*def].file == self.file
                             || program.statics.contains(def)
-                            || inherited(def)) =>
+                            || inherited(def)
+                            || tested(def)) =>
                 {
                     Some(*def)
                 }
@@ -293,9 +298,10 @@ impl Checker<'_> {
                 (None, Some(contract)) => program.ancestry(contract),
                 _ => Vec::new(),
             };
-            let hidden = (ancestry.into_iter())
-                .filter_map(|base| program.member(base, DefKind::Function, name))
-                .find(|helper| program.file_scoped.contains(helper));
+            let hidden = (ancestry.iter())
+                .filter_map(|&base| program.member(base, DefKind::Function, name))
+                .find(|&helper| contract.is_some_and(|c| program.stays_in_file(c, helper)));
+            let test_contract = contract.is_some_and(|c| program.test_contracts.contains(&c));
             match (callee, hidden) {
                 // `require(ok, 5);` parses as a call only because its message is not a string.
                 (None, _) if name == "require" && !value_position && args.len() == 2 => {
@@ -304,7 +310,10 @@ impl Checker<'_> {
                 (None, Some(helper)) => {
                     let owner = program.defs[program.owner(helper)].name.clone();
                     let name = name.clone();
-                    issues.push(ValidationError::FileScopedHelper { name, owner }.into());
+                    issues.push(match test_contract {
+                        true => ValidationError::QualifyHelper { name, owner }.into(),
+                        false => ValidationError::FileScopedHelper { name, owner }.into(),
+                    });
                 }
                 (None, None) => {
                     let issue = ValidationIssue::from(ValidationError::UnknownFunction {
@@ -355,7 +364,10 @@ impl Checker<'_> {
         issues: &mut Vec<ValidationIssue>,
     ) {
         let program = self.program;
-        if !program.private.contains(&callee) {
+        if program.tests.contains(&callee) {
+            let name = name.to_string();
+            issues.push(ValidationError::TestCalled { name }.into());
+        } else if !program.private.contains(&callee) {
             let name = name.to_string();
             issues.push(ValidationError::EntrypointCalled { name }.into());
         }

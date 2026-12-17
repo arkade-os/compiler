@@ -145,12 +145,40 @@ try {
         await assert.rejects(esm.symbolAt(input, bad), TypeError);
         await assert.rejects(esm.completionsAt(input, bad), TypeError);
     }
+    // A test artifact lists the entry file's tests, compiled unoptimized whatever `optimize` says,
+    // with each contract a test instantiates compiled with `optimize`, as compiling it alone gives it.
+    const tested = { entry: 'fees.t.ark', files: {
+        'fees.t.ark': 'import "fees.ark"; import "grand.ark";\ntest contract FeesTest(pubkey k) {\n    @fails("negative")\n    test function rejects() { Fees.checkRate(-1); }\n    test function pins() { require(tx.outputs[0].script == new Grand(k)); }\n}',
+        'fees.ark': 'library Fees { private function checkRate(int bps) { require(bps >= 0, "negative"); } }',
+        'grand.ark': family['grand.ark'],
+    } };
+    const tests = await esm.compileTests(tested);
+    assert.deepEqual(Object.keys(tests).sort(), ['artifact', 'contracts', 'diagnostics']);
+    const rawTests = JSON.parse(wasm.compile_tests_with_diagnostics(tested.entry, JSON.stringify(tested.files)));
+    assert.deepEqual(normalized(tests.artifact), normalized(JSON.parse(rawTests.artifact)));
+    assert.deepEqual(tests.artifact.tests.map(test => test.name), ['rejects', 'pins']);
+    assert.deepEqual(tests.artifact.tests[0].checks, [{ at: 3, message: 'negative' }]);
+    assert.equal(tests.artifact.tests[0].fails, 'negative');
+    assert.equal(tests.artifact.tests[0].sourceMap[0].file, 'fees.ark');
+    assert.deepEqual(tests.artifact.compiler.options, { optimize: false });
+    assert.equal(tests.artifact.functions, undefined);
+    assert.equal(tests.artifact.codeHash, undefined);
+    const grandAlone = await esm.compile({ entry: 'grand.ark', files: tested.files }, { optimize: false });
+    const testsUnoptimized = await esm.compileTests(tested, { optimize: false });
+    assert.deepEqual(testsUnoptimized.artifact.tests, tests.artifact.tests);
+    assert.deepEqual(testsUnoptimized.contracts.map(normalized), [normalized(grandAlone.artifact)]);
+    assert.deepEqual(testsUnoptimized.artifact.contracts, { Grand: grandAlone.artifact.codeHash });
+    assert.deepEqual(tests.contracts.map(normalized), [normalized(grand)]);
+    const testsFailure = await esm.compileTests(invalidSource);
+    assert.equal(testsFailure.artifact, null);
+    assert.equal(testsFailure.contracts, null);
+    assert(testsFailure.diagnostics.some(d => d.severity === 'error'));
     // Nesting past the limit is a diagnostic, not a stack overflow that traps the instance.
     assert.equal(await esm.symbolAt(nested, { line: 1, column: 1 }), null);
     assert((await esm.check(nested)).some(d => d.message.startsWith('nested too deeply')));
     assert.deepEqual(await esm.symbolAt(input, position), symbol);
 
-    const typecheck = `import { compile, check, symbolAt, completionsAt, builtinDocs, version, type BuiltinDocs, type CompileInput, type CompilerArtifact, type CompileOptions, type CompileResult, type Completions, type DebugInfo, type Diagnostic, type Position, type Suggestion, type SymbolInfo } from '@arkade-os/compiler';
+    const typecheck = `import { compile, compileTests, check, symbolAt, completionsAt, builtinDocs, version, type BuiltinDocs, type CompileInput, type CompilerArtifact, type CompileOptions, type CompileResult, type CompileTestsResult, type Completions, type DebugInfo, type Diagnostic, type Position, type Suggestion, type SymbolInfo, type TestArtifact, type TestCase } from '@arkade-os/compiler';
 const input: CompileInput = { entry: 'main.ark', files: { 'main.ark': '' } };
 const options: CompileOptions = { optimize: false, debug: false };
 const result: Promise<CompileResult> = compile(input, options);
@@ -167,6 +195,17 @@ compile({ entry: 'main.ark', files: { 'main.ark': 42 } });
 void (await compile(input)).artifact.contractName;
 // @ts-expect-error Only a compiled artifact comes with its instantiated contracts.
 void (await compile(input)).contracts;
+// @ts-expect-error A failed test compile has no artifact.
+void (await compileTests(input)).artifact.tests;
+declare const testResult: CompileTestsResult;
+if (testResult.artifact !== null) {
+    const testArtifact: TestArtifact = testResult.artifact;
+    const first: TestCase | undefined = testArtifact.tests[0];
+    const at: number | undefined = first?.checks[0]?.at;
+    const file: string | undefined = first?.sourceMap[0]?.file;
+    const children: CompilerArtifact[] = testResult.contracts;
+    void at; void file; void children;
+}
 declare const diagnostic: Diagnostic;
 const fixes: Suggestion[] = diagnostic.suggestions;
 void fixes;

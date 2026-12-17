@@ -263,12 +263,20 @@ impl<'a> Checker<'a> {
             Res::Def(def) => def,
             Res::Local(_) | Res::Operator(_) | Res::Err => return Read::Unknown,
         };
-        let literal = |value: &String| Read::Value {
-            value: value.clone(),
-            ty: self.program.def_ty(def),
-        };
         let parameter = match self.derived.and_then(|derived| derived.bindings.get(&def)) {
-            Some(Binding::Value(value)) => return literal(value),
+            Some(Binding::Value(literal)) => {
+                let scalar = match literal.follow(&place.segments) {
+                    (part, followed) if followed == place.segments.len() => part.scalar(),
+                    _ => None,
+                };
+                return match (scalar, self.segments_ty(def, &place.segments)) {
+                    (Some(value), Some(ty)) => Read::Value {
+                        value: value.to_string(),
+                        ty,
+                    },
+                    _ => Read::Unknown,
+                };
+            }
             Some(Binding::Parameter(own)) => *own,
             None => def,
         };
@@ -279,30 +287,39 @@ impl<'a> Checker<'a> {
                     .constants
                     .get(&def)
                     .and_then(|v| v.as_ref().ok());
-                value.map_or(Read::Unknown, literal)
+                let ty = self.program.def_ty(def);
+                value.map_or(Read::Unknown, |value| Read::Value {
+                    value: value.clone(),
+                    ty,
+                })
             }
             DefKind::Parameter => {
-                let mut ty = self.program.def_ty(parameter);
-                for segment in &place.segments {
-                    ty = match (segment, &ty) {
-                        (Segment::Index(index), Ty::Array(element, len)) if index < len => {
-                            (**element).clone()
-                        }
-                        (Segment::Field(field), _) => self.program.field_ty(&ty, field),
-                        (Segment::Index(_), _) => Ty::Unknown,
-                    };
-                }
                 let path = Path {
                     root: self.program.defs[parameter].name.clone(),
                     segments: place.segments.clone(),
                 };
-                match ty {
-                    Ty::Unknown => Read::Unknown,
-                    ty => Read::Constructor { path, ty },
+                match self.segments_ty(parameter, &place.segments) {
+                    Some(ty) => Read::Constructor { path, ty },
+                    None => Read::Unknown,
                 }
             }
             _ => Read::Unknown,
         }
+    }
+
+    /// The type of the part of `def` that `segments` read, or `None` where they read nothing.
+    fn segments_ty(&self, def: DefId, segments: &[Segment]) -> Option<Ty> {
+        let mut ty = self.program.def_ty(def);
+        for segment in segments {
+            ty = match (segment, &ty) {
+                (Segment::Index(index), Ty::Array(element, len)) if index < len => {
+                    (**element).clone()
+                }
+                (Segment::Field(field), _) => self.program.field_ty(&ty, field),
+                (Segment::Index(_), _) => Ty::Unknown,
+            };
+        }
+        (ty != Ty::Unknown).then_some(ty)
     }
 
     fn binding(&self, expr: ExprId) -> Result<Operand, TapscriptError> {
@@ -493,6 +510,12 @@ impl<'a> Checker<'a> {
 
     /// `function`, unless it is one that no leaf can tweak a key to.
     fn tweakable(&self, function: DefId) -> Result<DefId, TapscriptError> {
+        if self.program.tests.contains(&function) {
+            return Err(TapscriptError::TestBinding {
+                tapscript: self.tapscript(),
+                func: self.program.defs[function].name.clone(),
+            });
+        }
         let is_static = self.program.statics.contains(&function);
         if is_static || self.program.declared_types.contains_key(&function) {
             return Err(TapscriptError::HelperBinding {

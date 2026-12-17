@@ -43,6 +43,10 @@ pub(crate) enum TapscriptError {
         func: String,
         is_static: bool,
     },
+    TestBinding {
+        tapscript: String,
+        func: String,
+    },
     TweakToOtherFunction {
         tapscript: String,
         func: String,
@@ -200,6 +204,11 @@ impl fmt::Display for TapscriptError {
                 } else {
                     "returns a value"
                 }
+            ),
+            TapscriptError::TestBinding { tapscript, func } => write!(
+                f,
+                "tapscript `{tapscript}` cannot bind to test function `{func}`, which is never a \
+                 spend path"
             ),
             TapscriptError::TweakToOtherFunction { tapscript, func } => write!(
                 f,

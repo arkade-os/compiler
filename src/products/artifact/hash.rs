@@ -36,6 +36,23 @@ pub(crate) fn used_structs(
     json: &ContractJson,
     structs: &[StructDefinition],
 ) -> Vec<StructDefinition> {
+    let functions = json.functions.iter().flat_map(|group| {
+        let inputs = group.arkade.iter().flat_map(|arkade| &arkade.inputs);
+        let witness = group.leaves.iter().flat_map(|leaf| &leaf.witness);
+        inputs
+            .map(|input| &input.param_type)
+            .chain(witness.map(|element| &element.elem_type))
+    });
+    structs_used(&json.parameters, functions, structs)
+}
+
+/// The structs of `structs` that `parameters` and the input types `inputs` use, each after the
+/// structs its fields use.
+pub(crate) fn structs_used<'a>(
+    parameters: &[Parameter],
+    inputs: impl Iterator<Item = &'a String>,
+    structs: &[StructDefinition],
+) -> Vec<StructDefinition> {
     fn visit(name: &str, structs: &[StructDefinition], used: &mut Vec<StructDefinition>) {
         let Some(definition) = structs.iter().find(|s| s.name == name) else {
             return;
@@ -47,19 +64,11 @@ pub(crate) fn used_structs(
             used.push(definition.clone());
         }
     }
-    let functions = json.functions.iter().flat_map(|group| {
-        let inputs = group.arkade.iter().flat_map(|arkade| &arkade.inputs);
-        let witness = group.leaves.iter().flat_map(|leaf| &leaf.witness);
-        inputs
-            .map(|input| &input.param_type)
-            .chain(witness.map(|element| &element.elem_type))
-    });
     let mut used = Vec::new();
-    for name in json
-        .parameters
+    for name in parameters
         .iter()
         .map(|parameter| parameter.param_type.base_name())
-        .chain(functions.map(|ty| ty.split_once('[').map_or(ty.as_str(), |(base, _)| base)))
+        .chain(inputs.map(|ty| ty.split_once('[').map_or(ty.as_str(), |(base, _)| base)))
     {
         visit(name, structs, &mut used);
     }

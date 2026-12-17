@@ -33,6 +33,12 @@ struct Args {
     #[arg(long, value_name = "DIR", conflicts_with_all = ["output", "check"])]
     out_dir: Option<String>,
 
+    /// Write the test artifact, `<ContractName>.tests.json`, with the file's tests compiled
+    /// unoptimized, instead of the contract artifact; with --out-dir, also the artifact of each
+    /// contract a test instantiates
+    #[arg(long, conflicts_with_all = ["check", "debug", "report"])]
+    tests: bool,
+
     /// Disable constant folding, static branch removal, and assembly optimizations
     #[arg(long)]
     no_optimize: bool,
@@ -178,27 +184,48 @@ fn main() -> Result<(), Box<dyn Error>> {
     if diagnostics.iter().any(|d| d.severity == Severity::Error) {
         process::exit(1);
     }
-    let (output, contracts) = match analysis.compile_with_contracts(options, &levels) {
-        Ok(output) => output,
-        Err(errors) => {
-            print_diagnostics(&analysis, &errors, &mut io::stderr())?;
-            process::exit(1);
+    let failed = |errors: Vec<arkade_compiler::Diagnostic>| -> Result<(), Box<dyn Error>> {
+        print_diagnostics(&analysis, &errors, &mut io::stderr())?;
+        process::exit(1);
+    };
+    let mut artifacts: Vec<Written> = Vec::new();
+    let default_output = match args.tests {
+        true => {
+            let (output, contracts) = match analysis.compile_tests_with(options, &levels) {
+                Ok(output) => output,
+                Err(errors) => return failed(errors),
+            };
+            let file = format!("{}.tests.json", output.name);
+            let artifact = serde_json::to_string_pretty(&output)?;
+            artifacts.push((output.name.clone(), file.clone(), artifact, None));
+            for json in &contracts {
+                artifacts.push(written(json, args.debug)?);
+            }
+            file
+        }
+        false => {
+            let (output, contracts) = match analysis.compile_with_contracts(options, &levels) {
+                Ok(output) => output,
+                Err(errors) => return failed(errors),
+            };
+            if args.report {
+                print_report(&output);
+            }
+            for json in iter::once(&output).chain(&contracts) {
+                artifacts.push(written(json, args.debug)?);
+            }
+            let stem = file_path.file_stem().unwrap_or_default().to_string_lossy();
+            format!("{stem}.json")
         }
     };
 
-    if args.report {
-        print_report(&output);
-    }
-
-    let outputs: Vec<(&ContractJson, PathBuf)> = match &args.out_dir {
+    let outputs: Vec<(&str, &str, Option<&str>, PathBuf)> = match &args.out_dir {
         Some(dir) => {
-            let artifacts: Vec<_> = iter::once(&output).chain(&contracts).collect();
             // Two contracts may declare one name, a filesystem that ignores case writes names
             // that differ only in case into one file, and Windows opens a device, not a file, for
             // these names whatever the extension. Each artifact has its own `codeHash`.
             let mut names = HashMap::new();
-            for artifact in &artifacts {
-                let name = &artifact.name;
+            for (name, file, ..) in &artifacts {
                 if matches!(
                     name.to_ascii_uppercase().as_bytes(),
                     b"CON"
@@ -210,7 +237,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 ) {
                     return Err(format!("contract '{name}' has a name Windows reserves for a device, so its file in '{dir}' would not be written").into());
                 }
-                if let Some(other) = names.insert(name.to_lowercase(), name) {
+                if let Some(other) = names.insert(file.to_lowercase(), name) {
                     let clash = match other == name {
                         true => format!("two different contracts are named '{name}'"),
                         false => format!("contracts '{other}' and '{name}' differ only in case"),
@@ -218,39 +245,55 @@ fn main() -> Result<(), Box<dyn Error>> {
                     return Err(format!("{clash}, so their files in '{dir}' would collide").into());
                 }
             }
-            artifacts
-                .into_iter()
-                .map(|artifact| {
+            (artifacts.iter())
+                .map(|(_, file, json, debug)| {
                     (
-                        artifact,
-                        Path::new(dir).join(format!("{}.json", artifact.name)),
+                        &**file,
+                        &**json,
+                        debug.as_deref(),
+                        Path::new(dir).join(file),
                     )
                 })
                 .collect()
         }
         None => {
-            let stem = file_path.file_stem().unwrap_or_default().to_string_lossy();
-            let path = args.output.unwrap_or_else(|| format!("{stem}.json"));
-            vec![(&output, PathBuf::from(path))]
+            let (_, file, json, debug) = &artifacts[0];
+            let path = args.output.unwrap_or(default_output);
+            vec![(&**file, &**json, debug.as_deref(), PathBuf::from(path))]
         }
     };
 
     let mut status = "Compilation successful. ";
-    for (artifact, path) in outputs {
-        fs::write(&path, serde_json::to_string_pretty(artifact)?)?;
+    for (_, json, debug, path) in outputs {
+        fs::write(&path, json)?;
         println!("{status}Output written to {}", path.display());
         status = "";
-        if args.debug {
+        if let Some(debug) = debug {
             let debug_path = path.with_extension("debug.json");
-            fs::write(
-                &debug_path,
-                serde_json::to_string_pretty(&artifact.debug_info())?,
-            )?;
+            fs::write(&debug_path, debug)?;
             println!("Debug information written to {}", debug_path.display());
         }
     }
 
     Ok(())
+}
+
+/// An artifact to write: its contract's name, its file's name, its JSON and its debug file's.
+type Written = (String, String, String, Option<String>);
+
+/// `json` to write, with its debug file when `debug`.
+fn written(json: &ContractJson, debug: bool) -> Result<Written, Box<dyn Error>> {
+    let debug = match debug {
+        true => Some(serde_json::to_string_pretty(&json.debug_info())?),
+        false => None,
+    };
+    let artifact = serde_json::to_string_pretty(json)?;
+    Ok((
+        json.name.clone(),
+        format!("{}.json", json.name),
+        artifact,
+        debug,
+    ))
 }
 
 /// Print every diagnostic of `analysis`, and exit with status 1 if one is an error.

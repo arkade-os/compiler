@@ -208,8 +208,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether `expr` is a literal, a negated one, or reads a whole constant, which the AST
-    /// folds to one.
+    /// Whether `expr` is a literal, a negated one, or reads a whole constant or scalar the
+    /// instance binds, which the AST folds to one.
     pub(crate) fn folds_to_literal(&self, expr: ExprId) -> bool {
         match self.node(expr) {
             Expr::Literal(_) => true,
@@ -217,7 +217,11 @@ impl<'a> Checker<'a> {
                 op: UnaryOperator::Neg,
                 value,
             } => self.folds_to_literal(*value),
-            Expr::Path(place) => self.is_constant(place) && place.segments.is_empty(),
+            Expr::Path(place) => self.past_constant(place).is_some_and(<[_]>::is_empty),
+            // Only a literal the instance binds a parameter to has elements known when compiling.
+            Expr::ArrayIndex { .. } | Expr::IndexAccess { .. } | Expr::FieldAccess { .. } => {
+                self.constant(expr).is_ok()
+            }
             _ => false,
         }
     }
@@ -245,15 +249,29 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether `place` reads a constant, or a parameter the instance binds to a value: what the
-    /// AST folds to a value.
+    /// Whether `place` reads a constant, or a scalar the instance binds a parameter to, alone or
+    /// in an array or struct literal: what the AST folds to a value.
     fn is_constant(&self, place: &Place) -> bool {
+        self.past_constant(place).is_some()
+    }
+
+    /// The segments `place` reads past the constant, or the scalar the instance binds, it reads;
+    /// `None` when it reads neither.
+    fn past_constant<'p>(&self, place: &'p Place) -> Option<&'p [Segment]> {
         let Res::Def(def) = place.res else {
-            return false;
+            return None;
         };
-        let bound = self.derived.and_then(|derived| derived.bindings.get(&def));
-        self.program.defs[def].kind == DefKind::Constant
-            || matches!(bound, Some(program::Binding::Value(_)))
+        if self.program.defs[def].kind == DefKind::Constant {
+            return Some(&place.segments);
+        }
+        let bound = self.derived?.bindings.get(&def)?;
+        let program::Binding::Value(literal) = bound else {
+            return None;
+        };
+        match literal.follow(&place.segments) {
+            (program::Literal::Scalar(_), followed) => Some(&place.segments[followed..]),
+            _ => None,
+        }
     }
 
     /// The binding `place`'s root names.
@@ -1509,9 +1527,7 @@ impl<'a> Checker<'a> {
         }
         let value = match self.node(expr) {
             Expr::Literal(value) => value.clone(),
-            Expr::Path(place) if self.is_constant(place) && place.segments.is_empty() => {
-                self.evaluate(expr)?
-            }
+            _ if self.folds_to_literal(expr) => self.evaluate(expr)?,
             _ => return None,
         };
         Some(match value.strip_prefix('-') {
@@ -1892,6 +1908,9 @@ impl<'a> Checker<'a> {
         match self.node(expr) {
             Expr::Literal(_) => true,
             Expr::Path(place) => self.is_constant(place),
+            Expr::ArrayIndex { .. } | Expr::IndexAccess { .. } | Expr::FieldAccess { .. } => {
+                self.folds_to_literal(expr)
+            }
             Expr::Unary { .. } | Expr::BinaryOp { .. } => self
                 .node(expr)
                 .children()

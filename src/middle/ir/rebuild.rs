@@ -191,6 +191,7 @@ impl Rebuild<'_> {
         let copy = self.to.push(into, kind, args, types);
         self.to.insts[copy].origin = self.origin(id);
         self.to.insts[copy].check = self.from.insts[id].check.clone();
+        self.to.insts[copy].asserts = self.from.insts[id].asserts;
         self.to.insts[copy].results.clone()
     }
 

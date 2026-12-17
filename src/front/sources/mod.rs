@@ -75,6 +75,10 @@ pub(crate) enum LoadError {
     ImportTooDeep,
     LibraryEntry,
     AbstractEntry,
+    TestContractEntry,
+    TestContractImported {
+        import: String,
+    },
     DependencyFails {
         name: String,
         message: String,
@@ -139,6 +143,9 @@ pub(crate) enum LoadError {
         name: String,
     },
     AbstractInstantiated {
+        name: String,
+    },
+    TestContractInstantiated {
         name: String,
     },
     SelfInstantiation {
@@ -214,6 +221,14 @@ impl fmt::Display for LoadError {
             }
             LoadError::AbstractEntry => f.write_str(
                 "entry file must declare a contract, not an abstract contract, which is only extended",
+            ),
+            LoadError::TestContractEntry => f.write_str(
+                "entry file declares a test contract, which compiles only into a test artifact, with \
+                 `--tests`, `compile_tests` or `compileTests`",
+            ),
+            LoadError::TestContractImported { import } => write!(
+                f,
+                "'{import}' declares a test contract, which only a test contract can import"
             ),
             LoadError::DependencyFails { name, message } => {
                 write!(f, "contract '{name}' does not compile on its own: {message}")
@@ -306,6 +321,9 @@ impl fmt::Display for LoadError {
                 f,
                 "abstract contract '{name}' cannot be instantiated; instantiate a contract that extends it"
             ),
+            LoadError::TestContractInstantiated { name } => {
+                write!(f, "test contract '{name}' cannot be instantiated")
+            }
             LoadError::SelfInstantiation { name } => write!(
                 f,
                 "contract '{name}' cannot instantiate itself, since its address would depend on itself; to keep funds in this contract, compare against the input's own script, e.g. `tx.outputs[0].script == tx.input.current.script`"
@@ -657,6 +675,19 @@ fn load(
             Ok(ast) => ast,
             Err(error) => return Err(failed.unwrap_or_else(|| error.into())),
         };
+        // Only a test contract reaches a test contract, so no test enters what a contract compiles.
+        if !ast.is_test {
+            let test = |d: &&String| loaded.modules.get(*d).is_some_and(|m| m.contract.is_test);
+            if let Some(dependency) = dependencies.iter().find(test) {
+                let (import, span) = &spelled[dependency];
+                let error = LoadError::TestContractImported {
+                    import: import.clone(),
+                };
+                failed.get_or_insert_with(|| {
+                    locate(path, source, Error::from(error).at(*span), None)
+                });
+            }
+        }
         let parsed = program::SourceFile {
             path: path.to_string(),
             ast,
@@ -710,7 +741,8 @@ fn load(
             }
             return Err(error.into());
         }
-        let require_entrypoint = path == entry && !contract.is_library && !contract.is_abstract;
+        let require_entrypoint =
+            path == entry && !contract.is_library && !contract.is_abstract && !contract.is_test;
         let checked = (&collected.program, hir_file);
         let prepared = check::check_module(checked, require_entrypoint, path);
         // ponytail: a local typed by a stand-in, such as `let made = S.mk(a);`, keeps the stand-in

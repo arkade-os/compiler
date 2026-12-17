@@ -14,7 +14,7 @@ use crate::front::program::body::{
 };
 use crate::front::program::body::{StmtId, Target};
 use crate::front::program::ty::Ty as HirTy;
-use crate::front::program::{Binding, DefId, DefKind, Derived, FileId, Program};
+use crate::front::program::{self, Binding, DefId, DefKind, Derived, FileId, Program};
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{group_io_source, GroupIOSource, Segment};
 use crate::front::types::typeck::Types;
@@ -92,6 +92,7 @@ pub(crate) fn lower(program: &Program, file: FileId) -> Result<Module> {
         entry_file: file,
         module: Module::default(),
         functions: HashMap::new(),
+        test: false,
     };
     let Some(contract) = program.files[file].contract else {
         return Ok(context.module);
@@ -107,12 +108,34 @@ pub(crate) fn lower(program: &Program, file: FileId) -> Result<Module> {
     Ok(context.module)
 }
 
+/// Lowers each test of `file`'s contract or library, in declaration order, and each helper they
+/// call, marking the check of each `require`.
+pub(crate) fn lower_tests(program: &Program, file: FileId) -> Result<Module> {
+    let mut context = Context {
+        program,
+        entry_file: file,
+        module: Module::default(),
+        functions: HashMap::new(),
+        test: true,
+    };
+    let Some(contract) = program.files[file].contract else {
+        return Ok(context.module);
+    };
+    let functions = program.children(contract, DefKind::Function);
+    for test in functions.filter(|function| program.tests.contains(function)) {
+        Lowerer::lower_function(&mut context, test, contract, true)?;
+    }
+    Ok(context.module)
+}
+
 struct Context<'a> {
     program: &'a Program,
     entry_file: FileId,
     module: Module,
     /// Each function lowered, by its definition and the contract its calls dispatch in.
     functions: HashMap<(DefId, DefId), FuncId>,
+    /// Whether the functions are tests, whose `require`s mark their checks.
+    test: bool,
 }
 
 /// What lowering tracks the current value of: each local, and whether and with what the
@@ -354,10 +377,12 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 if matches!(self.body.exprs[*condition], Expr::GroupLookup { .. }) =>
             {
                 self.scalar(region, *condition)?;
+                self.assert_last(region);
             }
             Stmt::Require { condition, .. } => {
                 let condition = self.scalar(region, *condition)?;
                 self.check(region, Opcode::Verify, &[condition]);
+                self.assert_last(region);
             }
             Stmt::Let { local, value, .. } => {
                 let value = self.expr(region, *value)?;
@@ -877,9 +902,14 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             Res::Def(def) => match self.program.defs[def].kind {
                 DefKind::Parameter => {
                     let bound = self.derived().and_then(|i| i.bindings.get(&def));
-                    if let Some(Binding::Value(value)) = bound {
-                        let ty = scalar_ty(&self.program.def_ty(def))?;
-                        Tree::Leaf(self.constant(region, value, ty)?)
+                    if let Some(Binding::Value(literal)) = bound {
+                        let (scalars, used) =
+                            bound_scalars(self.program, def, literal, &place.segments)?;
+                        projected = used;
+                        let values = (scalars.leaves().into_iter())
+                            .map(|(text, ty)| self.constant(region, text, ty))
+                            .collect::<Result<Vec<_>>>()?;
+                        scalars.refill(&mut values.into_iter())
                     } else {
                         let def = match bound {
                             Some(Binding::Parameter(own)) => *own,
@@ -1362,6 +1392,14 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     fn check(&mut self, region: RegionId, opcode: Opcode, args: &[ValueId]) {
         self.push(region, InstKind::Op(opcode), args.to_vec(), &[]);
     }
+
+    /// In a test, marks the `OP_VERIFY` a `require` just added to `region` as its own check.
+    fn assert_last(&mut self, region: RegionId) {
+        let last = self.function.regions[region].insts.last();
+        if let Some(&inst) = last.filter(|_| self.context.test) {
+            self.function.insts[inst].asserts = self.origin;
+        }
+    }
 }
 
 fn subtree<'t, T>(tree: &'t Tree<T>, segments: &[Segment]) -> Result<&'t Tree<T>>
@@ -1380,6 +1418,45 @@ where
         };
     }
     Ok(tree)
+}
+
+/// The scalars of `literal`, which the instance binds the parameter `def` to, each with its type,
+/// under the constant indexes and fields `segments` start with, and how many of those it follows.
+fn bound_scalars<'l>(
+    program: &Program,
+    def: DefId,
+    literal: &'l program::Literal,
+    segments: &[Segment],
+) -> Result<(Tree<(&'l str, Ty)>, usize)> {
+    let (literal, used) = literal.follow(segments);
+    let layout = leaf_types(program, &program.def_ty(def))?;
+    let layout = subtree(&layout, &segments[..used])?;
+    Ok((laid_out(literal, layout)?, used))
+}
+
+/// `literal`'s scalars laid out as `layout`, each with its type there. Checking the `is` clause
+/// rejects a literal of another shape than its parameter's type, so lowering never fails here.
+fn laid_out<'l>(literal: &'l program::Literal, layout: &Tree<Ty>) -> Result<Tree<(&'l str, Ty)>> {
+    let part = |segment: Segment, layout| match literal.part(&segment) {
+        Some(part) => laid_out(part, layout),
+        None => unsupported("a literal that is not of its parameter's type"),
+    };
+    Ok(match layout {
+        Tree::Leaf(ty) => match literal.scalar() {
+            Some(text) => Tree::Leaf((text, *ty)),
+            None => return unsupported("a literal that is not of its parameter's type"),
+        },
+        Tree::Elements(elements) => Tree::Elements(
+            (elements.iter().enumerate())
+                .map(|(index, element)| part(Segment::Index(index), element))
+                .collect::<Result<_>>()?,
+        ),
+        Tree::Fields(fields) => Tree::Fields(
+            (fields.iter())
+                .map(|(name, field)| Ok((name.clone(), part(Segment::Field(name.clone()), field)?)))
+                .collect::<Result<_>>()?,
+        ),
+    })
 }
 
 /// `tree` with the part at `segments` replaced by `value`.

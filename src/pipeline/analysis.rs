@@ -15,7 +15,7 @@ use crate::front::sources::{
     LoadFailure, ModuleGraph, OnFile,
 };
 use crate::front::syntax::ast::Contract;
-use crate::products::artifact::ContractJson;
+use crate::products::artifact::{ContractJson, TestArtifact};
 use crate::symbols::Symbols;
 
 /// A program after parsing, import resolution, typing and validation, before code generation.
@@ -131,7 +131,9 @@ impl Analysis {
     pub fn check_with(&self, options: crate::CompileOptions, levels: &Levels) -> Vec<Diagnostic> {
         let mut diagnostics = self.diagnostics_with(levels);
         let failed = diagnostics.iter().any(|d| d.severity == Severity::Error);
-        let deployable = |contract: &Contract| !contract.is_library && !contract.is_abstract;
+        let deployable = |contract: &Contract| {
+            !contract.is_library && !contract.is_abstract && !contract.is_test
+        };
         if !failed && self.contract().is_some_and(deployable) {
             if let Err(errors) = self.compile_with(options, levels) {
                 diagnostics.extend(errors);
@@ -165,27 +167,56 @@ impl Analysis {
         options: crate::CompileOptions,
         levels: &Levels,
     ) -> Result<(ContractJson, Vec<ContractJson>), Vec<Diagnostic>> {
+        self.emit(|loaded, contracts| {
+            let (sources, paths) = (&self.sources, &self.paths);
+            loaded.compile_entry(&self.entry, sources, paths, options, levels, contracts)
+        })
+    }
+
+    /// The test artifact of the entry file, with each lint at its default level: see
+    /// [`Analysis::compile_tests_with`].
+    pub fn compile_tests(
+        &self,
+        options: crate::CompileOptions,
+    ) -> Result<TestArtifact, Vec<Diagnostic>> {
+        self.compile_tests_with(options, &Default::default())
+            .map(|(artifact, _)| artifact)
+    }
+
+    /// The test artifact: the tests of the entry file's contract, library or test contract, each
+    /// compiled unoptimized whatever `options` says, with the artifact of every contract a test
+    /// instantiates, compiled with `options` as [`Analysis::compile_with_contracts`] compiles
+    /// them. An abstract contract or a file without tests has an empty `tests`. Fails as
+    /// [`Analysis::compile_with`] does.
+    pub fn compile_tests_with(
+        &self,
+        options: crate::CompileOptions,
+        levels: &Levels,
+    ) -> Result<(TestArtifact, Vec<ContractJson>), Vec<Diagnostic>> {
+        self.emit(|loaded, contracts| {
+            let (sources, paths) = (&self.sources, &self.paths);
+            loaded.compile_tests_entry(&self.entry, sources, paths, options, levels, contracts)
+        })
+    }
+
+    /// What `emit` compiles from the loaded program, with the artifact of every contract it
+    /// compiled on the way, once per `codeHash`, in name order.
+    fn emit<T>(
+        &self,
+        emit: impl FnOnce(&ModuleGraph, &mut BTreeMap<String, ContractJson>) -> Result<T, EmitError>,
+    ) -> Result<(T, Vec<ContractJson>), Vec<Diagnostic>> {
         let loaded = self
             .loaded
             .as_ref()
             .map_err(|error| error.diagnostics(&self.entry))?;
         let mut contracts = BTreeMap::new();
-        let artifact = loaded
-            .compile_entry(
-                &self.entry,
-                &self.sources,
-                &self.paths,
-                options,
-                levels,
-                &mut contracts,
-            )
-            .map_err(|error| match error {
-                EmitError::NotDeployable(error) => {
-                    vec![Diagnostic::error(&self.entry, error.to_string())]
-                }
-                EmitError::DeniedLints(errors) => errors,
-                EmitError::Codegen(error) => vec![error.diagnostic(&self.entry)],
-            })?;
+        let artifact = emit(loaded, &mut contracts).map_err(|error| match error {
+            EmitError::NotDeployable(error) => {
+                vec![Diagnostic::error(&self.entry, error.to_string())]
+            }
+            EmitError::DeniedLints(errors) => errors,
+            EmitError::Codegen(error) => vec![error.diagnostic(&self.entry)],
+        })?;
         let mut contracts: Vec<_> = contracts.into_values().collect();
         contracts.sort_by(|a, b| a.name.cmp(&b.name));
         let mut hashes = HashSet::new();

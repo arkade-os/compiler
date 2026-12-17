@@ -12,9 +12,10 @@ virtual function name(<params>);               // Declaration without a body, in
 virtual function name(<params>) { ... }        // A body a contract extending this abstract one may replace
 override function name(<params>) { ... }       // Implements a declaration or replaces an inherited virtual body
 override(A, B) function name(<params>) { ... } // Overrides one inherited along `is` paths from bases A and B
+test function name(<params>) { ... }           // Unit test, compiled only with `arkadec --tests`
 ```
 
-[Abstract contracts](modules.md#abstract-contracts) covers declarations, `virtual`, `override` and how a contract inherits functions.
+[Abstract contracts](modules.md#abstract-contracts) covers declarations, `virtual`, `override` and how a contract inherits functions. [Unit tests](testing.md) covers `test` functions, which are neither entrypoints nor helpers and cannot be called.
 
 Public functions define entrypoints:
 

@@ -348,7 +348,7 @@ fn a_contract_inherits_the_winning_bodies_and_binds_through_its_bases() {
     assert_eq!(bindings[&parameter("Root", "owner")], Binding::Parameter(a));
     assert_eq!(
         bindings[&parameter("Root", "delay")],
-        Binding::Value("144".to_string())
+        Binding::Value(Literal::Scalar("144".to_string()))
     );
 }
 

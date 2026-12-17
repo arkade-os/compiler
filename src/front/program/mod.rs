@@ -22,7 +22,7 @@ use crate::language::constants::ConstantError;
 use crate::language::types::TypeName;
 use crate::support::arena::{Arena, Idx};
 use body::{Body, BodySourceMap, Key, Res, Root, StmtId, TapBody, TapCheck, TypeRef};
-pub(crate) use inherit::{Base, Binding, Derived};
+pub(crate) use inherit::{Base, Binding, Derived, Literal};
 
 pub(crate) type FileId = Idx<File>;
 pub(crate) type DefId = Idx<Def>;
@@ -98,6 +98,12 @@ pub(crate) struct Program {
     pub(crate) statics: HashSet<DefId>,
     /// The static helpers another file may call.
     pub(crate) exported: HashSet<DefId>,
+    /// The test functions, which compile only into a test artifact.
+    pub(crate) tests: HashSet<DefId>,
+    /// The test contracts, which hold tests and are never deployed, instantiated or extended.
+    pub(crate) test_contracts: HashSet<DefId>,
+    /// Each test's `@fails` attributes, which name the `require` it expects to fail.
+    pub(crate) fails: HashMap<DefId, Vec<Attribute>>,
     /// Each function's body and each constant's value.
     pub(crate) bodies: HashMap<DefId, (Body, BodySourceMap)>,
     pub(crate) tapscripts: HashMap<DefId, (TapBody, BodySourceMap)>,
@@ -132,6 +138,9 @@ impl Program {
     /// as a private function that returns no value once a tapscript that `derived`, or else its
     /// own contract, keeps tweaks a key to a function that runs `function`.
     pub(crate) fn has_own_script(&self, derived: Option<&Derived>, function: DefId) -> bool {
+        if self.tests.contains(&function) {
+            return false;
+        }
         if !self.private.contains(&function) {
             return true;
         }
@@ -154,6 +163,12 @@ impl Program {
         leaves
             .flat_map(|(body, _)| &body.requires)
             .any(|r| matches!(&r.check, TapCheck::Sig { keys, .. } if keys.iter().any(tweaks)))
+    }
+
+    /// Whether `function` is checked as an entry, as an Arkade Script runs alone: a spend path with
+    /// its own script, or a test.
+    pub(crate) fn is_entry(&self, derived: Option<&Derived>, function: DefId) -> bool {
+        self.tests.contains(&function) || self.has_own_script(derived, function)
     }
 
     /// Add `source`, a file that parsed, whether or not it checks; the files it imports were
@@ -405,6 +420,14 @@ impl Program {
                 if function.is_exported {
                     self.exported.insert(def);
                 }
+                if function.is_test {
+                    self.tests.insert(def);
+                    let fails = function.attributes.iter().filter(|a| a.name == "fails");
+                    let fails: Vec<_> = fails.cloned().collect();
+                    if !fails.is_empty() {
+                        self.fails.insert(def, fails);
+                    }
+                }
             }
             let callable = (members.iter())
                 .filter(|&&m| matches!(self.defs[m].kind, DefKind::Function | DefKind::Tapscript));
@@ -429,6 +452,9 @@ impl Program {
             }
             if contract.is_abstract {
                 self.abstracts.insert(owner);
+            }
+            if contract.is_test {
+                self.test_contracts.insert(owner);
             }
             self.children.insert(owner, members);
             self.files[file].contract = Some(owner);
