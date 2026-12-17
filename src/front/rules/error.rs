@@ -64,7 +64,6 @@ pub(crate) enum ValidationError {
     FailsRepeated,
     FailsTarget {
         message: String,
-        found: usize,
     },
     AttributeWithoutLint {
         name: String,
@@ -596,15 +595,10 @@ impl fmt::Display for ValidationError {
                 f.write_str("@fails takes one message: @fails(\"message\")")
             }
             ValidationError::FailsRepeated => f.write_str("a test function takes one @fails"),
-            ValidationError::FailsTarget { message, found: 0 } => write!(
+            ValidationError::FailsTarget { message } => write!(
                 f,
                 "no `require` this test runs, directly or through the functions it calls, has \
                  the message \"{message}\""
-            ),
-            ValidationError::FailsTarget { message, found } => write!(
-                f,
-                "{found} `require` statements this test runs have the message \"{message}\"; give \
-                 the one this test expects to fail a message of its own"
             ),
             ValidationError::UnknownAttribute { name } => write!(
                 f,

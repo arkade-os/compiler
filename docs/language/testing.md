@@ -89,7 +89,7 @@ A test contract calls a helper of a contract it extends, directly or through oth
 `@fails("message")` on a test expects it to fail at the `require` with that message:
 
 - It takes exactly one string and appears at most once, on a test function only.
-- The message must name exactly one `require` statement that the test runs, in its body or in a function it calls, directly or through others. No match is an error, and so are two statements with that message, also in different files; give the one the test expects to fail a message of its own.
+- The message must name exactly one `require` statement that the test runs, in its body or in a function it calls, directly or through others. A message no such statement has is an error that `--check` reports. Two statements with that message in the test's script, also in different files, are an error when the test compiles; give the one the test expects to fail a message of its own. A statement compilation leaves out, such as one after a `return`, does not count.
 - The statement may run more than once, through repeated calls or unrolled loops; a failure at any of its runs satisfies `@fails`. It must be in the test's script: one compilation leaves out, such as one after a `return`, is an error when the test compiles. One the script holds but never reaches, as in `if (false) { ... }`, compiles, and the test fails when it runs.
 - A builtin that verifies inside, such as `checkSigFromStackVerify` or `tweakVerify`, fails at its own `OP_VERIFY`, which is no `require`'s check, so its failure never satisfies `@fails`. The `require` around it can still fail on the rest of its condition, as `require(checkSigFromStackVerify(sig, key, msg) && flag, "m")` does when `flag` is false.
 

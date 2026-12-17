@@ -1,7 +1,7 @@
 //! The order of the compiler's phases: a validated, typed contract into one Arkade Script per
 //! public function and the artifact JSON. Each script ends with a single true item on its stack.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::result;
 
 use chrono::Utc;
@@ -246,12 +246,6 @@ pub(crate) fn build_tests(
         .map_err(|error| error.at(function.span))?;
         let (asm, runs) = back::stack_machine::assembly::tokens_and_runs(&block);
         let asserts = back::stack_machine::assembly::asserts(&block);
-        let checks: Vec<_> = (asserts.into_iter())
-            .filter_map(|(at, statement)| {
-                let message = messages.get(&statement)?.clone();
-                Some(TestCheck { at, message })
-            })
-            .collect();
         let owner = program.files[entry].contract;
         let def = owner.and_then(|o| program.member(o, program::DefKind::Function, &ir.name));
         let attribute = def.and_then(|def| program.fails.get(&def)).map(|f| &f[0]);
@@ -259,17 +253,26 @@ pub(crate) fn build_tests(
             Some([ast::AttributeArg::Text(message, _)]) => Some(message.clone()),
             _ => None,
         };
-        // Analysis finds the one `require` with this message among the statements the test
-        // reaches; lowering drops one that never runs, such as one after a `return`.
+        // The statements of the script's checks with this message: lowering drops one that
+        // never runs, such as one after a `return`, and a repeated call or an unrolled loop
+        // checks one statement more than once.
         if let (Some(message), Some(attribute)) = (&fails, attribute) {
-            if !checks.iter().any(|check| check.message == *message) {
-                let message = message.clone();
-                return Err(
-                    CompileError::from(CompileErrorKind::FailsUnreached { message })
-                        .at(attribute.span),
-                );
+            let targets: HashSet<_> = (asserts.iter())
+                .filter(|(_, statement)| messages.get(statement) == Some(message))
+                .map(|(_, statement)| statement)
+                .collect();
+            if targets.len() != 1 {
+                let (message, found) = (message.clone(), targets.len());
+                let error = CompileErrorKind::FailsTarget { message, found };
+                return Err(CompileError::from(error).at(attribute.span));
             }
         }
+        let checks: Vec<_> = (asserts.into_iter())
+            .filter_map(|(at, statement)| {
+                let message = messages.get(&statement)?.clone();
+                Some(TestCheck { at, message })
+            })
+            .collect();
         tests.push(TestCase {
             name: function.name.clone(),
             fails,

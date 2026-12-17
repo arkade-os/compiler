@@ -269,11 +269,16 @@ impl Program {
     }
 
     /// The functions of other files that `contract` compiles: those it inherits, then the helpers
-    /// that stay in their files which those call, directly or through one another.
+    /// that stay in their files which those call, directly or through one another, and for a test
+    /// contract which its own functions call, as its tests call its bases' helpers qualified.
     pub(crate) fn inherited_functions(&self, contract: DefId) -> Vec<DefId> {
         let mut functions = self.inherited(contract, DefKind::Function);
+        let own: Vec<_> = match self.test_contracts.contains(&contract) {
+            true => self.children(contract, DefKind::Function).collect(),
+            false => Vec::new(),
+        };
         let mut next = 0;
-        while let Some(&function) = functions.get(next) {
+        while let Some(&function) = own.iter().chain(&functions).nth(next) {
             next += 1;
             let Some((body, _)) = self.bodies.get(&function) else {
                 continue;

@@ -691,6 +691,30 @@ fn fails_names_a_require_the_test_script_runs() {
         error.contains(r#"the `require` with the message "never" never runs in this test"#),
         "{error}"
     );
+    // A statement compilation leaves out shares its message with none.
+    let shared = r#"library L {
+    private function stop() { return; require(true, "x"); }
+    @fails("x")
+    test function t() { stop(); require(false, "x"); }
+}"#;
+    let artifact = tests("l.ark", &[("l.ark", shared)]);
+    assert_eq!(checks(case(&artifact, "t")), [(1, "x")]);
+    // Checking the file finds a message no `require` has, but leaves the rest to compiling.
+    let ambiguous = r#"library L {
+    private function h(int a) { require(a > 0, "x"); }
+    @fails("x")
+    test function t() { h(1); require(false, "x"); }
+}"#;
+    let analysis = analyze("l.ark", &files(&[("l.ark", ambiguous)]));
+    let errors: Vec<_> = (analysis.check(options(true)).into_iter())
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    let error = failure("l.ark", &[("l.ark", ambiguous)]);
+    assert!(
+        error.contains(r#"2 `require` statements this test runs have the message "x""#),
+        "{error}"
+    );
     // An asset group lookup verifies inside the `require`, which keeps its check.
     let lookup = r#"contract G(AssetId id) {
     function spend() { require(tx.assetGroups.lookup(id), "no group"); }
@@ -766,4 +790,49 @@ test contract T(pubkey k) is Vault(k) {
     );
     let span = errors[0].span.expect("located");
     assert_eq!(&tested[span.start..span.end], "pays");
+}
+
+#[test]
+fn a_base_helper_a_test_calls_meets_the_checks_of_its_bindings() {
+    let renewing = r#"abstract contract A(int window) {
+    private function renew() { requireRenewal(window); }
+    function spend() { renew(); }
+}"#;
+    let vault = r#"contract V(int window) {
+    private function renew() { requireRenewal(window); }
+    function spend() { renew(); }
+}"#;
+    for (base, path) in [("A", renewing), ("V", vault)] {
+        let tested = format!(
+            "import \"b.ark\";\ntest contract T() is {base}(0) {{\n    test function t() {{ {base}.renew(); }}\n}}"
+        );
+        let error = failure("t.t.ark", &[("t.t.ark", &tested), ("b.ark", path)]);
+        assert!(
+            error.contains("requireRenewal window must be at least 1, got 0"),
+            "{base}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_test_contract_completes_the_helpers_it_calls_qualified() {
+    let project = files(&vault_project());
+    let analysis = analyze("vault.t.ark", &project);
+    let offset = VAULT_TEST.find("Vault.bump(1)").unwrap();
+    let visible = analysis.symbols().visible_at("vault.t.ark", offset);
+    let names: Vec<_> = visible.iter().map(|(name, _)| *name).collect();
+    for name in ["Vault.bump", "Fees.checkRate", "Fees.calculate"] {
+        assert!(names.contains(&name), "{name}: {names:?}");
+    }
+    // A contract importing them does not see them.
+    let production = r#"import "vault.ark";
+contract P(int k) { function spend() { require(k > 0); } }"#;
+    let analysis = analyze(
+        "p.ark",
+        &files(&[("p.ark", production), ("vault.ark", VAULT)]),
+    );
+    let visible = analysis
+        .symbols()
+        .visible_at("p.ark", production.find("require").unwrap());
+    assert!(!visible.iter().any(|(name, _)| *name == "Vault.bump"));
 }

@@ -71,7 +71,7 @@ The `wasm` feature exposes `compile`, `compile_sources`, `compile_sources_with_d
 | `compile_tests_with_diagnostics(entry, files, optimize?)` | `{ artifact: string \| null, contracts: string \| null, diagnostics }`: the test artifact `compile_tests_with` returns and, as a JSON array, the artifacts of the contracts its tests instantiate, compiled with `optimize`; both are `null` on an error |
 | `check_sources(entry, files, optimize?)` | The diagnostics alone, as `Analysis::check` does, so a library, abstract contract or test contract entry is not an error |
 | `symbol_at(entry, files, line, column)` | The name at a position with its kind, type, definition and references |
-| `completions_at(entry, files, line, column)` | The names usable at a position, with library members and struct fields |
+| `completions_at(entry, files, line, column)` | The names usable at a position, with library members and struct fields; in a test contract, also the private helpers and library functions it calls qualified |
 
 `files` is a JSON object mapping paths to source text. Omitted `optimize` and `debug` arguments default to `true`.
 
