@@ -267,6 +267,8 @@ fn timelock_operands_are_range_checked() {
         ("older(65536)", Some("sets only the 16 value bits")),
         ("older(2147483648)", Some("sets only the 16 value bits")),
         ("older(-1)", Some("sets only the 16 value bits")),
+        ("older(0)", Some("not all zero")),
+        ("older(4194304)", Some("not all zero")),
         ("older(blocks(144))", None),
         ("older(blocks(65535))", None),
         ("older(blocks(0))", Some("1..=65535 blocks")),

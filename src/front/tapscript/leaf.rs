@@ -852,9 +852,9 @@ fn timelock_range(
     let (valid, expected) = match (kind, unit) {
         // BIP68 ignores bits 16-21 and 23-30, and bit 31 disables the lock.
         (TimelockKind::Csv, None) => (
-            n & !(0xffff | 1 << 22) == 0,
-            "a BIP68 sequence that sets only the 16 value bits and the type flag (bit 22); write \
-             blocks(n) or seconds(n)",
+            n & !(0xffff | 1 << 22) == 0 && n & 0xffff != 0,
+            "a BIP68 sequence that sets only the 16 value bits, not all zero, and the type flag \
+             (bit 22); write blocks(n) or seconds(n)",
         ),
         (TimelockKind::Csv, Some(TimeUnit::Blocks)) => {
             ((1..=0xffff).contains(&n), "1..=65535 blocks")

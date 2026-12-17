@@ -18,6 +18,7 @@ All notable changes to the Arkade Compiler are documented here. The format follo
 **Breaking**
 
 - In Rust, the AST no longer has types: `Expression::ty()` and the `return_type` of `ExprKind::Call` are removed. `Analysis::contract()` returns the file as parsed, so constants and array sizes keep their names, and the structs and helpers of imported files are not in it. The npm package is unchanged.
+- A raw `older(0)` or `older(4194304)` is rejected, as `older(blocks(0))` is. Its leaf had no delay but skipped the operator-key check of a leaf without one.
 - A tapscript input of type `T[N]` is rejected when `N` is a constant too, such as `bytes[K]`. Only a literal size was.
 - A tapscript no longer accepts an inherited constant qualified by its own contract's name, such as `M.DELAY` in `contract M is Base` when `Base` declares `DELAY`. Write `DELAY` or `Base.DELAY`, as in a function.
 - The `unsigned-spend-path` lint is removed, since many sound spending paths check no transaction signature. An attribute naming it reports `unknown-lint`, and `--allow`, `--warn` or `--deny unsigned-spend-path` is an error.
