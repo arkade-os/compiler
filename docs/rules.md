@@ -2,10 +2,6 @@
 
 Clippy (`[lints]` in `Cargo.toml`), rustfmt and the tests enforce what they can; this file holds only the judgment calls they cannot make. The map of the code is in [ARCHITECTURE.md](../ARCHITECTURE.md).
 
-## Output
-
-- **A change not meant to change compiled contracts leaves every `codeHash` and compile result unchanged.** Compile `examples/` and `tests/e2e/contracts/` before and after, optimized and with `--no-optimize`, and compare each artifact's `codeHash` and whether it compiled. `codeHash` covers the scripts; `updatedAt`, `compiler.version` and `fingerprint` may change without changing them. `scripts/check-output-version.sh` cannot stand in for this: it compares with the last release only, so it stops seeing changes once the version has left that release's range.
-
 ## Types
 
 - **Name what a value means.** Use a struct with named fields instead of a tuple, an enum instead of a `bool` parameter or a bitmask, and `Range` instead of `(usize, usize)`. If a value needs a comment to explain it, it probably needs a type.
@@ -22,7 +18,7 @@ Clippy (`[lints]` in `Cargo.toml`), rustfmt and the tests enforce what they can;
 ## Code
 
 - `expect("…")` states the invariant that makes the failure impossible.
-- Enum variants are written qualified (`Opcode::Drop`), except where qualified paths would bury the patterns: `Suffix` in `parser/introspection.rs` and, scoped to their block, the opcode tables in `compiler/ir.rs` and `compiler/optimization.rs`.
+- Enum variants are written qualified (`Opcode::Drop`), except where qualified paths would bury the patterns: `Suffix` in `front/syntax/parser/introspection.rs`, variants imported by name inside the one block that spells an opcode sequence or table, and tests.
 - Types are imported by name; functions are called through their module: `constants::evaluate(...)`.
 - `super::` within a top-level module, `crate::` across modules. Import groups, separated by a blank line: `std`, external crates, then `crate`.
 
