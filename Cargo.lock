@@ -65,6 +65,7 @@ dependencies = [
 name = "arkade-compiler"
 version = "0.3.0"
 dependencies = [
+ "arkade-engine",
  "chrono",
  "clap",
  "console_error_panic_hook",

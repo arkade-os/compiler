@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::{env, fs, iter, process};
 
 use arkade_compiler::artifact::ContractJson;
+#[cfg(feature = "engine")]
+use arkade_compiler::artifact::TestArtifact;
 use arkade_compiler::diagnostics::codes::ErrorCode;
 use arkade_compiler::diagnostics::Lines;
 use arkade_compiler::lints::{Level, Levels, Lint};
@@ -38,6 +40,12 @@ struct Args {
     /// contract a test instantiates
     #[arg(long, conflicts_with_all = ["check", "debug", "report"])]
     tests: bool,
+
+    /// With --tests, run each test on the operator's VM instead of writing the artifact; exits
+    /// with status 1 when a test fails
+    #[cfg(feature = "engine")]
+    #[arg(long, requires = "tests", conflicts_with_all = ["output", "out_dir"])]
+    run: bool,
 
     /// Disable constant folding, static branch removal, and assembly optimizations
     #[arg(long)]
@@ -195,6 +203,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Ok(output) => output,
                 Err(errors) => return failed(errors),
             };
+            #[cfg(feature = "engine")]
+            if args.run {
+                process::exit(run_tests(&output)?);
+            }
             let file = format!("{}.tests.json", output.name);
             let artifact = serde_json::to_string_pretty(&output)?;
             artifacts.push((output.name.clone(), file.clone(), artifact, None));
@@ -357,6 +369,52 @@ fn shown(file: &str) -> String {
 }
 
 /// Write each diagnostic as `file:line:column: severity[code]: message`.
+/// Runs every test with no inputs or placeholders to fill, prints one line per test and returns
+/// the exit status.
+#[cfg(feature = "engine")]
+fn run_tests(artifact: &TestArtifact) -> Result<i32, Box<dyn Error>> {
+    let json = serde_json::to_value(artifact)?;
+    let (mut passed, mut failed, mut skipped) = (0, 0, 0);
+    println!(
+        "running {} tests of {}",
+        artifact.tests.len(),
+        artifact.name
+    );
+    for test in &artifact.tests {
+        let outcome = arkade_engine::run_test(&json, &test.name, &Default::default());
+        match outcome {
+            Ok(outcome) if outcome.passed => {
+                passed += 1;
+                println!("test {} ... ok", test.name);
+            }
+            Ok(outcome) => {
+                failed += 1;
+                println!("test {} ... FAILED", test.name);
+                let at = outcome.instruction.and_then(|at| {
+                    (test.source_map.iter()).find(|range| range.asm[0] <= at && at < range.asm[1])
+                });
+                if let Some(range) = at {
+                    println!("  at {}:{}:{}", range.file, range.start[0], range.start[1]);
+                }
+                match (&test.fails, &outcome.error) {
+                    (Some(message), Some(error)) => {
+                        println!("  expected to fail at \"{message}\", failed with: {error}")
+                    }
+                    (Some(message), None) => println!("  expected to fail at \"{message}\""),
+                    (None, error) => println!("  {}", error.as_deref().unwrap_or_default()),
+                }
+            }
+            Err(reason) => {
+                skipped += 1;
+                println!("test {} ... skipped ({reason})", test.name);
+            }
+        }
+    }
+    let result = if failed == 0 { "ok" } else { "FAILED" };
+    println!("test result: {result}. {passed} passed; {failed} failed; {skipped} skipped");
+    Ok(i32::from(failed > 0))
+}
+
 fn print_diagnostics(
     analysis: &arkade_compiler::Analysis,
     diagnostics: &[arkade_compiler::Diagnostic],
