@@ -164,8 +164,13 @@ impl Lowerer<'_, '_> {
                 let mut args = vec![self.scalar(region, *output_index)?];
                 let mut flags = 0;
                 for (bit, &flag) in policy.iter().enumerate() {
-                    match constants::evaluate_in(self.program, self.derived(), self.body, flag)
-                        .as_deref()
+                    match constants::evaluate_in(
+                        self.program,
+                        self.derived(),
+                        &self.body.exprs,
+                        flag,
+                    )
+                    .as_deref()
                     {
                         Ok("true" | "1") => flags |= 1 << bit,
                         Ok("false" | "0") => {}

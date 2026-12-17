@@ -61,11 +61,6 @@ impl Analysis {
             table.add_references(&program);
         }
         let loaded = loaded.map(|loaded| ModuleGraph { program, ..loaded });
-        // TODO(ir): emission still reads the loader's AST, so debug builds check that the HIR
-        // names and types what it does.
-        if let (true, Ok(loaded)) = (cfg!(debug_assertions), &loaded) {
-            loaded.check_hir(&loaded.program);
-        }
         Analysis {
             entry,
             loaded,
@@ -108,8 +103,8 @@ impl Analysis {
         }
     }
 
-    /// The entry file's typed AST, when it analyzed without errors. A contract that extends
-    /// abstract contracts lists only its own members.
+    /// The entry file's AST as parsed, when the file analyzed without errors: constants keep their
+    /// names and expressions, and neither imported nor inherited members are in it.
     pub fn contract(&self) -> Option<&Contract> {
         let loaded = self.loaded.as_ref().ok()?;
         Some(&loaded.modules[&self.entry].contract)

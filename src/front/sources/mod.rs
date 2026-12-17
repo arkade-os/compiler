@@ -6,25 +6,21 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
-use std::{error, fmt, iter, mem};
+use std::{error, fmt, iter};
 
 use crate::diagnostics::{self, Diagnostic, Span};
 use crate::front::check;
-use crate::front::constants::{leaf, legacy_ast_folding};
 use crate::front::lints::{Level, Levels, Lints};
 use crate::front::program;
 use crate::front::rules;
 use crate::front::syntax::ast;
-use crate::front::syntax::ast::{Contract, ExprKind, Expression, LocatedStatement, Statement};
+use crate::front::syntax::ast::Contract;
 use crate::front::syntax::parser;
 use crate::front::syntax::parser::ParseError;
 use crate::front::tapscript::CheckedLeaf;
 use crate::front::Error;
-use crate::language::types::ArkType;
 
 mod inheritance;
-mod instance;
-mod oracle;
 mod scope;
 
 const MAX_IMPORT_DEPTH: usize = 128;
@@ -368,17 +364,11 @@ fn declaration((path, name): &Declaration) -> String {
     format!("'{name}' in '{path}'")
 }
 
-// Dependency definitions are copied per module; use a shared symbol table if quadratic copying becomes costly.
 pub(crate) struct LoadedFile {
-    /// The file's own declarations, typed, with the structs and helpers its imports reach.
+    /// The file's AST, as parsed.
     pub(crate) contract: Contract,
-    /// When the contract extends abstract contracts, `contract` with the members it inherits:
-    /// what code generation compiles, and the static helpers an importer copies.
-    // TODO(ir): goes with `instance::inherit`, which builds it, once emission reads the HIR.
-    pub(crate) merged: Option<Contract>,
-    pub(crate) own_structs: HashSet<String>,
-    /// The declaration each struct, contract and library name in `contract` stands for: the
-    /// file's own, those its imports make visible, and those it reaches only through them.
+    /// The declaration each struct, contract and library name of the file stands for: its own,
+    /// those its imports make visible, and those it reaches only through them.
     pub(crate) names: BTreeMap<String, Declaration>,
     /// Each name in `names` standing in for a declared name that another declaration takes in
     /// this file, with the import that reaches it, as written, and its span.
@@ -393,9 +383,7 @@ impl LoadedFile {
     fn declared(&self) -> impl Iterator<Item = &String> {
         let contract = Some(&self.contract.name).filter(|name| !name.is_empty());
         let structs = self.contract.structs.iter().map(|s| &s.name);
-        structs
-            .filter(|name| self.own_structs.contains(*name))
-            .chain(contract)
+        structs.chain(contract)
     }
 }
 
@@ -684,24 +672,12 @@ fn load(
         if let Err(error) = import_names(&selections, loaded, &spelled, &mut names, &mut locals) {
             failed.get_or_insert_with(|| locate(path, source, error, None));
         }
-        let mut constants = Vec::new();
-        for (dependency, module) in dependencies
-            .iter()
-            .filter_map(|d| Some((d, loaded.modules.get(d)?)))
-        {
-            let contract = &module.contract;
-            let Some(local) = locals.get(&(dependency.clone(), contract.name.clone())) else {
-                continue;
-            };
-            for constant in contract.constants.iter().filter(|c| !c.name.contains('.')) {
-                let mut constant = constant.clone();
-                constant.name = format!("{local}.{}", constant.name);
-                constants.push(constant);
-            }
-        }
-        let parsed = parser::build_ast(pairs, &constants);
+        let ast = match parser::build_ast(pairs) {
+            Ok(ast) => ast,
+            Err(error) => return Err(failed.unwrap_or_else(|| error.into())),
+        };
         // Only a test contract reaches a test contract, so no test enters what a contract compiles.
-        if parsed.as_ref().is_ok_and(|contract| !contract.is_test) {
+        if !ast.is_test {
             let test = |d: &&String| loaded.modules.get(*d).is_some_and(|m| m.contract.is_test);
             if let Some(dependency) = dependencies.iter().find(test) {
                 let (import, span) = &spelled[dependency];
@@ -713,51 +689,31 @@ fn load(
                 });
             }
         }
-        // The HIR evaluates constants itself, so it takes the AST before they are folded.
-        let hir_file = parsed.as_ref().ok().map(|contract| {
-            collected.program.add(&program::SourceFile {
-                path: path.to_string(),
-                ast: contract.clone(),
-                imports: (selections.iter())
-                    .map(|(dependency, _, selection)| (dependency.clone(), selection.clone()))
-                    .collect(),
-            })
-        });
+        let parsed = program::SourceFile {
+            path: path.to_string(),
+            ast,
+            imports: (selections.iter())
+                .map(|(dependency, _, selection)| (dependency.clone(), selection.clone()))
+                .collect(),
+        };
+        let hir_file = collected.program.add(&parsed);
+        let contract = parsed.ast;
         // A file whose import failed has no bases to check against.
-        if let (Some(file), None) = (hir_file, &failed) {
-            if let Err(error) = inheritance::check(&collected.program, file) {
+        if failed.is_none() {
+            if let Err(error) = inheritance::check(&collected.program, hir_file) {
                 if let Some(on_file) = &mut collected.on_file {
-                    on_file(&collected.program, file, &selections);
+                    on_file(&collected.program, hir_file, &selections);
                 }
                 return Err(error);
             }
         }
-        // The contract this file declares, once it checked against the contracts it extends.
-        let extending = hir_file
-            .filter(|_| failed.is_none())
-            .and_then(|file| collected.program.files[file].contract);
-        let inherited = extending.map_or_else(Vec::new, |owner| {
-            instance::constants(&collected.program, owner, loaded)
-        });
-        let inherited_constants = inherited.len();
-        let parsed = parsed.and_then(|mut contract| {
-            contract.constants.splice(0..0, inherited);
-            legacy_ast_folding::evaluate_declarations(&mut contract)?;
-            leaf::fill_tap_items(&mut contract)?;
-            Ok(contract)
-        });
-        let mut contract = match parsed {
-            Ok(contract) => contract,
-            Err(error) => return Err(failed.unwrap_or_else(|| error.into())),
-        };
-        let own_structs: HashSet<_> = contract.structs.iter().map(|s| s.name.clone()).collect();
         let declared = match failed {
             Some(error) => Err(error),
             None => declare(path, &contract, &mut names, &mut locals).map_err(LoadFailure::from),
         };
         if let Err(error) = declared {
-            if let (Some(on_file), Some(file)) = (&mut collected.on_file, hir_file) {
-                on_file(&collected.program, file, &selections);
+            if let Some(on_file) = &mut collected.on_file {
+                on_file(&collected.program, hir_file, &selections);
             }
             return Err(error);
         }
@@ -766,21 +722,6 @@ fn load(
         for (name, (import, _)) in &renamed {
             stand_ins.insert(name.clone(), (names[name].1.clone(), import.clone()));
         }
-        // Each dependency's names for the declarations this file names otherwise, with this
-        // file's names.
-        let renames: HashMap<&String, HashMap<String, String>> = dependencies
-            .iter()
-            .map(|dependency| (dependency, renames(&loaded.modules[dependency], &locals)))
-            .collect();
-        let visible_contracts: HashSet<_> = (visible.iter())
-            .filter(|name| {
-                let (file, declared) = &names[*name];
-                loaded
-                    .modules
-                    .get(file)
-                    .is_some_and(|m| m.contract.name == *declared)
-            })
-            .collect();
         // Each name a dependency declares that this file does not see, with its import's path
         // and the name the file imports it under instead, if any.
         let mut unlisted = HashMap::new();
@@ -792,118 +733,19 @@ fn load(
                 unlisted.insert(name.clone(), (spelled[dependency].0.clone(), alias));
             }
         }
-        for function in &mut contract.functions {
-            visit_statements(&mut function.statements, &mut |expression| {
-                if let ExprKind::GroupControlIs {
-                    group: library,
-                    asset_id,
-                } = &expression.kind
-                {
-                    // Only a bare name can be a library; other groups stay asset groups.
-                    let ExprKind::Name(ast::Path {
-                        root: group,
-                        segments,
-                    }) = &library.as_ref().kind
-                    else {
-                        return Ok(());
-                    };
-                    if !segments.is_empty() {
-                        return Ok(());
-                    }
-                    if group == &contract.name || visible_contracts.contains(group) {
-                        let names = mem::take(&mut expression.name_spans);
-                        expression.name_spans =
-                            library.name_spans.iter().copied().chain(names).collect();
-                        expression.kind = ExprKind::Call {
-                            name: format!("{group}.controlIs"),
-                            args: vec![*asset_id.clone()],
-                            return_type: None,
-                        };
-                    }
-                }
-                Ok(())
-            })?;
-        }
-        let hir_file = hir_file.expect("a file that parsed is in the HIR");
         // `scope::check` sees only this file's own members: an inherited body was checked when its
         // own file loaded, since every base is a direct import.
-        let checked = legacy_ast_folding::fold(&mut contract)
-            .and_then(|()| scope::check(&collected.program, hir_file, &unlisted));
+        let checked = scope::check(&collected.program, hir_file, &unlisted);
         if let Err(error) = checked {
             if let Some(on_file) = &mut collected.on_file {
                 on_file(&collected.program, hir_file, &selections);
             }
             return Err(error.into());
         }
-        let mut seen: HashSet<_> = contract.structs.iter().map(|s| s.name.clone()).collect();
-        let program = &collected.program;
-        let bases: HashSet<&String> = (extending.filter(|_| contract.is_test))
-            .map(|owner| program.ancestry(owner))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|base| &program.files[program.defs[base].file].path)
-            .collect();
-        let mut helpers = BTreeMap::new();
-        for dependency in &dependencies {
-            let imported = &loaded.modules[dependency].contract;
-            let renames = &renames[dependency];
-            for definition in &imported.structs {
-                let name = renames.get(&definition.name).unwrap_or(&definition.name);
-                if seen.insert(name.clone()) {
-                    let mut definition = definition.clone();
-                    definition.name = name.clone();
-                    for field in &mut definition.fields {
-                        rename_type(&mut field.param_type, renames);
-                    }
-                    contract.structs.push(definition);
-                }
-            }
-            let owner = renames.get(&imported.name).unwrap_or(&imported.name);
-            // The helpers it inherits are its own to an importer, and run what it resolves the
-            // names they call to. A test contract also calls the private helpers of the contracts
-            // it extends.
-            let merged = loaded.modules[dependency].merged.as_ref();
-            let base = bases.contains(dependency);
-            let lent = |f: &&ast::Function| {
-                f.is_static || base && f.is_private && f.has_body && f.origin.is_none()
-            };
-            for function in (merged.unwrap_or(imported).functions.iter()).filter(lent) {
-                let mut function = function.clone();
-                function.origin = None;
-                rename_function(&mut function, renames)?;
-                if !function.is_imported() {
-                    function.name = format!("{owner}.{}", function.name);
-                    visit_statements(&mut function.statements, &mut |expression| {
-                        if let ExprKind::Call { name, .. } = &mut expression.kind {
-                            if !name.contains('.') {
-                                *name = format!("{owner}.{name}");
-                            }
-                        }
-                        Ok(())
-                    })?;
-                }
-                helpers.insert(function.name.clone(), function);
-            }
-        }
-        let owner = contract.name.clone();
-        for function in &mut contract.functions {
-            visit_statements(&mut function.statements, &mut |expression| {
-                if let ExprKind::Call { name, .. } = &mut expression.kind {
-                    if let Some(local) = name.strip_prefix(&format!("{owner}.")) {
-                        *name = local.to_string();
-                    }
-                }
-                Ok(())
-            })?;
-        }
-        contract.functions.extend(helpers.into_values());
-        if let Some(owner) = extending.filter(|_| !contract.is_abstract) {
-            instance::inherit(&mut contract, &collected.program, owner, loaded, &locals)?;
-        }
         let require_entrypoint =
             path == entry && !contract.is_library && !contract.is_abstract && !contract.is_test;
         let checked = (&collected.program, hir_file);
-        let prepared = check::check_module(&mut contract, checked, require_entrypoint, path);
+        let prepared = check::check_module(checked, require_entrypoint, path);
         // ponytail: a local typed by a stand-in, such as `let made = S.mk(a);`, keeps the stand-in
         // as its symbol's type, so hover shows `Policy#2` and completion offers no fields; give
         // symbols the readable name and its struct's fields if editors need them.
@@ -911,27 +753,10 @@ fn load(
             on_file(&collected.program, hir_file, &selections);
         }
         let prepared = prepared.map_err(LoadFailure::Diagnostics)?;
-        // The inherited constants, first in the list, are folded into this file's code, and an
-        // importer reaches them through the file that declares them.
-        contract.constants.drain(..inherited_constants);
-        let merged = match extending {
-            Some(owner) if contract.is_abstract && collected.program.ancestry(owner).len() > 1 => {
-                let mut merged = contract.clone();
-                instance::inherit(&mut merged, &collected.program, owner, loaded, &locals)?;
-                Some(merged)
-            }
-            owner => {
-                (owner.and_then(|owner| collected.program.derived(owner))).map(|_| contract.clone())
-            }
-        };
-        contract.functions.retain(|f| f.origin.is_none());
-        contract.tapscripts.retain(|t| t.origin.is_none());
         loaded.modules.insert(
             path.to_string(),
             LoadedFile {
                 contract,
-                merged,
-                own_structs,
                 names,
                 stand_ins: renamed,
                 lints: prepared.lints,
@@ -1084,17 +909,6 @@ fn reached_names(
     renamed
 }
 
-/// Each of `module`'s names that a file with `locals` uses another name for, with that name.
-fn renames(module: &LoadedFile, locals: &HashMap<Declaration, String>) -> HashMap<String, String> {
-    module
-        .names
-        .iter()
-        .map(|(name, declaration)| (name, &locals[declaration]))
-        .filter(|(name, local)| name != local)
-        .map(|(name, local)| (name.clone(), local.clone()))
-        .collect()
-}
-
 /// Reject a reserved contract name, then add `contract`'s declarations in `path` to the file's
 /// `names` and `locals`, rejecting a name the file already uses.
 fn declare(
@@ -1149,156 +963,4 @@ pub(crate) fn rename_type(ty: &mut ast::TypeName, names: &HashMap<String, String
         }
         ast::TypeName::Array(element, _) => rename_type(element, names),
     }
-}
-
-/// Rename the struct in `ty` by `names`.
-fn rename_ark_type(ty: &mut ArkType, names: &HashMap<String, String>) {
-    match ty {
-        ArkType::Struct(name) => {
-            if let Some(local) = names.get(name) {
-                *name = local.clone();
-            }
-        }
-        ArkType::Array(element, _) => rename_ark_type(element, names),
-        _ => {}
-    }
-}
-
-/// Rename by `names` the structs, contracts and libraries that `function`, a typed helper of
-/// another file, names: in its types, struct literals, `new`, `Owner.member` calls and its own
-/// name.
-fn rename_function(
-    function: &mut ast::Function,
-    names: &HashMap<String, String>,
-) -> Result<(), Error> {
-    if names.is_empty() {
-        return Ok(());
-    }
-    let qualified = |name: &mut String| {
-        if let Some((owner, member)) = name.split_once('.') {
-            if let Some(local) = names.get(owner) {
-                *name = format!("{local}.{member}");
-            }
-        }
-    };
-    qualified(&mut function.name);
-    for parameter in &mut function.parameters {
-        rename_type(&mut parameter.param_type, names);
-    }
-    if let Some(ty) = &mut function.return_type {
-        rename_type(ty, names);
-    }
-    rename_declared_types(&mut function.statements, names);
-    visit_statements(&mut function.statements, &mut |expression| {
-        rename_ark_type(&mut expression.ty, names);
-        match &mut expression.kind {
-            ExprKind::Call {
-                name, return_type, ..
-            } => {
-                qualified(name);
-                if let Some(ty) = return_type {
-                    rename_type(ty, names);
-                }
-            }
-            ExprKind::StructLiteral {
-                name: Some(name), ..
-            }
-            | ExprKind::ContractInstance {
-                contract_name: name,
-                ..
-            } => {
-                if let Some(local) = names.get(name) {
-                    *name = local.clone();
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    })
-}
-
-/// Rename the structs the locals of `statements` declare by `names`.
-fn rename_declared_types(statements: &mut [LocatedStatement], names: &HashMap<String, String>) {
-    for statement in statements {
-        match &mut statement.statement {
-            Statement::Declaration { declared_type, .. }
-            | Statement::LetBinding {
-                declared_type: Some(declared_type),
-                ..
-            } => rename_type(declared_type, names),
-            Statement::IfElse {
-                then_body,
-                else_body,
-                ..
-            } => {
-                rename_declared_types(then_body, names);
-                rename_declared_types(else_body.as_deref_mut().unwrap_or_default(), names);
-            }
-            Statement::ForIn { body, .. }
-            | Statement::ForCount { body, .. }
-            | Statement::ForRange { body, .. } => rename_declared_types(body, names),
-            _ => {}
-        }
-    }
-}
-
-pub(crate) fn visit_statements(
-    statements: &mut [LocatedStatement],
-    visit: &mut impl FnMut(&mut Expression) -> Result<(), LoadError>,
-) -> Result<(), Error> {
-    for statement in statements {
-        match &mut statement.statement {
-            Statement::Call(expr)
-            | Statement::Return(Some(expr))
-            | Statement::Require(expr)
-            | Statement::LetBinding { value: expr, .. } => visit_expression(expr, visit)?,
-            Statement::VarAssign { target, value } => {
-                if let ast::AssignmentTarget::ArrayIndex { index, .. }
-                | ast::AssignmentTarget::Access(index) = target
-                {
-                    visit_expression(index, visit)?;
-                }
-                visit_expression(value, visit)?;
-            }
-            Statement::IfElse {
-                condition,
-                then_body,
-                else_body,
-            } => {
-                visit_expression(condition, visit)?;
-                visit_statements(then_body, visit)?;
-                if let Some(body) = else_body {
-                    visit_statements(body, visit)?;
-                }
-            }
-            Statement::ForIn { iterable, body, .. } => {
-                visit_expression(iterable, visit)?;
-                visit_statements(body, visit)?;
-            }
-            Statement::ForCount { count, body } => {
-                visit_expression(count, visit)?;
-                visit_statements(body, visit)?;
-            }
-            Statement::ForRange {
-                start, end, body, ..
-            } => {
-                visit_expression(start, visit)?;
-                visit_expression(end, visit)?;
-                visit_statements(body, visit)?;
-            }
-            Statement::Return(None) | Statement::Declaration { .. } => {}
-        }
-    }
-    Ok(())
-}
-
-fn visit_expression(
-    expr: &mut Expression,
-    visit: &mut impl FnMut(&mut Expression) -> Result<(), LoadError>,
-) -> Result<(), Error> {
-    for child in ast::child_exprs_mut(expr) {
-        visit_expression(child, visit)?;
-    }
-    let span = expr.span;
-    visit(expr).map_err(|error| Error::from(error).at(span))
 }

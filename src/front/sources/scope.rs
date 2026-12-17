@@ -6,13 +6,15 @@ use std::result;
 
 use super::{LoadError, Unlisted};
 use crate::diagnostics::Span;
-use crate::front::program::body::{Body, BodySourceMap, Expr, ExprId, Res, Stmt, StmtId};
+use crate::front::program::body::{
+    ArrayLen, Body, BodySourceMap, Expr, ExprId, Res, Stmt, StmtId, TypeRef,
+};
 use crate::front::program::{DefId, DefKind, FileId, Program};
 use crate::front::syntax::ast;
 use crate::front::types::typeck::Types;
 use crate::front::Error;
-use crate::language::types::ArkType;
-use crate::language::types::TypeName;
+use crate::language::constants::ConstantError;
+use crate::language::types::{ArkType, ArraySize, TypeName};
 
 type Result<T = (), E = Error> = result::Result<T, E>;
 
@@ -46,7 +48,8 @@ pub(super) fn check(
         .flat_map(|&s| program.children(s, DefKind::Field));
     for def in parameters.iter().copied().chain(fields) {
         if let Some(written) = program.written_types.get(&def) {
-            scope.ty(written, program.defs[def].span)?;
+            let declared = &program.declared_types[&def];
+            scope.ty(written, declared, program.defs[def].span)?;
         }
     }
     let Some(owner) = owner else {
@@ -57,33 +60,29 @@ pub(super) fn check(
     let tapscripts = program
         .children(owner, DefKind::Tapscript)
         .filter_map(|t| program.tapscripts.get(&t));
-    let inputs: Vec<_> = bodies
-        .flat_map(|(body, map)| {
-            body.params
-                .iter()
-                .map(move |&p| (&body.locals[p].name, map, p))
-        })
-        .chain(tapscripts.flat_map(|(body, map)| {
-            body.inputs
-                .iter()
-                .map(move |&p| (&body.locals[p].name, map, p))
-        }))
-        .collect();
-    for &(_, map, local) in &inputs {
-        if let Some(written) = map.types.get(&local) {
-            scope.ty(written, map.locals[&local])?;
+    let inputs: Vec<_> =
+        bodies
+            .flat_map(|(body, map)| body.params.iter().map(move |&p| (&body.locals[p], map, p)))
+            .chain(tapscripts.flat_map(|(body, map)| {
+                body.inputs.iter().map(move |&p| (&body.locals[p], map, p))
+            }))
+            .collect();
+    for &(input, map, local) in &inputs {
+        if let (Some(written), Some(declared)) = (map.types.get(&local), &input.ty) {
+            scope.ty(written, declared, map.locals[&local])?;
         }
     }
     for &parameter in &parameters {
         let (name, span) = def(parameter);
         scope.binding(name, span)?;
     }
-    for &(name, map, local) in &inputs {
-        scope.binding(name, map.locals[&local])?;
+    for &(input, map, local) in &inputs {
+        scope.binding(&input.name, map.locals[&local])?;
     }
     for function in functions {
         if let Some(written) = program.written_types.get(&function) {
-            scope.ty(written, program.defs[function].span)?;
+            let declared = &program.declared_types[&function];
+            scope.ty(written, declared, program.defs[function].span)?;
         }
         let Some((body, map, statements)) = program.function_body(function) else {
             continue;
@@ -153,9 +152,37 @@ impl Scope<'_> {
         }
     }
 
-    fn ty(&self, ty: &TypeName, span: Span) -> Result {
-        self.known_type(ty)
+    /// Check `written`, a type at `span` that resolves to `ty`.
+    fn ty(&self, written: &TypeName, ty: &TypeRef, span: Span) -> Result {
+        self.sizes(written, ty)
+            .map_err(|error| Error::from(error).at(span))?;
+        self.known_type(written)
             .map_err(|error| Error::from(error).at(span))
+    }
+
+    /// Check that each array size in a type is a positive integer.
+    fn sizes(&self, written: &TypeName, ty: &TypeRef) -> Result<(), ConstantError> {
+        let (TypeName::Array(element, size), TypeRef::Array(element_ty, len)) = (written, ty)
+        else {
+            return Ok(());
+        };
+        let value = match len {
+            ArrayLen::Fixed(len) => Some(*len),
+            ArrayLen::Const(Res::Def(def)) => match self.program.constants.get(def) {
+                // The rules report a constant without a value at its declaration.
+                Some(Err(_)) => return Ok(()),
+                value => value.and_then(|value| value.as_ref().ok()?.parse().ok()),
+            },
+            ArrayLen::Const(_) => None,
+        };
+        if value.is_none_or(|len: usize| len == 0) {
+            let written = match size {
+                ArraySize::Fixed(len) => len.to_string(),
+                ArraySize::Const(name) => name.clone(),
+            };
+            return Err(ConstantError::ArraySizeNotPositive { written });
+        }
+        self.sizes(element, element_ty)
     }
 
     fn known_type(&self, ty: &TypeName) -> Result<(), LoadError> {
@@ -181,8 +208,9 @@ impl Scope<'_> {
             match &body.stmts[statement] {
                 Stmt::Declare { local, .. } | Stmt::Let { local, .. } => {
                     self.binding(name(*local), span)?;
-                    if let Some(written) = map.types.get(local) {
-                        self.ty(written, span)?;
+                    let declared = &body.locals[*local].ty;
+                    if let (Some(written), Some(declared)) = (map.types.get(local), declared) {
+                        self.ty(written, declared, span)?;
                     }
                 }
                 Stmt::ForIn { index, value, .. } => {

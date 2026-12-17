@@ -72,19 +72,6 @@ impl Literal {
         }
         (part, segments.len())
     }
-
-    /// Each scalar under `path`, by its key as `ast::Path::key` spells it: `ps[0].x`.
-    pub(crate) fn scalars(&self, path: ast::Path) -> Vec<(String, String)> {
-        match self {
-            Literal::Scalar(value) => vec![(path.key(), value.clone())],
-            Literal::Elements(elements) => (elements.iter().enumerate())
-                .flat_map(|(index, element)| element.scalars(path.clone().index(index)))
-                .collect(),
-            Literal::Fields(fields) => (fields.iter())
-                .flat_map(|(name, field)| field.scalars(path.clone().field(name)))
-                .collect(),
-        }
-    }
 }
 
 /// A deployable contract that extends abstract contracts, which checks the bodies it inherits as
@@ -113,7 +100,7 @@ impl Program {
             });
             bases.collect()
         };
-        let functions = (source.ast.functions.iter()).filter(|f| !f.is_imported());
+        let functions = source.ast.functions.iter();
         let lists = (functions.map(|f| &f.override_list))
             .chain(source.ast.tapscripts.iter().map(|t| &t.override_list));
         let members = self.children(owner, DefKind::Function);
@@ -354,6 +341,17 @@ impl Program {
         functions
     }
 
+    /// The functions that `contract` compiles to an Arkade Script each: those it inherits, then
+    /// its own.
+    pub(crate) fn script_functions(&self, contract: DefId) -> Vec<DefId> {
+        let derived = self.derived(contract);
+        let inherited = self.inherited_functions(contract).into_iter();
+        let functions = inherited.chain(self.children(contract, DefKind::Function));
+        functions
+            .filter(|&function| self.has_own_script(derived, function))
+            .collect()
+    }
+
     /// The function a call to `function`, written `name`, runs in `derived`: the member the
     /// instance resolves its name to, when `function` is a declaration or a virtual body of an
     /// abstract contract it extends; otherwise `function`, which a qualified call such as
@@ -453,7 +451,7 @@ impl Program {
                     .map(|(name, field)| Ok((name.clone(), self.literal(body, *field)?)))
                     .collect::<Result<_, _>>()?,
             ),
-            _ => match constants::evaluate_expr(self, body, expr) {
+            _ => match constants::evaluate_expr(self, &body.exprs, expr) {
                 Ok(value) => Literal::Scalar(value),
                 Err(_) => return Err(expr),
             },

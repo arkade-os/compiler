@@ -11,9 +11,7 @@ fn program(files: &[Source]) -> Program {
     for (path, source, imports) in files {
         program.add(&SourceFile {
             path: path.to_string(),
-            // Unfolded, as the loader builds it: the program evaluates the constants.
-            ast: parser::build_ast(parser::parse_main(source).expect("source parses"), &[])
-                .expect("source builds"),
+            ast: parser::parse(source).expect("source parses"),
             imports: imports.clone(),
         });
     }
@@ -169,6 +167,45 @@ fn typeck_infers_locals_from_their_values() {
 }
 
 #[test]
+fn typeck_types_conditions_and_their_operands() {
+    let source = "contract C(pubkey owner) { function spend(signature s, int n) {
+        require(checkSig(s, owner));
+        require(n + 1 > 2);
+    } }";
+    let program = program(&[("main.ark", source, Vec::new())]);
+    let spend = function(&program, "spend");
+    let (body, _, statements) = program.function_body(spend).unwrap();
+    let types = &program.body_types[&spend].exprs;
+    let conditions = statements.iter().map(|&s| match &body.stmts[s] {
+        Stmt::Require { condition, .. } => *condition,
+        _ => panic!("expected a requirement"),
+    });
+    let conditions: Vec<_> = conditions.collect();
+    assert_eq!(conditions.len(), 2);
+    assert!(conditions.iter().all(|c| types[c] == Ty::Bool));
+    let Expr::BinaryOp { left, .. } = &body.exprs[conditions[1]] else {
+        panic!("expected a comparison");
+    };
+    assert_eq!(types[left], Ty::Int);
+}
+
+#[test]
+fn only_asset_groups_have_group_members() {
+    let source = "struct S { bytes delta; }
+    contract V() { function spend(AssetGroup g, int x, S s, bytes b) {
+        let p = g.delta; let q = x.delta; let r = s.delta; let t = (b + b).delta;
+    } }";
+    let program = program(&[("main.ark", source, Vec::new())]);
+    let spend = function(&program, "spend");
+    let (body, _) = &program.bodies[&spend];
+    let locals = body.locals.iter().skip(body.params.len());
+    let types: Vec<_> = locals
+        .map(|(local, _)| program.body_types[&spend].locals[&local].clone())
+        .collect();
+    assert_eq!(types, [Ty::Int, Ty::Unknown, Ty::Bytes, Ty::Unknown]);
+}
+
+#[test]
 fn an_expression_of_constants_evaluates_through_their_definitions() {
     let source = "contract C() {
         const int A = 2;
@@ -186,7 +223,7 @@ fn an_expression_of_constants_evaluates_through_their_definitions() {
     let Expr::BinaryOp { right, .. } = &body.exprs[*condition] else {
         panic!("the condition compares");
     };
-    let value = constants::evaluate_expr(&program, body, *right);
+    let value = constants::evaluate_expr(&program, &body.exprs, *right);
     assert_eq!(value, Ok("2".to_string()));
 }
 
@@ -313,4 +350,60 @@ fn a_contract_inherits_the_winning_bodies_and_binds_through_its_bases() {
         bindings[&parameter("Root", "delay")],
         Binding::Value(Literal::Scalar("144".to_string()))
     );
+}
+
+#[test]
+fn expression_spans_cover_their_source_and_nest() {
+    let source = "contract C(bytes a, bytes32 h, int[2] xs) { function spend(int n) {
+        require(sha256(cat(a, a)) == h);
+        let total = xs[n] + -n * 2;
+        let mask = ~a ^ a;
+        let flipped = -~n;
+        let grouped = (n) + ((2));
+        let prefixed = -!(n);
+        let packet = tx.packet(-!(n));
+        let sum = tx.assetGroups[n].sumInputs;
+        let owned = tx.assetGroups.lookup(id).controlIs(AssetId { txid: h, gidx: n });
+        require(total > 0);
+    } }";
+    let program = program(&[("main.ark", source, Vec::new())]);
+    let (body, map) = &program.bodies[&function(&program, "spend")];
+    let text = |span: Span| &source[span.start..span.end];
+    for (expr, node) in body.exprs.iter() {
+        let span = map.exprs[&expr];
+        for child in node.children().into_iter().map(|child| map.exprs[&child]) {
+            let nested = span.start <= child.start && child.end <= span.end;
+            assert!(nested, "{:?} escapes {:?}", text(child), text(span));
+        }
+    }
+    let texts: Vec<&str> = map.exprs.values().map(|&span| text(span)).collect();
+    for expected in [
+        "sha256(cat(a, a))",
+        "cat(a, a)",
+        "h",
+        "xs[n] + -n * 2",
+        "xs[n]",
+        "-n * 2",
+        "-n",
+        "~a ^ a",
+        "~a",
+        "-~n",
+        "~n",
+        "(n) + ((2))",
+        "(n)",
+        "((2))",
+        "-!(n)",
+        "!(n)",
+        "tx.packet(-!(n))",
+        "tx.assetGroups[n].sumInputs",
+        "tx.assetGroups.lookup(id).controlIs(AssetId { txid: h, gidx: n })",
+        "AssetId { txid: h, gidx: n }",
+        "total",
+        "0",
+    ] {
+        assert!(
+            texts.contains(&expected),
+            "no node spans {expected:?} in {texts:?}"
+        );
+    }
 }

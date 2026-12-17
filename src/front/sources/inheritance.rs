@@ -8,7 +8,7 @@ use std::{error, fmt};
 use super::{LoadError, LoadFailure};
 use crate::diagnostics::{Diagnostic, Span};
 use crate::front::constants;
-use crate::front::program::body::{Body, Expr, ExprId, Key, Res, Root, TapCheck};
+use crate::front::program::body::{Body, Expr, ExprId, Key, Place, Res, Root, TapCheck};
 use crate::front::program::ty::Ty;
 use crate::front::program::{Base, Binding, DefId, DefKind, FileId, Literal, Program};
 use crate::front::syntax::ast;
@@ -972,6 +972,10 @@ fn arguments(
             let Root::Value(value) = body.root else {
                 continue;
             };
+            let constant = constants::evaluate_expr(program, &body.exprs, value);
+            if constant.is_err_and(|error| error.in_declaration()) {
+                continue;
+            }
             let name = program.defs[parameter].name.clone();
             let literal = matches!(
                 body.exprs[value],
@@ -1122,7 +1126,7 @@ impl Argument<'_> {
                 let gidx = fields.iter().find(|(field, _)| field == "gidx");
                 let gidx = gidx.filter(|_| *ty == Ty::Builtin("AssetId".to_string()));
                 let gidx = gidx.and_then(|&(_, gidx)| {
-                    let value = constants::evaluate_expr(program, self.body, gidx).ok()?;
+                    let value = constants::evaluate_expr(program, &self.body.exprs, gidx).ok()?;
                     (value.parse::<u16>().is_err()).then_some((gidx, value))
                 });
                 gidx.map(|(gidx, value)| {
@@ -1155,7 +1159,7 @@ impl Argument<'_> {
                 // A part of an array or struct literal binds a scalar, as the whole argument
                 // binds one unless it is a constructor parameter.
                 let whole = path.segments.is_empty();
-                let constant = constants::evaluate_expr(program, self.body, value).is_ok();
+                let constant = constants::evaluate_expr(program, &self.body.exprs, value).is_ok();
                 (!whole && !constant).then(|| {
                     let parameter = path.key();
                     let error = InheritanceError::BaseArgumentNotConstant { base, parameter };
@@ -1237,7 +1241,11 @@ fn derived(program: &Program, own: DefId) -> Result<(), LoadFailure> {
             });
         let literal = keys.find_map(|key| match key {
             Key::Tweak {
-                base: Res::Def(base),
+                base:
+                    Place {
+                        res: Res::Def(base),
+                        ..
+                    },
                 ..
             } => match derived.bindings.get(base) {
                 Some(Binding::Value(Literal::Scalar(value))) => Some((*base, value)),

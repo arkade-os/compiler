@@ -132,6 +132,17 @@ impl fmt::Display for ConstantError {
 
 impl error::Error for ConstantError {}
 
+impl ConstantError {
+    /// Whether the error is in a `const` declaration, which reports it, rather than in the
+    /// expression reading that constant.
+    pub(crate) fn in_declaration(&self) -> bool {
+        matches!(
+            self,
+            ConstantError::InConstant { .. } | ConstantError::InvalidLiteral { .. }
+        )
+    }
+}
+
 /// Whether `value` is a literal of the type a constant declares as `declared`.
 pub(crate) fn fits(declared: Option<&str>, value: &str) -> bool {
     let width = value.strip_prefix("0x").map(|hex| hex.len() / 2);

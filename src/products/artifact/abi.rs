@@ -1,5 +1,6 @@
 //! The artifact ABI: each function's inputs and the placeholders its scripts read.
 
+use crate::front::program::{DefId, FileId, Program};
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{Parameter, Path, StructDefinition};
 use crate::language::types::TypeName;
@@ -28,14 +29,21 @@ pub(crate) fn expanded_placeholder_params(
     Ok(result)
 }
 
-pub(crate) fn function_inputs(params: &[Parameter]) -> Vec<FunctionInput> {
-    params
-        .iter()
-        .map(|param| FunctionInput {
-            name: param.name.clone(),
-            param_type: param.param_type.to_string(),
-        })
-        .collect()
+/// The inputs of `function`, typed as `file` names their types.
+pub(crate) fn function_inputs(
+    program: &Program,
+    file: FileId,
+    function: DefId,
+) -> Vec<FunctionInput> {
+    let (body, map) = &program.bodies[&function];
+    let inputs = body.params.iter().map(|&param| {
+        let ty = &program.body_types[&function].locals[&param];
+        FunctionInput {
+            name: body.locals[param].name.clone(),
+            param_type: program.spelled(file, &map.types[&param], ty).to_string(),
+        }
+    });
+    inputs.collect()
 }
 
 pub(crate) fn for_each_expanded_param(

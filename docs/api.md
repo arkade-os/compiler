@@ -41,7 +41,7 @@ The returned `Analysis` gives:
 | Method | Returns |
 |---|---|
 | `diagnostics()` | Every error and warning |
-| `contract()` | The typed AST, with each expression's `ty()`; a contract that extends abstract contracts lists only its own members |
+| `contract()` | The entry file's AST as parsed, without types; constants keep their names, and neither imported nor inherited members are in it |
 | `compile(options)` | The artifact; its errors are `Diagnostic`s with spans |
 | `compile_with_contracts(options, &levels)` | The artifact, and the artifact of every contract it instantiates, directly or through another one, once per `codeHash`; each is what its own file compiles to as the entry, with the same include paths, so its `source` holds only the files it reaches |
 | `compile_tests(options)` | The [test artifact](artifact.md#test-artifact), `artifact::TestArtifact`, with the entry file's unit tests compiled unoptimized whatever `options` says; its errors are `Diagnostic`s with spans |

@@ -51,6 +51,8 @@ pub(crate) struct BodySourceMap {
     pub(crate) declaration: Span,
     /// Each `if`'s arms.
     pub(crate) branches: HashMap<StmtId, Vec<Span>>,
+    /// The check of each of a tapscript's requires.
+    pub(crate) requires: Vec<Span>,
 }
 
 pub(crate) struct Local {
@@ -323,7 +325,9 @@ pub(crate) enum Key {
     Expr(ExprId),
     /// `tweak(base, function)`: `base` tweaked by `function`'s Arkade Script hash.
     Tweak {
-        base: Res,
+        base: Place,
+        /// The function's name, as written.
+        name: String,
         function: Res,
     },
 }
@@ -487,6 +491,54 @@ pub(crate) fn access_root(exprs: &Arena<Expr>, expr: ExprId) -> Option<&Place> {
             access_root(exprs, *value)
         }
         _ => None,
+    }
+}
+
+/// `expr` as diagnostics spell it, with each path `value` knows as its value.
+pub(crate) fn text(
+    exprs: &Arena<Expr>,
+    expr: ExprId,
+    value: &dyn Fn(ExprId, &Place) -> Option<String>,
+) -> String {
+    let text = |expr| text(exprs, expr, value);
+    let access = |expr| match &exprs[expr] {
+        Expr::Path(_)
+        | Expr::ArrayIndex { .. }
+        | Expr::IndexAccess { .. }
+        | Expr::FieldAccess { .. } => Some(text(expr)).filter(|text| text != "<expr>"),
+        _ => None,
+    };
+    let unspelled = || "<expr>".to_string();
+    match &exprs[expr] {
+        Expr::Literal(value) => value.clone(),
+        Expr::This(property) => format!("this.{}", property.name()),
+        Expr::TxIntrospection(property) => format!("tx.{}", property.name()),
+        Expr::InputIntrospection { index, property } => {
+            format!("tx.inputs[{}].{}", text(*index), property.name())
+        }
+        Expr::BinaryOp { left, op, right } => {
+            let operand = |e: ExprId| match &exprs[e] {
+                Expr::BinaryOp { .. } => format!("({})", text(e)),
+                _ => text(e),
+            };
+            format!("{} {op} {}", operand(*left), operand(*right))
+        }
+        Expr::StructLiteral { name, fields, .. } => {
+            let fields: Vec<String> = (fields.iter())
+                .map(|(field, value)| format!("{field}: {}", text(*value)))
+                .collect();
+            let name = name.as_ref().map_or(String::new(), |n| format!("{n} "));
+            format!("{name}{{ {} }}", fields.join(", "))
+        }
+        Expr::Path(place) => value(expr, place).unwrap_or_else(|| place.written.key()),
+        Expr::ArrayIndex { array, index } => format!("{}[{}]", array.written, text(*index)),
+        Expr::IndexAccess { value, index } => {
+            access(*value).map_or_else(unspelled, |value| format!("{value}[{}]", text(*index)))
+        }
+        Expr::FieldAccess { value, field } => {
+            access(*value).map_or_else(unspelled, |value| format!("{value}.{field}"))
+        }
+        _ => unspelled(),
     }
 }
 

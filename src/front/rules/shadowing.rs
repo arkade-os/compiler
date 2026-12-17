@@ -137,7 +137,7 @@ impl Walk<'_> {
     /// The path an assignment through `expr` writes, element zero standing for a runtime index.
     fn access(&self, expr: ExprId) -> Option<Path> {
         let index = |index: ExprId| {
-            let value = constants::evaluate_expr(self.program, self.body, index).ok();
+            let value = constants::evaluate_expr(self.program, &self.body.exprs, index).ok();
             value.and_then(|value| value.parse().ok()).unwrap_or(0)
         };
         match &self.body.exprs[expr] {

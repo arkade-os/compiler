@@ -6,7 +6,7 @@ use crate::common::{arkade_asm, leaf_asm, project, witness_names};
 use arkade_compiler::ast::Statement;
 use arkade_compiler::diagnostics::{Diagnostic, Severity};
 use arkade_compiler::lints::{Level, Levels};
-use arkade_compiler::{analyze, check, compile_sources, ArkType, ContractJson, Span};
+use arkade_compiler::{analyze, check, compile_sources, ContractJson, Span};
 
 const MUTUAL_EXIT: &str = r#"abstract contract MutualExit(pubkey keyA, pubkey keyB) {
   virtual function settle(signature aSig, signature bSig) {
@@ -168,10 +168,8 @@ fn the_analyzed_contract_lists_only_its_own_members() {
         let header = format!("function {}(", function.name);
         assert!(declaration.contains(&header) && declaration.ends_with('}'));
     }
-    let Statement::Require(condition) = &contract.functions[1].statements[0].statement else {
-        panic!("expected a requirement");
-    };
-    assert_eq!(condition.ty(), &ArkType::Bool);
+    let statement = &contract.functions[1].statements[0].statement;
+    assert!(matches!(statement, Statement::Require(_)));
 }
 
 const ROOT: &str = "abstract contract Root(pubkey owner) {
@@ -615,6 +613,23 @@ abstract contract Base(pubkey owner, int reserved) {
     let sources = files(&[("main.ark", main), ("base.ark", keyed)]);
     let [lint]: [_; 1] = check("main.ark", &sources).try_into().unwrap();
     assert_eq!(lint.code.as_deref(), Some("duplicate-multisig-key"));
+    assert!(
+        lint.message.contains("lists 'o' more than once"),
+        "{}",
+        lint.message
+    );
+    // Two keys the base writes apart are one when the extender binds both to one parameter.
+    let bound = "abstract contract Base(pubkey k1, pubkey k2) {
+  function t(signature a, signature b, signature c) tapscript { require(checkMultisig([k1, k2, operator], [a, b, c])); }
+}";
+    let main = "import \"base.ark\"; contract Main(pubkey o) is Base(o, o) {}";
+    let sources = files(&[("main.ark", main), ("base.ark", bound)]);
+    let [lint]: [_; 1] = check("main.ark", &sources).try_into().unwrap();
+    assert!(
+        lint.message.contains("lists 'o' more than once"),
+        "{}",
+        lint.message
+    );
     // Two findings of one file at one place are two.
     let shared = "abstract contract Base() {
   private function pay() { require(tx.outputs[0].value >= 100); }
@@ -2098,6 +2113,44 @@ abstract contract Base(pubkey ownerPk) {
     }
 }
 
+#[test]
+fn an_inherited_leafs_error_names_operands_as_its_own_file_does() {
+    let base = "abstract contract B(bytes h) {
+  function claim(bytes p, signature o) tapscript { require(sha256(p) == h); require(checkSig(o, operator)); }
+}";
+    let main = "import \"b.ark\"; contract M(bytes20 own) is B(own) {}";
+    let sources = files(&[("main.ark", main), ("b.ark", base)]);
+    let [error]: [_; 1] = check("main.ark", &sources).try_into().unwrap();
+    assert_eq!(error.file, "b.ark");
+    let expected = "tapscript `claim`: sha256 value `h` has type 'bytes20', expected bytes32";
+    assert_eq!(error.message, expected);
+}
+
+#[test]
+fn a_leaf_reads_an_inherited_constant_by_the_names_a_function_does() {
+    let base = "abstract contract B(pubkey k) {
+  const int T = 144;
+  function f(signature s) { require(checkSig(s, k)); }
+}";
+    let compiled = |delay: &str| {
+        let main = format!(
+            "import \"b.ark\"; contract M(pubkey k) is B(k) {{
+  function exit(signature s) tapscript {{ require(older(blocks({delay}))); require(checkSig(s, k)); }}
+}}"
+        );
+        compile(&[("main.ark", &main), ("b.ark", base)]).map_err(|e| e.to_string())
+    };
+    for delay in ["T", "B.T"] {
+        let asm = leaf_asm(&compiled(delay).unwrap(), "exit", "exit");
+        assert!(asm.starts_with("144 "), "{asm}");
+    }
+    let error = compiled("M.T").unwrap_err();
+    assert!(
+        error.contains("older(blocks(M.T)) takes an integer literal or constant"),
+        "{error}"
+    );
+}
+
 const LITERAL_BASE: &str = "struct Policy { int cap; int fee; }
 struct Bag { int[2] xs; Policy p; }
 abstract contract Base(int[2] limits, Policy policy, pubkey[2] keys, Bag bag, Policy[2] ps, int[3][2] grid) {
@@ -2226,6 +2279,29 @@ abstract contract B(int[2] windows, W w, pubkey k, AssetId id) {
             )),
         "{error}"
     );
+}
+
+#[test]
+fn an_oversized_push_of_an_inherited_function_is_reported_in_its_own_file() {
+    let base = format!(
+        "abstract contract B(int n) {{ function g(bytes x) {{ require(x == 0x{}); require(n > 1); }} }}",
+        "ab".repeat(521)
+    );
+    let main = "import \"b.ark\"; contract M(pubkey k, int m) is B(m) { function f(signature s) { require(checkSig(s, k)); } }";
+    let files = [("main.ark", main), ("b.ark", &base)];
+    let files: BTreeMap<_, _> = (files.iter())
+        .map(|(path, source)| (path.to_string(), source.to_string()))
+        .collect();
+    let analysis = analyze("main.ark", &files);
+    let [error]: [_; 1] = analysis
+        .compile(Default::default())
+        .unwrap_err()
+        .try_into()
+        .unwrap();
+    assert!(error.message.contains("'g' pushes a value above the VM"));
+    let span = error.span.unwrap();
+    assert_eq!(error.file, "b.ark");
+    assert_eq!(&base[span.start..span.end], "g");
 }
 
 #[test]

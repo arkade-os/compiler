@@ -4,9 +4,9 @@
 //! warn then takes the level the caller gives `warnings`, as rustc's `-D warnings` does.
 
 use crate::diagnostics::{Diagnostic, Span};
-use crate::front::program;
+use crate::front::program::{DefId, FileId, Program};
 use crate::front::rules::body::Checker;
-use crate::front::syntax::ast::{Contract, NamedTapscript, TapItem, TapOperand};
+use crate::front::tapscript::{CheckedLeaf, LockValue, Timelock, TimelockKind};
 
 pub(crate) mod attributes;
 mod expressions;
@@ -38,11 +38,15 @@ impl Finding {
     }
 
     /// A finding at `tapscript`'s name, in the file that wrote it.
-    fn at_tapscript(tapscript: &NamedTapscript, kind: FindingKind) -> Self {
-        let file = tapscript.origin.clone();
+    fn at_tapscript(
+        (program, file): (&Program, FileId),
+        tapscript: DefId,
+        kind: FindingKind,
+    ) -> Self {
+        let def = &program.defs[tapscript];
         Self {
-            file,
-            ..Self::new(tapscript.span, kind)
+            file: (def.file != file).then(|| program.files[def.file].path.clone()),
+            ..Self::new(def.span, kind)
         }
     }
 }
@@ -92,43 +96,38 @@ impl Lints {
 }
 
 /// Every lint's findings in a contract that passed validation.
-pub(crate) fn check(
-    contract: &Contract,
-    (program, file): (&program::Program, program::FileId),
-) -> Lints {
+pub(crate) fn check((program, file): (&Program, FileId), leaves: &[CheckedLeaf]) -> Lints {
     let mut findings = Vec::new();
-    timelock_units(contract, &mut findings);
+    timelock_units((program, file), leaves, &mut findings);
     unused::check(program, file, &mut findings);
     inspections::check(program, file, &mut findings);
     signatures::check(program, file, &mut findings);
-    functions::check(contract, (program, file), &mut findings);
-    expressions::check(contract, (program, file), &mut findings);
+    functions::check((program, file), leaves, &mut findings);
+    expressions::check((program, file), leaves, &mut findings);
     Lints(attributes::levels((program, file), findings))
 }
 
 /// A literal or constant timelock without blocks(n) or seconds(n) is pushed raw.
-fn timelock_units(contract: &Contract, findings: &mut Vec<Finding>) {
-    for tapscript in &contract.tapscripts {
-        for item in &tapscript.items {
-            let kind = match item {
-                TapItem::Older {
-                    value: TapOperand::Literal(value),
-                    unit: None,
-                } if value.parse::<i64>().is_ok() => FindingKind::RawSequence {
-                    tapscript: tapscript.name.clone(),
-                    value: value.clone(),
-                },
-                TapItem::After {
-                    value: TapOperand::Literal(value),
-                    unit: None,
-                } if value.parse::<i64>().is_ok() => FindingKind::RawLockTime {
-                    tapscript: tapscript.name.clone(),
-                    value: value.clone(),
-                },
-                _ => continue,
-            };
-            findings.push(Finding::at_tapscript(tapscript, kind));
-        }
+fn timelock_units(
+    checked: (&Program, FileId),
+    leaves: &[CheckedLeaf],
+    findings: &mut Vec<Finding>,
+) {
+    for leaf in leaves {
+        let Some(&Timelock {
+            kind,
+            unit: None,
+            value: LockValue::Number(value),
+        }) = leaf.script().timelock()
+        else {
+            continue;
+        };
+        let (tapscript, value) = (leaf.name.clone(), value.to_string());
+        let kind = match kind {
+            TimelockKind::Csv => FindingKind::RawSequence { tapscript, value },
+            TimelockKind::Cltv => FindingKind::RawLockTime { tapscript, value },
+        };
+        findings.push(Finding::at_tapscript(checked, leaf.tapscript, kind));
     }
 }
 

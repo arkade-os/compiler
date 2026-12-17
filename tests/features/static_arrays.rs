@@ -884,3 +884,21 @@ fn a_loop_value_over_a_local_reads_its_element_at_each_use() {
         ["6107715", "OP_NUMEQUAL"]
     );
 }
+
+#[test]
+fn a_tapscript_input_sized_by_a_constant_is_an_array() {
+    let source = "contract C(bytes32 h) {
+        const int N = 2;
+        function leaf(bytes[N] p, signature s) tapscript {
+            require(sha256(p) == h);
+            require(checkSig(s, operator));
+        }
+    }";
+    let error = compile(source)
+        .expect_err("the leaf takes one item")
+        .to_string();
+    assert!(
+        error.contains("input 'p' has array type 'bytes[N]'"),
+        "{error}"
+    );
+}

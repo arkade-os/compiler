@@ -134,9 +134,9 @@ pub(crate) struct Program {
 }
 
 impl Program {
-    /// [`Contract::has_own_script`] for `function` in `derived`, else in its own contract, where
-    /// a tapscript the contract keeps, its own or inherited, tweaks a key to a function that
-    /// runs `function`.
+    /// Whether `function` compiles to an Arkade Script of its own: always without a modifier, and
+    /// as a private function that returns no value once a tapscript that `derived`, or else its
+    /// own contract, keeps tweaks a key to a function that runs `function`.
     pub(crate) fn has_own_script(&self, derived: Option<&Derived>, function: DefId) -> bool {
         if self.tests.contains(&function) {
             return false;
@@ -226,8 +226,8 @@ impl Program {
             .children(owner, DefKind::Parameter)
             .zip(&contract.parameters);
         types.extend(parameters.map(|(def, p)| ty(def, &p.param_type)));
-        let own = contract.constants.iter().filter(|c| !c.name.contains('.'));
-        let constants = self.children(owner, DefKind::Constant).zip(own);
+        let constants = self.children(owner, DefKind::Constant);
+        let constants = constants.zip(&contract.constants);
         types.extend(constants.map(|(def, c)| ty(def, &c.const_type)));
         let functions = self.functions(owner, contract);
         let results = functions.filter_map(|(def, f)| Some(ty(def, f.return_type.as_ref()?)));
@@ -253,8 +253,7 @@ impl Program {
         owner: DefId,
         ast: &'a Contract,
     ) -> impl Iterator<Item = (DefId, &'a Function)> {
-        let own = ast.functions.iter().filter(|f| !f.is_imported());
-        self.children(owner, DefKind::Function).zip(own)
+        self.children(owner, DefKind::Function).zip(&ast.functions)
     }
 
     /// The bodies of `source`'s functions and constants, which `file` declares.
@@ -265,8 +264,7 @@ impl Program {
         let ast = &source.ast;
         let functions = self.functions(owner, ast);
         let functions = functions.map(|(def, f)| (def, lower::function(self, file, owner, f)));
-        let own = ast.constants.iter().filter(|c| !c.name.contains('.'));
-        let constants = self.children(owner, DefKind::Constant).zip(own);
+        let constants = self.children(owner, DefKind::Constant).zip(&ast.constants);
         let constants =
             constants.map(|(def, c)| (def, lower::value(self, file, owner, &c.value, false)));
         functions.chain(constants).collect()
@@ -412,8 +410,7 @@ impl Program {
             let functions = members
                 .iter()
                 .filter(|&&m| self.defs[m].kind == DefKind::Function);
-            let own = contract.functions.iter().filter(|f| !f.is_imported());
-            for (&def, function) in functions.zip(own) {
+            for (&def, function) in functions.zip(&contract.functions) {
                 if function.is_private {
                     self.private.insert(def);
                 }
@@ -434,7 +431,7 @@ impl Program {
             }
             let callable = (members.iter())
                 .filter(|&&m| matches!(self.defs[m].kind, DefKind::Function | DefKind::Tapscript));
-            let own = contract.functions.iter().filter(|f| !f.is_imported());
+            let own = contract.functions.iter();
             let tapscripts = contract
                 .tapscripts
                 .iter()
@@ -495,12 +492,12 @@ impl Program {
     }
 }
 
-/// The members `contract` declares itself, with their kinds and name spans.
-pub(crate) fn members(contract: &Contract) -> impl Iterator<Item = (DefKind, &String, Span)> {
+/// The members `contract` declares, with their kinds and name spans.
+fn members(contract: &Contract) -> impl Iterator<Item = (DefKind, &String, Span)> {
     let parameters = contract.parameters.iter();
-    let functions = contract.functions.iter().filter(|f| !f.is_imported());
+    let functions = contract.functions.iter();
     let tapscripts = contract.tapscripts.iter();
-    let constants = contract.constants.iter().filter(|c| !c.name.contains('.'));
+    let constants = contract.constants.iter();
     parameters
         .map(|p| (DefKind::Parameter, &p.name, p.span))
         .chain(functions.map(|f| (DefKind::Function, &f.name, f.span)))

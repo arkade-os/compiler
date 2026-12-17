@@ -5,7 +5,6 @@ use std::{error, fmt, result};
 use pest::error::Error as PestError;
 
 use super::Rule;
-use crate::front::syntax::ast::Path;
 use crate::language::properties::InputProperty;
 
 pub(crate) type Result<T, E = ParseError> = result::Result<T, E>;
@@ -125,10 +124,6 @@ pub(crate) enum ParseError {
     ArkadeScriptOnly {
         name: String,
     },
-    WitnessInputReused {
-        tapscript: String,
-        input: String,
-    },
     TapscriptCheckUnsupported {
         expression: String,
     },
@@ -138,9 +133,6 @@ pub(crate) enum ParseError {
     CompoundTapscriptRequire,
     UnknownHashFunction {
         name: String,
-    },
-    PreimageNotInput {
-        preimage: String,
     },
     LocktimeInTapscript,
     UnsupportedTapscriptCall {
@@ -152,15 +144,6 @@ pub(crate) enum ParseError {
     UnknownTimeWrapper {
         call: String,
         wrapper: String,
-    },
-    TimelockNotOperand {
-        value: String,
-    },
-    UnknownConstant {
-        path: Path,
-    },
-    IndexNotConstant {
-        binding: String,
     },
     DuplicateImport {
         name: String,
@@ -330,11 +313,6 @@ impl fmt::Display for ParseError {
             ParseError::ArkadeScriptOnly { name } => {
                 write!(f, "`{name}` is only available in Arkade Script functions")
             }
-            ParseError::WitnessInputReused { tapscript, input } => write!(
-                f,
-                "tapscript `{tapscript}`: input `{input}` is used more than once, but the \
-                 witness carries each input once; declare a separate input for each use"
-            ),
             ParseError::TapscriptCheckUnsupported { expression } => write!(
                 f,
                 "a tapscript require can check only signatures, hashes and timelocks, not \
@@ -349,9 +327,6 @@ impl fmt::Display for ParseError {
                 f.write_str("unsupported compound expression in tapscript require()")
             }
             ParseError::UnknownHashFunction { name } => write!(f, "unknown hash function {name}"),
-            ParseError::PreimageNotInput { preimage } => {
-                write!(f, "hash preimage `{preimage}` is not a tapscript input")
-            }
             ParseError::LocktimeInTapscript => f.write_str(
                 "`tx.locktime` is only available in Arkade Script functions; use `after(...)` in \
                  tapscript functions",
@@ -364,17 +339,6 @@ impl fmt::Display for ParseError {
                 f,
                 "{call}() takes blocks(n), seconds(n), or a value, not `{wrapper}(...)`"
             ),
-            ParseError::TimelockNotOperand { value } => write!(
-                f,
-                "timelock `{value}` is not a literal or scalar constructor parameter"
-            ),
-            ParseError::UnknownConstant { path } => write!(f, "unknown constant '{path}'"),
-            ParseError::IndexNotConstant { binding } => {
-                write!(
-                    f,
-                    "`{binding}` must be indexed by an integer literal or constant"
-                )
-            }
             ParseError::DuplicateImport { name } => write!(f, "duplicate import '{name}'"),
         }
     }

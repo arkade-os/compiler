@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use crate::front::constants;
 use crate::front::program::body::{
-    access_root, Body, Expr, ExprId, Key, Res, Stmt, StmtId, TapBody, TapCheck, Target,
+    access_root, Body, Expr, ExprId, Key, Stmt, StmtId, TapBody, TapCheck, Target,
 };
 use crate::front::program::Program;
 
@@ -127,8 +127,8 @@ fn reads<'a>(program: &Program, body: &'a Body, expr: ExprId, names: &mut HashSe
 }
 
 /// The bindings a tapscript's checks read: `guardians` for `guardians[0]`, `policy` for
-/// `policy.owner`.
-pub(crate) fn tapscript_reads<'a>(program: &'a Program, body: &'a TapBody) -> HashSet<&'a str> {
+/// `policy.owner`, and `i` for `keys[i]`.
+pub(crate) fn tapscript_reads(body: &TapBody) -> HashSet<&str> {
     let (mut used, mut exprs) = (HashSet::new(), Vec::new());
     for require in &body.requires {
         match &require.check {
@@ -138,20 +138,26 @@ pub(crate) fn tapscript_reads<'a>(program: &'a Program, body: &'a TapBody) -> Ha
                 for key in keys {
                     match key {
                         Key::Expr(expr) => exprs.push(*expr),
-                        Key::Tweak { base, .. } => used.extend(match base {
-                            Res::Def(def) => Some(program.defs[*def].name.as_str()),
-                            Res::Local(local) => Some(body.locals[*local].name.as_str()),
-                            Res::Operator(_) | Res::Err => None,
-                        }),
+                        Key::Tweak { base, .. } => {
+                            used.insert(base.written.root.as_str());
+                        }
                     }
                 }
                 exprs.extend(sigs);
             }
         }
     }
-    let roots = exprs
-        .into_iter()
-        .filter_map(|expr| access_root(&body.exprs, expr).map(|place| place.written.root.as_str()));
-    used.extend(roots);
+    for expr in exprs {
+        tap_reads(body, expr, &mut used);
+    }
     used
+}
+
+fn tap_reads<'a>(body: &'a TapBody, expr: ExprId, names: &mut HashSet<&'a str>) {
+    if let Expr::Path(place) | Expr::ArrayIndex { array: place, .. } = &body.exprs[expr] {
+        names.insert(&place.written.root);
+    }
+    for child in body.exprs[expr].children() {
+        tap_reads(body, child, names);
+    }
 }

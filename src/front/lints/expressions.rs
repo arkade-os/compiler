@@ -5,15 +5,16 @@ use super::{Finding, FindingKind};
 use crate::front::program::body::{Expr, ExprId, Res};
 use crate::front::program::{DefKind, FileId, Program};
 use crate::front::rules::body::{checkers, Checker};
-use crate::front::syntax::ast::{Contract, KeyExpr, TapItem};
+use crate::front::syntax::ast::OPERATOR;
+use crate::front::tapscript::{CheckedLeaf, Pushed};
 use crate::language::builtins::BuiltinId;
 use crate::language::operators::BinaryOperator;
 use crate::language::types::ArkType;
 use crate::language::types::TypeName;
 
 pub(super) fn check(
-    contract: &Contract,
     (program, file): (&Program, FileId),
+    leaves: &[CheckedLeaf],
     findings: &mut Vec<Finding>,
 ) {
     for (at, statements) in checkers(program, file) {
@@ -24,28 +25,22 @@ pub(super) fn check(
         Walk::default().statements(&at, statements, &mut lints);
         super::assign_file(&mut findings[first..], &at);
     }
-    // TODO(ir): reads the leaf syntax code generation builds leaves from.
-    for tapscript in &contract.tapscripts {
-        for item in &tapscript.items {
-            let TapItem::Sig { keys, .. } = item else {
-                continue;
-            };
-            let repeated = keys
-                .iter()
-                .enumerate()
-                .find_map(|(at, key)| keys[..at].contains(key).then_some(key));
-            if let Some(key) = repeated {
-                let key = match key {
-                    KeyExpr::Ident(name) => format!("'{name}'"),
-                    KeyExpr::Literal(key) => key.clone(),
-                    KeyExpr::Tweak { base, func } => format!("tweak({base}, {func})"),
-                };
-                findings.push(Finding::at_tapscript(
-                    tapscript,
-                    FindingKind::DuplicateMultisigKey { key },
-                ));
-            }
-        }
+    for leaf in leaves {
+        let pushed = leaf.script().keys();
+        let repeated = (1..pushed.len()).find(|&at| pushed[..at].contains(&pushed[at]));
+        let Some(at) = repeated else {
+            continue;
+        };
+        // The key as the compiled contract pushes it, with its own parameter names.
+        let key = match &pushed[at] {
+            Pushed::Literal(key) => key.clone(),
+            Pushed::Constructor(name) => format!("'{name}'"),
+            Pushed::TweakedConstructor { base, func } => format!("tweak({base}, {func})"),
+            Pushed::TweakedOperator(func) => format!("tweak({OPERATOR}, {func})"),
+            Pushed::Operator(_) => format!("'{OPERATOR}'"),
+        };
+        let kind = FindingKind::DuplicateMultisigKey { key };
+        findings.push(Finding::at_tapscript((program, file), leaf.tapscript, kind));
     }
 }
 

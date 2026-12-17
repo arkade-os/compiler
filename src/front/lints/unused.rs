@@ -19,7 +19,7 @@ pub(super) fn check(program: &Program, file: FileId, findings: &mut Vec<Finding>
     let mut used = HashSet::new();
     for tapscript in tapscripts.chain(inherited.into_iter().flatten()) {
         if let Some((body, _)) = program.tapscripts.get(&tapscript) {
-            let reads = tapscript_reads(program, body);
+            let reads = tapscript_reads(body);
             used.extend(own(program, derived, tapscript, reads));
         }
     }
