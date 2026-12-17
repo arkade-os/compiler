@@ -448,7 +448,7 @@ pub(crate) fn parse_call(name: String, args: Vec<Pair<Rule>>, span: Span) -> Res
     };
     if !builtin.accepts_arity(args.len()) {
         return Err(ParseError::WrongArgumentCount {
-            name: builtin.name,
+            name: builtin.name.to_string(),
             signature: builtin.signature(),
             got: args.len(),
         });

@@ -1379,11 +1379,33 @@ mod tests {
                 "tx.assetGroups[0].inputs[0].amountX",
                 "tx.assetGroups[0].inputs[0].amountX",
             ),
-            (r#"tx.packet("a b", "//x")"#, r#"tx.packet("a b","//x")"#),
         ] {
             assert!(
                 matches!(value(chain), Ok(ExprKind::Name(p)) if p.key() == path),
                 "{chain}"
+            );
+        }
+        for (call, method, count) in [
+            (r#"tx.packet("a b", "//x")"#, "packet", 2),
+            ("tx.packet.has()", "has", 0),
+            ("tx.inputs[0].packet(1, 2)", "packet", 2),
+            ("tx.inputs[0].packet.has()", "has", 0),
+            (r#"tx.proof.field("a", "b")"#, "field", 2),
+            ("tx.proof.has()", "has", 0),
+            ("tx.outputs[0].assets.lookup(t, g)", "lookup", 2),
+            ("tx.inputs[0].assets.has()", "has", 0),
+            ("tx.outputs[0].assets.tryLookup(t, g)", "tryLookup", 2),
+            ("tx.assetGroups.has()", "has", 0),
+            ("tx.assetGroups.lookup(t, g).delta", "lookup", 2),
+            ("tx.assetGroups[0].controlIs()", "controlIs", 0),
+        ] {
+            assert!(
+                matches!(
+                    value(call).unwrap_err().kind,
+                    ErrorKind::Parse(ParseError::WrongArgumentCount { name, got, .. })
+                        if name == method && got == count
+                ),
+                "{call}"
             );
         }
         for call in ["a.b.c(x)", "f(x).controlIs(id)", "(Lib).f(x)"] {
