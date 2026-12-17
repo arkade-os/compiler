@@ -77,7 +77,7 @@ fn security_lints_report_unauthorized_and_half_constrained_spends() {
             &["duplicate-multisig-key"],
         ),
         (
-            "function f(signature s, signature t, signature u) tapscript { require(checkMultisig([operator, owner, owner], [s, t, u])); }",
+            "function f(signature s, signature t, signature u) tapscript { require(checkMultisig([operatorKey, owner, owner], [s, t, u])); }",
             &["duplicate-multisig-key"],
         ),
         (
@@ -169,27 +169,27 @@ fn security_lints_report_unauthorized_and_half_constrained_spends() {
             &[],
         ),
         (
-            "private function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operator, w))); }",
+            "private function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operatorKey, w))); }",
             &[],
         ),
         (
-            "private function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operator, w))); } function now(signature a) tapscript { require(checkSig(a, tweak(operator, w))); }",
+            "private function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operatorKey, w))); } function now(signature a) tapscript { require(checkSig(a, tweak(operatorKey, w))); }",
             &["offchain-locktime"],
         ),
         (
-            "function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operator, w))); }",
+            "function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operatorKey, w))); }",
             &["offchain-locktime"],
         ),
         (
-            "private function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function f(signature s) { w(s); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operator, w))); }",
+            "private function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function f(signature s) { w(s); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operatorKey, w))); }",
             &["offchain-locktime"],
         ),
         (
-            "private function w(signature s, pubkey k) { require(checkSig(s, k)); } function leaf(signature a) tapscript { require(checkSig(a, tweak(operator, w))); }",
+            "private function w(signature s, pubkey k) { require(checkSig(s, k)); } function leaf(signature a) tapscript { require(checkSig(a, tweak(operatorKey, w))); }",
             &["signer-from-witness"],
         ),
         (
-            "const pubkey KEY = 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798; function f(signature s, signature t, signature u) tapscript { require(checkMultisig([operator, KEY, KEY], [s, t, u])); }",
+            "const pubkey KEY = 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798; function f(signature s, signature t, signature u) tapscript { require(checkMultisig([operatorKey, KEY, KEY], [s, t, u])); }",
             &["duplicate-multisig-key"],
         ),
     ] {
@@ -503,10 +503,10 @@ fn a_tapscript_reading_an_element_or_field_uses_its_parameter() {
         }
         function claim(bytes32 preimage, signature operatorSig, signature ownerSig) tapscript {
             require(sha256(preimage) == policy.lockHash);
-            require(checkMultisig([operator, policy.owner], [operatorSig, ownerSig]));
+            require(checkMultisig([operatorKey, policy.owner], [operatorSig, ownerSig]));
         }
         function recover(signature operatorSig, signature backupSig) tapscript {
-            require(checkMultisig([operator, backups[1].owner], [operatorSig, backupSig]));
+            require(checkMultisig([operatorKey, backups[1].owner], [operatorSig, backupSig]));
         }
     }"#;
     let messages: Vec<String> = diagnostics_with(source, &Levels::default())

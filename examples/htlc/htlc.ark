@@ -21,11 +21,11 @@ contract HTLC(
   // L1 leaves, bound by name: the operator key tweaked by each function's Arkade Script.
   function claim(bytes preimage, signature operatorSig) tapscript {
     require(hash160(preimage) == preimageHash);
-    require(checkSig(operatorSig, tweak(operator, claim)));
+    require(checkSig(operatorSig, tweak(operatorKey, claim)));
   }
   function refund(signature operatorSig) tapscript {
     require(after(refundTime));
-    require(checkSig(operatorSig, tweak(operator, refund)));
+    require(checkSig(operatorSig, tweak(operatorKey, refund)));
   }
 
   // Unilateral exit (CSV).

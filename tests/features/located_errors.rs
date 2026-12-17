@@ -92,7 +92,7 @@ fn errors_outside_the_validator_are_located() {
             "contract name 'tx' is reserved",
         ),
         (
-            "contract C(pubkey owner) { function weird() { require(true); } function weird(signature operatorSig) tapscript { require(checkSig(operatorSig, operator)); } }",
+            "contract C(pubkey owner) { function weird() { require(true); } function weird(signature operatorSig) tapscript { require(checkSig(operatorSig, operatorKey)); } }",
             &[],
             "weird",
             "must tweak a key to `weird`",
@@ -237,7 +237,7 @@ fn a_tapscript_statement_other_than_a_require_is_located() {
         "for (2) { require(after(n)); }",
         "for (i) in 0..2 { require(after(n)); }",
         "for (i, x) in [1, 2] { require(after(n)); }",
-        "let key = tweak(operator, f);",
+        "let key = tweak(operatorKey, f);",
         "int x = n;",
         "n = 1;",
         "helper(n);",
@@ -406,7 +406,7 @@ fn declaration_errors_are_located_at_the_declared_name() {
             "checkSig",
         ),
         (
-            "contract C() { function older(signature s) tapscript { require(checkSig(s, operator)); } }",
+            "contract C() { function older(signature s) tapscript { require(checkSig(s, operatorKey)); } }",
             "function name 'older' is reserved",
             "function older",
             "older",

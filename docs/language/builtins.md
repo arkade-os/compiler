@@ -26,7 +26,7 @@ Keys and signatures must have the formats in [Keys and signatures](types.md#keys
 
 The compiler warns where a check's result is used that way (`signature-may-fail`). The warning follows direct expressions and does not track results through boolean bindings or helper returns.
 
-**In tapscripts.** Tapscript signature checks retain their closure syntax. `tweak(base, fn)` is a tapscript-only key expression: `base` is `operator` or a constructor pubkey, and the key is tweaked by `fn`'s Arkade Script. See [Keys](tapscript.md#keys).
+**In tapscripts.** Tapscript signature checks retain their closure syntax. `tweak(base, fn)` is a tapscript-only key expression: `base` is `operatorKey` or a constructor pubkey, and the key is tweaked by `fn`'s Arkade Script. See [Keys](tapscript.md#keys).
 
 ## Hashes
 

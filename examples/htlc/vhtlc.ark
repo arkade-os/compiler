@@ -59,21 +59,21 @@ contract VHTLC(
 
   function claim(bytes32 preimage, signature receiverSig, signature operatorSig) tapscript {
     require(hash160(preimage) == preimageHash);
-    require(checkMultisig([receiver, operator], [receiverSig, operatorSig]));
+    require(checkMultisig([receiver, operatorKey], [receiverSig, operatorSig]));
   }
 
   function nonInteractiveClaim(bytes32 preimage, signature operatorSig) tapscript {
     require(hash160(preimage) == preimageHash);
-    require(checkSig(operatorSig, tweak(operator, payReceiver)));
+    require(checkSig(operatorSig, tweak(operatorKey, payReceiver)));
   }
 
   function refund(signature senderSig, signature receiverSig, signature operatorSig) tapscript {
-    require(checkMultisig([sender, receiver, operator], [senderSig, receiverSig, operatorSig]));
+    require(checkMultisig([sender, receiver, operatorKey], [senderSig, receiverSig, operatorSig]));
   }
 
   function refundWithoutReceiver(signature senderSig, signature operatorSig) tapscript {
     require(after(refundLocktime));
-    require(checkMultisig([sender, operator], [senderSig, operatorSig]));
+    require(checkMultisig([sender, operatorKey], [senderSig, operatorSig]));
   }
 
   function unilateralClaim(bytes32 preimage, signature receiverSig) tapscript {
@@ -95,11 +95,11 @@ contract VHTLC(
 
 
   function nonInteractiveRefund(signature receiverSig, signature operatorSig) tapscript {
-    require(checkMultisig([receiver, tweak(operator, paySender)], [receiverSig, operatorSig]));
+    require(checkMultisig([receiver, tweak(operatorKey, paySender)], [receiverSig, operatorSig]));
   }
 
   function nonInteractiveRefundWithoutReceiver(signature operatorSig) tapscript {
     require(after(refundLocktime));
-    require(checkSig(operatorSig, tweak(operator, paySender)));
+    require(checkSig(operatorSig, tweak(operatorKey, paySender)));
   }
 }

@@ -21,7 +21,7 @@ func TestTapscriptHashlockPreimageLength(t *testing.T) {
 				source := fmt.Sprintf(`contract C(pubkey owner, bytes20 digest) {
     function claim(%s preimage, signature operatorSig, signature ownerSig) tapscript {
         require(hash160(preimage) == digest);
-        require(checkMultisig([operator, owner], [operatorSig, ownerSig]));
+        require(checkMultisig([operatorKey, owner], [operatorSig, ownerSig]));
     }
 }`, declaredType)
 				path := filepath.Join(t.TempDir(), "preimage.ark")
