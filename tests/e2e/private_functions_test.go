@@ -90,7 +90,7 @@ func TestTweakedPrivateFunction(t *testing.T) {
     }
     function pay(bytes32 preimage, signature operatorSig) tapscript {
         require(hash160(preimage) == digest);
-        require(checkSig(operatorSig, tweak(operatorKey, pay)));
+        require(checkSig(operatorSig, tweak(operator, pay)));
     }
     function spend(signature ownerSig, int part) {
         pay([part, 1], ownerSig);

@@ -71,7 +71,7 @@ pub(crate) enum Res {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Operator {
-    /// `operatorKey`, the operator's key.
+    /// `operator`, the operator's key.
     Key,
     /// `operatorExitDelay`.
     ExitDelay,

@@ -378,7 +378,7 @@ contract Demo(pubkey owner) {
     }
     function claim(bytes preimage, signature operatorSig, signature ownerSig) tapscript {
         require(hash160(preimage) == preimageHash);
-        require(checkMultisig([operatorKey, owner], [operatorSig, ownerSig]));
+        require(checkMultisig([operator, owner], [operatorSig, ownerSig]));
     }
 }
 "#;
@@ -411,7 +411,7 @@ contract Demo(pubkey owner) {
                 assert_eq!(
                     keys,
                     &vec![
-                        KeyExpr::Ident("operatorKey".into()),
+                        KeyExpr::Ident("operator".into()),
                         KeyExpr::Ident("owner".into())
                     ]
                 );
@@ -430,11 +430,11 @@ contract Demo(pubkey owner) {
         require(checkSig(ownerSig, owner));
     }
     function direct(signature operatorSig) tapscript {
-        require(checkSig(operatorSig, tweak(operatorKey, exit)));
+        require(checkSig(operatorSig, tweak(operator, exit)));
     }
     function cancel(signature backupSig, signature operatorSig) tapscript {
         require(after(cancelTime));
-        require(checkMultisig([backup, operatorKey], [backupSig, operatorSig]));
+        require(checkMultisig([backup, operator], [backupSig, operatorSig]));
     }
 }
 "#;
@@ -449,7 +449,7 @@ contract Demo(pubkey owner) {
             TapItem::Sig { keys, .. } => assert_eq!(
                 keys,
                 &vec![KeyExpr::Tweak {
-                    base: "operatorKey".into(),
+                    base: "operator".into(),
                     func: "exit".into()
                 }]
             ),

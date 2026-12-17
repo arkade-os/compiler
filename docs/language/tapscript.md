@@ -36,24 +36,24 @@ Timelocks use `older(n)` and `after(n)`; see [Time](builtins.md#time).
 |---|---|
 | A constructor `pubkey` parameter `k`, or a struct field or array element of one | `<k>`, `<k.field>`, `<k.0>` or `<k.1.0>` |
 | A 32-byte `pubkey` constant | Its bytes |
-| `operatorKey` | The untweaked `<OPERATOR_KEY>` |
-| `tweak(operatorKey, fn)` | `<OPERATOR_KEY:fn>` |
+| `operator` | The untweaked `<OPERATOR_KEY>` |
+| `tweak(operator, fn)` | `<OPERATOR_KEY:fn>` |
 | `tweak(k, fn)`, for a constructor pubkey parameter named `k` | `<TWEAK:k:fn>` |
 
 A constant key must be a 32-byte x-only key: a tapscript signature check accepts any signature for a key of another non-zero length, so other lengths are a compile error. The compiler cannot check constructor keys, so instantiate them with 32-byte x-only keys too; see [Keys and signatures](types.md#keys-and-signatures).
 
 ## Binding a leaf to an Arkade Script function
 
-- Any leaf without a CSV delay is a forfeit path and must include `operatorKey` or `tweak(operatorKey, fn)`. Any `older(...)` counts as a CSV delay, even one whose delay is zero; `blocks(n)` and `seconds(n)` reject zero.
+- Any leaf without a CSV delay is a forfeit path and must include `operator` or `tweak(operator, fn)`. Any `older(...)` counts as a CSV delay, even one whose delay is zero; `blocks(n)` and `seconds(n)` reject zero.
 - `fn` in a tweak is an Arkade Script function or a `private function` without a return type, which then has [its own spend group](functions.md#private-functions-with-a-spend-group). A static function is an error.
-- A leaf whose name matches a function must tweak at least one key to that function, so it binds the function's Arkade Script. Bare `operatorKey` is never tweaked implicitly.
+- A leaf whose name matches a function must tweak at least one key to that function, so it binds the function's Arkade Script. Bare `operator` is never tweaked implicitly.
 - Such a leaf must also have no CSV delay, unless the function is private. A CSV leaf sits beside an Arkade Script function's synthesized leaf, which carries the function's name, so give it another name. It still joins the function's spend group through its tweak.
-- A leaf with no matching function either stays standalone or binds to one function with `tweak(operatorKey, fn)` or `tweak(constructorPubkey, fn)`.
+- A leaf with no matching function either stays standalone or binds to one function with `tweak(operator, fn)` or `tweak(constructorPubkey, fn)`.
 - Every tweak in a tapscript must name that same function.
 
 ## Reserved names
 
-- `operatorKey` is the reserved key role the Arkade operator signs for. Before 0.3.0 it was named `operator`, and a leaf that still writes `operator` is an error that names `operatorKey`.
+- `operator` is the reserved key role the Arkade operator signs for.
 - `older(operatorExitDelay)` uses the operator's unilateral exit delay and lowers to `<OPERATOR_EXIT_DELAY>`, which the SDK fills from the operator's config.
 
-Constructor parameters, constants and tapscript inputs named `operatorKey`, `operatorExitDelay` or `operator` are rejected. Arkade Script function parameters may use those names.
+Constructor parameters, constants and tapscript inputs named `operator` or `operatorExitDelay` are rejected. Arkade Script function parameters may use those names.

@@ -385,7 +385,7 @@ fn a_constructor_parameter_cannot_share_a_name_with_an_inherited_input() {
   function spend(signature sig, int amount) { require(checkSig(sig, owner)); require(amount > 0); }
   function exit(signature k) tapscript { require(older(operatorExitDelay)); require(checkSig(k, owner)); }
   private function g(signature gs) { require(checkSig(gs, owner)); }
-  function t(signature ts) tapscript { require(checkSig(ts, tweak(operatorKey, g))); }
+  function t(signature ts) tapscript { require(checkSig(ts, tweak(operator, g))); }
 }";
     for (parameter, message) in [
         (
@@ -522,7 +522,7 @@ fn a_literal_cannot_replace_a_tweak_base() {
     let base = "abstract contract Base(pubkey enclave) {
   function f(signature sig) { require(checkSig(sig, enclave)); }
   function t(signature opSig, signature sig) tapscript {
-    require(checkMultisig([operatorKey, tweak(enclave, f)], [opSig, sig]));
+    require(checkMultisig([operator, tweak(enclave, f)], [opSig, sig]));
   }
 }";
     let key = "0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
@@ -918,11 +918,11 @@ fn an_own_binding_cannot_shadow_an_inherited_constant() {
 fn a_private_function_has_its_own_script_where_a_kept_tapscript_tweaks_it() {
     let tweaked = "abstract contract A(pubkey k) {
   virtual private function g(signature s) { require(checkSig(s, k)); }
-  function t(signature s) tapscript { require(checkSig(s, tweak(operatorKey, g))); }
+  function t(signature s) tapscript { require(checkSig(s, tweak(operator, g))); }
 }";
     let declared = "abstract contract A(pubkey k) {
   virtual private function g(signature s);
-  function t(signature s) tapscript { require(checkSig(s, tweak(operatorKey, g))); }
+  function t(signature s) tapscript { require(checkSig(s, tweak(operator, g))); }
 }";
     for (base, g, message) in [
         (
@@ -953,7 +953,7 @@ fn a_private_function_has_its_own_script_where_a_kept_tapscript_tweaks_it() {
 }";
     let tweaking = "import \"a.ark\"; contract M1(pubkey x) is A(x) {
   override private function check(signature s) { require(checkSig(s, x)); }
-  function t(signature s) tapscript { require(checkSig(s, tweak(operatorKey, g))); }
+  function t(signature s) tapscript { require(checkSig(s, tweak(operator, g))); }
 }";
     let plain = "import \"a.ark\"; contract M2(pubkey x) is A(x) {
   override private function check(signature s) { if (tx.numInputs == 1) { require(checkSig(s, x)); } }
@@ -1402,7 +1402,7 @@ fn an_abstract_contract_tweaks_a_key_to_a_function_it_inherits() {
   function b(signature s) { kept(s); }
 }";
     let mid = |target: &str| {
-        format!("import \"base.ark\"; abstract contract Mid() is Base {{\n  function t(signature s) tapscript {{ require(checkSig(s, tweak(operatorKey, {target}))); }}\n}}")
+        format!("import \"base.ark\"; abstract contract Mid() is Base {{\n  function t(signature s) tapscript {{ require(checkSig(s, tweak(operator, {target}))); }}\n}}")
     };
     let main =
         "import \"mid.ark\"; import \"base.ark\"; contract Main(pubkey o) is Mid, Base(o) {}";
@@ -1516,7 +1516,7 @@ fn only_a_virtual_body_can_be_overridden() {
         (
             "function t(",
             "t",
-            "override function t(signature s) tapscript { require(older(operatorExitDelay)); require(checkSig(s, operatorKey)); }",
+            "override function t(signature s) tapscript { require(older(operatorExitDelay)); require(checkSig(s, operator)); }",
             "tapscript 't' in 'A' is not virtual, so it cannot be overridden; mark it `virtual`",
         ),
         (
@@ -1555,7 +1555,7 @@ fn only_a_virtual_spend_group_can_be_joined() {
     for (own, name, message) in [
         // A leaf named after a function replaces its default leaf.
         (
-            "function spend(signature s, signature op) tapscript { require(checkMultisig([o, tweak(operatorKey, spend)], [s, op])); }",
+            "function spend(signature s, signature op) tapscript { require(checkMultisig([o, tweak(operator, spend)], [s, op])); }",
             "spend",
             not_virtual("function", "spend"),
         ),
@@ -1576,7 +1576,7 @@ fn only_a_virtual_spend_group_can_be_joined() {
             not_virtual("tapscript", "exit"),
         ),
         (
-            "function pay(signature s, signature op) tapscript { require(checkMultisig([o, tweak(operatorKey, pay)], [s, op])); }",
+            "function pay(signature s, signature op) tapscript { require(checkMultisig([o, tweak(operator, pay)], [s, op])); }",
             "pay",
             "tapscript 'pay' overrides an inherited body or declaration; mark it `override`".into(),
         ),
@@ -1594,7 +1594,7 @@ fn only_a_virtual_spend_group_can_be_joined() {
         }
     }
     let main = "import \"r.ark\"; contract M(pubkey o) is R(o) {
-  override function pay(signature s, signature op) tapscript { require(checkMultisig([o, tweak(operatorKey, pay)], [s, op])); }
+  override function pay(signature s, signature op) tapscript { require(checkMultisig([o, tweak(operator, pay)], [s, op])); }
   function drain(signature s) tapscript { require(older(operatorExitDelay)); require(checkSig(s, tweak(o, pay))); }
   override function out(signature s) tapscript { require(older(operatorExitDelay)); require(checkSig(s, tweak(o, spend))); }
 }";
@@ -1911,7 +1911,7 @@ fn a_helper_a_kept_tapscript_tweaks_cannot_return() {
   function spend(signature s) { require(checkSig(s, k)); }
 }";
     let main = "import \"base.ark\"; contract Main(pubkey a) is Base(a) {
-  function exit(signature s) tapscript { require(checkSig(s, tweak(operatorKey, pay))); }
+  function exit(signature s) tapscript { require(checkSig(s, tweak(operator, pay))); }
 }";
     let error = compile(&[("main.ark", main), ("base.ark", base)]).unwrap_err();
     assert!(
@@ -1921,7 +1921,7 @@ fn a_helper_a_kept_tapscript_tweaks_cannot_return() {
     // Checked on its own, an abstract contract tweaks to the body it keeps.
     let root = "abstract contract Root(pubkey k) {
   virtual private function pay(int amount) { require(tx.outputs[0].value >= amount); }
-  function t(signature s) tapscript { require(checkSig(s, tweak(operatorKey, pay))); }
+  function t(signature s) tapscript { require(checkSig(s, tweak(operator, pay))); }
 }";
     let mid = "import \"root.ark\"; abstract contract Mid() is Root {
   override private function pay(int amount) { if (amount > 5) { return; } require(tx.outputs[0].value >= amount); }

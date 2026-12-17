@@ -501,23 +501,20 @@ impl HashFn {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum KeyExpr {
-    /// A pubkey binding: the reserved `operatorKey` role or any pubkey in scope.
+    /// A pubkey binding: the reserved `operator` role or any pubkey in scope.
     Ident(Path),
     /// A key from a `pubkey` constant or a literal base argument, as `0x`-prefixed hex; a leaf
     /// takes only a 32-byte x-only one.
     Literal(String),
     /// `tweak(base, func)`: `base` tweaked by `func`'s Arkade Script hash.
-    /// `base` is `operatorKey` or a constructor pubkey (a second enclave).
+    /// `base` is `operator` or a constructor pubkey (a second enclave).
     Tweak { base: String, func: String },
 }
 
 /// Names the operator supplies; a contract cannot declare them.
-pub(crate) const OPERATOR: &str = "operatorKey";
+pub(crate) const OPERATOR: &str = "operator";
 pub(crate) const OPERATOR_EXIT_DELAY: &str = "operatorExitDelay";
-/// The operator key's name before 0.3.0, reserved so a leaf that still writes it is told to
-/// write [`OPERATOR`].
-pub(crate) const RENAMED_OPERATOR: &str = "operator";
-pub(crate) const RESERVED_NAMES: [&str; 3] = [OPERATOR, OPERATOR_EXIT_DELAY, RENAMED_OPERATOR];
+pub(crate) const RESERVED_NAMES: [&str; 2] = [OPERATOR, OPERATOR_EXIT_DELAY];
 /// Artifact placeholders the SDK fills; reserved as source identifiers.
 pub(crate) const RESERVED_PLACEHOLDERS: [&str; 2] = ["OPERATOR_KEY", "OPERATOR_EXIT_DELAY"];
 

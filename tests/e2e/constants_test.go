@@ -56,7 +56,7 @@ func TestPubkeyConstantTapscriptKey(t *testing.T) {
 contract Oracle() {
     const pubkey ORACLE = 0x%x;
     function settle(signature operatorSig, signature oracleSig) tapscript {
-        require(checkMultisig([operatorKey, ORACLE], [operatorSig, oracleSig]));
+        require(checkMultisig([operator, ORACLE], [operatorSig, oracleSig]));
     }
 }`, schnorr.SerializePubKey(oracleKey.PubKey()))), 0600)
 	if err != nil {

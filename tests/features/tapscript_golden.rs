@@ -22,11 +22,11 @@ contract HTLC(pubkey receiver, pubkey sender, bytes20 preimageHash, int refundTi
     }
     function claim(bytes preimage, signature operatorSig) tapscript {
         require(hash160(preimage) == preimageHash);
-        require(checkSig(operatorSig, tweak(operatorKey, claim)));
+        require(checkSig(operatorSig, tweak(operator, claim)));
     }
     function refund(signature operatorSig) tapscript {
         require(after(refundTime));
-        require(checkSig(operatorSig, tweak(operatorKey, refund)));
+        require(checkSig(operatorSig, tweak(operator, refund)));
     }
     function unilateral(signature senderSig) tapscript {
         require(older(exit));
@@ -95,7 +95,7 @@ fn operator_exit_delay_is_not_an_absolute_locktime() {
 fn timelock_units_encode_literals_and_constants() {
     let leaf = |timelock: &str| {
         let source = format!(
-            "contract C(pubkey owner) {{ const int DELAY = 1024; function exit(signature operatorSig, signature sig) tapscript {{ require({timelock}); require(checkMultisig([operatorKey, owner], [operatorSig, sig])); }} }}"
+            "contract C(pubkey owner) {{ const int DELAY = 1024; function exit(signature operatorSig, signature sig) tapscript {{ require({timelock}); require(checkMultisig([operator, owner], [operatorSig, sig])); }} }}"
         );
         let out = compile(&source).unwrap();
         (common::leaf_asm(&out, "exit", "exit"), out.warnings)
@@ -131,17 +131,17 @@ fn sized_hashlock_preimages_emit_runtime_width_checks() {
             ("hash256", "bytes32", "OP_HASH256"),
         ] {
             for (arkade_script_function, timelock, keys, signatures) in [
-                ("", "", "operatorKey, owner", "operatorSig, sig"),
+                ("", "", "operator, owner", "operatorSig, sig"),
                 (
                     "",
                     "require(older(144));",
-                    "operatorKey, owner",
+                    "operator, owner",
                     "operatorSig, sig",
                 ),
                 (
                     "function claim() { require(tx.outputs[0].value >= 1); }",
                     "",
-                    "tweak(operatorKey, claim), owner",
+                    "tweak(operator, claim), owner",
                     "operatorSig, sig",
                 ),
             ] {

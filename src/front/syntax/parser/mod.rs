@@ -2510,7 +2510,7 @@ contract Demo(pubkey first, pubkey second) {{
                 virtual private function h(int a) bool;
                 override function g() { require(true); }
                 override private function k(int a) bool { return a > 0; }
-                override function u(signature s) tapscript { require(checkSig(s, operatorKey)); }
+                override function u(signature s) tapscript { require(checkSig(s, operator)); }
             }",
         )
         .unwrap();
@@ -2611,7 +2611,7 @@ contract Demo(pubkey first, pubkey second) {{
         let source = "abstract contract A() is B, C {
                 override(B, C) function f() { require(true); }
                 virtual override (B,C,) private function g() bool { return true; }
-                override(C, B) function t(signature s) tapscript { require(checkSig(s, operatorKey)); }
+                override(C, B) function t(signature s) tapscript { require(checkSig(s, operator)); }
                 override function u() { require(true); }
             }";
         let contract = parse(source).unwrap();
@@ -2649,8 +2649,8 @@ contract Demo(pubkey first, pubkey second) {{
                 virtual private function h(int a) bool { return a > 0; }
                 virtual override static function s(int a) int { return a; }
                 function u() { require(true); }
-                virtual function t(signature s) tapscript { require(checkSig(s, operatorKey)); }
-                virtual override function v(signature s) tapscript { require(checkSig(s, operatorKey)); }
+                virtual function t(signature s) tapscript { require(checkSig(s, operator)); }
+                virtual override function v(signature s) tapscript { require(checkSig(s, operator)); }
             }",
         )
         .unwrap();

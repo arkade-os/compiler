@@ -29,7 +29,7 @@ fn ident(s: &str) -> KeyExpr {
 #[test]
 fn plain_multisig_is_forfeit() {
     let c = parse_closure(&ts(vec![TapItem::Sig {
-        keys: vec![ident("operatorKey"), ident("owner")],
+        keys: vec![ident("operator"), ident("owner")],
         sigs: vec!["operatorSig".into(), "ownerSig".into()],
     }]))
     .unwrap();
@@ -46,7 +46,7 @@ fn condition_then_multisig_is_condition_multisig() {
             hash: TapOperand::Name("preimageHash".into()),
         },
         TapItem::Sig {
-            keys: vec![ident("operatorKey"), ident("owner")],
+            keys: vec![ident("operator"), ident("owner")],
             sigs: vec!["operatorSig".into(), "ownerSig".into()],
         },
     ]))
@@ -78,7 +78,7 @@ fn after_then_multisig_is_cltv_forfeit() {
             unit: None,
         },
         TapItem::Sig {
-            keys: vec![ident("backup"), ident("operatorKey")],
+            keys: vec![ident("backup"), ident("operator")],
             sigs: vec!["backupSig".into(), "operatorSig".into()],
         },
     ]))
@@ -99,7 +99,7 @@ fn condition_plus_cltv_is_rejected() {
             unit: None,
         },
         TapItem::Sig {
-            keys: vec![ident("operatorKey")],
+            keys: vec![ident("operator")],
             sigs: vec!["operatorSig".into()],
         },
     ]))
@@ -127,7 +127,7 @@ fn missing_multisig_is_rejected() {
 fn out_of_order_condition_after_multisig_is_rejected() {
     let err = parse_closure(&ts(vec![
         TapItem::Sig {
-            keys: vec![ident("operatorKey")],
+            keys: vec![ident("operator")],
             sigs: vec!["operatorSig".into()],
         },
         TapItem::Hash {
@@ -250,8 +250,8 @@ fn tweak(base: &str, func: &str) -> KeyExpr {
 fn name_matched_tweaks_a_key_to_its_function() {
     let c = contract_with(&["claim"], vec![]);
     for keys in [
-        vec![tweak("operatorKey", "claim")],
-        vec![ident("operatorKey"), tweak("owner", "claim")],
+        vec![tweak("operator", "claim")],
+        vec![ident("operator"), tweak("owner", "claim")],
     ] {
         check_function_leaf(&c, None, &named("claim", keys)).unwrap();
     }
@@ -260,10 +260,10 @@ fn name_matched_tweaks_a_key_to_its_function() {
 #[test]
 fn name_matched_without_a_tweak_is_error() {
     let c = contract_with(&["claim"], vec![]);
-    // Bare `operatorKey` is never tweaked implicitly, even on a leaf named after a function.
+    // Bare `operator` is never tweaked implicitly, even on a leaf named after a function.
     for keys in [
-        vec![ident("operatorKey")],
-        vec![ident("operatorKey"), ident("owner")],
+        vec![ident("operator")],
+        vec![ident("operator"), ident("owner")],
     ] {
         let err = check_function_leaf(&c, None, &named("claim", keys)).unwrap_err();
         assert!(
@@ -276,12 +276,8 @@ fn name_matched_without_a_tweak_is_error() {
 #[test]
 fn name_matched_with_a_tweak_to_another_function_is_error() {
     let c = contract_with(&["claim", "refund"], vec![]);
-    let err = check_function_leaf(
-        &c,
-        None,
-        &named("claim", vec![tweak("operatorKey", "refund")]),
-    )
-    .unwrap_err();
+    let err = check_function_leaf(&c, None, &named("claim", vec![tweak("operator", "refund")]))
+        .unwrap_err();
     assert!(
         matches!(&err, TapscriptError::TweakToOtherFunction { func, .. } if func == "refund"),
         "got: {err}"
@@ -290,7 +286,7 @@ fn name_matched_with_a_tweak_to_another_function_is_error() {
 
 #[test]
 fn bare_operator_pushes_the_untweaked_key() {
-    let leaf = named("weird", vec![ident("operatorKey"), ident("owner")]);
+    let leaf = named("weird", vec![ident("operator"), ident("owner")]);
     let c = contract_with(&["claim"], vec![leaf.clone()]);
     check_function_leaf(&c, None, &leaf).unwrap();
     assert_eq!(
@@ -311,7 +307,7 @@ fn bare_operator_pushes_the_untweaked_key() {
 
 #[test]
 fn standalone_tweak_groups_under_target() {
-    let leaf = named("direct", vec![tweak("operatorKey", "claim")]);
+    let leaf = named("direct", vec![tweak("operator", "claim")]);
     let c = contract_with(&["claim"], vec![leaf.clone()]);
     check_function_leaf(&c, None, &leaf).unwrap();
     assert_eq!(
@@ -324,7 +320,7 @@ fn standalone_tweak_groups_under_target() {
 
 #[test]
 fn tweak_to_missing_function_is_error() {
-    let leaf = named("direct", vec![tweak("operatorKey", "nope")]);
+    let leaf = named("direct", vec![tweak("operator", "nope")]);
     let c = contract_with(&["claim"], vec![leaf.clone()]);
     let err = resolve_leaf_script(&c, None, &leaf, &closure_of(&leaf)).unwrap_err();
     assert!(
@@ -337,10 +333,7 @@ fn tweak_to_missing_function_is_error() {
 fn ambiguous_tweak_targets_are_error() {
     let leaf = named(
         "direct",
-        vec![
-            tweak("operatorKey", "claim"),
-            tweak("operatorKey", "refund"),
-        ],
+        vec![tweak("operator", "claim"), tweak("operator", "refund")],
     );
     let c = contract_with(&["claim", "refund"], vec![leaf.clone()]);
     let err = resolve_leaf_script(&c, None, &leaf, &closure_of(&leaf)).unwrap_err();
@@ -418,7 +411,7 @@ fn forfeit_without_operator_is_rejected() {
 fn forfeit_with_a_tweaked_operator_is_accepted() {
     let leaf = named(
         "liquidate",
-        vec![tweak("operatorKey", "claim"), ident("owner")],
+        vec![tweak("operator", "claim"), ident("owner")],
     );
     let c = contract_with(&["claim"], vec![leaf.clone()]);
     assert!(resolve_leaf_script(&c, None, &leaf, &closure_of(&leaf)).is_ok());
@@ -466,7 +459,7 @@ fn unknown_key_is_rejected() {
         override_list: Vec::new(),
         is_virtual: false,
         origin: None,
-        items: vec![sig(vec![ident("operatorKey"), ident("ghost")])],
+        items: vec![sig(vec![ident("operator"), ident("ghost")])],
     };
     let c = contract_with(&[], vec![leaf.clone()]);
     let cl = closure_of(&leaf);
@@ -591,7 +584,7 @@ fn timelock_operands_are_range_checked() {
             override_list: Vec::new(),
             is_virtual: false,
             origin: None,
-            items: vec![timelock, sig(vec![ident("operatorKey"), ident("owner")])],
+            items: vec![timelock, sig(vec![ident("operator"), ident("owner")])],
         };
         let c = contract_with(&[], vec![leaf.clone()]);
         match (
@@ -645,7 +638,7 @@ fn misaligned_sig_and_key_count_is_rejected() {
         is_virtual: false,
         origin: None,
         items: vec![TapItem::Sig {
-            keys: vec![ident("operatorKey"), tweak("operatorKey", "x")],
+            keys: vec![ident("operator"), tweak("operator", "x")],
             sigs: vec!["operatorSig".into()],
         }],
     };
@@ -674,7 +667,7 @@ fn undeclared_signature_operand_is_rejected() {
         is_virtual: false,
         origin: None,
         items: vec![TapItem::Sig {
-            keys: vec![ident("operatorKey")],
+            keys: vec![ident("operator")],
             sigs: vec!["ghostSig".into()],
         }],
     };
@@ -752,7 +745,7 @@ fn undeclared_hash_value_is_rejected() {
                 hash: TapOperand::Name("typoHash".into()),
             },
             TapItem::Sig {
-                keys: vec![ident("operatorKey")],
+                keys: vec![ident("operator")],
                 sigs: vec!["operatorSig".into()],
             },
         ],
@@ -805,7 +798,7 @@ fn emits_condition_multisig_like_golden_htlc_claim() {
                 hash: TapOperand::Name("preimageHash".into()),
             },
             TapItem::Sig {
-                keys: vec![tweak("operatorKey", "claim")],
+                keys: vec![tweak("operator", "claim")],
                 sigs: vec!["operatorSig".into()],
             },
         ],
@@ -851,7 +844,7 @@ fn emits_cltv_multisig_like_golden_htlc_refund() {
                 value: TapOperand::Name("refundTime".into()),
                 unit: None,
             },
-            sig(vec![tweak("operatorKey", "refund")]),
+            sig(vec![tweak("operator", "refund")]),
         ],
     };
     let asm = leaf_asm(&[("refundTime", "int")], &leaf);
@@ -919,7 +912,7 @@ require(checkSig(insurerSig, tweak(insurer, claim)));
   }"#;
     let race = r#"
   function race(signature operatorSig, signature insurerSig) tapscript {
-require(checkMultisig([operatorKey, tweak(insurer, claim)], [operatorSig, insurerSig]));
+require(checkMultisig([operator, tweak(insurer, claim)], [operatorSig, insurerSig]));
   }"#;
     let claim = |leaves: &str| {
         let src = format!(
@@ -996,7 +989,7 @@ contract Demo(pubkey insurer) {
 require(tx.input.current.value >= 1, "funded");
   }
   function claim(signature operatorSig, signature insurerSig) tapscript {
-require(checkMultisig([tweak(operatorKey, claim), insurer], [operatorSig, insurerSig]));
+require(checkMultisig([tweak(operator, claim), insurer], [operatorSig, insurerSig]));
   }
   function late(signature insurerSig) tapscript {
 require(older(512));
@@ -1034,7 +1027,7 @@ pragma arkade ^0.3.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function race(signature ownerSig, signature insurerSig) tapscript {
-require(checkMultisig([operatorKey, tweak(owner, claim)], [ownerSig, insurerSig]));
+require(checkMultisig([operator, tweak(owner, claim)], [ownerSig, insurerSig]));
   }
 }
 "#;
@@ -1043,7 +1036,7 @@ pragma arkade ^0.3.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function race(signature operatorSig, signature emulatorSig) tapscript {
-require(checkMultisig([operatorKey, tweak(emulator, claim)], [operatorSig, emulatorSig]));
+require(checkMultisig([operator, tweak(emulator, claim)], [operatorSig, emulatorSig]));
   }
 }
 "#;
@@ -1052,7 +1045,7 @@ pragma arkade ^0.3.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function race(signature operatorSig, signature insurerSig) tapscript {
-require(checkMultisig([operatorKey, tweak(insurer, missing)], [operatorSig, insurerSig]));
+require(checkMultisig([operator, tweak(insurer, missing)], [operatorSig, insurerSig]));
   }
 }
 "#;
@@ -1080,7 +1073,7 @@ require(checkMultisig([tweak(insurer, claim), tweak(insurer, refund)], [aSig, bS
     for src in [unknown_base, no_emulator_role] {
         let err = compile(src).unwrap_err();
         assert!(
-            err.contains("is not `operatorKey` or a constructor pubkey"),
+            err.contains("is not `operator` or a constructor pubkey"),
             "{err}"
         );
     }
@@ -1112,7 +1105,7 @@ contract Demo(pubkey insurer) {
   function refund() { require(tx.input.current.value >= 1, "funded"); }
   function race(signature operatorSig, signature insurerSig) tapscript {
 require(older(512));
-require(checkMultisig([tweak(operatorKey, claim), tweak(insurer, refund)], [operatorSig, insurerSig]));
+require(checkMultisig([tweak(operator, claim), tweak(insurer, refund)], [operatorSig, insurerSig]));
   }
 }
 "#;
@@ -1123,7 +1116,7 @@ contract Demo(pubkey insurer) {
   function refund() { require(tx.input.current.value >= 1, "funded"); }
   function claim(signature operatorSig, signature insurerSig) tapscript {
 require(checkMultisig(
-  [tweak(operatorKey, claim), tweak(insurer, refund)],
+  [tweak(operator, claim), tweak(insurer, refund)],
   [operatorSig, insurerSig]
 ));
   }

@@ -89,7 +89,7 @@ const arkadeCompletions = [
     // Implicit bindings
     S('tx', 'Variable', 'tx', 'Spending transaction'),
     S('this', 'Variable', 'this', 'Current contract'),
-    S('operatorKey', 'Variable', 'operatorKey', 'Arkade operator key'),
+    S('operator', 'Variable', 'operator', 'Arkade operator key'),
     S('operatorExitDelay', 'Variable', 'operatorExitDelay', 'Arkade operator unilateral exit delay'),
 ];
 
