@@ -1434,7 +1434,8 @@ fn bound_scalars<'l>(
     Ok((laid_out(literal, layout)?, used))
 }
 
-/// `literal`'s scalars laid out as `layout`, each with its type there.
+/// `literal`'s scalars laid out as `layout`, each with its type there. Checking the `is` clause
+/// rejects a literal of another shape than its parameter's type, so lowering never fails here.
 fn laid_out<'l>(literal: &'l program::Literal, layout: &Tree<Ty>) -> Result<Tree<(&'l str, Ty)>> {
     let part = |segment: Segment, layout| match literal.part(&segment) {
         Some(part) => laid_out(part, layout),

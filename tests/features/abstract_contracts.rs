@@ -512,7 +512,7 @@ fn a_base_argument_meets_the_checks_of_the_builtins_it_reaches() {
     let error = compile(&[("main.ark", main), ("a.ark", asset)]).unwrap_err();
     assert!(
         error.starts_with("a.ark: ")
-            && error.contains("asset id gidx 70000 is out of range 0..65535"),
+            && error.contains("asset id gidx 70000 is out of range 0 to 65535"),
         "{error}"
     );
 }
@@ -2210,7 +2210,7 @@ abstract contract B(int[2] windows, W w, pubkey k, AssetId id) {
         ),
         (
             main("1, 2", "3", &message, "70000"),
-            "base 'B' argument 'id.gidx' is 70000, out of the asset id gidx range 0..65535",
+            "base 'B' argument 'id.gidx' is 70000, out of the asset id gidx range 0 to 65535",
         ),
     ] {
         let error = compiled(&main).unwrap_err();

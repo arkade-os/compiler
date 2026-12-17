@@ -1062,7 +1062,7 @@ impl fmt::Display for ValidationError {
                  arrays and structs as a whole)"
             ),
             ValidationError::GidxOutOfRange { value } => {
-                write!(f, "asset id gidx {value} is out of range 0..65535")
+                write!(f, "asset id gidx {value} is out of range 0 to 65535")
             }
             ValidationError::GidxNotConstant { text, error } => {
                 write!(f, "asset id gidx '{text}': {error}")

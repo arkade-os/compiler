@@ -341,7 +341,7 @@ impl fmt::Display for InheritanceError {
             } => write!(
                 f,
                 "base '{base}' argument '{parameter}' is {value}, out of the asset id gidx range \
-                 0..65535"
+                 0 to 65535"
             ),
             InheritanceError::BaseArgumentType {
                 base,
