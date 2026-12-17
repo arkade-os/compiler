@@ -92,6 +92,7 @@ pub(crate) fn lower(program: &Program, file: FileId) -> Result<Module> {
         entry_file: file,
         module: Module::default(),
         functions: HashMap::new(),
+        test: false,
     };
     let Some(contract) = program.files[file].contract else {
         return Ok(context.module);
@@ -107,12 +108,34 @@ pub(crate) fn lower(program: &Program, file: FileId) -> Result<Module> {
     Ok(context.module)
 }
 
+/// Lowers each test of `file`'s contract or library, in declaration order, and each helper they
+/// call, marking the check of each `require`.
+pub(crate) fn lower_tests(program: &Program, file: FileId) -> Result<Module> {
+    let mut context = Context {
+        program,
+        entry_file: file,
+        module: Module::default(),
+        functions: HashMap::new(),
+        test: true,
+    };
+    let Some(contract) = program.files[file].contract else {
+        return Ok(context.module);
+    };
+    let functions = program.children(contract, DefKind::Function);
+    for test in functions.filter(|function| program.tests.contains(function)) {
+        Lowerer::lower_function(&mut context, test, contract, true)?;
+    }
+    Ok(context.module)
+}
+
 struct Context<'a> {
     program: &'a Program,
     entry_file: FileId,
     module: Module,
     /// Each function lowered, by its definition and the contract its calls dispatch in.
     functions: HashMap<(DefId, DefId), FuncId>,
+    /// Whether the functions are tests, whose `require`s mark their checks.
+    test: bool,
 }
 
 /// What lowering tracks the current value of: each local, and whether and with what the
@@ -354,10 +377,12 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 if matches!(self.body.exprs[*condition], Expr::GroupLookup { .. }) =>
             {
                 self.scalar(region, *condition)?;
+                self.assert_last(region);
             }
             Stmt::Require { condition, .. } => {
                 let condition = self.scalar(region, *condition)?;
                 self.check(region, Opcode::Verify, &[condition]);
+                self.assert_last(region);
             }
             Stmt::Let { local, value, .. } => {
                 let value = self.expr(region, *value)?;
@@ -1361,6 +1386,14 @@ impl<'a, 'c> Lowerer<'a, 'c> {
 
     fn check(&mut self, region: RegionId, opcode: Opcode, args: &[ValueId]) {
         self.push(region, InstKind::Op(opcode), args.to_vec(), &[]);
+    }
+
+    /// In a test, marks the `OP_VERIFY` a `require` just added to `region` as its own check.
+    fn assert_last(&mut self, region: RegionId) {
+        let last = self.function.regions[region].insts.last();
+        if let Some(&inst) = last.filter(|_| self.context.test) {
+            self.function.insts[inst].asserts = self.origin;
+        }
     }
 }
 

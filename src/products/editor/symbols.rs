@@ -171,12 +171,32 @@ impl Symbols {
                 names.globals.insert(name, id);
             }
         }
+        let contract = program.files[file].contract;
+        // A test contract also calls its bases' helpers and its libraries' functions, `private`
+        // ones included, qualified by the name this file gives their owner.
+        let tested = contract.filter(|own| program.test_contracts.contains(own));
+        for (local, &owner) in tested
+            .map(|_| &program.files[file].scope)
+            .into_iter()
+            .flatten()
+        {
+            let callable = (program.children(owner, program::DefKind::Function))
+                .filter(|&function| tested.is_some_and(|own| program.test_reaches(own, function)));
+            for function in callable {
+                let def = &program.defs[function];
+                let path = program.files[def.file].path.as_str();
+                let recorded = (self.definitions.iter())
+                    .position(|definition| definition.file == path && definition.span == def.span);
+                if let Some(id) = recorded {
+                    names.globals.insert(format!("{local}.{}", def.name), id);
+                }
+            }
+        }
         let mut collector = Collector {
             symbols: self,
             program,
             file,
         };
-        let contract = program.files[file].contract;
         let owner = contract.map(|def| program.defs[def].name.as_str());
         let children = |kind| {
             contract

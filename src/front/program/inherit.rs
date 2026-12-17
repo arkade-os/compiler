@@ -1,6 +1,6 @@
-//! Abstract contracts: what each contract extends, the members it inherits, and what it binds
-//! each inherited parameter to. A contract refers to an inherited member by its definition, in
-//! the file that wrote it.
+//! Abstract contracts, and the contracts a test contract extends: what each contract extends,
+//! the members it inherits, and what it binds each inherited parameter to. A contract refers to
+//! an inherited member by its definition, in the file that wrote it.
 
 use std::collections::HashMap;
 
@@ -71,13 +71,18 @@ impl Program {
         let ancestry = self.ancestry(owner);
         self.ancestries.insert(owner, ancestry.clone());
         let mut inherited: HashMap<(DefKind, String), DefId> = HashMap::new();
+        // A test contract inherits its bases' helpers and constants, and no spend path.
+        let test = self.test_contracts.contains(&owner);
         for &ancestor in &ancestry[..ancestry.len() - 1] {
             for &member in self.children.get(&ancestor).into_iter().flatten() {
                 let def = &self.defs[member];
+                let spend_path = def.kind == DefKind::Tapscript
+                    || def.kind == DefKind::Function && !self.private.contains(&member);
                 if !matches!(
                     def.kind,
                     DefKind::Function | DefKind::Tapscript | DefKind::Constant
-                ) || self.file_scoped.contains(&member)
+                ) || self.stays_in_file(owner, member)
+                    || test && spend_path
                 {
                     continue;
                 }
@@ -162,6 +167,43 @@ impl Program {
         self.derived.get(&contract)
     }
 
+    /// Whether `contract` can extend `base`: an abstract contract, or for a test contract any
+    /// contract but a test contract.
+    pub(crate) fn extendable(&self, contract: DefId, base: DefId) -> bool {
+        self.abstracts.contains(&base)
+            || self.test_contracts.contains(&contract)
+                && self.defs[base].kind == DefKind::Contract
+                && !self.test_contracts.contains(&base)
+    }
+
+    /// Whether `member`, a function of a contract `contract` extends, stays in its file, so that
+    /// `contract` does not inherit it: a helper [`Program::file_scoped`] holds, or for a test
+    /// contract a private body of a contract that is not abstract and overrides nothing, which a
+    /// test calls qualified by its contract.
+    pub(crate) fn stays_in_file(&self, contract: DefId, member: DefId) -> bool {
+        if self.file_scoped.contains(&member) {
+            return true;
+        }
+        let owner = self.owner(member);
+        self.test_contracts.contains(&contract)
+            && self.defs[member].kind == DefKind::Function
+            && !self.abstracts.contains(&owner)
+            && self.private.contains(&member)
+            && !self.overrides.contains(&member)
+            && self.extends(contract, owner)
+    }
+
+    /// Whether a test contract `contract` may call `function` qualified by its owner though it
+    /// is not an exported static helper: a helper with a body of a contract it extends, or a
+    /// function of a library.
+    pub(crate) fn test_reaches(&self, contract: DefId, function: DefId) -> bool {
+        let owner = self.owner(function);
+        self.test_contracts.contains(&contract)
+            && self.private.contains(&function)
+            && !self.bodiless.contains(&function)
+            && (self.defs[owner].kind == DefKind::Library || self.extends(contract, owner))
+    }
+
     /// The contract or library that declares `member`.
     pub(crate) fn owner(&self, member: DefId) -> DefId {
         let file = &self.files[self.defs[member].file];
@@ -184,7 +226,7 @@ impl Program {
             for base in program.bases.get(&contract).into_iter().flatten() {
                 let base = base
                     .def
-                    .filter(|def| *def != contract && program.abstracts.contains(def));
+                    .filter(|def| *def != contract && program.extendable(contract, *def));
                 if let Some(base) = base {
                     walk(program, base, order);
                 }
@@ -227,11 +269,16 @@ impl Program {
     }
 
     /// The functions of other files that `contract` compiles: those it inherits, then the helpers
-    /// that stay in their files which those call, directly or through one another.
+    /// that stay in their files which those call, directly or through one another, and for a test
+    /// contract which its own functions call, as its tests call its bases' helpers qualified.
     pub(crate) fn inherited_functions(&self, contract: DefId) -> Vec<DefId> {
         let mut functions = self.inherited(contract, DefKind::Function);
+        let own: Vec<_> = match self.test_contracts.contains(&contract) {
+            true => self.children(contract, DefKind::Function).collect(),
+            false => Vec::new(),
+        };
         let mut next = 0;
-        while let Some(&function) = functions.get(next) {
+        while let Some(&function) = own.iter().chain(&functions).nth(next) {
             next += 1;
             let Some((body, _)) = self.bodies.get(&function) else {
                 continue;
@@ -242,7 +289,7 @@ impl Program {
                     ..
                 } = expr
                 {
-                    if self.file_scoped.contains(callee) && !functions.contains(callee) {
+                    if self.stays_in_file(contract, *callee) && !functions.contains(callee) {
                         functions.push(*callee);
                     }
                 }

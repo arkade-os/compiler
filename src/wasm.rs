@@ -109,23 +109,69 @@ pub fn compile_sources_with_diagnostics(
             Err(errors) => diagnostics.extend(errors),
         }
     }
+    serde_json::to_string(&serde_json::json!({
+        "artifact": artifact,
+        "debug": debug,
+        "contracts": contracts,
+        "contractsDebug": contracts_debug,
+        "diagnostics": located(&analysis, &diagnostics),
+    }))
+    .map_err(|e| format!("Serialization error: {e}"))
+}
+
+/// The test artifact of a virtual project, as `compile_sources_with_diagnostics` compiles a
+/// contract: a JSON object with `artifact`, the test artifact as a JSON string or `null` on any
+/// error, `contracts`, a JSON array of the artifacts of the contracts its tests instantiate,
+/// compiled with `optimize`, and `diagnostics`. Tests always compile unoptimized.
+#[wasm_bindgen]
+pub fn compile_tests_with_diagnostics(
+    entry: &str,
+    files: &str,
+    optimize: Option<bool>,
+) -> Result<String, String> {
+    let files: BTreeMap<String, String> =
+        serde_json::from_str(files).map_err(|e| format!("Invalid source files: {e}"))?;
+    let options = crate::CompileOptions {
+        optimize: optimize.unwrap_or(true),
+    };
+    let analysis = pipeline::analyze(entry, &files, false);
+    let mut diagnostics = analysis.diagnostics();
+    let (mut artifact, mut contracts) = (None, None);
+    let failed = diagnostics
+        .iter()
+        .any(|d| d.severity == crate::Severity::Error);
+    if !failed && analysis.contract().is_some() {
+        match analysis.compile_tests_with(options, &Default::default()) {
+            Ok((output, children)) => {
+                let serialized = |e| format!("Serialization error: {e}");
+                artifact = Some(serde_json::to_string_pretty(&output).map_err(serialized)?);
+                contracts = Some(serde_json::to_string_pretty(&children).map_err(serialized)?);
+            }
+            Err(errors) => diagnostics.extend(errors),
+        }
+    }
+    serde_json::to_string(&serde_json::json!({
+        "artifact": artifact,
+        "contracts": contracts,
+        "diagnostics": located(&analysis, &diagnostics),
+    }))
+    .map_err(|e| format!("Serialization error: {e}"))
+}
+
+/// `diagnostics` as JSON, each located in its file's text.
+fn located(
+    analysis: &crate::Analysis,
+    diagnostics: &[crate::Diagnostic],
+) -> Vec<serde_json::Value> {
     let mut index = HashMap::new();
-    let diagnostics: Vec<_> = diagnostics
+    diagnostics
         .iter()
         .map(|d| {
             let source = analysis.source(&d.file);
             let lines = source.map(|s| &*index.entry(&d.file).or_insert_with(|| Lines::new(s)));
             diagnostics::to_json_in(d, lines)
         })
-        .collect();
-    serde_json::to_string(&serde_json::json!({
-        "artifact": artifact,
-        "debug": debug,
-        "contracts": contracts,
-        "contractsDebug": contracts_debug,
-        "diagnostics": diagnostics,
-    }))
-    .map_err(|e| format!("Serialization error: {e}"))
+        .collect()
 }
 
 /// The diagnostics of a virtual project, in the form `compile_sources_with_diagnostics` gives
@@ -139,16 +185,7 @@ pub fn check_sources(entry: &str, files: &str, optimize: Option<bool>) -> Result
         optimize: optimize.unwrap_or(true),
     };
     let analysis = pipeline::analyze(entry, &files, false);
-    let mut index = HashMap::new();
-    let diagnostics: Vec<_> = analysis
-        .check(options)
-        .iter()
-        .map(|d| {
-            let source = analysis.source(&d.file);
-            let lines = source.map(|s| &*index.entry(&d.file).or_insert_with(|| Lines::new(s)));
-            diagnostics::to_json_in(d, lines)
-        })
-        .collect();
+    let diagnostics = located(&analysis, &analysis.check(options));
     serde_json::to_string(&diagnostics).map_err(|e| format!("Serialization error: {e}"))
 }
 

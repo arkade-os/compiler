@@ -164,7 +164,11 @@ impl<'a> Facts<'a> {
         };
         scheduler.insts(body, &mut out)?;
         let mut endings = Vec::new();
-        for end_on_check in [true, false] {
+        let endings_tried = match strategy.verify_last {
+            true => &[false][..],
+            false => &[true, false],
+        };
+        for &end_on_check in endings_tried {
             let mut ending = scheduler.clone();
             let mut block = Block::new();
             if ending.finish(last, end_on_check, &mut block)? {
@@ -314,6 +318,7 @@ impl<'a> Scheduler<'a> {
                 } else {
                     self.operands(&args, out)?;
                 }
+                out.extend(inst.asserts.map(Item::Assert));
                 out.push(Item::Op(*opcode));
                 let operand = self.stack.len() - inst.args.len();
                 let kept = match opcode {
@@ -424,7 +429,7 @@ pub(crate) fn size(block: &[Item]) -> usize {
         .map(|item| match item {
             Item::Push(push) => push_bytes(push),
             Item::Op(_) => 1,
-            Item::Loc(_) => 0,
+            Item::Loc(_) | Item::Assert(_) => 0,
             Item::GroupInput { field } => size(&super::expand_group_input(*field)),
             Item::If { then, otherwise } => {
                 let otherwise = match otherwise.is_empty() {

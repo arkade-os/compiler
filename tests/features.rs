@@ -73,6 +73,8 @@ mod threshold_multisig;
 mod tx_introspection;
 #[path = "features/type_system.rs"]
 mod type_system;
+#[path = "features/unit_tests.rs"]
+mod unit_tests;
 #[path = "features/validation_error.rs"]
 mod validation_error;
 

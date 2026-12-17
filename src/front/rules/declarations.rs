@@ -245,7 +245,7 @@ impl<'a> Declarations<'a> {
         if require_entrypoint && self.owner.is_none() {
             issues.push(ValidationError::EmptyContractName.into());
         }
-        let private = &self.program.private;
+        let (private, tests) = (&self.program.private, &self.program.tests);
         let inherited = |kind| self.owner.map(|owner| self.program.inherited(owner, kind));
         let mut members = [DefKind::Function, DefKind::Tapscript]
             .into_iter()
@@ -253,8 +253,9 @@ impl<'a> Declarations<'a> {
                 self.members(kind)
                     .chain(inherited(kind).into_iter().flatten())
             });
-        // A tapscript is never private.
-        if require_entrypoint && !members.any(|member| !private.contains(&member)) {
+        // A tapscript is never private, and a test is no spend path.
+        let spend_path = |member| !private.contains(&member) && !tests.contains(&member);
+        if require_entrypoint && !members.any(spend_path) {
             // A file with no contract has no name to locate this at.
             issues.push(ValidationIssue {
                 span: self.owner.map(|owner| self.span(owner)),

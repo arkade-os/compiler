@@ -231,7 +231,11 @@ impl Scope<'_> {
                 let function = program.member(target, DefKind::Function, member);
                 let function =
                     function.ok_or_else(|| LoadError::UnknownFunction { name: name.clone() })?;
-                if !program.statics.contains(&function) {
+                // A test contract reaches the helpers of the contracts it extends and of libraries.
+                let tested = self
+                    .owner
+                    .is_some_and(|o| program.test_reaches(o, function));
+                if !program.statics.contains(&function) && !tested {
                     return Err(LoadError::NotStaticFunction { name: name.clone() });
                 }
                 // Within its own contract, a qualified call would name a body that a contract
@@ -241,7 +245,7 @@ impl Scope<'_> {
                     return Err(LoadError::QualifiedVirtualCall { name, member });
                 }
                 // Static but unexported is reachable only for a library's private helpers.
-                if !program.exported.contains(&function) && Some(target) != self.owner {
+                if !program.exported.contains(&function) && Some(target) != self.owner && !tested {
                     return Err(LoadError::PrivateLibraryFunction { name: name.clone() });
                 }
             }
@@ -272,6 +276,9 @@ impl Scope<'_> {
                 }
                 if program.abstracts.contains(&target) {
                     return Err(LoadError::AbstractInstantiated { name: name.clone() });
+                }
+                if program.test_contracts.contains(&target) {
+                    return Err(LoadError::TestContractInstantiated { name: name.clone() });
                 }
                 if Some(target) == self.owner {
                     return Err(LoadError::SelfInstantiation { name: name.clone() });

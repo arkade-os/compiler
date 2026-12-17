@@ -34,13 +34,16 @@ struct_definition = {
 
 struct_field = { data_type ~ identifier ~ ";" }
 
-// Contract definition. `is A, B(args)` extends abstract contracts; a base listed with arguments
-// is bound to them.
+// Contract definition. `is A, B(args)` extends abstract contracts, or for a test contract any
+// contract; a base listed with arguments is bound to them.
 abstract_keyword = @{ "abstract" ~ !(ASCII_ALPHANUMERIC | "_") }
 contract_keyword = @{ "contract" ~ !(ASCII_ALPHANUMERIC | "_") }
 is_keyword = @{ "is" ~ !(ASCII_ALPHANUMERIC | "_") }
+// `test` is a keyword only where it starts a contract or function declaration, so a function or
+// binding may still be named `test`.
+test_keyword = @{ "test" ~ !(ASCII_ALPHANUMERIC | "_") }
 contract = {
-    abstract_keyword? ~ &contract_keyword ~ "contract" ~ identifier ~
+    (abstract_keyword | test_keyword)? ~ &contract_keyword ~ "contract" ~ identifier ~
     "(" ~ param_list ~ ")" ~
     (&is_keyword ~ "is" ~ base ~ ("," ~ base)* ~ ","?)? ~
     "{" ~ (const_decl | attribute* ~ function)* ~ "}"
@@ -66,11 +69,12 @@ parameter = { data_type ~ identifier }
 array_size = @{ !"0" ~ number_literal | qualified_name }
 data_type = { identifier ~ ("[" ~ array_size ~ "]")* }
 
-// A function without a modifier is public. `virtual` and `override` come first, in that order;
-// `override(A, B)` names the bases it overrides from. Tapscript declarations have no return type.
-// A function declared without a body ends in `;`.
+// A function without a modifier is public. `test` marks a test, which the parser refuses with any
+// other modifier. `virtual` and `override` come next, in that order; `override(A, B)` names the
+// bases it overrides from. Tapscript declarations have no return type. A function declared
+// without a body ends in `;`.
 function = {
-    virtual_keyword? ~ (override_keyword ~ override_list?)? ~ function_visibility? ~
+    test_keyword? ~ virtual_keyword? ~ (override_keyword ~ override_list?)? ~ function_visibility? ~
     &function_keyword ~ "function" ~ identifier ~
     "(" ~ param_list ~ ")" ~
     ( &tapscript_keyword ~ "tapscript" ~ tapscript_block

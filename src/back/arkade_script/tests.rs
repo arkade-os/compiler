@@ -690,6 +690,7 @@ fn an_unused_result_is_dropped_in_an_arm_that_took_from_its_stack() {
             repush: bits & 8 != 0,
             greedy: false,
             slots: true,
+            verify_last: false,
         };
         let block = schedule(spend(&module), strategy, &size_after_peephole).expect("schedules");
         validate(spend(&module), &block).expect("validates");

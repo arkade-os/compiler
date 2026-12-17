@@ -56,6 +56,15 @@ pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Sc
     Ok(Script { block, peak })
 }
 
+/// A test's Arkade Script, checked against `function`: the order that follows the source, each
+/// `require` with its own `OP_VERIFY` and `OP_1` at the end.
+pub(crate) fn compile_test(function: &Function) -> Result<Script, String> {
+    let block =
+        stack_layout::schedule(function, stack_layout::Strategy::TEST, &size_after_peephole)?;
+    let peak = validation::checked_peak(function, &block)?;
+    Ok(Script { block, peak })
+}
+
 /// The shortest block after peephole that the validator accepts, peepholed, or [`OVERFLOW`] if
 /// every order overflows.
 pub(crate) fn cheapest(function: &Function, repush: bool) -> Result<Block, String> {

@@ -79,6 +79,10 @@ pub(crate) enum LoadError {
     ImportTooDeep,
     LibraryEntry,
     AbstractEntry,
+    TestContractEntry,
+    TestContractImported {
+        import: String,
+    },
     DependencyFails {
         name: String,
         message: String,
@@ -143,6 +147,9 @@ pub(crate) enum LoadError {
         name: String,
     },
     AbstractInstantiated {
+        name: String,
+    },
+    TestContractInstantiated {
         name: String,
     },
     SelfInstantiation {
@@ -218,6 +225,14 @@ impl fmt::Display for LoadError {
             }
             LoadError::AbstractEntry => f.write_str(
                 "entry file must declare a contract, not an abstract contract, which is only extended",
+            ),
+            LoadError::TestContractEntry => f.write_str(
+                "entry file declares a test contract, which compiles only into a test artifact, with \
+                 `--tests`, `compile_tests` or `compileTests`",
+            ),
+            LoadError::TestContractImported { import } => write!(
+                f,
+                "'{import}' declares a test contract, which only a test contract can import"
             ),
             LoadError::DependencyFails { name, message } => {
                 write!(f, "contract '{name}' does not compile on its own: {message}")
@@ -310,6 +325,9 @@ impl fmt::Display for LoadError {
                 f,
                 "abstract contract '{name}' cannot be instantiated; instantiate a contract that extends it"
             ),
+            LoadError::TestContractInstantiated { name } => {
+                write!(f, "test contract '{name}' cannot be instantiated")
+            }
             LoadError::SelfInstantiation { name } => write!(
                 f,
                 "contract '{name}' cannot instantiate itself, since its address would depend on itself; to keep funds in this contract, compare against the input's own script, e.g. `tx.outputs[0].script == tx.input.current.script`"
@@ -682,6 +700,19 @@ fn load(
             }
         }
         let parsed = parser::build_ast(pairs, &constants);
+        // Only a test contract reaches a test contract, so no test enters what a contract compiles.
+        if parsed.as_ref().is_ok_and(|contract| !contract.is_test) {
+            let test = |d: &&String| loaded.modules.get(*d).is_some_and(|m| m.contract.is_test);
+            if let Some(dependency) = dependencies.iter().find(test) {
+                let (import, span) = &spelled[dependency];
+                let error = LoadError::TestContractImported {
+                    import: import.clone(),
+                };
+                failed.get_or_insert_with(|| {
+                    locate(path, source, Error::from(error).at(*span), None)
+                });
+            }
+        }
         // The HIR evaluates constants itself, so it takes the AST before they are folded.
         let hir_file = parsed.as_ref().ok().map(|contract| {
             collected.program.add(&program::SourceFile {
@@ -805,6 +836,13 @@ fn load(
             return Err(error.into());
         }
         let mut seen: HashSet<_> = contract.structs.iter().map(|s| s.name.clone()).collect();
+        let program = &collected.program;
+        let bases: HashSet<&String> = (extending.filter(|_| contract.is_test))
+            .map(|owner| program.ancestry(owner))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|base| &program.files[program.defs[base].file].path)
+            .collect();
         let mut helpers = BTreeMap::new();
         for dependency in &dependencies {
             let imported = &loaded.modules[dependency].contract;
@@ -822,9 +860,14 @@ fn load(
             }
             let owner = renames.get(&imported.name).unwrap_or(&imported.name);
             // The helpers it inherits are its own to an importer, and run what it resolves the
-            // names they call to.
+            // names they call to. A test contract also calls the private helpers of the contracts
+            // it extends.
             let merged = loaded.modules[dependency].merged.as_ref();
-            for function in (merged.unwrap_or(imported).functions.iter()).filter(|f| f.is_static) {
+            let base = bases.contains(dependency);
+            let lent = |f: &&ast::Function| {
+                f.is_static || base && f.is_private && f.has_body && f.origin.is_none()
+            };
+            for function in (merged.unwrap_or(imported).functions.iter()).filter(lent) {
                 let mut function = function.clone();
                 function.origin = None;
                 rename_function(&mut function, renames)?;
@@ -857,7 +900,8 @@ fn load(
         if let Some(owner) = extending.filter(|_| !contract.is_abstract) {
             instance::inherit(&mut contract, &collected.program, owner, loaded, &locals)?;
         }
-        let require_entrypoint = path == entry && !contract.is_library && !contract.is_abstract;
+        let require_entrypoint =
+            path == entry && !contract.is_library && !contract.is_abstract && !contract.is_test;
         let checked = (&collected.program, hir_file);
         let prepared = check::check_module(&mut contract, checked, require_entrypoint, path);
         // ponytail: a local typed by a stand-in, such as `let made = S.mk(a);`, keeps the stand-in

@@ -73,7 +73,10 @@ fn entries(file: &program::File) -> (Vec<Entry>, Vec<Finding>) {
             end: declaration.end,
         };
         for attribute in attributes {
-            let kind = Kind::from_name(&attribute.name).expect("validated attribute");
+            // `@fails` sets no lint level.
+            let Some(kind) = Kind::from_name(&attribute.name) else {
+                continue;
+            };
             for arg in &attribute.args {
                 let AttributeArg::Name(name, name_span) = arg else {
                     continue;

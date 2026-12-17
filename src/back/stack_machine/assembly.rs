@@ -38,10 +38,18 @@ pub(crate) fn ops(block: &[Item]) -> Vec<(Op, Origin)> {
     asm.ops
 }
 
+/// The index in [`ops`] of each test assertion's check, with its `require`'s statement.
+pub(crate) fn asserts(block: &[Item]) -> Vec<(usize, (FileId, Span))> {
+    let mut asm = Asm::default();
+    asm.block(block);
+    asm.asserts
+}
+
 #[derive(Default)]
 struct Asm {
     ops: Vec<(Op, Origin)>,
     at: Origin,
+    asserts: Vec<(usize, (FileId, Span))>,
 }
 
 impl Asm {
@@ -72,6 +80,7 @@ impl Asm {
                 }),
                 Item::Op(opcode) => self.op(*opcode),
                 Item::Loc(origin) => self.at = *origin,
+                Item::Assert(statement) => self.asserts.push((self.ops.len(), *statement)),
                 Item::GroupInput { field } => self.block(&expand_group_input(*field)),
                 Item::If { then, otherwise } => {
                     let at = self.at;

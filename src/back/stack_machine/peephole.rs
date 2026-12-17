@@ -85,7 +85,7 @@ fn rewrite(block: Block, rules: &Index) -> Block {
                 then: rewrite(then, rules),
                 otherwise: rewrite(otherwise, rules),
             },
-            Item::Loc(_) => {
+            Item::Loc(_) | Item::Assert(_) => {
                 marks.push((optimized.len(), item));
                 continue;
             }
@@ -144,7 +144,7 @@ fn rewritten(block: &[Item], rules: &Index) -> Vec<Token> {
     for item in block {
         let opcode = opcode_of(item);
         let bytes = match item {
-            Item::Loc(_) => continue,
+            Item::Loc(_) | Item::Assert(_) => continue,
             // `size` counts `OP_ELSE` only for an arm that keeps an item.
             Item::If { then, otherwise } => {
                 let otherwise = rewritten(otherwise, rules);

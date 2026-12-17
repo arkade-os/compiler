@@ -18,6 +18,7 @@ arkadec contract.ark                     # writes contract.json in the current d
 arkadec contract.ark -o out.json
 arkadec contract.ark --out-dir build     # writes build/<ContractName>.json for it and each contract it instantiates
 arkadec contract.ark --check             # diagnostics only, no artifact
+arkadec vault.t.ark --tests              # writes <ContractName>.tests.json with the file's unit tests
 ```
 
 | Option | Effect |
@@ -30,6 +31,7 @@ arkadec contract.ark --check             # diagnostics only, no artifact
 | `--check --json` | Prints the same diagnostics as a JSON array |
 | `--debug` | Also writes `<name>.debug.json` with Arkade Script source maps; see [Debug file](artifact.md#debug-file) |
 | `--report` | Prints each Arkade Script's bytes, stack peak and opcode execution counts; see [Script report](#script-report) |
+| `--tests` | Writes the [test artifact](artifact.md#test-artifact) with the file's [unit tests](language/testing.md), `<ContractName>.tests.json`, instead of the artifact; see [Tests](#tests) |
 | `--allow`, `--warn`, `--deny <lint>` | Set lint levels; see [Lints](lints.md#from-the-command-line) |
 | `--explain [<id>]` | Prints what a lint or an error code (`unknown-name`, `unknown-function`) reports, why it matters and how to fix it; with no id, lists every lint, with its category and default level, and every error code |
 | `--builtins` | Prints every builtin and `tx`/`this` member, with its signature and docs, as JSON |
@@ -51,6 +53,14 @@ A contract that uses `new Child(...)` pins the child's `codeHash` in its `contra
 - Each child's artifact is the one compiling its own file with the same `--include-path` folders writes: it has the `codeHash` its parent pins, and its `source` holds only the files it reaches, a file found under an include path under its path from that folder and the others below their common folder. When that would give two files one path, so that compiling the child's file on its own fails, the child keeps the paths those files have in the entry's `source` instead.
 - `<dir>` must exist. Files of those names are overwritten, and other files in `<dir>` are left alone. When two different contracts would be written to one file, because they declare the same name, as two packages' `Vault` imported as `AVault` and `BVault` do, or names that differ only in case, which a case-insensitive filesystem treats as one, `arkadec` fails before writing anything. It also fails when a contract has a name Windows reserves for a device, such as `CON`, `NUL` or `COM1`, on every platform, since Windows would open the device instead of writing the file.
 - `--out-dir` cannot be combined with `-o` or `--check`. Without `--out-dir`, `arkadec` writes only the entry.
+
+## Tests
+
+`arkadec <file> --tests` compiles the [unit tests](language/testing.md) the file declares, in a contract, a library or a test contract, and writes the [test artifact](artifact.md#test-artifact) to `<ContractName>.tests.json`, or to the path `-o` gives. A contract, library or test contract file with no tests, or an abstract contract, writes one with an empty `tests`; a file of structs alone is an error.
+
+- Test scripts are never optimized. `--no-optimize` applies only to the contracts the tests instantiate, whose artifacts `--out-dir` writes beside `<ContractName>.tests.json`, each the one compiling its own file with the same options writes. Write test outputs to a directory of their own when a production build there used other options, since a child of the same name is overwritten.
+- It takes `--include-path` and the lint flags, and cannot be combined with `--check`, `--debug` or `--report`. `--check` checks a file's tests as source but does not compile their scripts, so only `--tests` reports what code generation finds in them.
+- A test contract compiles only with `--tests`; without it, compiling one is an error that names the flag.
 
 ## Packages
 

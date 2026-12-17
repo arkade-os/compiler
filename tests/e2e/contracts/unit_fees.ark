@@ -1,0 +1,22 @@
+library Fees {
+    const int BASIS = 10000;
+
+    function calculate(int amount, int bps) int {
+        checkRate(bps);
+        return amount * bps / BASIS;
+    }
+
+    private function checkRate(int bps) {
+        require(bps >= 0, "negative rate");
+        require(bps <= BASIS, "rate above basis");
+    }
+
+    test function calculates_half() {
+        require(calculate(100, 5000) == 50);
+    }
+
+    @fails("rate above basis")
+    test function rejects_rate_above_basis() {
+        checkRate(BASIS + 1);
+    }
+}

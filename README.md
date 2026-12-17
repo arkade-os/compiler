@@ -80,6 +80,7 @@ arkadec contract.ark                     # writes contract.json
 | [Expressions](docs/language/expressions.md) | Operators, precedence, and when evaluation fails |
 | [Built-ins](docs/language/builtins.md) | Signatures, hashes, time, introspection, assets, bytes, curves |
 | [Tapscript functions](docs/language/tapscript.md) | Leaf shape, keys, and binding leaves to Arkade Script functions |
+| [Unit tests](docs/language/testing.md) | Test functions, test contracts, `@fails`, and what a test runner supplies |
 
 ### Contributing
 

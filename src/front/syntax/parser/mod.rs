@@ -528,6 +528,7 @@ pub(crate) fn build_ast(pairs: Pairs<Rule>, constants: &[Constant]) -> Result<Co
         span: Default::default(),
         is_library: false,
         is_abstract: false,
+        is_test: false,
         bases: Vec::new(),
         structs: Vec::new(),
         parameters: Vec::new(),
@@ -631,9 +632,11 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Error
     contract.is_library = pair.as_rule() == Rule::library;
     contract.declaration = pair.as_span().into();
     let mut inner_pairs = pair.into_inner().peekable();
-    contract.is_abstract = inner_pairs
-        .next_if(|p| p.as_rule() == Rule::abstract_keyword)
-        .is_some();
+    let modifier = inner_pairs
+        .next_if(|p| matches!(p.as_rule(), Rule::abstract_keyword | Rule::test_keyword))
+        .map(|p| p.as_rule());
+    contract.is_abstract = modifier == Some(Rule::abstract_keyword);
+    contract.is_test = modifier == Some(Rule::test_keyword);
 
     let name = inner_pairs.next().ok_or(ParseError::Missing {
         part: "contract name",
@@ -698,8 +701,19 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Error
         let attributes = mem::take(&mut attributes);
         if tapscript::function_pair_is_tapscript(&func_pair) {
             let span = func_pair.as_span().into();
-            if contract.is_library {
-                return Err(Error::from(ParseError::LibraryTapscript).at(span));
+            let error = if contract.is_library {
+                Some(ParseError::LibraryTapscript)
+            } else if func_pair.clone().into_inner().next().map(|p| p.as_rule())
+                == Some(Rule::test_keyword)
+            {
+                Some(ParseError::TestTapscript)
+            } else if contract.is_test {
+                Some(ParseError::TestContractTapscript)
+            } else {
+                None
+            };
+            if let Some(error) = error {
+                return Err(Error::from(error).at(span));
             }
             let ts = tapscript::parse_named_tapscript(func_pair).map_err(|error| error.at(span))?;
             check_declaration(
@@ -716,6 +730,17 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Error
                 .push(NamedTapscript { attributes, ..ts });
         } else {
             let func = parse_function(func_pair, contract.is_library)?;
+            let error = if func.is_test && contract.is_abstract {
+                Some(ParseError::TestInAbstract)
+            } else if contract.is_test && !func.is_test && !func.is_private {
+                let name = func.name.clone();
+                Some(ParseError::TestContractSpendPath { name })
+            } else {
+                None
+            };
+            if let Some(error) = error {
+                return Err(Error::from(error).at(func.span));
+            }
             check_declaration(
                 contract,
                 &func.name,
@@ -780,21 +805,29 @@ fn parse_const_decl(pair: Pair<Rule>) -> Result<Constant> {
 fn parse_function(pair: Pair<Rule>, is_library: bool) -> Result<Function, Error> {
     let declaration = pair.as_span().into();
     let mut inner = pair.into_inner().peekable();
-    let is_virtual = inner
-        .next_if(|p| p.as_rule() == Rule::virtual_keyword)
+    let is_test = inner
+        .next_if(|p| p.as_rule() == Rule::test_keyword)
         .is_some();
-    let is_override = inner
-        .next_if(|p| p.as_rule() == Rule::override_keyword)
-        .is_some();
+    let virtual_keyword = inner.next_if(|p| p.as_rule() == Rule::virtual_keyword);
+    let is_virtual = virtual_keyword.is_some();
+    let override_keyword = inner.next_if(|p| p.as_rule() == Rule::override_keyword);
+    let is_override = override_keyword.is_some();
     let override_list = parse_override_list(&mut inner);
     let modifier = inner.next_if(|p| p.as_rule() == Rule::function_visibility);
     let visibility = modifier.as_ref().map_or("", |p| p.as_str());
+    let refused = [&virtual_keyword, &override_keyword, &modifier];
+    if let Some(keyword) = refused.into_iter().flatten().next().filter(|_| is_test) {
+        let modifier = keyword.as_str().to_string();
+        let error = ParseError::TestModifier { modifier };
+        return Err(Error::from(error).at(keyword.as_span().into()));
+    }
     if is_library && visibility == "static" {
         let span = modifier.expect("static modifier").as_span().into();
         return Err(Error::from(ParseError::StaticLibraryFunction).at(span));
     }
-    let is_static = is_library || visibility == "static";
-    let is_private = is_library || !visibility.is_empty();
+    // A test is neither a library function nor a helper, wherever it is declared.
+    let is_static = !is_test && (is_library || visibility == "static");
+    let is_private = !is_test && (is_library || !visibility.is_empty());
     let is_exported = is_static && visibility != "private";
     let name = inner.next().ok_or(ParseError::Missing {
         part: "function name",
@@ -808,7 +841,12 @@ fn parse_function(pair: Pair<Rule>, is_library: bool) -> Result<Function, Error>
         part: "parameter list",
     })?)?;
     let return_type = if inner.peek().is_some_and(|p| p.as_rule() == Rule::data_type) {
-        Some(parse_data_type(inner.next().expect("return type")))
+        let ty = inner.next().expect("return type");
+        if is_test {
+            let error = ParseError::TestReturnType { name: name.clone() };
+            return Err(Error::from(error).at(ty.as_span().into()));
+        }
+        Some(parse_data_type(ty))
     } else {
         None
     };
@@ -826,6 +864,7 @@ fn parse_function(pair: Pair<Rule>, is_library: bool) -> Result<Function, Error>
         is_private,
         is_static,
         is_exported,
+        is_test,
         return_type,
         attributes: Vec::new(),
         has_body,
@@ -2650,6 +2689,107 @@ contract Demo(pubkey first, pubkey second) {{
                 error.to_string().contains("Parse error"),
                 "{source}: {error}"
             );
+        }
+    }
+
+    #[test]
+    fn test_marks_functions_and_contracts_only_before_their_keyword() {
+        let contract = parse(
+            r#"library Fees {
+                function test(int a) int { return a; }
+                private function check(int test) { require(test >= 0, "negative"); }
+                @fails("negative")
+                test function rejects() { check(-1); }
+                test function takes(int a, int b) { require(a <= b || test(a) > 0); }
+            }"#,
+        )
+        .unwrap();
+        let functions: Vec<_> = (contract.functions.iter())
+            .map(|f| (f.name.as_str(), f.is_test, f.is_private, f.is_static))
+            .collect();
+        assert_eq!(
+            functions,
+            [
+                ("test", false, true, true),
+                ("check", false, true, true),
+                ("rejects", true, false, false),
+                ("takes", true, false, false),
+            ]
+        );
+        assert_eq!(contract.functions[2].attributes[0].name, "fails");
+        assert_eq!(contract.functions[3].parameters.len(), 2);
+
+        let contract = parse(
+            "test contract VaultTest() is Vault(5, 3) {
+                const int ONE = 1;
+                private function helper() int { return ONE; }
+                static function twice(int a) int { return a * 2; }
+                test function bumps() { require(helper() == 1); }
+            }",
+        )
+        .unwrap();
+        assert!(contract.is_test && !contract.is_abstract && !contract.is_library);
+        assert_eq!(contract.bases.len(), 1);
+        // A contract named `test`, and `testing` before `contract`, are not the modifier.
+        assert!(
+            !parse("contract test() { function f() { require(true); } }")
+                .unwrap()
+                .is_test
+        );
+        assert!(parse("testing contract C() { function f() { require(true); } }").is_err());
+        assert!(parse("contract C() { testfunction f() { require(true); } }").is_err());
+    }
+
+    #[test]
+    fn test_functions_and_contracts_refuse_other_members_and_modifiers() {
+        for (source, message) in [
+            (
+                "contract C() { test private function t() { require(true); } }",
+                "a test function cannot be `private`",
+            ),
+            (
+                "contract C() { test static function t() { require(true); } }",
+                "a test function cannot be `static`",
+            ),
+            (
+                "abstract contract C() { test virtual function t() { require(true); } }",
+                "a test function cannot be `virtual`",
+            ),
+            (
+                "contract C() { test override function t() { require(true); } }",
+                "a test function cannot be `override`",
+            ),
+            (
+                "contract C() { test function t() int { return 1; } }",
+                "test function 't' cannot declare a return type",
+            ),
+            (
+                "contract C(pubkey k) { test function t(signature s) tapscript { require(checkSig(s, k)); } }",
+                "so it cannot be a tapscript",
+            ),
+            (
+                "abstract contract C() { test function t() { require(true); } }",
+                "an abstract contract cannot declare a test function",
+            ),
+            (
+                "test contract T() { function spend() { require(true); } }",
+                "a test contract declares no Arkade Script function",
+            ),
+            (
+                "test contract T(pubkey k) { function leaf(signature s) tapscript { require(checkSig(s, k)); } }",
+                "a test contract cannot declare a tapscript function",
+            ),
+        ] {
+            let error = parse(source).unwrap_err().to_string();
+            assert!(error.contains(message), "{source}: {error}");
+        }
+        for source in [
+            "test abstract contract C() { function f() { require(true); } }",
+            "abstract test contract C() { function f() { require(true); } }",
+            "contract C() { private test function t() { require(true); } }",
+            "test library L { function f() { require(true); } }",
+        ] {
+            assert!(parse(source).is_err(), "{source}");
         }
     }
 }

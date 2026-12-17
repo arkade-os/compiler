@@ -93,6 +93,18 @@ pub(crate) enum ParseError {
         name: String,
     },
     VirtualOutsideAbstract,
+    TestModifier {
+        modifier: String,
+    },
+    TestTapscript,
+    TestReturnType {
+        name: String,
+    },
+    TestInAbstract,
+    TestContractSpendPath {
+        name: String,
+    },
+    TestContractTapscript,
     RangeLoopVariables,
     RangeLoopNotRange,
     CallStatement {
@@ -256,6 +268,27 @@ impl fmt::Display for ParseError {
             }
             ParseError::VirtualOutsideAbstract => {
                 f.write_str("only an abstract contract can mark a function `virtual`")
+            }
+            ParseError::TestModifier { modifier } => {
+                write!(f, "a test function cannot be `{modifier}`")
+            }
+            ParseError::TestTapscript => f.write_str(
+                "a test function compiles to an Arkade Script only, so it cannot be a tapscript",
+            ),
+            ParseError::TestReturnType { name } => {
+                write!(f, "test function '{name}' cannot declare a return type")
+            }
+            ParseError::TestInAbstract => f.write_str(
+                "an abstract contract cannot declare a test function; test its helpers from a \
+                 `test contract` that extends it",
+            ),
+            ParseError::TestContractSpendPath { name } => write!(
+                f,
+                "a test contract declares no Arkade Script function; mark '{name}' `test`, \
+                 `private` or `static`"
+            ),
+            ParseError::TestContractTapscript => {
+                f.write_str("a test contract cannot declare a tapscript function")
             }
             ParseError::RangeLoopVariables => {
                 f.write_str("a range binds one loop variable, as in `for (i) in 0..N`")
