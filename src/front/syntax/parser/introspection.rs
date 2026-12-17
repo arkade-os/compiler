@@ -61,10 +61,8 @@ pub(crate) fn parse_tx_chain(
     let start = tx.span.start;
     let (kind, end, rest) = match suffixes {
         [] | [Index(..), ..] => return expr::apply_suffixes(tx, false, suffixes),
-        [Field("proof", _), Call(member @ ("field" | "has"), args, end, _), rest @ ..]
-            if args.len() == 1 =>
-        {
-            let path = Box::new(parse_proof_path(&args[0])?);
+        [Field("proof", _), Call(member @ ("field" | "has"), args, end, _), rest @ ..] => {
+            let path = Box::new(parse_proof_path(one_argument("tx.proof", member, args)?)?);
             let presence_only = *member == "has";
             (
                 ExprKind::IntentInspect {
@@ -77,11 +75,10 @@ pub(crate) fn parse_tx_chain(
         }
         // `.packet.has(type)` reads the presence flag instead of the bytes.
         [Field("packet", _), Call(method @ "has", args, end, _), rest @ ..]
-        | [Call(method @ "packet", args, end, _), rest @ ..]
-            if args.len() == 1 =>
-        {
-            let packet_type = operand(&args[0])?;
+        | [Call(method @ "packet", args, end, _), rest @ ..] => {
             let presence_only = *method == "has";
+            let owner = if presence_only { "tx.packet" } else { "tx" };
+            let packet_type = operand(one_argument(owner, method, args)?)?;
             (
                 ExprKind::PacketInspect {
                     packet_type,
@@ -92,11 +89,16 @@ pub(crate) fn parse_tx_chain(
             )
         }
         [Field("inputs", _), Index(index, _), Field("packet", _), Call(method @ "has", args, end, _), rest @ ..]
-        | [Field("inputs", _), Index(index, _), Call(method @ "packet", args, end, _), rest @ ..]
-            if args.len() == 1 =>
+        | [Field("inputs", _), Index(index, _), Call(method @ "packet", args, end, _), rest @ ..] =>
         {
-            let (index, packet_type) = (operand(index)?, operand(&args[0])?);
             let presence_only = *method == "has";
+            let owner = if presence_only {
+                "tx.inputs[].packet"
+            } else {
+                "tx.inputs[]"
+            };
+            let index = operand(index)?;
+            let packet_type = operand(one_argument(owner, method, args)?)?;
             (
                 ExprKind::InputPacketInspect {
                     index,
@@ -154,14 +156,14 @@ pub(crate) fn parse_tx_chain(
             (current_input(property, Span { start, end }).kind, end, rest)
         }
         [Field("assetGroups", end), rest @ ..] => match rest {
-            [Call("has", args, end, _), rest @ ..] if args.len() == 1 => {
-                let asset_id = operand(&args[0])?;
+            [Call("has", args, end, _), rest @ ..] => {
+                let asset_id = operand(one_argument("tx.assetGroups", "has", args)?)?;
                 (ExprKind::GroupHas { asset_id }, *end, rest)
             }
             [Field("length", end), rest @ ..] => (ExprKind::AssetGroupsLength, *end, rest),
-            [Call("lookup", args, end, _), members @ ..] if args.len() == 1 => {
+            [Call("lookup", args, end, _), members @ ..] => {
                 let kind = ExprKind::GroupLookup {
-                    asset_id: operand(&args[0])?,
+                    asset_id: operand(one_argument("tx.assetGroups", "lookup", args)?)?,
                 };
                 let group = Expression::new(kind, Span { start, end: *end });
                 match group_member(group, members)? {
@@ -230,10 +232,8 @@ fn asset_member<'s, 'a>(
             (kind, end, rest)
         }
         [Field("length", end), rest @ ..] => (ExprKind::AssetCount { source, index }, *end, rest),
-        [Call(method @ ("has" | "lookup" | "tryLookup"), args, end, _), rest @ ..]
-            if args.len() == 1 =>
-        {
-            let asset_id = operand(&args[0])?;
+        [Call(method @ ("has" | "lookup" | "tryLookup"), args, end, _), rest @ ..] => {
+            let asset_id = operand(one_argument("tx.inputs[].assets", method, args)?)?;
             let kind = match *method {
                 "has" => ExprKind::AssetHas {
                     source,
@@ -264,8 +264,8 @@ fn group_member<'s, 'a>(
     members: &'s [Suffix<'a>],
 ) -> Result<Option<Member<'s, 'a>>> {
     Ok(Some(match members {
-        [Call("controlIs", args, end, _), rest @ ..] if args.len() == 1 => {
-            let asset_id = operand(&args[0])?;
+        [Call("controlIs", args, end, _), rest @ ..] => {
+            let asset_id = operand(one_argument("tx.assetGroups[]", "controlIs", args)?)?;
             let group = Box::new(group);
             (ExprKind::GroupControlIs { group, asset_id }, *end, rest)
         }
@@ -294,6 +294,25 @@ fn group_member<'s, 'a>(
         },
         _ => (group.kind, group.span.end, members),
     }))
+}
+
+/// The one argument of `method`, documented under `owner` as in `tx.assetGroups` and `has`.
+fn one_argument<'p, 'a>(
+    owner: &str,
+    method: &str,
+    args: &'p [Pair<'a, Rule>],
+) -> Result<&'p Pair<'a, Rule>> {
+    match args {
+        [arg] => Ok(arg),
+        _ => Err(ParseError::WrongArgumentCount {
+            name: method.to_string(),
+            signature: format!(
+                "{method}({})",
+                builtins::method_params(&format!("{owner}.{method}")).join(", ")
+            ),
+            got: args.len(),
+        }),
+    }
 }
 
 /// A member chain that spells no member, as the path its `text` spells.

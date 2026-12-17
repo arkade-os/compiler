@@ -401,6 +401,15 @@ pub(crate) fn tapscript_params(name: &str) -> Option<Vec<&'static str>> {
     Some(spelled.params?.iter().map(name).collect())
 }
 
+/// Parameters, as `type name`, of the `tx` or `this` method documented as `key`, such as
+/// `tx.assetGroups.has`.
+pub(crate) fn method_params(key: &str) -> &'static [&'static str] {
+    SPECIAL_FORMS
+        .iter()
+        .find_map(|form| form.params.filter(|_| form.name == key))
+        .expect("a parsed method is documented")
+}
+
 /// A call or member the parser resolves by its own rule, so neither BUILTINS nor
 /// the properties describe it.
 struct SpecialForm {

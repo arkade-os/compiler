@@ -59,7 +59,7 @@ pub(crate) enum ParseError {
         name: String,
     },
     WrongArgumentCount {
-        name: &'static str,
+        name: String,
         signature: String,
         got: usize,
     },
