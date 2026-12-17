@@ -15,9 +15,6 @@ concurrency:
 jobs:
   unchanged:
 
-    # A pull request meant to change compiled contracts carries this label instead.
-    if: ${{ !contains(github.event.pull_request.labels.*.name, 'changes-output') }}
-
     runs-on: ubuntu-latest
 
     steps:
@@ -31,10 +28,17 @@ jobs:
           cache-dependency-path: tests/e2e/go.sum
       - name: Compiled contracts match the base branch
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
+          # A pull request meant to change compiled contracts carries this label; it still lists them.
+          LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'changes-output') }}
+        # The checkout is the pull request merged onto its base branch, so its first parent is the
+        # base it is compared with. pull_request.base.sha goes stale when the base branch moves.
         run: |
           status=0
-          ./scripts/compare-output.sh "$BASE" || status=$?
+          ./scripts/compare-output.sh "$(git rev-parse HEAD^1)" || status=$?
+          if [ "$status" = 1 ] && [ "$LABELED" = true ]; then
+            echo "::notice::Compiled contracts differ from the base branch (listed above), as the changes-output label says."
+            exit 0
+          fi
           if [ "$status" = 1 ]; then
             echo "::error::Compiled contracts differ from the base branch (listed above). Label the pull request changes-output if it means to change them."
           fi
