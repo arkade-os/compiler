@@ -292,6 +292,17 @@ contract Vault(pubkey owner) {
 "#
     )
     .contains("constant 'SIG' must be int, bool, bytes, bytes20, bytes32 or pubkey"));
+    let structured = error(
+        r#"
+struct Pol { int a; }
+contract Vault(pubkey owner) {
+    const Pol P = Pol{a: 1};
+    function spend(int amount) { require(amount > 0); }
+}
+"#,
+    );
+    assert!(structured.contains("constant 'P' must be"), "{structured}");
+    assert!(!structured.contains("constant expression"), "{structured}");
 }
 
 #[test]

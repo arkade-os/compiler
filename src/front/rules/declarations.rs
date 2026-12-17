@@ -107,9 +107,13 @@ impl<'a> Declarations<'a> {
             let Err(error) = &self.program.constants[&constant] else {
                 continue;
             };
-            // No value is a literal of a type no constant may have.
-            let unsupported = matches!(error, ConstantError::InvalidLiteral { name, .. } if unsupported.contains(name));
-            if !unsupported && !reported.contains(&error) {
+            // A constant of a type no constant may have has no value to check.
+            let subject = match error {
+                ConstantError::InConstant { name, .. }
+                | ConstantError::InvalidLiteral { name, .. } => name,
+                _ => self.name(constant),
+            };
+            if !unsupported.contains(subject) && !reported.contains(&error) {
                 reported.push(error);
                 issues.push(ValidationError::Constant(error.clone()).at(self.span(constant)));
             }
