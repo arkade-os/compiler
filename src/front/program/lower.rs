@@ -519,11 +519,12 @@ impl<'a> Lowerer<'a> {
         }
         let member = |kind| self.member(kind, name);
         let parameter = self.stateful.then(|| member(DefKind::Parameter)).flatten();
-        match (parameter.or_else(|| member(DefKind::Constant)), name) {
-            (Some(def), _) => Res::Def(def),
-            (None, OPERATOR) => Res::Operator(Operator::Key),
-            (None, OPERATOR_EXIT_DELAY) => Res::Operator(Operator::ExitDelay),
-            (None, _) => self.global(name),
+        // No constructor parameter or constant may take the operator's names.
+        match (name, parameter.or_else(|| member(DefKind::Constant))) {
+            (OPERATOR, _) => Res::Operator(Operator::Key),
+            (OPERATOR_EXIT_DELAY, _) => Res::Operator(Operator::ExitDelay),
+            (_, Some(def)) => Res::Def(def),
+            (_, None) => self.global(name),
         }
     }
 

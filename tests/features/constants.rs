@@ -239,6 +239,11 @@ fn reserved_names_cannot_be_constants() {
         );
         assert!(error(&source).contains(&format!("constant name '{name}' is reserved")));
     }
+    // A read of `operator` still names the operator, not the misnamed constant.
+    let read = error(
+        "contract Vault(pubkey owner) { const int operator = 1; function spend(signature s) { require(checkSig(s, operator)); } }",
+    );
+    assert!(!read.contains("has type 'int'"), "{read}");
 }
 
 #[test]
