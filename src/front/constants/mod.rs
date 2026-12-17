@@ -193,7 +193,7 @@ impl<'a> Evaluator<'a> {
                 if place.segments.is_empty() {
                     return Ok(def);
                 }
-                self.program.defs[def].name.clone()
+                place.written.key()
             }
             Res::Def(def) => self.program.defs[def].name.clone(),
             Res::Local(_) => place.written.root.clone(),

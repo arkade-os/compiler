@@ -548,6 +548,11 @@ fn constant_expressions_reject_runtime_values_type_errors_and_invalid_arithmetic
         let error = error(&source);
         assert!(error.contains(message), "{expression}: {error}");
     }
+    let length = error(&format!(
+        "contract Vault() {{ const bytes32 H = 0x{}; const int K = H.length; function spend() {{ require(K > 0); }} }}",
+        "ab".repeat(32)
+    ));
+    assert!(length.contains("unknown constant 'H.length'"), "{length}");
     for declarations in [
         "const int X = X;",
         "const int X = Vault.X;",
