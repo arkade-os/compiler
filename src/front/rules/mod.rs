@@ -90,6 +90,8 @@ pub(crate) fn check(
     let declarations = declarations::Declarations::new(program, file);
     declarations.constants(&mut issues);
     // Every use of a value whose type has no size would report it again.
+    // ponytail: this also hides the file's unrelated errors until its constants are fixed; skip
+    // only the issues that read an unsized value if that costs authors a second compile.
     if !issues.is_empty() && declarations.reads_failed_size() {
         return issues;
     }
