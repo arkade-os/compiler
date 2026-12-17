@@ -613,6 +613,23 @@ abstract contract Base(pubkey owner, int reserved) {
     let sources = files(&[("main.ark", main), ("base.ark", keyed)]);
     let [lint]: [_; 1] = check("main.ark", &sources).try_into().unwrap();
     assert_eq!(lint.code.as_deref(), Some("duplicate-multisig-key"));
+    assert!(
+        lint.message.contains("lists 'o' more than once"),
+        "{}",
+        lint.message
+    );
+    // Two keys the base writes apart are one when the extender binds both to one parameter.
+    let bound = "abstract contract Base(pubkey k1, pubkey k2) {
+  function t(signature a, signature b, signature c) tapscript { require(checkMultisig([k1, k2, operator], [a, b, c])); }
+}";
+    let main = "import \"base.ark\"; contract Main(pubkey o) is Base(o, o) {}";
+    let sources = files(&[("main.ark", main), ("base.ark", bound)]);
+    let [lint]: [_; 1] = check("main.ark", &sources).try_into().unwrap();
+    assert!(
+        lint.message.contains("lists 'o' more than once"),
+        "{}",
+        lint.message
+    );
     // Two findings of one file at one place are two.
     let shared = "abstract contract Base() {
   private function pay() { require(tx.outputs[0].value >= 100); }

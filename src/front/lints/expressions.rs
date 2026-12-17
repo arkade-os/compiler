@@ -2,9 +2,10 @@
 
 use super::walk::{Visitor, Walk};
 use super::{Finding, FindingKind};
-use crate::front::program::body::{self, Expr, ExprId, Key, Res, TapCheck};
+use crate::front::program::body::{Expr, ExprId, Res};
 use crate::front::program::{DefKind, FileId, Program};
 use crate::front::rules::body::{checkers, Checker};
+use crate::front::syntax::ast::OPERATOR;
 use crate::front::tapscript::{CheckedLeaf, Pushed};
 use crate::language::builtins::BuiltinId;
 use crate::language::operators::BinaryOperator;
@@ -30,21 +31,13 @@ pub(super) fn check(
         let Some(at) = repeated else {
             continue;
         };
-        let (body, _) = &program.tapscripts[&leaf.tapscript];
-        let mut written = body
-            .requires
-            .iter()
-            .flat_map(|require| match &require.check {
-                TapCheck::Sig { keys, .. } => keys.as_slice(),
-                _ => &[],
-            });
-        let key = match (&pushed[at], written.nth(at)) {
-            (Pushed::Literal(key), _) => key.clone(),
-            (_, Some(Key::Expr(key))) => {
-                format!("'{}'", body::text(&body.exprs, *key, &|_, _| None))
-            }
-            (_, Some(Key::Tweak { base, name, .. })) => format!("tweak({}, {name})", base.written),
-            (_, None) => unreachable!("a leaf pushes the keys its one signature check lists"),
+        // The key as the compiled contract pushes it, with its own parameter names.
+        let key = match &pushed[at] {
+            Pushed::Literal(key) => key.clone(),
+            Pushed::Constructor(name) => format!("'{name}'"),
+            Pushed::TweakedConstructor { base, func } => format!("tweak({base}, {func})"),
+            Pushed::TweakedOperator(func) => format!("tweak({OPERATOR}, {func})"),
+            Pushed::Operator(_) => format!("'{OPERATOR}'"),
         };
         let kind = FindingKind::DuplicateMultisigKey { key };
         findings.push(Finding::at_tapscript((program, file), leaf.tapscript, kind));
