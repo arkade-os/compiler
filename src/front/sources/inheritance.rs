@@ -7,13 +7,15 @@ use std::{error, fmt};
 
 use super::{LoadError, LoadFailure};
 use crate::diagnostics::{Diagnostic, Span};
-use crate::front::program::body::{Key, Res, Root, TapCheck};
+use crate::front::constants;
+use crate::front::program::body::{Body, Expr, ExprId, Key, Res, Root, TapCheck};
 use crate::front::program::ty::Ty;
-use crate::front::program::{Base, Binding, DefId, DefKind, FileId, Program};
-use crate::front::types::typeck;
+use crate::front::program::{Base, Binding, DefId, DefKind, FileId, Literal, Program};
+use crate::front::syntax::ast;
+use crate::front::types::typeck::{self, Types};
 use crate::front::Error;
 use crate::language::constants::ConstantError;
-use crate::language::types::ArkType;
+use crate::language::types::{ArkType, TypeName};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum InheritanceError {
@@ -118,11 +120,26 @@ pub(crate) enum InheritanceError {
         base: String,
         parameter: String,
     },
+    BaseArgumentNotConstant {
+        base: String,
+        parameter: String,
+    },
     BaseArgumentType {
         base: String,
         parameter: String,
         expected: String,
         actual: String,
+    },
+    BaseArgumentField {
+        base: String,
+        parameter: String,
+        field: String,
+        problem: FieldProblem,
+    },
+    BaseArgumentGidx {
+        base: String,
+        parameter: String,
+        value: String,
     },
     BaseBoundTwice {
         base: String,
@@ -141,6 +158,14 @@ pub(crate) enum InheritanceError {
         base: String,
         value: String,
     },
+}
+
+/// What is wrong with a field of a struct literal bound to a base parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FieldProblem {
+    Unknown,
+    Repeated,
+    Missing,
 }
 
 /// A member whose signature differs between two contracts of a hierarchy.
@@ -299,6 +324,33 @@ impl fmt::Display for InheritanceError {
                 f,
                 "base '{base}' argument '{parameter}' must be a constructor parameter, a \
                  constant or a literal"
+            ),
+            InheritanceError::BaseArgumentNotConstant { base, parameter } => write!(
+                f,
+                "base '{base}' argument '{parameter}' must be a constant or a literal; only a \
+                 whole argument can be a constructor parameter"
+            ),
+            InheritanceError::BaseArgumentField {
+                base,
+                parameter,
+                field,
+                problem,
+            } => {
+                write!(f, "base '{base}' argument '{parameter}' ")?;
+                match problem {
+                    FieldProblem::Unknown => write!(f, "has no field '{field}'"),
+                    FieldProblem::Repeated => write!(f, "sets the field '{field}' twice"),
+                    FieldProblem::Missing => write!(f, "is missing the field '{field}'"),
+                }
+            }
+            InheritanceError::BaseArgumentGidx {
+                base,
+                parameter,
+                value,
+            } => write!(
+                f,
+                "base '{base}' argument '{parameter}' is {value}, out of the asset id gidx range \
+                 0 to 65535"
             ),
             InheritanceError::BaseArgumentType {
                 base,
@@ -920,27 +972,31 @@ fn arguments(
             let Root::Value(value) = body.root else {
                 continue;
             };
-            let types = typeck::value(program, body);
-            let actual = types.exprs.get(&value);
-            let actual = actual.map_or(ArkType::Unknown, |ty| program.ark_type(file, ty));
-            let expected = program.ark_type(file, &program.def_ty(parameter));
-            let (base, parameter_name) = (base.name.clone(), program.defs[parameter].name.clone());
-            let error = if program.argument(body).is_none() {
-                InheritanceError::BaseArgumentNotBindable {
-                    base,
-                    parameter: parameter_name,
-                }
-            } else if actual != ArkType::Unknown && !expected.accepts(&actual) {
-                InheritanceError::BaseArgumentType {
-                    base,
-                    parameter: parameter_name,
-                    expected: program.written_types[&parameter].to_string(),
-                    actual: actual.as_str(),
-                }
+            let name = program.defs[parameter].name.clone();
+            let literal = matches!(
+                body.exprs[value],
+                Expr::ArrayLiteral(_) | Expr::StructLiteral { .. }
+            );
+            let error = if !literal && program.argument(body).is_none() {
+                let base = base.name.clone();
+                let parameter = name;
+                let error = InheritanceError::BaseArgumentNotBindable { base, parameter };
+                Some((value, error.into()))
             } else {
-                continue;
+                let ty = program.def_ty(parameter);
+                let written = program.spelled(file, &program.written_types[&parameter], &ty);
+                let argument = Argument {
+                    program,
+                    file,
+                    base: &base.name,
+                    body,
+                    types: typeck::value(program, body),
+                };
+                argument.mismatch(value, &ty, &written, ast::Path::new(name))
             };
-            return Err(fail(error, map.exprs[&value]));
+            if let Some((at, error)) = error {
+                return Err(fail(error, map.exprs[&at]));
+            }
         }
     }
     let sections = program.ancestry(own);
@@ -973,6 +1029,162 @@ fn arguments(
         }
     }
     Ok(())
+}
+
+/// An argument of an `is` clause, in `file`, binding a parameter of `base`.
+struct Argument<'a> {
+    program: &'a Program,
+    file: FileId,
+    base: &'a str,
+    body: &'a Body,
+    types: Types,
+}
+
+impl Argument<'_> {
+    /// The first part of `value` that does not bind a parameter of type `ty`, written `written`,
+    /// read by `path`: of another type, or no constant or literal inside an array or struct
+    /// literal, which binds only values known when compiling; with the error naming it.
+    fn mismatch(
+        &self,
+        value: ExprId,
+        ty: &Ty,
+        written: &TypeName,
+        path: ast::Path,
+    ) -> Option<(ExprId, Error)> {
+        let program = self.program;
+        let base = self.base.to_string();
+        let error = |error: InheritanceError| Some((value, error.into()));
+        match (&self.body.exprs[value], ty, written) {
+            // The scope of an `is` clause is checked after it binds, so a name is checked here.
+            (
+                Expr::StructLiteral {
+                    name: Some(name),
+                    ty: Some(named),
+                    ..
+                },
+                ..,
+            ) if program.ty(named) == Ty::Unknown => {
+                let name = name.clone();
+                Some((value, LoadError::UnknownType { name, import: None }.into()))
+            }
+            (
+                Expr::StructLiteral {
+                    name: Some(name), ..
+                },
+                ..,
+            ) if ast::is_builtin_type(name) => {
+                let name = name.clone();
+                Some((value, LoadError::NotStructType { name }.into()))
+            }
+            (
+                Expr::ArrayLiteral(elements),
+                Ty::Array(element, len),
+                TypeName::Array(written, _),
+            ) if elements.len() == *len => (elements.iter().enumerate())
+                .find_map(|(i, &e)| self.mismatch(e, element, written, path.clone().index(i))),
+            (
+                Expr::StructLiteral {
+                    ty: named, fields, ..
+                },
+                Ty::Struct(_) | Ty::Builtin(_),
+                _,
+            ) if named.as_ref().is_none_or(|named| program.ty(named) == *ty) => {
+                let declared = self.fields(ty);
+                let field_error = |field: &str, problem| InheritanceError::BaseArgumentField {
+                    base: base.clone(),
+                    parameter: path.key(),
+                    field: field.to_string(),
+                    problem,
+                };
+                for (n, (field, part)) in fields.iter().enumerate() {
+                    let problem = match declared.iter().find(|(name, ..)| name == field) {
+                        None => FieldProblem::Unknown,
+                        _ if fields[..n].iter().any(|(other, _)| other == field) => {
+                            FieldProblem::Repeated
+                        }
+                        Some((_, field_ty, written)) => {
+                            let path = path.clone().field(field);
+                            match self.mismatch(*part, field_ty, written, path) {
+                                Some(error) => return Some(error),
+                                None => continue,
+                            }
+                        }
+                    };
+                    return Some((*part, field_error(field, problem).into()));
+                }
+                let missing = declared
+                    .iter()
+                    .find(|(name, ..)| fields.iter().all(|(field, _)| field != name));
+                if let Some((field, ..)) = missing {
+                    return error(field_error(field, FieldProblem::Missing));
+                }
+                // An asset id's gidx is a u16, which a literal one is checked against in a body.
+                let gidx = fields.iter().find(|(field, _)| field == "gidx");
+                let gidx = gidx.filter(|_| *ty == Ty::Builtin("AssetId".to_string()));
+                let gidx = gidx.and_then(|&(_, gidx)| {
+                    let value = constants::evaluate_expr(program, self.body, gidx).ok()?;
+                    (value.parse::<u16>().is_err()).then_some((gidx, value))
+                });
+                gidx.map(|(gidx, value)| {
+                    let parameter = path.field("gidx").key();
+                    let error = InheritanceError::BaseArgumentGidx {
+                        base,
+                        parameter,
+                        value,
+                    };
+                    (gidx, error.into())
+                })
+            }
+            (node, ..) => {
+                let actual = self.types.exprs.get(&value);
+                let actual = actual.map_or(ArkType::Unknown, |ty| program.ark_type(self.file, ty));
+                let expected = program.ark_type(self.file, ty);
+                let known = actual != ArkType::Unknown;
+                let untyped = matches!(node, Expr::StructLiteral { .. }) && !known;
+                if untyped || known && !expected.accepts(&actual) {
+                    return error(InheritanceError::BaseArgumentType {
+                        base,
+                        parameter: path.key(),
+                        expected: written.to_string(),
+                        actual: match untyped {
+                            true => "a struct literal".to_string(),
+                            false => actual.as_str(),
+                        },
+                    });
+                }
+                // A part of an array or struct literal binds a scalar, as the whole argument
+                // binds one unless it is a constructor parameter.
+                let whole = path.segments.is_empty();
+                let constant = constants::evaluate_expr(program, self.body, value).is_ok();
+                (!whole && !constant).then(|| {
+                    let parameter = path.key();
+                    let error = InheritanceError::BaseArgumentNotConstant { base, parameter };
+                    (value, error.into())
+                })
+            }
+        }
+    }
+
+    /// The fields of the struct `ty`, each with its type and its type as written, in order.
+    fn fields(&self, ty: &Ty) -> Vec<(String, Ty, TypeName)> {
+        let program = self.program;
+        match ty {
+            Ty::Struct(def) => (program.children(*def, DefKind::Field))
+                .map(|field| {
+                    let field_ty = program.def_ty(field);
+                    let written = match program.written_types.get(&field) {
+                        Some(written) => program.spelled(self.file, written, &field_ty),
+                        None => TypeName::from(&program.ark_type(self.file, &field_ty)),
+                    };
+                    (program.defs[field].name.clone(), field_ty, written)
+                })
+                .collect(),
+            Ty::Builtin(name) => (ast::builtin_struct_fields(name).into_iter().flatten())
+                .map(|(name, ty)| (name.to_string(), Ty::parse(ty), TypeName::parse(ty)))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// Check what `own`, when it is an instance, takes from the members it inherits: inputs no
@@ -1028,7 +1240,7 @@ fn derived(program: &Program, own: DefId) -> Result<(), LoadFailure> {
                 base: Res::Def(base),
                 ..
             } => match derived.bindings.get(base) {
-                Some(Binding::Value(value)) => Some((*base, value)),
+                Some(Binding::Value(Literal::Scalar(value))) => Some((*base, value)),
                 _ => None,
             },
             _ => None,

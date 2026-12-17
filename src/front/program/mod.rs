@@ -22,7 +22,7 @@ use crate::language::constants::ConstantError;
 use crate::language::types::TypeName;
 use crate::support::arena::{Arena, Idx};
 use body::{Body, BodySourceMap, Key, Res, Root, StmtId, TapBody, TapCheck, TypeRef};
-pub(crate) use inherit::{Base, Binding, Derived};
+pub(crate) use inherit::{Base, Binding, Derived, Literal};
 
 pub(crate) type FileId = Idx<File>;
 pub(crate) type DefId = Idx<Def>;

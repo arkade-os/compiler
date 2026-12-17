@@ -397,6 +397,55 @@ test contract VaultTest(pubkey k) is Vault(k, 7) {
 }
 
 #[test]
+fn a_test_contract_binds_array_and_struct_state_in_source() {
+    let sources = [
+        (
+            "limits.t.ark",
+            r#"import "./limits.ark";
+
+test contract LimitsTest() is Limits([1, 2], Policy { cap: 5, fee: 1 }) {
+    test function allows_up_to_both_limits() {
+        require(Limits.allowed(3));
+        require(!Limits.allowed(4));
+    }
+
+    test function picks_a_limit(int i) {
+        require(i < 0 || i > 1 || Limits.pick(i) == i + 1);
+    }
+}"#,
+        ),
+        (
+            "limits.ark",
+            r#"struct Policy { int cap; int fee; }
+
+contract Limits(int[2] limits, Policy policy) {
+    private function allowed(int amount) bool {
+        return amount <= limits[0] + limits[1] && amount <= policy.cap;
+    }
+
+    private function pick(int i) int { return limits[i]; }
+
+    function spend(int amount) { require(allowed(amount)); }
+}"#,
+        ),
+    ];
+    let artifact = tests("limits.t.ark", &sources);
+    assert!(artifact.parameters.is_empty());
+    let allows = asm(case(&artifact, "allows_up_to_both_limits"));
+    for literal in ["OP_1", "OP_2", "OP_3", "OP_4", "OP_5"] {
+        assert!(allows.contains(&literal), "{allows:?}");
+    }
+    // A runtime index into the bound array keeps its bounds check.
+    let picks = asm(case(&artifact, "picks_a_limit"));
+    assert!(
+        picks.windows(2).any(|w| w == ["OP_WITHIN", "OP_VERIFY"]),
+        "{picks:?}"
+    );
+    let placeholder = |op: &&str| op.starts_with('<');
+    assert!(!allows.iter().chain(&picks).any(placeholder));
+}
+
+#[test]
 fn private_helpers_stay_private_outside_test_contracts() {
     let caller = r#"import "fees.ark";
 contract Caller(pubkey k) {

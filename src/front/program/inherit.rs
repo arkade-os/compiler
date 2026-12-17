@@ -4,12 +4,12 @@
 
 use std::collections::HashMap;
 
-use super::body::{Body, BodySourceMap, Expr, Place, Res, Root};
+use super::body::{Body, BodySourceMap, Expr, ExprId, Place, Res, Root};
 use super::{lower, DefId, DefKind, FileId, Program, SourceFile};
 use crate::diagnostics::Span;
 use crate::front::constants;
 use crate::front::syntax::ast;
-use crate::front::syntax::ast::{Expression, TapCheck, TapKey};
+use crate::front::syntax::ast::{Expression, Segment, TapCheck, TapKey};
 
 /// An entry of a contract's `is` clause.
 pub(crate) struct Base {
@@ -27,8 +27,64 @@ pub(crate) struct Base {
 pub(crate) enum Binding {
     /// One of its own constructor parameters.
     Parameter(DefId),
-    /// A literal, as the constant evaluator prints it.
-    Value(String),
+    /// A literal.
+    Value(Literal),
+}
+
+/// A value known when compiling: a scalar as the constant evaluator prints it, or an array or
+/// struct literal of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Literal {
+    Scalar(String),
+    Elements(Vec<Literal>),
+    /// A struct literal's fields, as written.
+    Fields(Vec<(String, Literal)>),
+}
+
+impl Literal {
+    pub(crate) fn scalar(&self) -> Option<&str> {
+        match self {
+            Literal::Scalar(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// The element at `index` or the field `field`, as `segment` names it.
+    pub(crate) fn part(&self, segment: &Segment) -> Option<&Literal> {
+        match (self, segment) {
+            (Literal::Elements(elements), Segment::Index(index)) => elements.get(*index),
+            (Literal::Fields(fields), Segment::Field(name)) => fields
+                .iter()
+                .find(|(field, _)| field == name)
+                .map(|(_, f)| f),
+            _ => None,
+        }
+    }
+
+    /// The part `segments` read, as far as they reach into it, and how many they followed.
+    pub(crate) fn follow(&self, segments: &[Segment]) -> (&Literal, usize) {
+        let mut part = self;
+        for (followed, segment) in segments.iter().enumerate() {
+            match part.part(segment) {
+                Some(next) => part = next,
+                None => return (part, followed),
+            }
+        }
+        (part, segments.len())
+    }
+
+    /// Each scalar under `path`, by its key as `ast::Path::key` spells it: `ps[0].x`.
+    pub(crate) fn scalars(&self, path: ast::Path) -> Vec<(String, String)> {
+        match self {
+            Literal::Scalar(value) => vec![(path.key(), value.clone())],
+            Literal::Elements(elements) => (elements.iter().enumerate())
+                .flat_map(|(index, element)| element.scalars(path.clone().index(index)))
+                .collect(),
+            Literal::Fields(fields) => (fields.iter())
+                .flat_map(|(name, field)| field.scalars(path.clone().field(name)))
+                .collect(),
+        }
+    }
 }
 
 /// A deployable contract that extends abstract contracts, which checks the bodies it inherits as
@@ -362,14 +418,14 @@ impl Program {
         bindings
     }
 
-    /// What `body`, an argument of a contract's `is` clause, binds a parameter to: a value, or
+    /// What `body`, an argument of a contract's `is` clause, binds a parameter to: a literal, or
     /// one of that contract's constructor parameters; `None` when it is neither.
     pub(crate) fn argument(&self, body: &Body) -> Option<Binding> {
         let Root::Value(value) = body.root else {
             return None;
         };
-        if let Ok(value) = constants::evaluate_expr(self, body, value) {
-            return Some(Binding::Value(value));
+        if let Ok(literal) = self.literal(body, value) {
+            return Some(Binding::Value(literal));
         }
         match &body.exprs[value] {
             Expr::Path(Place {
@@ -381,5 +437,26 @@ impl Program {
             }
             _ => None,
         }
+    }
+
+    /// The literal `expr` of `body` is, each scalar in it built from literals, constants and
+    /// operators; else the first part that is not, which may be `expr` itself.
+    pub(crate) fn literal(&self, body: &Body, expr: ExprId) -> Result<Literal, ExprId> {
+        Ok(match &body.exprs[expr] {
+            Expr::ArrayLiteral(elements) => Literal::Elements(
+                (elements.iter())
+                    .map(|&element| self.literal(body, element))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Expr::StructLiteral { fields, .. } => Literal::Fields(
+                (fields.iter())
+                    .map(|(name, field)| Ok((name.clone(), self.literal(body, *field)?)))
+                    .collect::<Result<_, _>>()?,
+            ),
+            _ => match constants::evaluate_expr(self, body, expr) {
+                Ok(value) => Literal::Scalar(value),
+                Err(_) => return Err(expr),
+            },
+        })
     }
 }

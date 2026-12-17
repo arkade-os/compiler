@@ -230,7 +230,16 @@ impl Lowerer<'_, '_> {
                 Res::Def(def) => {
                     let mut written = place.written.clone();
                     match self.derived().and_then(|i| i.bindings.get(&def)) {
-                        Some(Binding::Value(value)) => return Ok(vec![value.clone()]),
+                        Some(Binding::Value(literal)) => {
+                            let segments = &place.segments;
+                            let (scalars, used) =
+                                super::bound_scalars(self.program, def, literal, segments)?;
+                            if used < segments.len() {
+                                return unsupported("a member of a literal bound to a parameter");
+                            }
+                            let leaves = scalars.leaves().into_iter();
+                            return Ok(leaves.map(|(value, _)| value.to_string()).collect());
+                        }
                         Some(Binding::Parameter(own)) => {
                             written.root = self.program.defs[*own].name.clone();
                         }

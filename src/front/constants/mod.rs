@@ -9,8 +9,9 @@ pub(crate) mod legacy_ast_folding;
 use std::collections::HashMap;
 use std::result;
 
-use crate::front::program::body::{Body, Expr, ExprId, Res, Root, TypeRef};
-use crate::front::program::{Binding, DefId, DefKind, Derived, Program};
+use crate::front::program::body::{Body, Expr, ExprId, Place, Res, Root, TypeRef};
+use crate::front::program::{Binding, DefId, DefKind, Derived, Literal, Program};
+use crate::front::syntax::ast::Segment;
 use crate::language::constants::{self, ConstantError};
 use crate::language::types::TypeName;
 
@@ -84,7 +85,7 @@ struct Evaluator<'a> {
     active: Vec<DefId>,
 }
 
-impl Evaluator<'_> {
+impl<'a> Evaluator<'a> {
     fn value(&mut self, constant: DefId) -> Result<String> {
         let known = self.program.constants.get(&constant);
         if let Some(value) = known.or_else(|| self.values.get(&constant)) {
@@ -132,20 +133,53 @@ impl Evaluator<'_> {
         result
     }
 
-    /// The value of the constant, or of the parameter the instance binds to one, `expr` reads.
+    /// The value of the constant, or of the scalar of a literal the instance binds a parameter
+    /// to, `expr` reads.
     fn read(&mut self, body: &Body, expr: ExprId) -> Result<String> {
-        let bound = match &body.exprs[expr] {
-            Expr::Path(place) if place.segments.is_empty() => match place.res {
-                Res::Def(def) => self.derived.and_then(|i| i.bindings.get(&def)),
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some(Binding::Value(value)) = bound {
-            return Ok(value.clone());
+        if let Some(value) = self.bound(body, expr).and_then(Literal::scalar) {
+            return Ok(value.to_string());
         }
         let constant = self.constant(body, expr)?;
         self.value(constant)
+    }
+
+    /// The part of a literal the instance binds a parameter to that `expr` reads, through
+    /// constant indexes and fields.
+    fn bound(&mut self, body: &Body, expr: ExprId) -> Option<&'a Literal> {
+        let mut index = |index: ExprId| {
+            let index = self.evaluate(body, index).ok()?.parse().ok();
+            index.map(Segment::Index)
+        };
+        match &body.exprs[expr] {
+            Expr::Path(place) => self.bound_place(place),
+            Expr::ArrayIndex { array, index: at } => {
+                let segment = index(*at)?;
+                self.bound_place(array)?.part(&segment)
+            }
+            Expr::IndexAccess { value, index: at } => {
+                let segment = index(*at)?;
+                self.bound(body, *value)?.part(&segment)
+            }
+            Expr::FieldAccess { value, field } => {
+                let field = Segment::Field(field.clone());
+                self.bound(body, *value)?.part(&field)
+            }
+            _ => None,
+        }
+    }
+
+    /// The part of a literal the instance binds a parameter to that `place` reads.
+    fn bound_place(&self, place: &Place) -> Option<&'a Literal> {
+        let Res::Def(def) = place.res else {
+            return None;
+        };
+        let Binding::Value(literal) = self.derived?.bindings.get(&def)? else {
+            return None;
+        };
+        match literal.follow(&place.segments) {
+            (part, followed) if followed == place.segments.len() => Some(part),
+            _ => None,
+        }
     }
 
     /// The constant `place` reads, or the error naming what it reads instead.
@@ -171,7 +205,10 @@ impl Evaluator<'_> {
     fn expr_type(&mut self, body: &Body, expr: ExprId) -> Result<&'static str> {
         match &body.exprs[expr] {
             Expr::Literal(text) => Ok(constants::literal_type(text)),
-            Expr::Path(_) => Ok(constants::literal_type(&self.read(body, expr)?)),
+            Expr::Path(_)
+            | Expr::ArrayIndex { .. }
+            | Expr::IndexAccess { .. }
+            | Expr::FieldAccess { .. } => Ok(constants::literal_type(&self.read(body, expr)?)),
             Expr::Unary { op, value } => constants::unary_type(*op, self.expr_type(body, *value)?),
             Expr::BinaryOp { left, op, right } => {
                 let left = self.expr_type(body, *left)?;
@@ -184,7 +221,10 @@ impl Evaluator<'_> {
     fn evaluate(&mut self, body: &Body, expr: ExprId) -> Result<String> {
         match &body.exprs[expr] {
             Expr::Literal(text) => Ok(text.clone()),
-            Expr::Path(_) => self.read(body, expr),
+            Expr::Path(_)
+            | Expr::ArrayIndex { .. }
+            | Expr::IndexAccess { .. }
+            | Expr::FieldAccess { .. } => self.read(body, expr),
             Expr::Unary { op, value } => constants::fold_unary(*op, self.evaluate(body, *value)?),
             Expr::BinaryOp { left, op, right } => {
                 let left = self.evaluate(body, *left)?;
