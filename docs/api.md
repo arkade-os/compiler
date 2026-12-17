@@ -60,6 +60,16 @@ Files that fail validation still get symbols. On the returned `Symbols`, `defini
 - `diagnostics::to_json` gives a diagnostic the JSON form the CLI and WASM use.
 - `builtin_docs()` returns the JSON that `arkadec --builtins` prints.
 
+### Running tests
+
+`testing` runs the tests of a `TestArtifact` on a VM, which is anything that implements its `Vm` trait: `load(asm, values)` instantiates a script and gives a `Script`, whose `run(witness)` succeeds or returns a `Failure` with the failing instruction's index in `asm` and whether it was an `OP_VERIFY`. With the `engine` feature, `testing::Engine` is the emulator's VM linked into the binary.
+
+| Item | Does |
+|---|---|
+| `run_tests(&vm, &artifact, &values)` | Runs every test: each `@case`, or the test once with the inputs `values` names. Returns a `Report` for each test |
+| `Runner::new(&vm, &artifact, test, &values)` | One test instantiated with `values` filling its constructor placeholders; `run(inputs)`, `case(index)` and `named(&values)` run it, and `leaves()` lists its inputs expanded to scalars |
+| `Outcome` | A run's `verdict` (`Passed` or `Failed`), the VM's `failure`, and the `location` of the statement it failed in |
+
 ## WASM
 
 The `wasm` feature exposes `compile`, `compile_sources`, `compile_sources_with_diagnostics`, `compile_tests_with_diagnostics`, `check_sources`, `symbol_at`, `completions_at`, `builtin_docs`, `validate`, and `version`.

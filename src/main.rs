@@ -7,9 +7,13 @@ use std::path::{Path, PathBuf};
 use std::{env, fs, iter, process};
 
 use arkade_compiler::artifact::ContractJson;
+#[cfg(feature = "engine")]
+use arkade_compiler::artifact::TestArtifact;
 use arkade_compiler::diagnostics::codes::ErrorCode;
 use arkade_compiler::diagnostics::Lines;
 use arkade_compiler::lints::{Level, Levels, Lint};
+#[cfg(feature = "engine")]
+use arkade_compiler::testing;
 use arkade_compiler::{
     analyze_file_with_include_paths, diagnostics, Analysis, CompileOptions, Severity,
 };
@@ -37,6 +41,12 @@ struct Args {
     /// if any. With --out-dir, also write each contract the tests or spend groups instantiate
     #[arg(long, conflicts_with_all = ["check", "debug", "report"])]
     tests: bool,
+
+    /// With --tests, run each test on the operator's VM instead of writing the artifact; exits
+    /// with status 1 when a test fails
+    #[cfg(feature = "engine")]
+    #[arg(long, requires = "tests", conflicts_with_all = ["output", "out_dir"])]
+    run: bool,
 
     /// Disable constant folding, static branch removal, and assembly optimizations
     #[arg(long)]
@@ -194,6 +204,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Ok(output) => output,
                 Err(errors) => return failed(errors),
             };
+            #[cfg(feature = "engine")]
+            if args.run {
+                process::exit(run_tests(&output));
+            }
             let file = format!("{}.tests.json", output.name);
             let artifact = serde_json::to_string_pretty(&output)?;
             artifacts.push((output.name.clone(), file.clone(), artifact, None));
@@ -353,6 +367,59 @@ fn shown(file: &str) -> String {
         .unwrap_or(file)
         .display()
         .to_string()
+}
+
+/// Runs every test, each case of one that has cases, prints one line per run and returns the
+/// exit status. A test left with an input or placeholder to fill is skipped.
+#[cfg(feature = "engine")]
+fn run_tests(artifact: &TestArtifact) -> i32 {
+    use testing::{Outcome, Verdict};
+    let (mut passed, mut failed, mut skipped) = (0, 0, 0);
+    println!(
+        "running {} tests of {}",
+        artifact.tests.len(),
+        artifact.name
+    );
+    let explain = |fails: &Option<String>, outcome: &Outcome| {
+        if let Some(at) = &outcome.location {
+            println!("  at {}:{}:{}", at.file, at.line, at.column);
+        }
+        let error = outcome.failure.as_ref().map(|failure| &failure.message);
+        match (fails, error) {
+            (Some(message), Some(error)) => {
+                println!("  expected to fail at \"{message}\", failed with: {error}")
+            }
+            (Some(message), None) => println!("  expected to fail at \"{message}\""),
+            (None, error) => println!("  {}", error.map_or("", |error| error)),
+        }
+    };
+    let reports = testing::run_tests(&testing::Engine, artifact, &Default::default());
+    for (test, report) in artifact.tests.iter().zip(reports) {
+        for run in report.runs {
+            let name = match run.case {
+                Some(case) => format!("{}[{case}] ({})", test.name, test.cases[case].join(", ")),
+                None => test.name.clone(),
+            };
+            match run.outcome {
+                Ok(outcome) if outcome.verdict == Verdict::Passed => {
+                    passed += 1;
+                    println!("test {name} ... ok");
+                }
+                Ok(outcome) => {
+                    failed += 1;
+                    println!("test {name} ... FAILED");
+                    explain(&test.fails, &outcome);
+                }
+                Err(reason) => {
+                    skipped += 1;
+                    println!("test {name} ... skipped ({reason})");
+                }
+            }
+        }
+    }
+    let result = if failed == 0 { "ok" } else { "FAILED" };
+    println!("test result: {result}. {passed} passed; {failed} failed; {skipped} skipped");
+    i32::from(failed > 0)
 }
 
 /// Write each diagnostic as `file:line:column: severity[code]: message`.

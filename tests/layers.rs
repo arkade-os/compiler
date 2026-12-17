@@ -17,6 +17,7 @@ const LAYERS: &[(&str, usize)] = &[
     ("pipeline", 9),
     ("error", 9),
     ("products", 8),
+    ("testing", 9),
     ("lib", 10),
     ("main", 10),
     ("wasm", 10),
