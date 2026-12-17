@@ -1065,6 +1065,7 @@ impl Argument<'_> {
                 };
                 for (n, (field, part)) in fields.iter().enumerate() {
                     let problem = match declared.iter().find(|(name, ..)| name == field) {
+                        None => FieldProblem::Unknown,
                         _ if fields[..n].iter().any(|(other, _)| other == field) => {
                             FieldProblem::Repeated
                         }
@@ -1075,7 +1076,6 @@ impl Argument<'_> {
                                 None => continue,
                             }
                         }
-                        None => FieldProblem::Unknown,
                     };
                     return Some((*part, field_error(field, problem).into()));
                 }

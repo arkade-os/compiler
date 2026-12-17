@@ -2127,7 +2127,7 @@ fn literal_child(args: &str) -> Result<ContractJson, String> {
 fn literal_args(policy: &str, keys: &str) -> String {
     format!(
         "[1, 2], {policy}, {keys}, Bag {{ xs: [3, 4], p: Policy {{ cap: 5, fee: 6 }} }}, \
-         [Policy {{ cap: 7, fee: 8 }}, {{ cap: 9, fee: 10 }}], [[11, 12], [13, 144], [15, 16]]"
+         [Policy {{ cap: 7, fee: 8 }}, {{ cap: 9, fee: 10 }}], [[11, 12], [13, 137], [15, 16]]"
     )
 }
 
@@ -2147,7 +2147,7 @@ contract Flat() {{
     Policy policy = Policy {{ cap: 5, fee: 1 }};
     Bag bag = Bag {{ xs: [3, 4], p: Policy {{ cap: 5, fee: 6 }} }};
     Policy[2] ps = [Policy {{ cap: 7, fee: 8 }}, Policy {{ cap: 9, fee: 10 }}];
-    int[3][2] grid = [[11, 12], [13, 144], [15, 16]];
+    int[3][2] grid = [[11, 12], [13, 137], [15, 16]];
     require(amount <= limits[0] + limits[1]);
     require(amount <= policy.cap);
     require(amount != limits[i]);
@@ -2155,7 +2155,7 @@ contract Flat() {{
     require(amount != grid[i][0]);
   }}
   function exit(signature a, signature b) tapscript {{
-    require(older(144));
+    require(older(137));
     require(checkMultisig([K1, K2], [a, b]));
   }}
 }}"
@@ -2171,7 +2171,7 @@ contract Flat() {{
     );
     assert_eq!(
         leaf_asm(&child, "exit", "exit"),
-        format!("144 OP_CHECKSEQUENCEVERIFY OP_DROP {KEY_1} OP_CHECKSIGVERIFY {KEY_2} OP_CHECKSIG")
+        format!("137 OP_CHECKSEQUENCEVERIFY OP_DROP {KEY_1} OP_CHECKSIGVERIFY {KEY_2} OP_CHECKSIG")
     );
 }
 
@@ -2285,7 +2285,7 @@ fn an_array_or_struct_argument_names_the_part_that_does_not_bind() {
              argument can be a constructor parameter",
         ),
         (
-            literal_args(policy, &keys).replacen("[13, 144]", "[13, tx.inputs[0].value]", 1),
+            literal_args(policy, &keys).replacen("[13, 137]", "[13, tx.inputs[0].value]", 1),
             "tx.inputs[0].value",
             "base 'Base' argument 'grid[1][1]' must be a constant or a literal; only a whole \
              argument can be a constructor parameter",
