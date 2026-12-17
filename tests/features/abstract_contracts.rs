@@ -2312,3 +2312,28 @@ fn an_array_or_struct_argument_names_the_part_that_does_not_bind() {
         "{error}"
     );
 }
+
+#[test]
+fn a_bound_array_or_struct_passed_to_a_child_contract_fills_its_leaves_in_order() {
+    let q = "struct Pair { pubkey k; int n; }
+contract Q(Pair p, int[2] xs) {
+  function spend(signature s) { require(checkSig(s, p.k)); require(p.n > xs[0] + xs[1]); }
+}";
+    let base = "import \"q.ark\";
+abstract contract Base(Pair pair, int[2] limits) {
+  function cancel(signature s) {
+    require(checkSig(s, pair.k));
+    require(tx.outputs[0].script == new Q(pair, limits));
+  }
+}";
+    let key = "0x0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    // The struct's fields are written out of declaration order.
+    let main =
+        format!("import \"base.ark\";\ncontract Main() is Base({{ n: 7, k: {key} }}, [3, 4]) {{}}");
+    let out = compile(&[("main.ark", &main), ("base.ark", base), ("q.ark", q)]).unwrap();
+    let cancel = arkade_asm(&out, "cancel");
+    assert!(
+        cancel.contains(&format!("<CONTRACT:Q({key},7,3,4)>")),
+        "{cancel}"
+    );
+}
