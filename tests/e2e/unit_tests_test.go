@@ -152,6 +152,8 @@ func TestUnitTests(t *testing.T) {
 		{vaultTest, "vault_rejects_negative_rate", nil, true},
 		{vaultTest, "bump_is_monotonic", ints("a", 1, "b", 2), true},
 		{vaultTest, "bump_is_monotonic", ints("a", 2, "b", 1), true},
+		{vaultTest, "ordered", ints("a", 1, "b", 2), true},
+		{vaultTest, "ordered", ints("a", 2, "b", 1), false},
 		{vaultTest, "wrong_message", nil, false},
 		{vaultTest, "second_fails", ints("a", 1), true},
 		{vaultTest, "second_fails", ints("a", 0), false},

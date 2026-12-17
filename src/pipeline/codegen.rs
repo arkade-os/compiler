@@ -1,7 +1,7 @@
 //! The order of the compiler's phases: a validated, typed contract into one Arkade Script per
 //! public function and the artifact JSON. Each script ends with a single true item on its stack.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::result;
 
 use chrono::Utc;
@@ -246,19 +246,33 @@ pub(crate) fn build_tests(
         .map_err(|error| error.at(function.span))?;
         let (asm, runs) = back::stack_machine::assembly::tokens_and_runs(&block);
         let asserts = back::stack_machine::assembly::asserts(&block);
-        let checks = asserts.into_iter().filter_map(|(at, statement)| {
-            let message = messages.get(&statement)?.clone();
-            Some(TestCheck { at, message })
-        });
         let owner = program.files[entry].contract;
         let def = owner.and_then(|o| program.member(o, program::DefKind::Function, &ir.name));
-        let fails = match def
-            .and_then(|def| program.fails.get(&def))
-            .map(|f| &f[0].args[..])
-        {
+        let attribute = def.and_then(|def| program.fails.get(&def)).map(|f| &f[0]);
+        let fails = match attribute.map(|attribute| &attribute.args[..]) {
             Some([ast::AttributeArg::Text(message, _)]) => Some(message.clone()),
             _ => None,
         };
+        // The statements of the script's checks with this message: lowering drops one that
+        // never runs, such as one after a `return`, and a repeated call or an unrolled loop
+        // checks one statement more than once.
+        if let (Some(message), Some(attribute)) = (&fails, attribute) {
+            let targets: HashSet<_> = (asserts.iter())
+                .filter(|(_, statement)| messages.get(statement) == Some(message))
+                .map(|(_, statement)| statement)
+                .collect();
+            if targets.len() != 1 {
+                let (message, found) = (message.clone(), targets.len());
+                let error = CompileErrorKind::FailsTarget { message, found };
+                return Err(CompileError::from(error).at(attribute.span));
+            }
+        }
+        let checks: Vec<_> = (asserts.into_iter())
+            .filter_map(|(at, statement)| {
+                let message = messages.get(&statement)?.clone();
+                Some(TestCheck { at, message })
+            })
+            .collect();
         tests.push(TestCase {
             name: function.name.clone(),
             fails,
@@ -268,7 +282,7 @@ pub(crate) fn build_tests(
                 source_map: Vec::new(),
                 costs,
             },
-            checks: checks.collect(),
+            checks,
             source_map: test_source_map(&runs, &files, &messages),
         });
     }
@@ -281,7 +295,21 @@ pub(crate) fn build_tests(
     );
     let mut contracts = BTreeMap::new();
     for name in children(tests.iter().map(|test| &test.arkade)) {
-        let hash = child_code_hash(&name)?;
+        let hash = child_code_hash(&name).map_err(|error| match error.span {
+            Some(_) => error,
+            // A test reaches `new` through a helper of another file, so locate the test.
+            None => {
+                let test = (tests.iter())
+                    .find(|test| children([&test.arkade].into_iter()).contains(&name));
+                let function = test.and_then(|test| {
+                    (contract.functions.iter()).find(|f| f.is_test && f.name == test.name)
+                });
+                match function {
+                    Some(function) => error.at(function.span),
+                    None => error,
+                }
+            }
+        })?;
         contracts.insert(name, hash);
     }
     Ok(TestArtifact {

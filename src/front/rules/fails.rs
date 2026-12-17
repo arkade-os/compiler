@@ -1,9 +1,9 @@
-//! Each test's `@fails`: once, naming by its message the one `require` the test expects to fail.
+//! Each test's `@fails`: once, naming by its message a `require` the test may run. Compiling the
+//! test checks that its script holds exactly one statement with that message.
 
 use std::collections::{HashMap, HashSet};
 
 use super::{ValidationError, ValidationIssue};
-use crate::diagnostics::Span;
 use crate::front::program::body::{Expr, Res, Stmt};
 use crate::front::program::{DefId, DefKind, Derived, FileId, Program};
 use crate::front::syntax::ast::AttributeArg;
@@ -24,38 +24,31 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
         let [AttributeArg::Text(message, _)] = &attributes[0].args[..] else {
             continue;
         };
-        let found = requires(program, test, owner, message).len();
-        if found != 1 {
+        if !requires(program, test, owner, message) {
             let message = message.clone();
-            let error = ValidationError::FailsTarget { message, found };
+            let error = ValidationError::FailsTarget { message };
             issues.push(error.at(attributes[0].span));
         }
     }
 }
 
-/// Each `require` with `message` that `function` runs in `contract`, directly or through the
-/// functions it calls as lowering dispatches them, by its file and statement span.
-fn requires(
-    program: &Program,
-    function: DefId,
-    contract: DefId,
-    message: &str,
-) -> HashSet<(FileId, Span)> {
-    let mut found = HashSet::new();
+/// Whether a `require` with `message` is among the statements `function` has in `contract`,
+/// directly or through the functions it calls as lowering dispatches them, whether or not
+/// control reaches it.
+fn requires(program: &Program, function: DefId, contract: DefId, message: &str) -> bool {
     let mut seen = HashSet::new();
     let mut next = vec![(function, contract)];
     while let Some((function, contract)) = next.pop() {
-        let Some((body, map)) = program.bodies.get(&function) else {
+        let Some((body, _)) = program.bodies.get(&function) else {
             continue;
         };
         if !seen.insert((function, contract)) {
             continue;
         }
-        let file = program.defs[function].file;
-        for (statement, node) in body.stmts.iter() {
-            if matches!(node, Stmt::Require { message: Some(m), .. } if m == message) {
-                found.insert((file, map.stmts[&statement]));
-            }
+        let named =
+            |node: &Stmt| matches!(node, Stmt::Require { message: Some(m), .. } if m == message);
+        if body.stmts.iter().any(|(_, node)| named(node)) {
+            return true;
         }
         let view = Derived {
             contract,
@@ -78,5 +71,5 @@ fn requires(
             }
         }
     }
-    found
+    false
 }

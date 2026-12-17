@@ -591,7 +591,10 @@ fn tests_flag_writes_the_test_artifact_and_with_out_dir_each_instantiated_contra
 
     let (status, stderr) = run(&["grand.t.ark"]);
     assert_eq!(status, 1);
-    assert!(stderr.contains("compiles only with `--tests`"), "{stderr}");
+    assert!(
+        stderr.contains("compiles only into a test artifact"),
+        "{stderr}"
+    );
     for conflicting in ["--check", "--debug", "--report"] {
         assert_eq!(run(&["grand.t.ark", "--tests", conflicting]).0, 2);
     }

@@ -23,9 +23,14 @@ pub(super) fn check(program: &Program, file: FileId, findings: &mut Vec<Finding>
             used.extend(own(program, derived, tapscript, reads));
         }
     }
+    // A contract's own tests are no spend path, so what only they read stays unused; a test
+    // contract has nothing but tests.
+    let tested = program.test_contracts.contains(&owner);
     for (at, statements) in checkers(program, file) {
         let (live, mut dead) = live_reads(program, at.body, statements);
-        used.extend(own(program, derived, at.function, live));
+        if tested || !program.tests.contains(&at.function) {
+            used.extend(own(program, derived, at.function, live));
+        }
         dead.sort_by_key(|statement| at.map.stmts[statement].start);
         let first = findings.len();
         for statement in dead {
@@ -41,12 +46,13 @@ pub(super) fn check(program: &Program, file: FileId, findings: &mut Vec<Finding>
         super::assign_file(&mut findings[first..], &at);
     }
     // ponytail: an abstract contract reads a parameter it passes to a base, even when its own
-    // bodies override every body that reads the base parameter; follow the bindings to the
-    // bodies it keeps if that matters.
+    // bodies override every body that reads the base parameter, and a test contract one its
+    // tests may read through a base's helper; follow the bindings to the bodies it keeps and the
+    // helpers its tests call if that matters.
     let passed = program
         .bases
         .get(&owner)
-        .filter(|_| program.abstracts.contains(&owner));
+        .filter(|_| program.abstracts.contains(&owner) || tested);
     let args = passed
         .into_iter()
         .flatten()

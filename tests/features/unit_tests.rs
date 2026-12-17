@@ -524,7 +524,9 @@ fn a_test_contract_compiles_only_into_a_test_artifact() {
     let project = files(&vault_project());
     let error = arkade_compiler::compile_sources("vault.t.ark", &project).unwrap_err();
     assert!(
-        error.to_string().contains("compiles only with `--tests`"),
+        error
+            .to_string()
+            .contains("compiles only into a test artifact"),
         "{error}"
     );
     // Checking it is not an error, as for a library.
@@ -697,4 +699,189 @@ fn tests_are_called_by_no_one_and_bound_by_no_leaf() {
         .unwrap_err()
         .to_string()
         .contains("must declare at least one"));
+}
+
+#[test]
+fn a_test_cannot_take_the_name_of_a_member_its_contract_inherits() {
+    let base = r#"abstract contract B(int k) {
+    virtual private function guard(int x) { require(x > k, "guarded"); }
+    function spend(int x) { guard(x); }
+    function other(int x) { require(x > 1); }
+}"#;
+    let replaced = "has the name of a member inherited from 'B', which it would replace";
+    // A test taking the place of a helper a spend path calls, or of a spend path, would change
+    // the contract's scripts.
+    for name in ["guard", "other"] {
+        let source = format!(
+            "import \"b.ark\";\ncontract C(int k) is B(k) {{\n    test function {name}(int x) {{ require(x > 0); }}\n}}"
+        );
+        let project = [("c.ark", source.as_str()), ("b.ark", base)];
+        let error = failure("c.ark", &project);
+        assert!(error.contains(replaced), "{name}: {error}");
+        let production = arkade_compiler::compile_sources("c.ark", &files(&project));
+        assert!(production.unwrap_err().to_string().contains(replaced));
+    }
+    // In a test contract it would take the place of a helper the base's helpers call.
+    let tested = r#"import "b.ark";
+test contract T() is B(1) { test function guard(int x) { require(x > 0); } }"#;
+    let error = failure("t.t.ark", &[("t.t.ark", tested), ("b.ark", base)]);
+    assert!(error.contains(replaced), "{error}");
+}
+
+#[test]
+fn fails_names_a_require_the_test_script_runs() {
+    let source = r#"library L {
+    private function stop() { return; require(false, "never"); }
+    @fails("never")
+    test function t() { stop(); require(true); }
+}"#;
+    let error = failure("l.ark", &[("l.ark", source)]);
+    assert!(
+        error.contains(r#"the `require` with the message "never" never runs in this test"#),
+        "{error}"
+    );
+    // A statement compilation leaves out shares its message with none.
+    let shared = r#"library L {
+    private function stop() { return; require(true, "x"); }
+    @fails("x")
+    test function t() { stop(); require(false, "x"); }
+}"#;
+    let artifact = tests("l.ark", &[("l.ark", shared)]);
+    assert_eq!(checks(case(&artifact, "t")), [(1, "x")]);
+    // Checking the file finds a message no `require` has, but leaves the rest to compiling.
+    let ambiguous = r#"library L {
+    private function h(int a) { require(a > 0, "x"); }
+    @fails("x")
+    test function t() { h(1); require(false, "x"); }
+}"#;
+    let analysis = analyze("l.ark", &files(&[("l.ark", ambiguous)]));
+    let errors: Vec<_> = (analysis.check(options(true)).into_iter())
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    let error = failure("l.ark", &[("l.ark", ambiguous)]);
+    assert!(
+        error.contains(r#"2 `require` statements this test runs have the message "x""#),
+        "{error}"
+    );
+    // An asset group lookup verifies inside the `require`, which keeps its check.
+    let lookup = r#"contract G(AssetId id) {
+    function spend() { require(tx.assetGroups.lookup(id), "no group"); }
+    @fails("no group")
+    test function t() { require(tx.assetGroups.lookup(id), "no group"); }
+}"#;
+    let artifact = tests("g.ark", &[("g.ark", lookup)]);
+    let test = case(&artifact, "t");
+    assert_eq!(checks(test), [(3, "no group")]);
+    assert_eq!(asm(test)[3], "OP_VERIFY");
+}
+
+#[test]
+fn tests_trigger_no_spend_path_lint_and_read_no_constructor_parameter() {
+    let warnings = |entry: &str, sources: &[(&str, &str)]| -> Vec<String> {
+        (analyze(entry, &files(sources)).diagnostics().into_iter())
+            .filter(|d| d.severity == Severity::Warning)
+            .map(|d| d.message)
+            .collect()
+    };
+    let source = r#"contract C(pubkey k, int unread) {
+    function spend(signature s) { require(checkSig(s, k)); }
+    test function same() {
+        require(tx.outputs[0].script == tx.input.current.script, "same");
+        require(unread > 0);
+    }
+}"#;
+    let found = warnings("c.ark", &[("c.ark", source)]);
+    // `unread` is read only by a test, which is no spend path.
+    assert!(
+        found.contains(&"constructor parameter 'unread' is never used".to_string()),
+        "{found:?}"
+    );
+    assert!(!found.iter().any(|w| w.contains("'same'")), "{found:?}");
+    // A test contract reads what it passes to a base, which its tests reach through its helpers.
+    let tested = r#"import "vault.ark";
+test contract T(int offset) is Vault(5, offset) {
+    test function t() { require(Vault.bump(1) == 4); }
+}"#;
+    let found = warnings("t.t.ark", &[("t.t.ark", tested), ("vault.ark", VAULT)]);
+    assert!(!found.iter().any(|w| w.contains("never used")), "{found:?}");
+}
+
+#[test]
+fn a_child_failing_behind_a_base_helper_is_located_at_the_test() {
+    let vault = r#"import "child.ark";
+contract Vault(pubkey owner) {
+    private function pays() bool { return tx.outputs[0].script == new Child(owner); }
+    function spend() { require(pays()); }
+}"#;
+    let child = r#"contract Child(pubkey owner) {
+    private function at(int i) int { int[2] a = [1, 2]; return a[i]; }
+    function spend() { require(at(5) == 1); }
+}"#;
+    let tested = r#"import "vault.ark";
+test contract T(pubkey k) is Vault(k) {
+    test function pays() { require(Vault.pays()); }
+}"#;
+    let project = files(&[
+        ("t.t.ark", tested),
+        ("vault.ark", vault),
+        ("child.ark", child),
+    ]);
+    let analysis = analyze("t.t.ark", &project);
+    let errors = analysis
+        .compile_tests_with(options(true), &Default::default())
+        .unwrap_err();
+    assert!(
+        errors[0]
+            .message
+            .contains("contract 'Child' does not compile on its own"),
+        "{errors:?}"
+    );
+    let span = errors[0].span.expect("located");
+    assert_eq!(&tested[span.start..span.end], "pays");
+}
+
+#[test]
+fn a_base_helper_a_test_calls_meets_the_checks_of_its_bindings() {
+    let renewing = r#"abstract contract A(int window) {
+    private function renew() { requireRenewal(window); }
+    function spend() { renew(); }
+}"#;
+    let vault = r#"contract V(int window) {
+    private function renew() { requireRenewal(window); }
+    function spend() { renew(); }
+}"#;
+    for (base, path) in [("A", renewing), ("V", vault)] {
+        let tested = format!(
+            "import \"b.ark\";\ntest contract T() is {base}(0) {{\n    test function t() {{ {base}.renew(); }}\n}}"
+        );
+        let error = failure("t.t.ark", &[("t.t.ark", &tested), ("b.ark", path)]);
+        assert!(
+            error.contains("requireRenewal window must be at least 1, got 0"),
+            "{base}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_test_contract_completes_the_helpers_it_calls_qualified() {
+    let project = files(&vault_project());
+    let analysis = analyze("vault.t.ark", &project);
+    let offset = VAULT_TEST.find("Vault.bump(1)").unwrap();
+    let visible = analysis.symbols().visible_at("vault.t.ark", offset);
+    let names: Vec<_> = visible.iter().map(|(name, _)| *name).collect();
+    for name in ["Vault.bump", "Fees.checkRate", "Fees.calculate"] {
+        assert!(names.contains(&name), "{name}: {names:?}");
+    }
+    // A contract importing them does not see them.
+    let production = r#"import "vault.ark";
+contract P(int k) { function spend() { require(k > 0); } }"#;
+    let analysis = analyze(
+        "p.ark",
+        &files(&[("p.ark", production), ("vault.ark", VAULT)]),
+    );
+    let visible = analysis
+        .symbols()
+        .visible_at("p.ark", production.find("require").unwrap());
+    assert!(!visible.iter().any(|(name, _)| *name == "Vault.bump"));
 }

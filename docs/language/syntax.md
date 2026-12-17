@@ -13,7 +13,7 @@ contract Name(<params>) {    // entry files require a contract
 // Imported files may declare a library or an abstract contract instead, or just structs:
 // library Name { ... }
 // abstract contract Name(<params>) is Base(<args>) { ... }
-// A file compiled with `arkadec --tests` may declare a test contract:
+// A test file, compiled with `arkadec --tests` or imported by another test contract, may declare a test contract:
 // test contract Name(<params>) is Base(<args>) { ... }
 ```
 

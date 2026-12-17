@@ -32,6 +32,10 @@ pub(crate) enum InheritanceError {
     TestContractExtended {
         name: String,
     },
+    TestNameInherited {
+        name: String,
+        owner: String,
+    },
     ExtendedTwice {
         name: String,
     },
@@ -195,6 +199,11 @@ impl fmt::Display for InheritanceError {
             InheritanceError::TestContractExtended { name } => {
                 write!(f, "test contract '{name}' cannot be extended")
             }
+            InheritanceError::TestNameInherited { name, owner } => write!(
+                f,
+                "test function '{name}' has the name of a member inherited from '{owner}', \
+                 which it would replace; give the test another name"
+            ),
             InheritanceError::ExtendedTwice { name } => write!(f, "'{name}' is extended twice"),
             InheritanceError::ExtendsItself { name } => {
                 write!(f, "contract '{name}' cannot extend itself")
@@ -595,6 +604,21 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
             callable.map(move |member| (section, member))
         })
         .collect();
+    // A test of `own` would replace an inherited member of its name wherever `own` calls it.
+    let tests = (program.children(own, DefKind::Function)).filter(|f| program.tests.contains(f));
+    for test in tests {
+        let name = &program.defs[test].name;
+        let inherited = (members.iter()).find(|&&(section, member)| {
+            section != own && program.defs[member].name == *name && shared(&(section, member))
+        });
+        if let Some(&(section, _)) = inherited {
+            let error = InheritanceError::TestNameInherited {
+                name: name.clone(),
+                owner: name_of(section),
+            };
+            return Err(fail(error, span(test)));
+        }
+    }
     // The functions a tapscript tweaks a key to, whose spend group it joins.
     let tweaks = |tapscript: DefId| {
         let bodies = program.tapscripts.get(&tapscript).into_iter();

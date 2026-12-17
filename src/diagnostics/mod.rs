@@ -184,7 +184,8 @@ pub struct Diagnostic {
     /// A lint's id, an error code's id such as `"unknown-name"` (see [`crate::diagnostics::codes::ErrorCode`]),
     /// or else the pass that raised this: `"validation"` (semantic checks), `"type"` (type
     /// checker), `"emission"` (code generation) or `"internal"` (a compiler bug). `None` for file,
-    /// pragma, syntax and import errors, and for a library or abstract contract compiled as the entry.
+    /// pragma, syntax and import errors, and for a library, abstract contract or test contract
+    /// compiled as the entry.
     pub code: Option<String>,
     pub message: String,
     pub file: String,

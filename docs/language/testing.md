@@ -57,13 +57,13 @@ test contract VaultTest() is Vault(5, 3) {
 }
 ```
 
-- `test function name(<params>) { ... }` declares a test. It has no return type, is not `tapscript`, `private`, `static`, `virtual` or `override`, and cannot be called. A tapscript cannot tweak a key to it.
+- `test function name(<params>) { ... }` declares a test. It has no return type, is not `tapscript`, `private`, `static`, `virtual` or `override`, and cannot be called. A tapscript cannot tweak a key to it, and it cannot take the name of a member its contract inherits, which it would replace.
 - A contract that is not abstract, a library and a test contract may hold tests. A test in an abstract contract is an error: test it from a test contract that extends it.
 - A test follows the rules of an Arkade Script function: types, a `require` on every path, no `return`, the 10,000-iteration unroll limit, and the [lints](../lints.md).
 - `test` is a keyword only before `function` or `contract` at the start of a declaration, so an existing name such as `function test()` stays valid.
 - By convention, a test contract's file is named `<name>.t.ark`.
 
-A test is not part of its contract: the contract's artifact, its spend groups, leaves, debug file and `codeHash` are the same with or without it. `arkadec --check` and a normal compile still check tests, so an error in one fails the build.
+A test is not part of its contract: the contract's spend groups, leaves and `codeHash` are the same with or without it. Its text is still in the artifact's `source`, so `fingerprint` changes as for any edit to the file. `arkadec --check` and a normal compile still check tests as source: their types, `require` paths, calls and lints, so an error there fails the build. Only `--tests` compiles their scripts, and so reports what code generation finds, such as a constant index out of range in a helper a test calls.
 
 ## Test contracts
 
@@ -71,7 +71,8 @@ A test is not part of its contract: the contract's artifact, its spend groups, l
 
 - It may extend any contract that is not a library or a test contract, abstract or not; only a test contract may extend a contract that is not abstract. The other [`is` rules](modules.md#extending) apply: the file imports each base directly, and each base's parameters are bound exactly once.
 - It inherits its bases' constants and helpers as a contract inherits an abstract contract's, and no spend group: its test artifact lists only its tests.
-- A base's array and struct parameters bind to array and struct literals as its scalars bind to literals, as in `is Limits([1, 2], Policy { cap: 5, fee: 1 })`, so a test contract can give a base's whole state in source. A base left unbound is bound by the test contract's own parameters, which are the test artifact's `constructorInputs`.
+- A base's array and struct parameters bind to array and struct literals as its scalars bind to literals, as in `is Limits([1, 2], Policy { cap: 5, fee: 1 })`, so a test contract can give a base's whole state in source.
+- A base argument may be one of the test contract's own parameters, as in `test contract VaultTest(int offset) is Vault(5, offset)`. Those parameters are the test artifact's `constructorInputs`, which the runner fills.
 - It cannot be the entry of a normal compile, which fails with an error that names `--tests`, and it cannot be instantiated with `new`. Only a test contract may import a file that declares one.
 
 ## Visibility
@@ -89,19 +90,20 @@ A test contract calls a helper of a contract it extends, directly or through oth
 `@fails("message")` on a test expects it to fail at the `require` with that message:
 
 - It takes exactly one string and appears at most once, on a test function only.
-- The message must name exactly one `require` statement that the test runs, in its body or in a function it calls, directly or through others. No match is an error, and so are two statements with that message, also in different files; give the one the test expects to fail a message of its own.
-- The statement may run more than once, through repeated calls or unrolled loops; a failure at any of its runs satisfies `@fails`.
+- The message must name exactly one `require` statement that the test runs, in its body or in a function it calls, directly or through others. A message no such statement has is an error that `--check` reports. Two statements with that message in the test's script, also in different files, are an error when the test compiles; give the one the test expects to fail a message of its own. A statement compilation leaves out, such as one after a `return`, does not count.
+- The statement may run more than once, through repeated calls or unrolled loops; a failure at any of its runs satisfies `@fails`. It must be in the test's script: one compilation leaves out, such as one after a `return`, is an error when the test compiles. One the script holds but never reaches, as in `if (false) { ... }`, compiles, and the test fails when it runs.
+- A builtin that verifies inside, such as `checkSigFromStackVerify` or `tweakVerify`, fails at its own `OP_VERIFY`, which is no `require`'s check, so its failure never satisfies `@fails`. The `require` around it can still fail on the rest of its condition, as `require(checkSigFromStackVerify(sig, key, msg) && flag, "m")` does when `flag` is false.
 
 The test then passes only when the VM fails with a verify error at that statement's `OP_VERIFY`. It fails when the script succeeds, when another `require` fails first, when the VM fails with another error there, or when evaluating the condition fails, as an out-of-range index does.
 
 ## How a test compiles
 
-A test compiles to an Arkade Script with the usual lowering, inlining and [stack ABI](../artifact.md#arkade-script-stack-abi), its parameters as its inputs. Test scripts are never optimized, so each operation in the source runs on the VM: `calculate(100, 5000)` executes its `OP_MUL` and `OP_DIV`. Each `require` keeps its own `OP_VERIFY`, the last one included, in source order across helper calls, and the script ends with `OP_1`. Constant declarations, loop bounds, literal-only builtin arguments and known out-of-range indexes are still checked when the test compiles, and so are the VM's element, stack and script size limits.
+A test compiles to an Arkade Script with the usual lowering, inlining and [stack ABI](../artifact.md#arkade-script-stack-abi), its parameters as its inputs. Test scripts are never optimized, so the arithmetic, comparisons and checks a test and its helpers compute run on the VM: `calculate(100, 5000)` executes its `OP_MUL` and `OP_DIV`. Lowering still resolves what it needs at compile time, such as a constant array index, so `values[1 + 1]` reads the element without an `OP_ADD`. Each `require` keeps its own `OP_VERIFY`, the last one included, in source order across helper calls, and the script ends with `OP_1`. Constant declarations, loop bounds, literal-only builtin arguments and known out-of-range indexes are still checked when the test compiles, and so are the VM's element and stack limits. The script size check counts each constructor placeholder at its shortest push, so a runner checks the instantiated script against the VM's size limit.
 
 ## What the runner supplies
 
 A test passes when its Arkade Script, run as an input's Arkade Script, succeeds within the default compute limits with a clean stack and a true result, or, with `@fails`, fails as above. The runner supplies:
 
 - the test's inputs as the witness, fixed or fuzzed. A failed `require` never discards a fuzzed input, so write a conditional property as an implication, as `bump_is_monotonic` does, or generate only inputs that meet its precondition;
-- the test contract's constructor values, or the contract's for an inline test, in place of its placeholders, and the output key of each contract a `<CONTRACT:...>` placeholder names, from `contracts`;
+- the test contract's constructor values, or the contract's for an inline test, in place of its placeholders, and the output key of each contract a `<CONTRACT:...>` placeholder names, from the child artifact whose `codeHash` `contracts` pins;
 - the transaction the script runs in, which `tx` and `this` read.
