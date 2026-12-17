@@ -367,7 +367,8 @@ fn declaration((path, name): &Declaration) -> String {
 pub(crate) struct LoadedFile {
     /// The file's AST, as parsed.
     pub(crate) contract: Contract,
-    /// The declaration each struct, contract and library name of the file stands for: its own, those its imports make visible, and those it reaches only through them.
+    /// The declaration each struct, contract and library name of the file stands for: its own,
+    /// those its imports make visible, and those it reaches only through them.
     pub(crate) names: BTreeMap<String, Declaration>,
     /// Each name in `names` standing in for a declared name that another declaration takes in
     /// this file, with the import that reaches it, as written, and its span.
