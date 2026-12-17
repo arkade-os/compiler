@@ -9,7 +9,7 @@ use crate::diagnostics::Span;
 use crate::front::program::{DefId, DefKind, Program};
 use crate::front::syntax::ast::{
     digest_accepts, Contract, HashFn, KeyExpr, NamedTapscript, Path, TapItem, TapOperand, TimeUnit,
-    OPERATOR, OPERATOR_EXIT_DELAY,
+    OPERATOR, OPERATOR_EXIT_DELAY, RENAMED_OPERATOR,
 };
 use crate::front::types::legacy_ast;
 use crate::language::types::{bytes_of_width, ArkType};
@@ -79,6 +79,9 @@ pub(crate) enum TapscriptError {
         tapscript: String,
         base: String,
         func: String,
+    },
+    RenamedOperator {
+        tapscript: String,
     },
     UnknownTweakFunction {
         tapscript: String,
@@ -225,7 +228,7 @@ impl fmt::Display for TapscriptError {
             TapscriptError::MissingFunctionTweak { tapscript } => write!(
                 f,
                 "function-bound tapscript `{tapscript}` must tweak a key to `{tapscript}`, e.g. \
-                 tweak(operator, {tapscript})"
+                 tweak(operatorKey, {tapscript})"
             ),
             TapscriptError::TweakTargetsDiffer { tapscript } => write!(
                 f,
@@ -250,8 +253,12 @@ impl fmt::Display for TapscriptError {
                 func,
             } => write!(
                 f,
-                "tweak({base}, {func}) in tapscript `{tapscript}`: `{base}` is not `operator` or a \
-                 constructor pubkey"
+                "tweak({base}, {func}) in tapscript `{tapscript}`: `{base}` is not `operatorKey` or \
+                 a constructor pubkey"
+            ),
+            TapscriptError::RenamedOperator { tapscript } => write!(
+                f,
+                "tapscript `{tapscript}`: the operator key is now `operatorKey`, not `operator`"
             ),
             TapscriptError::UnknownTweakFunction {
                 tapscript,
@@ -360,8 +367,8 @@ impl fmt::Display for TapscriptError {
             ),
             TapscriptError::ForfeitWithoutOperator { tapscript } => write!(
                 f,
-                "forfeit tapscript `{tapscript}` must include `operator` or `tweak(operator, fn)` \
-                 (the operator co-signs every offchain spend)"
+                "forfeit tapscript `{tapscript}` must include `operatorKey` or \
+                 `tweak(operatorKey, fn)` (the operator co-signs every offchain spend)"
             ),
             TapscriptError::KeyWidth {
                 tapscript,
@@ -434,7 +441,7 @@ pub struct LeafScript {
 }
 
 impl LeafScript {
-    /// `checkSig(operatorSig, tweak(operator, function))`.
+    /// `checkSig(operatorSig, tweak(operatorKey, function))`.
     pub(crate) fn default_for(function: &str) -> Self {
         LeafScript {
             condition: None,
@@ -719,6 +726,12 @@ pub fn resolve_leaf_script(
     let mut constructor_tweak_funcs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut keys = Vec::with_capacity(c.keys.len());
     for k in &c.keys {
+        if matches!(k, KeyExpr::Ident(id) if id == RENAMED_OPERATOR)
+            || matches!(k, KeyExpr::Tweak { base, .. } if base == RENAMED_OPERATOR)
+        {
+            let tapscript = ts.name.clone();
+            return Err(TapscriptError::RenamedOperator { tapscript });
+        }
         keys.push(match k {
             KeyExpr::Ident(id) if id == OPERATOR => Pushed::Operator("OPERATOR_KEY"),
             KeyExpr::Literal(key) => Pushed::Literal(key.clone()),

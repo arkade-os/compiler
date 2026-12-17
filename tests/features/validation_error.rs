@@ -180,7 +180,7 @@ contract DupFuncs(pubkey owner) {
 
 #[test]
 fn reserved_role_as_constructor_param_is_rejected() {
-    for role in ["operator", "operatorExitDelay"] {
+    for role in ["operator", "operatorKey", "operatorExitDelay"] {
         let source = format!(
             r#"
 contract Reserved(pubkey {role}) {{
@@ -275,10 +275,10 @@ contract DupLeaves(pubkey owner) {
         require(tx.outputs[0].value >= 1);
     }
     function spend(signature operatorSig) tapscript {
-        require(checkSig(operatorSig, tweak(operator, spend)));
+        require(checkSig(operatorSig, tweak(operatorKey, spend)));
     }
     function spend(signature operatorSig) tapscript {
-        require(checkSig(operatorSig, tweak(operator, spend)));
+        require(checkSig(operatorSig, tweak(operatorKey, spend)));
     }
 }"#;
     let result = compile(source);

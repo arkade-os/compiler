@@ -568,7 +568,7 @@ fn multisig_leaf(n: usize) -> String {
     let inputs: Vec<String> = (0..n).map(|i| format!("signature s{i}")).collect();
     let keys: Vec<String> = (1..n).map(|i| format!("k{i}")).collect();
     format!(
-        "contract C({}) {{ function t({}) tapscript {{ require(checkMultisig([operator, {}], [{}])); }} }}",
+        "contract C({}) {{ function t({}) tapscript {{ require(checkMultisig([operatorKey, {}], [{}])); }} }}",
         params.join(", "),
         inputs.join(", "),
         keys.join(", "),

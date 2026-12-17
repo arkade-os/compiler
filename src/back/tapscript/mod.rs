@@ -65,7 +65,7 @@ pub(crate) fn leaf_asm(leaf: &CheckedLeaf) -> Vec<String> {
     emit_leaf_asm(leaf.script())
 }
 
-/// The asm of `checkSig(operatorSig, tweak(operator, function))`.
+/// The asm of `checkSig(operatorSig, tweak(operatorKey, function))`.
 pub(crate) fn default_leaf_asm(function: &str) -> Vec<String> {
     emit_leaf_asm(&LeafScript::default_for(function))
 }
