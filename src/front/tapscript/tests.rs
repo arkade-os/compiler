@@ -673,6 +673,31 @@ require(checkMultisig(
     }
 }
 
+/// An input read only inside an operand is read, so the operand's own error is reported.
+#[test]
+fn an_input_read_only_inside_an_operand_is_used() {
+    for (checks, expected) in [
+        (
+            "require(checkSig(s, keys[i]));",
+            "`keys[i]` must be indexed",
+        ),
+        (
+            "require(older(i + 1)); require(checkSig(s, operator));",
+            "timelock `i + 1` is not",
+        ),
+    ] {
+        let src = format!(
+            "contract C(pubkey[2] keys) {{ \
+             function leaf(signature s, int i) tapscript {{ {checks} }} }}"
+        );
+        let error = compile(&src).unwrap_err();
+        assert!(
+            error.contains(expected) && !error.contains("never used"),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn operands_that_name_nothing_fixed_are_rejected_where_they_are_used() {
     for (body, at, expected) in [

@@ -127,7 +127,7 @@ fn reads<'a>(program: &Program, body: &'a Body, expr: ExprId, names: &mut HashSe
 }
 
 /// The bindings a tapscript's checks read: `guardians` for `guardians[0]`, `policy` for
-/// `policy.owner`.
+/// `policy.owner`, and `i` for `keys[i]`.
 pub(crate) fn tapscript_reads(body: &TapBody) -> HashSet<&str> {
     let (mut used, mut exprs) = (HashSet::new(), Vec::new());
     for require in &body.requires {
@@ -147,9 +147,17 @@ pub(crate) fn tapscript_reads(body: &TapBody) -> HashSet<&str> {
             }
         }
     }
-    let roots = exprs
-        .into_iter()
-        .filter_map(|expr| access_root(&body.exprs, expr).map(|place| place.written.root.as_str()));
-    used.extend(roots);
+    for expr in exprs {
+        tap_reads(body, expr, &mut used);
+    }
     used
+}
+
+fn tap_reads<'a>(body: &'a TapBody, expr: ExprId, names: &mut HashSet<&'a str>) {
+    if let Expr::Path(place) | Expr::ArrayIndex { array: place, .. } = &body.exprs[expr] {
+        names.insert(&place.written.root);
+    }
+    for child in body.exprs[expr].children() {
+        tap_reads(body, child, names);
+    }
 }
