@@ -29,15 +29,17 @@ The phases and design decisions are in `ARCHITECTURE.md`; the code rules that li
 
 This is a Cargo workspace whose only member is the compiler crate at the repository root.
 
-- `src/parser/grammar.pest` defines the language grammar.
-- `src/parser/` maps source text into the AST.
-- `src/models/mod.rs` contains AST and public artifact models.
-- `src/compiler/` emits Arkade Script and tapscript assembly.
-- `src/types/` types every expression once; `src/validator/` enforces semantic and artifact invariants.
+- `src/pipeline/` drives a compilation: `analysis.rs` loads and checks a program, `link.rs` compiles the contracts it instantiates, `codegen.rs` runs `front` → `middle` → `back` → `products` on one contract.
+- `src/front/` reads sources: `syntax/` (grammar in `syntax/parser/grammar.pest`, AST in `syntax/ast.rs`), `sources/` (files and imports), `program/` (HIR), `types/` (types every expression once), `rules/` (semantic invariants), `tapscript/` (the leaf shapes the operator recognizes) and `lints/`.
+- `src/middle/` lowers the program to SSA IR and optimizes it; `optimizations/mod.rs` composes the passes.
+- `src/back/` emits code: `stack_machine/` (stack layout, peephole, translation validation), `arkade_script/` and `tapscript/` (leaf assembly).
+- `src/products/` builds what users get: `artifact/` (public artifact models, ABI, hashes, costs) and `editor/` (symbols).
+- `src/vm/` models opcodes, assembly and VM limits; `src/language/` the language's operators, builtins and types; `src/diagnostics/` error codes and their explanations; `src/error.rs` the compile error.
 - `src/main.rs`, `src/lib.rs`, and `src/wasm.rs` expose the CLI, Rust API, and optional WASM API.
 - `tests/` contains integration and regression coverage.
 - `examples/` contains source contracts used by tests and the playground.
 - `playground/` contains the static browser playground and its build scripts.
+- `tools/superopt/` is an offline tool that learns peephole rewrites, in a Cargo workspace of its own that CI does not build; see `docs/superopt.md`. Run `tools/superopt/check.sh` after changing the rewrite table or an opcode it models.
 - `.github/workflows/` defines workspace CI. The playground deploys from Workers Builds; see `docs/playground.md`.
 
 Source and tests are authoritative when README examples or generated output disagree.
@@ -46,9 +48,9 @@ Source and tests are authoritative when README examples or generated output disa
 
 Language changes commonly cross the grammar, parser, models, types or validator, compiler emission, and tests. Trace the actual flow and change only the layers the behavior needs.
 
-PEG alternative order changes parsing behavior. Review nearby alternatives and add focused parser coverage when editing `src/parser/grammar.pest`.
+PEG alternative order changes parsing behavior. Review nearby alternatives and add focused parser coverage when editing `src/front/syntax/parser/grammar.pest`.
 
-Treat public artifact shapes in `src/models/mod.rs`, assembly generation in `src/compiler/`, dependencies in `Cargo.toml`, and deployment workflows as high-risk interfaces. Check downstream consumers and compatibility before changing them.
+Treat public artifact shapes in `src/products/artifact/`, assembly generation in `src/back/`, dependencies in `Cargo.toml`, and deployment workflows as high-risk interfaces. Check downstream consumers and compatibility before changing them.
 
 Keep the compiler's public APIs aligned: a change to the Rust API in `src/lib.rs`, the WASM bindings in `src/wasm.rs`, or the npm wrapper in `npm/src/` must update the other layers, the playground, and their tests in the same change.
 

@@ -1,5 +1,6 @@
 # Rust build directory
 /target/
+/tools/superopt/target/
 
 # Rust backup files
 **/*.rs.bk

@@ -1,0 +1,134 @@
+// The fragment the HIR interpreter models, for its differential test against the Arkade VM:
+// arithmetic, bytes, casts, bitwise operators, short-circuits, loops, helpers, structs and
+// signature checks, each result compared with a witness value.
+
+struct Pair {
+  int a;
+  bytes b;
+}
+
+contract ReferenceSemantics(int k, bytes20 tag, pubkey owner) {
+  const int LIMIT = 1000;
+
+  private function clamp(int x, int lo, int hi) int {
+    if (x < lo) {
+      return lo;
+    }
+    if (x > hi) {
+      return hi;
+    }
+    return x;
+  }
+
+  private function fold(int[4] xs) int {
+    int acc = 0;
+    for (i, x) in xs {
+      acc = acc * 3 + x - i;
+    }
+    return acc;
+  }
+
+  function arithmetic(int a, int b, int expected) {
+    int q = a / b;
+    int r = a % b;
+    int s = (a << 2) + (b >> 1) - (-a);
+    require(q * b + r == a);
+    require(clamp(s, -LIMIT, LIMIT) + abs(r) + min(a, b) - max(a, k) == expected);
+  }
+
+  function bytesOps(bytes data, int offset, int count, bytes32 expected) {
+    let piece = substr(data, offset, count);
+    let ends = left(data, 1) + right(data, 1);
+    require(size(piece) == count);
+    require(sha256(piece + ends + reverseBytes(piece)) == expected);
+  }
+
+  function conversions(int n, int width, bytes expected, bool flag) {
+    let encoded = int2bytes(n, width);
+    require(bytes2int(encoded) == n);
+    require(bytes(n) + bytes(flag) + encoded == expected);
+    require(int(flag) + bytes2uint(encoded) >= 0 || !flag);
+  }
+
+  function bitwise(bytes20 a, bytes20 b, bytes20 expected) {
+    require(((a & b) | (~a ^ tag)) == expected);
+  }
+
+  function logic(int a, int b, bool f, int expected) {
+    bool ok = a > b && (f || a / b > 1);
+    int total = 0;
+    for (i) in 0..3 {
+      if (ok && i != 1) {
+        total = total + i * a;
+      } else {
+        total = total - b;
+      }
+    }
+    for (2) {
+      total = total + fold([a, b, total, k]);
+    }
+    require(total == expected);
+    require(within(a, -5, 5) == f);
+  }
+
+  function signatures(signature s, pubkey p, signature t, bytes32 message, bool both) {
+    bool first = checkSig(s, owner);
+    bool second = checkSigFromStack(t, p, message);
+    require(first || second);
+    require((first && second) == both);
+  }
+
+  function multisig(signature[3] sigs, pubkey[3] keys, int threshold) {
+    require(checkMultisig(keys, sigs, threshold));
+  }
+
+  function identities(int a, int b, bool f, int expected) {
+    int x = a * 1 + 0 - b * 0;
+    int y = (a - a) + (b / 1) + (a % 1);
+    int z = -(-a) + abs(-b) + min(a, a) + max(b, b);
+    require(!(!f) == f);
+    require(x + y + z == expected);
+    require(!(a < b) == (a >= b));
+    require((a + 1 > b) == (a >= b));
+    require(f == true || f != true);
+  }
+
+  function comparisons(int a, int b, int c) {
+    require(a != b);
+    require(!(a == c) || b < c);
+    require((a <= 0) != (a > 0));
+    require(a - 1 < a);
+    require(within(c, a, b) || c < a || c >= b);
+    require(within(c, a, b) == (a <= c && c < b));
+  }
+
+  function shifts(int a, int shift, int expected) {
+    int big = a * 4294967296;
+    int down = big >> shift;
+    int up = a << shift;
+    require(down + up - big / 2 == expected);
+    require(a >> 0 == a && a << 0 == a);
+  }
+
+  function bytesIdentities(bytes a, bytes b, bytes expected) {
+    require(left(a + b, size(a)) == a);
+    require(right(a + b, size(b)) == b);
+    require(reverseBytes(reverseBytes(a)) == a);
+    require(substr(a + b, 0, size(a) + size(b)) == expected);
+    require((a + b).length == a.length + b.length);
+    require(bytes2int(bytes(size(a))) == size(a));
+  }
+
+  function selfComparisons(int a, int b, bytes expected) {
+    require(a == a && !(a != a));
+    require(a <= a || b < b);
+    require(bytes(b) == expected);
+  }
+
+  function structs(Pair p, Pair[2] ps, int index, Pair expected) {
+    ps[index] = p;
+    ps[1 - index].a = ps[1 - index].a + p.a;
+    require(ps[0] == expected || ps[1] == expected);
+    require(bytes20(p.b) != tag);
+  }
+}

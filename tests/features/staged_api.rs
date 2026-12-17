@@ -1,6 +1,6 @@
 use crate::common;
-use arkade_compiler::models::ExprKind;
-use arkade_compiler::models::Statement;
+use arkade_compiler::ast::ExprKind;
+use arkade_compiler::ast::Statement;
 use arkade_compiler::{analyze, compile_sources_with_options, CompileOptions, Severity};
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -56,8 +56,7 @@ fn analysis_errors_stop_compilation_and_code_generation_errors_wait_for_it() {
 
     let source = "contract C() {\n    function spend(int[2] xs) {\n        for (i, x) in xs {\n            require(xs[i + 1] == x);\n        }\n    }\n}";
     let analysis = analyze("main.ark", &files(source));
-    let codes: Vec<_> = analysis.diagnostics().into_iter().map(|d| d.code).collect();
-    assert_eq!(codes, [Some("unsigned-spend-path".to_string())]);
+    assert_eq!(analysis.diagnostics(), []);
     let [error] = analysis
         .compile(CompileOptions::default())
         .unwrap_err()
@@ -65,7 +64,7 @@ fn analysis_errors_stop_compilation_and_code_generation_errors_wait_for_it() {
         .unwrap();
     assert_eq!(error.code.as_deref(), Some("emission"));
     let span = error.span.expect("located");
-    assert_eq!(&source[span.start..span.end], "require(xs[i + 1] == x);");
+    assert_eq!(&source[span.start..span.end], "i + 1");
 }
 
 #[test]

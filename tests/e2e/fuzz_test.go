@@ -58,7 +58,7 @@ func TestDifferentialFuzz(t *testing.T) {
 }
 
 // With ARKADE_FUZZ_CORPUS set, writes the same cases there as contracts for
-// scripts/check-output-version.sh instead of running them.
+// scripts/compare-output.sh instead of running them.
 func TestWriteFuzzCorpus(t *testing.T) {
 	dir := os.Getenv("ARKADE_FUZZ_CORPUS")
 	if dir == "" {
@@ -107,7 +107,8 @@ func runArkadeScript(t *testing.T, contract artifact, values map[string][]byte) 
 	instance := instantiateGroup(t, contract, "spend", nil, serverKey.PubKey(), emulatorKey.PubKey())
 	spend := spendingPSBTWithWitness(t, fundingTx(instance.pkScript, 10_000), instance, 10_000,
 		instance.pkScript, arkadeScriptWitness(t, contract, group, values))
-	return executeArkadeScripts(spend, emulatorKey.PubKey())
+	_, err := executeArkadeScripts(spend, emulatorKey.PubKey())
+	return err
 }
 
 type program struct {

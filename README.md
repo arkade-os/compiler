@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/logo.png" alt="Arkade Compiler logo" width="400"></p>
+<p align="center"><img src="docs/banner.png" alt="Arkade: a contract language for Bitcoin" width="720"></p>
 
 # Arkade Compiler
 
@@ -26,7 +26,7 @@ The two kinds of function map onto them, and the artifact carries both kinds of 
 | Function | Compiles to | Defines |
 |---|---|---|
 | Arkade Script function: a `function` without a modifier | Arkade Script | An operator-enforced path |
-| Tapscript function: a `function` marked `tapscript` | An L1 tapscript leaf | A Bitcoin-enforced path, unless it is bound to an Arkade Script function |
+| Tapscript function: a `function` marked `tapscript` | An L1 tapscript leaf | A Bitcoin-enforced path, unless it is bound to an Arkade Script or private function |
 
 ```solidity
 contract SingleSig(pubkey user) {
@@ -74,12 +74,13 @@ arkadec contract.ark                     # writes contract.json
 | Page | Covers |
 |---|---|
 | [Syntax, literals and constants](docs/language/syntax.md) | File layout, lexical rules, the version pragma, byte literals, constants |
-| [Imports and libraries](docs/language/modules.md) | Import scope and loading, libraries |
+| [Imports, libraries and abstract contracts](docs/language/modules.md) | Import scope and loading, libraries, abstract contracts and `override` |
 | [Types](docs/language/types.md) | Scalar and native types, structs, arrays, casts |
 | [Functions and statements](docs/language/functions.md) | Spend groups, helpers, statements, initialization |
 | [Expressions](docs/language/expressions.md) | Operators, precedence, and when evaluation fails |
 | [Built-ins](docs/language/builtins.md) | Signatures, hashes, time, introspection, assets, bytes, curves |
 | [Tapscript functions](docs/language/tapscript.md) | Leaf shape, keys, and binding leaves to Arkade Script functions |
+| [Unit tests](docs/language/testing.md) | Test functions, test contracts, `@fails`, and what a test runner supplies |
 
 ### Contributing
 

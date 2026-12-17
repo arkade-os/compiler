@@ -1,0 +1,45 @@
+name: Compiled Output
+
+on:
+  pull_request:
+    branches: [ "master" ]
+    types: [ opened, synchronize, reopened, labeled, unlabeled ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  unchanged:
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tests/e2e/go.mod
+          cache-dependency-path: tests/e2e/go.sum
+      - name: Compiled contracts match the base branch
+        env:
+          # A pull request meant to change compiled contracts carries this label; it still lists them.
+          LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'changes-output') }}
+        # The checkout is the pull request merged onto its base branch, so its first parent is the
+        # base it is compared with. pull_request.base.sha goes stale when the base branch moves.
+        run: |
+          status=0
+          ./scripts/compare-output.sh "$(git rev-parse HEAD^1)" || status=$?
+          if [ "$status" = 1 ] && [ "$LABELED" = true ]; then
+            echo "::notice::Compiled contracts differ from the base branch (listed above), as the changes-output label says."
+            exit 0
+          fi
+          if [ "$status" = 1 ]; then
+            echo "::error::Compiled contracts differ from the base branch (listed above). Label the pull request changes-output if it means to change them."
+          fi
+          exit "$status"

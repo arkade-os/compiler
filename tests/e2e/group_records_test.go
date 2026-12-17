@@ -47,7 +47,9 @@ contract GroupRecords() {
 	serverKey, emulatorKey := fixedPrivateKey(1), fixedPrivateKey(2)
 
 	local, intent := asset.AssetId{Txid: chainhash.Hash{4}, Index: 3}, asset.AssetId{Txid: chainhash.Hash{5}, Index: 0}
-	// A group's inputs share one type, so each kind gets its own group.
+	burnt := asset.AssetId{Txid: chainhash.Hash{6}, Index: 0}
+	// A group's inputs share one type, so each kind gets its own group. The third burns a unit,
+	// so its input and output amounts differ.
 	packet := asset.Packet{
 		{
 			AssetId: &local,
@@ -57,6 +59,11 @@ contract GroupRecords() {
 		{
 			AssetId: &intent,
 			Inputs:  []asset.AssetInput{{Type: asset.AssetInputTypeIntent, Txid: chainhash.Hash{8}, Vin: 3, Amount: 11}},
+			Outputs: []asset.AssetOutput{{Type: asset.AssetOutputTypeLocal, Vout: 1, Amount: 11}},
+		},
+		{
+			AssetId: &burnt,
+			Inputs:  []asset.AssetInput{{Type: asset.AssetInputTypeIntent, Txid: chainhash.Hash{8}, Vin: 3, Amount: 12}},
 			Outputs: []asset.AssetOutput{{Type: asset.AssetOutputTypeLocal, Vout: 1, Amount: 11}},
 		},
 	}
@@ -113,6 +120,8 @@ contract GroupRecords() {
 			{"local input", 0, 0, 7, 1, 0, ""},
 			{"intent input", 1, 0, 11, 2, 3, ""},
 			{"wrong amount", 1, 0, 7, 2, 3, "OP_NUMEQUALVERIFY failed"},
+			{"wrong input amount", 2, 0, 11, 2, 3, "OP_NUMEQUALVERIFY failed"},
+			{"wrong output amount", 2, 0, 12, 2, 3, "OP_NUMEQUALVERIFY failed"},
 			{"wrong type", 0, 0, 7, 2, 0, "OP_NUMEQUALVERIFY failed"},
 			{"wrong index", 1, 0, 11, 2, 0, "OP_NUMEQUALVERIFY failed"},
 			{"input out of range", 0, 1, 7, 1, 0, "input index out of range"},

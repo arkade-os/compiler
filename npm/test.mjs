@@ -68,22 +68,59 @@ try {
     assert.deepEqual(artifact.compiler.options, { optimize: true });
     for (const other of concurrent) assert.deepEqual(normalized(other.artifact), normalized(artifact));
     const raw = JSON.parse(wasm.compile_sources_with_diagnostics(input.entry, files));
-    assert.deepEqual(Object.keys(result).sort(), ['artifact', 'debug', 'diagnostics']);
+    assert.deepEqual(Object.keys(result).sort(), ['artifact', 'contracts', 'contractsDebug', 'debug', 'diagnostics']);
+    assert.deepEqual(result.contracts, []);
+    assert.deepEqual(result.contractsDebug, []);
     assert.deepEqual(normalized(artifact), normalized(JSON.parse(raw.artifact)));
     assert.deepEqual(result.debug, JSON.parse(raw.debug));
     assert.deepEqual(result.diagnostics, raw.diagnostics);
     const withoutDebug = await esm.compile(input, { debug: false });
     assert.equal(withoutDebug.debug, null);
+    assert.equal(withoutDebug.contractsDebug, null);
     assert.deepEqual(normalized(withoutDebug.artifact), normalized(artifact));
     const unoptimized = (await esm.compile(input, { optimize: false })).artifact;
     assert.deepEqual(normalized(unoptimized), normalized(JSON.parse(JSON.parse(wasm.compile_sources_with_diagnostics(input.entry, files, false)).artifact)));
-    // An instantiated contract is pinned by the codeHash it has as the entry.
-    const child = 'contract Child(pubkey k) { function spend(signature s) { require(checkSig(s, k)); } }';
-    const parent = (await esm.compile({ entry: 'main.ark', files: { 'main.ark': 'import "child.ark"; contract Main(pubkey k) { function spend(signature s) { require(checkSig(s, k)); require(tx.outputs[0].script == new Child(k)); } }', 'child.ark': child } })).artifact;
-    const standalone = (await esm.compile({ entry: 'child.ark', files: { 'child.ark': child } })).artifact;
+    // An instantiated contract is pinned by the codeHash it has as the entry, and its artifact comes back once
+    // with the entry's, as compiling it as the entry gives it.
+    const family = {
+        'main.ark': 'import "child.ark"; import "grand.ark"; contract Main(pubkey k) { function spend(signature s) { require(checkSig(s, k)); require(tx.outputs[0].script == new Child(k)); require(tx.outputs[1].script == new Grand(k)); } }',
+        'child.ark': 'import "grand.ark"; contract Child(pubkey k) { function spend(signature s) { require(checkSig(s, k)); require(tx.outputs[0].script == new Grand(k)); } }',
+        'grand.ark': 'contract Grand(pubkey k) { function spend(signature s) { require(checkSig(s, k)); } }',
+    };
+    const compiled = await esm.compile({ entry: 'main.ark', files: family });
+    const parent = compiled.artifact;
+    const [standalone, grand] = await Promise.all(['child.ark', 'grand.ark'].map(async entry => (await esm.compile({ entry, files: family })).artifact));
     assert.match(standalone.codeHash, /^sha256:[0-9a-f]{64}$/);
-    assert.deepEqual(parent.contracts, { Child: standalone.codeHash });
+    assert.deepEqual(parent.contracts, { Child: standalone.codeHash, Grand: grand.codeHash });
+    assert.deepEqual(standalone.contracts, { Grand: grand.codeHash });
+    const byName = (a, b) => a.contractName.localeCompare(b.contractName);
+    assert.deepEqual(compiled.contracts.toSorted(byName).map(normalized), [standalone, grand].map(normalized));
+    assert.deepEqual(compiled.contracts.map(child => Object.keys(child.source.files)).sort(), [['child.ark', 'grand.ark'], ['grand.ark']]);
+    assert.deepEqual(compiled.contractsDebug.map(debug => debug.artifactFingerprint), compiled.contracts.map(child => child.fingerprint));
     assert.equal(artifact.contracts, undefined);
+    // Two packages' `Vault`s under aliases are two artifacts, and one instantiated under two names is one.
+    const vaults = {
+        'contracts/main.ark': 'import { Vault as AVault } from "@a/vault.ark"; import { Vault as BVault } from "@b/vault.ark"; import "./wrap.ark"; contract Main(pubkey k) { function spend(signature s) { require(checkSig(s, k)); require(tx.outputs[0].script == new AVault(k)); require(tx.outputs[1].script == new BVault(k)); require(tx.outputs[2].script == new Wrap(k)); } }',
+        'contracts/wrap.ark': 'import { Vault as Inner } from "@a/vault.ark"; contract Wrap(pubkey k) { function spend(signature s) { require(checkSig(s, k)); require(tx.outputs[0].script == new Inner(k)); } }',
+        '@a/vault.ark': 'contract Vault(pubkey k) { function spend(signature s) { require(checkSig(s, k)); } }',
+        '@b/vault.ark': 'contract Vault(pubkey k) { function spend(signature s) { require(checkSig(s, k)); require(tx.outputs[0].value >= 1); } }',
+    };
+    const aliased = await esm.compile({ entry: 'contracts/main.ark', files: vaults });
+    const alone = await Promise.all(['@a/vault.ark', '@b/vault.ark', 'contracts/wrap.ark'].map(async entry => (await esm.compile({ entry, files: vaults })).artifact));
+    assert.deepEqual(aliased.artifact.contracts, { AVault: alone[0].codeHash, BVault: alone[1].codeHash, Wrap: alone[2].codeHash });
+    assert.deepEqual(alone[2].contracts, { Inner: alone[0].codeHash });
+    const byHash = (a, b) => a.codeHash.localeCompare(b.codeHash);
+    assert.deepEqual(aliased.contracts.toSorted(byHash).map(normalized), alone.toSorted(byHash).map(normalized));
+    assert.deepEqual(aliased.contractsDebug.map(debug => debug.artifactFingerprint), aliased.contracts.map(child => child.fingerprint));
+    // A package's files are keys of `files`, imported by their path from any folder.
+    const packaged = { entry: 'contracts/main.ark', files: {
+        'contracts/main.ark': 'import "@scope/pkg/fees.ark";\ncontract Main(pubkey k) { function spend(signature s) { require(checkSig(s, k)); require(Fees.VALUE == 1); } }',
+        '@scope/pkg/fees.ark': 'library Fees { const int VALUE = 1; }',
+    } };
+    assert.deepEqual((await esm.compile(packaged)).artifact.source.files, packaged.files);
+    assert.deepEqual(await esm.check(packaged), []);
+    const fees = await esm.symbolAt(packaged, { line: 2, column: packaged.files['contracts/main.ark'].split('\n')[1].indexOf('VALUE') + 1 });
+    assert.equal(fees.definition.file, '@scope/pkg/fees.ark');
     const symbol = await esm.symbolAt(input, position);
     assert.deepEqual(symbol, JSON.parse(wasm.symbol_at(input.entry, files, position.line, position.column)));
     assert.equal(symbol.name, 'sig');
@@ -108,11 +145,40 @@ try {
         await assert.rejects(esm.symbolAt(input, bad), TypeError);
         await assert.rejects(esm.completionsAt(input, bad), TypeError);
     }
-    // A trap leaves the instance unusable; the next call loads a fresh one.
-    await assert.rejects(esm.symbolAt(nested, { line: 1, column: 1 }), error => !(error instanceof TypeError));
+    // A test artifact lists the entry file's tests, compiled unoptimized whatever `optimize` says,
+    // with each contract a test instantiates compiled with `optimize`, as compiling it alone gives it.
+    const tested = { entry: 'fees.t.ark', files: {
+        'fees.t.ark': 'import "fees.ark"; import "grand.ark";\ntest contract FeesTest(pubkey k) {\n    @fails("negative")\n    test function rejects() { Fees.checkRate(-1); }\n    test function pins() { require(tx.outputs[0].script == new Grand(k)); }\n}',
+        'fees.ark': 'library Fees { private function checkRate(int bps) { require(bps >= 0, "negative"); } }',
+        'grand.ark': family['grand.ark'],
+    } };
+    const tests = await esm.compileTests(tested);
+    assert.deepEqual(Object.keys(tests).sort(), ['artifact', 'contracts', 'diagnostics']);
+    const rawTests = JSON.parse(wasm.compile_tests_with_diagnostics(tested.entry, JSON.stringify(tested.files)));
+    assert.deepEqual(normalized(tests.artifact), normalized(JSON.parse(rawTests.artifact)));
+    assert.deepEqual(tests.artifact.tests.map(test => test.name), ['rejects', 'pins']);
+    assert.deepEqual(tests.artifact.tests[0].checks, [{ at: 3, message: 'negative' }]);
+    assert.equal(tests.artifact.tests[0].fails, 'negative');
+    assert.equal(tests.artifact.tests[0].sourceMap[0].file, 'fees.ark');
+    assert.deepEqual(tests.artifact.compiler.options, { optimize: false });
+    assert.equal(tests.artifact.functions, undefined);
+    assert.equal(tests.artifact.codeHash, undefined);
+    const grandAlone = await esm.compile({ entry: 'grand.ark', files: tested.files }, { optimize: false });
+    const testsUnoptimized = await esm.compileTests(tested, { optimize: false });
+    assert.deepEqual(testsUnoptimized.artifact.tests, tests.artifact.tests);
+    assert.deepEqual(testsUnoptimized.contracts.map(normalized), [normalized(grandAlone.artifact)]);
+    assert.deepEqual(testsUnoptimized.artifact.contracts, { Grand: grandAlone.artifact.codeHash });
+    assert.deepEqual(tests.contracts.map(normalized), [normalized(grand)]);
+    const testsFailure = await esm.compileTests(invalidSource);
+    assert.equal(testsFailure.artifact, null);
+    assert.equal(testsFailure.contracts, null);
+    assert(testsFailure.diagnostics.some(d => d.severity === 'error'));
+    // Nesting past the limit is a diagnostic, not a stack overflow that traps the instance.
+    assert.equal(await esm.symbolAt(nested, { line: 1, column: 1 }), null);
+    assert((await esm.check(nested)).some(d => d.message.startsWith('nested too deeply')));
     assert.deepEqual(await esm.symbolAt(input, position), symbol);
 
-    const typecheck = `import { compile, check, symbolAt, completionsAt, builtinDocs, version, type BuiltinDocs, type CompileInput, type CompileOptions, type CompileResult, type Completions, type DebugInfo, type Diagnostic, type Position, type Suggestion, type SymbolInfo } from '@arkade-os/compiler';
+    const typecheck = `import { compile, compileTests, check, symbolAt, completionsAt, builtinDocs, version, type BuiltinDocs, type CompileInput, type CompilerArtifact, type CompileOptions, type CompileResult, type CompileTestsResult, type Completions, type DebugInfo, type Diagnostic, type Position, type Suggestion, type SymbolInfo, type TestArtifact, type TestCase } from '@arkade-os/compiler';
 const input: CompileInput = { entry: 'main.ark', files: { 'main.ark': '' } };
 const options: CompileOptions = { optimize: false, debug: false };
 const result: Promise<CompileResult> = compile(input, options);
@@ -127,12 +193,28 @@ void result; void symbol; void table; void docs; void diagnostics; void compiler
 compile({ entry: 'main.ark', files: { 'main.ark': 42 } });
 // @ts-expect-error A failed compile has no artifact.
 void (await compile(input)).artifact.contractName;
+// @ts-expect-error Only a compiled artifact comes with its instantiated contracts.
+void (await compile(input)).contracts;
+// @ts-expect-error A failed test compile has no artifact.
+void (await compileTests(input)).artifact.tests;
+declare const testResult: CompileTestsResult;
+if (testResult.artifact !== null) {
+    const testArtifact: TestArtifact = testResult.artifact;
+    const first: TestCase | undefined = testArtifact.tests[0];
+    const at: number | undefined = first?.checks[0]?.at;
+    const file: string | undefined = first?.sourceMap[0]?.file;
+    const children: CompilerArtifact[] = testResult.contracts;
+    void at; void file; void children;
+}
 declare const diagnostic: Diagnostic;
 const fixes: Suggestion[] = diagnostic.suggestions;
 void fixes;
 declare const narrowed: CompileResult;
 if (narrowed.artifact !== null) {
     const map: DebugInfo | null = narrowed.debug;
+    const children: CompilerArtifact[] = narrowed.contracts;
+    const childMaps: DebugInfo[] | null = narrowed.contractsDebug;
+    void children; void childMaps;
     const pins: Record<string, string> | undefined = narrowed.artifact.contracts;
     const codeHash: string | undefined = narrowed.artifact.codeHash;
     void map; void pins; void codeHash;
@@ -187,7 +269,7 @@ if (narrowed.artifact !== null) {
     assert.deepEqual(browserResult.parseFailure, parseFailure);
     for (const result of browserResult.results) assert.deepEqual(normalized(result.artifact), normalized(artifact));
     assert.equal(served.filter(file => file.endsWith('.wasm')).length, 1, 'concurrent browser initialization fetched WASM more than once');
-    console.log(`Packed @arkade-os/compiler ${manifest.version}: Node ESM and require(), declarations, trap recovery, and browser loading passed.`);
+    console.log(`Packed @arkade-os/compiler ${manifest.version}: Node ESM and require(), declarations, nesting diagnostics, and browser loading passed.`);
 } finally {
     await browser?.close();
     rmSync(temporary, { recursive: true, force: true });

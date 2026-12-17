@@ -16,17 +16,22 @@ cargo install --path . --locked          # installs arkadec from a checkout
 ```bash
 arkadec contract.ark                     # writes contract.json in the current directory
 arkadec contract.ark -o out.json
+arkadec contract.ark --out-dir build     # writes build/<ContractName>.json for it and each contract it instantiates
 arkadec contract.ark --check             # diagnostics only, no artifact
+arkadec vault.t.ark --tests              # writes <ContractName>.tests.json with the file's unit tests
 ```
 
 | Option | Effect |
 |---|---|
 | `-o`, `--output <path>` | Writes the artifact to `<path>` instead of `<name>.json` in the current directory |
+| `--out-dir <dir>` | Writes `<ContractName>.json` into `<dir>` for the contract and for every contract it instantiates with `new`, directly or through another one; see [Instantiated contracts](#instantiated-contracts) |
 | `--no-optimize` | Skips constant folding, static branch removal, and assembly optimization |
-| `--check` | Prints every error and warning as `file:line:column` and writes no artifact |
+| `--include-path <dir>` | Looks up an import that does not start with `./` or `../`, and names no file next to its importing file, under `<dir>`; repeat it to search several folders in order. See [Packages](#packages) |
+| `--check` | Prints every error and warning as `file:line:column`, the column in characters, and writes no artifact |
 | `--check --json` | Prints the same diagnostics as a JSON array |
 | `--debug` | Also writes `<name>.debug.json` with Arkade Script source maps; see [Debug file](artifact.md#debug-file) |
 | `--report` | Prints each Arkade Script's bytes, stack peak and opcode execution counts; see [Script report](#script-report) |
+| `--tests` | Writes the [test artifact](artifact.md#test-artifact) with the file's [unit tests](language/testing.md), `<ContractName>.tests.json`, instead of the artifact; see [Tests](#tests) |
 | `--allow`, `--warn`, `--deny <lint>` | Set lint levels; see [Lints](lints.md#from-the-command-line) |
 | `--explain [<id>]` | Prints what a lint or an error code (`unknown-name`, `unknown-function`) reports, why it matters and how to fix it; with no id, lists every lint, with its category and default level, and every error code |
 | `--builtins` | Prints every builtin and `tx`/`this` member, with its signature and docs, as JSON |
@@ -38,6 +43,44 @@ The source file must have the `.ark` extension.
 - A diagnostic with a fix-it prints it as a `help:` line, and `--check --json` gives it as `suggestions`, in the form [the WASM API](api.md#wasm) uses.
 
 From a checkout, `cargo run -- examples/htlc/htlc.ark -o /tmp/htlc.json` is the fastest way to inspect output.
+
+## Instantiated contracts
+
+A contract that uses `new Child(...)` pins the child's `codeHash` in its `contracts`, and a client needs the child's artifact to resolve the `<CONTRACT:Child(...)>` placeholder. `--out-dir <dir>` writes those artifacts with the entry's, all from one compile:
+
+- `<ContractName>.json` for the entry and for each contract it instantiates, directly or through another one, and with `--debug` each `<ContractName>.debug.json`. `<ContractName>` is the name the contract declares, not the alias an import gives it.
+- A contract appears once per `codeHash`: one used twice, or two that compile to the same `codeHash` under different names, are written once, under the name that sorts first.
+- Each child's artifact is the one compiling its own file with the same `--include-path` folders writes: it has the `codeHash` its parent pins, and its `source` holds only the files it reaches, a file found under an include path under its path from that folder and the others below their common folder. When that would give two files one path, so that compiling the child's file on its own fails, the child keeps the paths those files have in the entry's `source` instead.
+- `<dir>` must exist. Files of those names are overwritten, and other files in `<dir>` are left alone. When two different contracts would be written to one file, because they declare the same name, as two packages' `Vault` imported as `AVault` and `BVault` do, or names that differ only in case, which a case-insensitive filesystem treats as one, `arkadec` fails before writing anything. It also fails when a contract has a name Windows reserves for a device, such as `CON`, `NUL` or `COM1`, on every platform, since Windows would open the device instead of writing the file.
+- `--out-dir` cannot be combined with `-o` or `--check`. Without `--out-dir`, `arkadec` writes only the entry.
+
+## Tests
+
+`arkadec <file> --tests` compiles the [unit tests](language/testing.md) the file declares, in a contract, a library or a test contract, and writes the [test artifact](artifact.md#test-artifact) to `<ContractName>.tests.json`, or to the path `-o` gives. A contract, library or test contract file with no tests, or an abstract contract, writes one with an empty `tests`; a file of structs alone is an error.
+
+- Test scripts are never optimized. `--no-optimize` applies only to the contracts the tests instantiate, whose artifacts `--out-dir` writes beside `<ContractName>.tests.json`, each the one compiling its own file with the same options writes. Write test outputs to a directory of their own when a production build there used other options, since a child of the same name is overwritten.
+- It takes `--include-path` and the lint flags, and cannot be combined with `--check`, `--debug` or `--report`. `--check` checks a file's tests as source but does not compile their scripts, so only `--tests` reports what code generation finds in them.
+- A test contract compiles only with `--tests`; without it, compiling one is an error that names the flag.
+
+## Packages
+
+A package installed into `node_modules`, such as `@arkade-os/spellbook`, is imported by its path from any file, at any depth:
+
+```solidity
+import "@arkade-os/spellbook/lib/outputs.ark";
+```
+
+```bash
+arkadec --include-path node_modules contracts/vault.ark
+```
+
+An import resolves in this order, as [Lookup](language/modules.md#lookup) details:
+
+1. An import that starts with `./` or `../` resolves next to the importing file only.
+2. Any other import resolves next to the importing file when that file exists, so a file there hides a package file at the same path.
+3. Otherwise it resolves under each `--include-path` folder in the order given, which must exist. No lookup climbs out of the folder with `..`, and a file found there imports relatively within it.
+
+The artifact's `source` bundle keeps each file found under an include path, and the files it imports relatively, under its path from that folder, such as `@arkade-os/spellbook/lib/outputs.ark`, so recompiling the bundle with `compile_sources` gives the same `codeHash`. Import a package's files by the package path, not as `../node_modules/...`: a file reached both ways is rejected, since the bundle cannot hold it under both paths.
 
 ## Script report
 

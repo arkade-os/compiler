@@ -30,8 +30,8 @@ export interface Diagnostic {
     severity: "error" | "warning";
     /**
      * A lint's id, such as `"unused-variable"`, an error code's id, such as `"unknown-name"`, or else the pass that
-     * raised it: `"validation"`, `"type"`, `"emission"` or `"internal"`; `null` for file, pragma, parse and import errors,
-     * and for a library compiled as the entry.
+     * raised it: `"validation"`, `"type"`, `"emission"` or `"internal"`; `null` for file, pragma, syntax and import errors,
+     * and for a library or abstract contract compiled as the entry.
      */
     code: string | null;
     message: string;
@@ -80,9 +80,9 @@ export interface CompletionSymbol {
 
 export interface Completions {
     symbols: CompletionSymbol[];
-    /** Fields of every analyzed struct, since a field's type can name a struct the entry does not see. */
+    /** Fields of each struct the entry sees, under the name it uses for it, then of every analyzed struct under its declared name, since a field's type can name a struct the entry does not see or sees under an alias. */
     structs: { name: string; fields: { name: string; type: string | null }[] }[];
-    /** A library's or contract's names under its own. */
+    /** A library's or contract's names under the name the entry uses for it. */
     members: Record<string, CompletionSymbol[]>;
 }
 
@@ -147,6 +147,51 @@ export interface SourceRange {
     message?: string;
 }
 
+/** A `SourceRange` in a test, with the path in `source` of the file its statement is in. */
+export interface TestSourceRange extends SourceRange {
+    file: string;
+}
+
+/** The `OP_VERIFY` that checks a `require`, by its index in `asm`, and the `require`'s message. */
+export interface TestCheck {
+    at: number;
+    message: string;
+}
+
+/**
+ * A test function: it passes when its Arkade Script succeeds with its inputs as the witness, or,
+ * with `fails`, when the VM fails the `OP_VERIFY` of the check whose message is `fails`.
+ */
+export interface TestCase {
+    name: string;
+    fails?: string;
+    arkade: ArkadeScript;
+    checks: TestCheck[];
+    sourceMap: TestSourceRange[];
+}
+
+/** The tests a file declares, compiled unoptimized; it has `tests` where a contract artifact has `functions`. */
+export interface TestArtifact {
+    formatVersion: number;
+    contractName: string;
+    structs?: StructDefinition[];
+    constructorInputs: Parameter[];
+    tests: TestCase[];
+    /** The `codeHash` of each contract a `<CONTRACT:Name(...)>` placeholder names, by name. */
+    contracts?: Record<string, string>;
+    source?: SourceBundle;
+    compiler?: CompilerInfo;
+    updatedAt?: string;
+}
+
+/**
+ * Source errors are diagnostics with a `null` artifact, not a rejection. `contracts` holds the
+ * artifact of every contract a test instantiates, compiled with `optimize`.
+ */
+export type CompileTestsResult =
+    | { artifact: TestArtifact; contracts: CompilerArtifact[]; diagnostics: Diagnostic[] }
+    | { artifact: null; contracts: null; diagnostics: Diagnostic[] };
+
 /** Arkade Script source maps, linked to their artifact by its fingerprint. */
 export interface DebugInfo {
     formatVersion: number;
@@ -170,10 +215,12 @@ export interface BuiltinDocs {
 
 /**
  * Source errors are diagnostics with a `null` artifact, not a rejection. `diagnostics` lists every
- * error and warning, warnings included on success. `debug` is `null` with `{ debug: false }`.
+ * error and warning, warnings included on success. `contracts` holds the artifact of every contract
+ * the entry instantiates, directly or through another one, once per `codeHash`, and `contractsDebug`
+ * their debug files in the same order. `debug` and `contractsDebug` are `null` with `{ debug: false }`.
  */
 export type CompileResult =
-    | { artifact: CompilerArtifact; debug: DebugInfo | null; diagnostics: Diagnostic[] }
+    | { artifact: CompilerArtifact; debug: DebugInfo | null; contracts: CompilerArtifact[]; contractsDebug: DebugInfo[] | null; diagnostics: Diagnostic[] }
     | { artifact: null; debug: null; diagnostics: Diagnostic[] };
 
 let initialization: ReturnType<typeof load> | undefined;
@@ -220,14 +267,29 @@ async function call<T>(method: (wasm: Awaited<ReturnType<typeof load>>) => strin
 export async function compile(input: CompileInput, options?: CompileOptions): Promise<CompileResult> {
     const { entry, files } = serializeInput(input);
     const { optimize, debug: withDebug } = options ?? {};
-    const { artifact, debug, diagnostics } = await call<{ artifact: string | null; debug: string | null; diagnostics: Diagnostic[] }>(
+    const { artifact, debug, contracts, contractsDebug, diagnostics } = await call<{ artifact: string | null; debug: string | null; contracts: string | null; contractsDebug: string | null; diagnostics: Diagnostic[] }>(
         wasm => wasm.compile_sources_with_diagnostics(entry, files, optimize, withDebug));
+    const parse = (json: string | null) => json === null ? null : JSON.parse(json);
     return artifact === null
         ? { artifact: null, debug: null, diagnostics }
-        : { artifact: JSON.parse(artifact), debug: debug === null ? null : JSON.parse(debug), diagnostics };
+        : { artifact: JSON.parse(artifact), debug: parse(debug), contracts: parse(contracts), contractsDebug: parse(contractsDebug), diagnostics };
 }
 
-/** Every diagnostic of a project without generating an artifact; a library entry is not an error. */
+/**
+ * Compile the tests of a virtual source project's entry file into a test artifact. Tests always
+ * compile unoptimized; `optimize` applies to the contracts they instantiate, and `debug` is ignored.
+ */
+export async function compileTests(input: CompileInput, options?: CompileOptions): Promise<CompileTestsResult> {
+    const { entry, files } = serializeInput(input);
+    const optimize = options?.optimize;
+    const { artifact, contracts, diagnostics } = await call<{ artifact: string | null; contracts: string | null; diagnostics: Diagnostic[] }>(
+        wasm => wasm.compile_tests_with_diagnostics(entry, files, optimize));
+    return artifact === null || contracts === null
+        ? { artifact: null, contracts: null, diagnostics }
+        : { artifact: JSON.parse(artifact), contracts: JSON.parse(contracts), diagnostics };
+}
+
+/** Every diagnostic of a project without generating an artifact; a library or abstract contract entry is not an error. */
 export async function check(input: CompileInput, options?: CompileOptions): Promise<Diagnostic[]> {
     const { entry, files } = serializeInput(input);
     const optimize = options?.optimize;

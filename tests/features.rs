@@ -7,6 +7,8 @@
 #[path = "common/mod.rs"]
 mod common;
 
+#[path = "features/abstract_contracts.rs"]
+mod abstract_contracts;
 #[path = "features/asset_id_explicit.rs"]
 mod asset_id_explicit;
 #[path = "features/asset_introspection.rs"]
@@ -71,6 +73,8 @@ mod threshold_multisig;
 mod tx_introspection;
 #[path = "features/type_system.rs"]
 mod type_system;
+#[path = "features/unit_tests.rs"]
+mod unit_tests;
 #[path = "features/validation_error.rs"]
 mod validation_error;
 

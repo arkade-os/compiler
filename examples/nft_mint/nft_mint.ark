@@ -1,4 +1,4 @@
-pragma arkade ^0.2.0;
+pragma arkade ^0.3.0;
 
 // NFT Mint Contract
 // Demonstrates fresh-issuance enforcement and collection control via asset

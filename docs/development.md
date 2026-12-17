@@ -10,6 +10,7 @@ cargo fmt --check
 node playground/imports.test.mjs                         # after the playground build
 node playground/completions.test.mjs
 ./scripts/e2e.sh -v                                      # builds arkadec, runs artifacts through the Arkade VM and btcd (Go)
+./scripts/hir-differential.sh                            # the HIR interpreter's verdicts on examples/ and tests/e2e/contracts/ against the Arkade VM (Go)
 git config core.hooksPath scripts                       # fmt + test before every commit; runs the checked-out script, so re-run it if you installed by copying
 ```
 
@@ -17,7 +18,8 @@ git config core.hooksPath scripts                       # fmt + test before ever
 - [Build the playground](playground.md#run-it-locally) before the playground tests.
 - `BLESS=1 cargo test --test diagnostics` rewrites the expected diagnostics in `tests/diagnostics/`.
 - CI also checks every example with `arkadec --check --json --deny security`, so a security lint finding in `examples/` fails the build.
-- CI compiles `examples/`, `tests/e2e/contracts/` and the fuzzer's cases, optimized and with `--no-optimize`, with the last release and with the PR (`scripts/check-output-version.sh`). If any exit status or `codeHash` differs, the version in `Cargo.toml` and `npm/package.json` must leave `^<last release>`, so contracts raise their `pragma arkade` to accept the new output.
+- CI compiles `examples/`, `tests/e2e/contracts/` and the fuzzer's cases, optimized and with `--no-optimize`, with the PR and with its base branch (`scripts/compare-output.sh <ref>`). If any exit status or `codeHash` differs, the check fails unless the PR carries the `changes-output` label, and lists the differences either way. A contract only the PR's compiler accepts does not count.
+- CI also compares them with the last release (`scripts/check-output-version.sh`). If any differs, the version in `Cargo.toml` and `npm/package.json` must leave `^<last release>`, so contracts raise their `pragma arkade` to accept the new output.
 
 ### End-to-end tests
 

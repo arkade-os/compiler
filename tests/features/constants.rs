@@ -394,7 +394,7 @@ fn pubkey_constants_are_x_only_tapscript_keys() {
     for (members, message) in [
         (
             "function exit(signature sig) tapscript { require(older(10)); require(checkSig(sig, Keys.WIDE)); }",
-            "tapscript key 'Keys.WIDE' is 33 bytes; tapscript keys are 32-byte x-only public keys",
+            "is 33 bytes; tapscript keys are 32-byte x-only public keys",
         ),
         (
             "function exit(signature sig) tapscript { require(older(10)); require(checkSig(sig, tweak(LOCAL, spend))); }",
@@ -408,6 +408,20 @@ fn pubkey_constants_are_x_only_tapscript_keys() {
         let error = build(members).expect_err(members).to_string();
         assert!(error.contains(message), "{members}: {error}");
     }
+    // The error is at the require that uses the key.
+    let main = "contract Vault(pubkey owner) {
+  const pubkey WIDE = 0x02efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef;
+  function exit(signature sig, signature other) tapscript { require(older(blocks(10))); require(checkMultisig([owner, WIDE], [sig, other])); }
+}";
+    let files = [("main.ark".to_string(), main.to_string())].into();
+    let [error]: [_; 1] = arkade_compiler::check("main.ark", &files)
+        .try_into()
+        .unwrap();
+    let span = error.span.unwrap();
+    assert_eq!(
+        &main[span.start..span.end],
+        "checkMultisig([owner, WIDE], [sig, other])"
+    );
 }
 
 #[test]
@@ -866,5 +880,33 @@ fn remainder_folds_with_the_sign_of_the_dividend() {
     assert_eq!(
         fold("-170141183460469231731687303715884105728 % -1"),
         fold("0")
+    );
+}
+
+#[test]
+fn a_constant_read_with_an_index_or_a_field_is_not_a_binding() {
+    for (access, name) in [("ONE[j]", "ONE"), ("ONE.x", "ONE"), ("A.ys[1]", "A")] {
+        let found = error(&format!(
+            "contract C(pubkey owner) {{ const int ONE = 1; const bytes A = 0x0102; function spend(signature sig) {{ for (j) in 0..3 {{ require({access} != j); }} require(checkSig(sig, owner)); require(1 << true > 0); }} }}"
+        ));
+        assert!(
+            found.contains(&format!("binding '{name}' is undefined")),
+            "{access}: {found}"
+        );
+        assert!(
+            found.contains("shift '<<' operand has type 'bool'"),
+            "{access}: {found}"
+        );
+    }
+}
+
+#[test]
+fn an_invalid_constant_is_reported_before_its_use() {
+    let found = error(
+        "contract C(pubkey owner) { const bool W = 0; function renew(signature s) { requireRenewal(W); require(checkSig(s, owner)); } }",
+    );
+    assert!(
+        found.contains("constant 'W' is not a valid 'bool' literal"),
+        "{found}"
     );
 }

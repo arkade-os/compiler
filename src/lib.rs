@@ -1,49 +1,39 @@
 //! Arkade compiler library: compiles, analyzes and checks Arkade contracts into JSON artifacts.
 #![deny(clippy::exit, clippy::print_stderr, clippy::print_stdout)]
 use std::collections::BTreeMap;
-use std::path::Path;
-use std::{error, fmt};
-mod builtins;
-mod compiler;
+use std::error::Error as StdError;
+use std::fmt;
+use std::path::{Path, PathBuf};
+mod back;
 pub mod diagnostics;
-pub mod errors;
-mod imports;
-pub mod lint;
-pub mod models;
-pub mod opcodes;
-mod operators;
-mod parser;
-mod properties;
-pub mod symbols;
-mod types;
-mod validator;
+mod error;
+mod front;
+mod language;
+mod middle;
+mod options;
+mod pipeline;
+mod products;
+mod support;
+pub mod vm;
 
 #[cfg(feature = "wasm")]
 pub mod wasm;
 
+pub use front::lints;
+pub use front::syntax::ast;
+pub use products::artifact;
+pub use products::editor::symbols;
+
+/// The optimizer's peephole rewrites, exposed so that `tools/superopt` can prove them.
+#[doc(hidden)]
+pub use back::arkade_script::rules::TABLES;
+pub use back::stack_machine::peephole::{Domain, Rule};
 pub use diagnostics::{Diagnostic, Severity, Span};
-pub use imports::Analysis;
-pub use models::{
-    Contract, ContractJson, Expression, Function, Parameter, StructDefinition, WitnessElement,
-};
-pub use types::ArkType;
-
-/// Per-call compiler settings. Optimizations are enabled by default. Outside this crate, start
-/// from `CompileOptions::default()` and set the fields to change. A field missing from
-/// deserialized options takes its default.
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct CompileOptions {
-    /// Fold constant expressions, remove static branches, and optimize Arkade assembly.
-    pub optimize: bool,
-}
-
-impl Default for CompileOptions {
-    fn default() -> Self {
-        Self { optimize: true }
-    }
-}
+pub use front::syntax::ast::{Contract, Expression, Function, Parameter, StructDefinition};
+pub use language::types::ArkType;
+pub use options::CompileOptions;
+pub use pipeline::Analysis;
+pub use products::artifact::{ContractJson, WitnessElement};
 
 /// A failed `compile*` call, which displays the error located in its file.
 #[derive(Clone)]
@@ -62,7 +52,7 @@ impl fmt::Display for Error {
     }
 }
 
-impl error::Error for Error {}
+impl StdError for Error {}
 
 /// Compile one in-memory source file, with default options, into a serializable artifact.
 /// The source is compiled as `main.ark`, so it cannot import other files; use
@@ -94,20 +84,20 @@ impl error::Error for Error {}
 /// println!("{}", json);
 /// ```
 pub fn compile(source_code: &str) -> Result<ContractJson, Error> {
-    compiler::compile(source_code).map_err(Error)
+    pipeline::compile(source_code).map_err(Error)
 }
 
-/// Compile an entry file and its relative imports from the filesystem.
+/// Compile an entry file and its imports from the filesystem.
 pub fn compile_file(path: impl AsRef<Path>) -> Result<ContractJson, Error> {
     compile_file_with_options(path, CompileOptions::default())
 }
 
-/// Compile an entry file and its relative imports with per-call options.
+/// Compile an entry file and its imports with per-call options.
 pub fn compile_file_with_options(
     path: impl AsRef<Path>,
     options: CompileOptions,
 ) -> Result<ContractJson, Error> {
-    imports::compile_file(path.as_ref(), options).map_err(Error)
+    pipeline::compile_file(path.as_ref(), options).map_err(Error)
 }
 
 /// Compile an entry file from an in-memory map of relative paths to source text.
@@ -115,7 +105,7 @@ pub fn compile_sources(
     entry: &str,
     files: &BTreeMap<String, String>,
 ) -> Result<ContractJson, Error> {
-    imports::compile_sources(entry, files, CompileOptions::default()).map_err(Error)
+    pipeline::compile_sources(entry, files, CompileOptions::default()).map_err(Error)
 }
 
 /// Compile in-memory sources with per-call options.
@@ -124,7 +114,7 @@ pub fn compile_sources_with_options(
     files: &BTreeMap<String, String>,
     options: CompileOptions,
 ) -> Result<ContractJson, Error> {
-    imports::compile_sources(entry, files, options).map_err(Error)
+    pipeline::compile_sources(entry, files, options).map_err(Error)
 }
 
 /// Parse, resolve imports, type and validate `entry` from an in-memory map of
@@ -144,13 +134,23 @@ pub fn compile_sources_with_options(
 /// assert_eq!(artifact.name, "C");
 /// ```
 pub fn analyze(entry: &str, files: &BTreeMap<String, String>) -> Analysis {
-    imports::analyze(entry, files, true)
+    pipeline::analyze(entry, files, true)
 }
 
-/// [`analyze`] for an entry file and its relative imports on the filesystem; diagnostics name
-/// files by absolute path.
+/// [`analyze`] for an entry file and its imports on the filesystem; diagnostics name files by
+/// absolute path.
 pub fn analyze_file(path: impl AsRef<Path>) -> Analysis {
-    imports::analyze_file(path.as_ref(), true)
+    pipeline::analyze_file(path.as_ref(), &[], true)
+}
+
+/// [`analyze_file`], looking an import that does not start with `./` or `../`, and names no
+/// file next to its importing file, up under each of `include_paths` in order, as
+/// `arkadec --include-path` does. Compile the artifact with [`Analysis::compile`].
+pub fn analyze_file_with_include_paths(
+    path: impl AsRef<Path>,
+    include_paths: &[PathBuf],
+) -> Analysis {
+    pipeline::analyze_file(path.as_ref(), include_paths, true)
 }
 
 /// Every parse, validation and type diagnostic for `entry`, without writing
@@ -158,15 +158,15 @@ pub fn analyze_file(path: impl AsRef<Path>) -> Analysis {
 /// first error: independent problems in `entry` each get their own entry.
 /// Code generation, which runs only when those pass, reports its first error.
 /// Diagnostics from imports name the imported file. `entry` may be a library
-/// file.
+/// or abstract contract file.
 pub fn check(entry: &str, files: &BTreeMap<String, String>) -> Vec<Diagnostic> {
-    imports::check_sources(entry, files)
+    pipeline::check_sources(entry, files)
 }
 
 /// Every builtin function and `tx`/`this` member as JSON: its parameters, its result or type,
 /// and its docs. Builtins and properties come from the tables the compiler itself reads.
 pub fn builtin_docs() -> String {
-    builtins::docs()
+    language::builtins::docs()
 }
 
 #[cfg(test)]
@@ -179,7 +179,10 @@ mod tests {
             let path = entry.expect("src/ entries are readable").path();
             if path.is_dir() {
                 assert_module_headers(&path);
-            } else if path.extension().is_some_and(|extension| extension == "rs") {
+            } else if path.extension().is_some_and(|extension| extension == "rs")
+                // A `tests.rs` holds the unit tests of the module beside it, whose header covers it.
+                && path.file_name().is_some_and(|name| name != "tests.rs")
+            {
                 let source = fs::read_to_string(&path).expect("Rust sources are UTF-8");
                 assert!(
                     source.starts_with("//!"),

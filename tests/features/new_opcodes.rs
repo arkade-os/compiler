@@ -3,6 +3,9 @@ use crate::common::{
     witness_names,
 };
 use arkade_compiler::{compile, diagnostics};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 #[test]
 fn arkade_script_opcodes_report_their_context_in_tapscript() {
@@ -31,7 +34,6 @@ fn arkade_script_opcodes_report_their_context_in_tapscript() {
         ),
         ("tx.proof.has(\"type\")", "tx.proof.has(...)"),
         ("!tx.proof.has(\"type\")", "tx.proof.has(...)"),
-        ("tx.intent.has(\"type\")", "tx.intent.has(...)"),
     ] {
         let source =
             format!("contract C() {{ function spend() tapscript {{ require({expression}); }} }}");
@@ -223,7 +225,7 @@ fn proof_fields_assert_presence_and_has_keeps_the_flag() {
         "{asm}"
     );
     assert!(
-        asm.contains("OP_INSPECTINTENTMESSAGE OP_NIP OP_NOT OP_VERIFY"),
+        asm.contains("0x6d697373696e67 OP_INSPECTINTENTMESSAGE OP_NOT OP_VERIFY OP_DROP"),
         "{asm}"
     );
     assert!(arkade_inputs(&output, "spend").is_empty());
@@ -273,14 +275,11 @@ fn proof_paths_match_the_emulator_restrictions() {
 }
 
 #[test]
-fn deprecated_intent_spelling_compiles_as_proof() {
-    let asm = |owner: &str| {
-        let source = format!(
-            r#"contract C() {{ function spend() {{ require(tx.{owner}.has("type")); require(tx.{owner}.field("type") == "register"); }} }}"#
-        );
-        arkade_asm(&compile(&source).unwrap(), "spend")
-    };
-    assert_eq!(asm("intent"), asm("proof"));
+fn intent_is_not_a_tx_member() {
+    let error = compile(r#"contract C() { function spend() { require(tx.intent.has("type")); } }"#)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("unknown member 'intent' of 'tx'"), "{error}");
 }
 
 #[test]
@@ -353,8 +352,8 @@ fn tunnel_defaults_and_constant_policies() {
     )
     .unwrap();
     let asm = arkade_asm(&output, "spend");
-    assert!(asm.contains("0 7 0 OP_TUNNEL OP_VERIFY"), "{asm}");
-    assert!(asm.contains("1 3 0 OP_TUNNEL"), "{asm}");
+    assert!(asm.contains("OP_0 OP_7 OP_0 OP_TUNNEL OP_VERIFY"), "{asm}");
+    assert!(asm.contains("OP_1 OP_3 OP_0 OP_TUNNEL"), "{asm}");
     assert!(arkade_inputs(&output, "spend").is_empty());
     assert!(!group(&output, "spend").leaves[0]
         .asm
@@ -379,11 +378,11 @@ fn tunnel_exceptions_accept_bound_native_and_helper_asset_ids() {
     )
     .unwrap();
     let asm = arkade_asm(&output, "spend");
+    assert!(asm.contains("OP_SWAP OP_SIZE 32 OP_EQUALVERIFY"), "{asm}");
     assert!(
-        asm.contains("OP_INSPECTINASSETAT OP_DROP 3 OP_TUNNEL OP_VERIFY"),
+        asm.contains("OP_7 OP_2OVER OP_SWAP OP_2ROT OP_SWAP OP_0 OP_0 OP_INSPECTINASSETAT OP_DROP OP_3 OP_TUNNEL"),
         "{asm}"
     );
-    assert!(asm.contains("OP_SWAP"), "{asm}");
     assert_eq!(arkade_inputs(&output, "spend"), ["outputIndex", "feeAsset"]);
     assert!(!asm.contains("$call"), "{asm}");
 }
@@ -521,10 +520,10 @@ fn renew_defaults_to_a_day_and_keeps_its_checks_out_of_the_leaf() {
             "0x5b5d",
             "OP_EQUALVERIFY",
             "OP_PUSHCURRENTINPUTINDEX",
-            "1",
+            "OP_1",
             "OP_SUB",
-            "7",
-            "0",
+            "OP_7",
+            "OP_0",
             "OP_TUNNEL",
         ]
     );
@@ -535,14 +534,6 @@ fn renew_defaults_to_a_day_and_keeps_its_checks_out_of_the_leaf() {
     assert_eq!(
         witness_names(&output, "renew", &renew.leaves[0].name),
         ["operatorSig"]
-    );
-    assert!(
-        output
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("unsigned-spend-path")),
-        "{:?}",
-        output.warnings
     );
 }
 
@@ -892,4 +883,34 @@ fn check_time_substitutes_loop_bindings_and_extracts_helper_calls() {
     );
     assert!(!asm.contains("<deadline>"), "{asm}");
     assert!(!asm.contains("$call"), "{asm}");
+}
+
+#[test]
+fn a_tunnel_policy_field_that_folds_is_its_value() {
+    let spend = |parameters: &str, script: &str| {
+        compile(&format!(
+            "contract C() {{ function spend({parameters}) {{ require(this.tunnel(0, {{ script: {script}, value: true, assets: true }})); }} }}"
+        ))
+    };
+    let error = spend("bool flag", "true || flag").unwrap_err().to_string();
+    assert!(
+        error.contains("parameter 'flag' of function 'spend' is never used"),
+        "{error}"
+    );
+    spend("", "true || (1 / 0 == 0)").unwrap();
+    assert!(spend("bool flag", "flag").is_err());
+}
+
+#[test]
+fn a_renewal_window_evaluates_each_constant_once() {
+    let doubled: String = (1..=40)
+        .map(|i| format!("const int Z{i} = Z{} + Z{};", i - 1, i - 1))
+        .collect();
+    let source = format!(
+        "contract C() {{ const int Z0 = 0; {doubled} const int W = 86400 + Z40; function renew() {{ requireRenewal(W); }} }}"
+    );
+    let done = mpsc::channel();
+    thread::spawn(move || done.0.send(compile(&source).is_ok()));
+    let compiled = done.1.recv_timeout(Duration::from_secs(20));
+    assert_eq!(compiled, Ok(true));
 }

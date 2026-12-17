@@ -1,4 +1,4 @@
-pragma arkade ^0.2.0;
+pragma arkade ^0.3.0;
 
 // Threshold Oracle Contract
 // Generic threshold signature verifier for multi-oracle attestations.
@@ -18,7 +18,6 @@ contract ThresholdOracle(
   pubkey[3] oracles,
   int threshold
 ) {
-  @allow(unsigned-spend-path, "an oracle quorum signs this input, amount and recipient")
   function attest(
     int amount,
     ScriptPubKey recipientScriptPubKey,

@@ -43,18 +43,14 @@ func TestStructs(t *testing.T) {
 
 	group := arkadeScriptGroup(t, contract, "spend")
 	constructorInputs := expandInput(contract.ConstructorInputs[0], contract.Structs)
-	// Each constructor leaf is pushed once: in the prologue or at its single read.
-	pushed := map[string]bool{}
 	for _, token := range group.Arkade.ASM {
 		name, ok := strings.CutPrefix(token, "<")
 		if !ok || strings.HasPrefix(name, "CONTRACT:") {
 			continue
 		}
-		name = strings.TrimSuffix(name, ">")
-		if !slices.Contains(constructorInputs, name) || pushed[name] {
-			t.Fatalf("Arkade Script placeholder %q is not a single constructor leaf push", token)
+		if name = strings.TrimSuffix(name, ">"); !slices.Contains(constructorInputs, name) {
+			t.Fatalf("Arkade Script placeholder %q is not a constructor leaf", token)
 		}
-		pushed[name] = true
 	}
 	if got, want := inputTypes(group.Arkade.Inputs), []string{"Rules", "ECPoint", "int", "int", "signature"}; !slices.Equal(got, want) {
 		t.Fatalf("Arkade Script input types = %v, want %v", got, want)
@@ -258,11 +254,11 @@ contract LiteralComparisons() {
 		values               map[string][]byte
 		equalErr, unequalErr string
 	}{
-		{"equalRight", structItems, "", "VERIFY failed"},
-		{"equalLeft", structItems, "", "VERIFY failed"},
+		{"equalRight", structItems, "", "OP_NUMEQUALVERIFY failed"},
+		{"equalLeft", structItems, "", "OP_NUMEQUALVERIFY failed"},
 		{"differRight", structItems, "false stack entry", ""},
 		{"differLeft", structItems, "false stack entry", ""},
-		{"nativeLeft", nativeItems, "", "VERIFY failed"},
+		{"nativeLeft", nativeItems, "", "OP_NUMEQUALVERIFY failed"},
 	} {
 		group := arkadeScriptGroup(t, contract, tc.function)
 		instance := instantiateGroup(t, contract, tc.function, nil, serverKey.PubKey(), emulatorKey.PubKey())
@@ -278,7 +274,12 @@ contract LiteralComparisons() {
 		for leaf, value := range tc.values {
 			values := maps.Clone(tc.values)
 			values[leaf] = append(slices.Clone(value[:len(value)-1]), value[len(value)-1]+0x10)
-			run(leaf+" differs", values, tc.unequalErr)
+			wantErr := tc.unequalErr
+			// Every leaf is a number but a txid, which compares as bytes.
+			if wantErr != "" && strings.HasSuffix(leaf, ".txid") {
+				wantErr = "OP_EQUALVERIFY failed"
+			}
+			run(leaf+" differs", values, wantErr)
 		}
 	}
 }

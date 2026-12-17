@@ -84,8 +84,9 @@ func (f *testPrevOutFetcher) FetchVtxoPrevOutPkScript(outpoint wire.OutPoint) []
 	return tx.TxOut[outpoint.Index].PkScript
 }
 
-// compile writes the artifact for source to output and returns the compiler's messages.
-func compile(t *testing.T, source, output string) ([]byte, error) {
+// compile writes the artifact for source to output, compiled with flags, and returns the
+// compiler's messages.
+func compile(t *testing.T, source, output string, flags ...string) ([]byte, error) {
 	t.Helper()
 
 	compiler := os.Getenv("ARKADEC")
@@ -95,7 +96,7 @@ func compile(t *testing.T, source, output string) ([]byte, error) {
 			t.Fatalf("compiler unavailable; run scripts/e2e.sh or set ARKADEC: %v", err)
 		}
 	}
-	args := []string{source, "-o", output}
+	args := append([]string{source, "-o", output}, flags...)
 	if os.Getenv("ARKADEC_NO_OPTIMIZE") != "" {
 		args = append(args, "--no-optimize")
 	}
@@ -543,7 +544,7 @@ func requireVMResult(
 ) {
 	t.Helper()
 
-	err := executeArkadeScripts(ptx, emulatorKey, options...)
+	script, err := executeArkadeScripts(ptx, emulatorKey, options...)
 	if wantErr == "" {
 		if err != nil {
 			t.Fatalf("VM rejected compiled script: %v", err)
@@ -553,17 +554,76 @@ func requireVMResult(
 	if err == nil {
 		t.Fatal("VM accepted invalid transaction")
 	}
-	if strings.Contains(err.Error(), wantErr) {
+	if strings.Contains(err.Error(), wantErr) || comparisonFailed(script, err, wantErr) {
 		return
 	}
-	// Unoptimized Arkade Scripts verify with an unfused OP_VERIFY where the optimizer
-	// emits OP_EQUALVERIFY or leaves the result for the final stack check.
+	// An unoptimized build checks a comparison with an unfused OP_VERIFY, often after moving its
+	// result with OP_ROLL, so the failure does not name the comparison.
 	var execErr *arkade.ExecutionError
 	unfused := os.Getenv("ARKADEC_NO_OPTIMIZE") != "" &&
 		(strings.HasSuffix(wantErr, "VERIFY failed") || wantErr == "false stack entry") &&
 		errors.As(err, &execErr) && execErr.Opcode == "OP_VERIFY"
 	if !unfused {
 		t.Fatalf("VM error %q does not contain %q", err, wantErr)
+	}
+}
+
+// comparisonFailed reports whether err is the false result of the comparison wantErr names: OP_X
+// as "OP_XVERIFY failed" when OP_X has a fused form, else as "OP_X OP_VERIFY failed". Whether
+// the script verifies OP_X or leaves it as the final stack entry is the scheduler's choice.
+func comparisonFailed(script []byte, err error, wantErr string) bool {
+	var execErr *arkade.ExecutionError
+	if !errors.As(err, &execErr) {
+		return false
+	}
+	name, unfused := strings.CutSuffix(wantErr, " OP_VERIFY failed")
+	if !unfused {
+		name, _ = strings.CutSuffix(wantErr, "VERIFY failed")
+	}
+	comparison, ok := arkade.OpcodeByName[name]
+	if !ok {
+		return false
+	}
+	// The comparison is the last opcode before the failing OP_VERIFY, or the script's last, past
+	// any OP_NIP, which keeps the top entry.
+	ran := script
+	if !strings.Contains(err.Error(), "false stack entry") {
+		if !unfused || execErr.Opcode != "OP_VERIFY" {
+			return false
+		}
+		ran = script[:execErr.Position]
+	}
+	var last byte
+	for tokenizer := arkade.MakeScriptTokenizer(0, ran); tokenizer.Next(); {
+		if tokenizer.Opcode() != arkade.OP_NIP {
+			last = tokenizer.Opcode()
+		}
+	}
+	return last == comparison
+}
+
+func TestComparisonFailedNamesOnlyThatComparison(t *testing.T) {
+	for _, tc := range []struct {
+		asm     string
+		verify  int // offset of the failing OP_VERIFY, or -1 when the final stack entry is false
+		wantErr string
+		want    bool
+	}{
+		{"OP_2 OP_3 OP_NUMEQUAL OP_NIP", -1, "OP_NUMEQUALVERIFY failed", true},
+		{"OP_2 OP_3 OP_NUMEQUAL OP_NIP", -1, "OP_EQUALVERIFY failed", false},
+		{"OP_2 OP_3 OP_GREATERTHAN", -1, "OP_GREATERTHAN OP_VERIFY failed", true},
+		{"OP_2 OP_3 OP_GREATERTHAN", -1, "OP_VERIFY failed", false},
+		{"OP_2 OP_3 OP_GREATERTHAN OP_VERIFY OP_1", 3, "OP_GREATERTHAN OP_VERIFY failed", true},
+		{"OP_2 OP_3 OP_EQUAL OP_VERIFY OP_1", 3, "OP_EQUALVERIFY failed", false},
+		{"OP_0 OP_IF OP_1 OP_ELSE OP_2 OP_3 OP_EQUAL OP_ENDIF", -1, "OP_EQUALVERIFY failed", false},
+	} {
+		var err error = &arkade.ExecutionError{Err: errors.New("false stack entry at end of script execution")}
+		if tc.verify >= 0 {
+			err = &arkade.ExecutionError{Opcode: "OP_VERIFY", Position: tc.verify, Err: errors.New("OP_VERIFY failed")}
+		}
+		if got := comparisonFailed(assemble(t, strings.Fields(tc.asm), nil), err, tc.wantErr); got != tc.want {
+			t.Errorf("%s failing, as %q: got %t, want %t", tc.asm, tc.wantErr, got, tc.want)
+		}
 	}
 }
 
@@ -662,29 +722,33 @@ func executeTapscript(
 	return nil
 }
 
-func executeArkadeScripts(ptx *psbt.Packet, emulatorKey *btcec.PublicKey, options ...arkade.ExecuteOption) error {
+// executeArkadeScripts runs each Arkade Script in ptx and returns the first failure, with the
+// script that failed.
+func executeArkadeScripts(
+	ptx *psbt.Packet, emulatorKey *btcec.PublicKey, options ...arkade.ExecuteOption,
+) ([]byte, error) {
 	fetcher, err := arkPrevOutFetcher(ptx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	packet, err := arkade.FindEmulatorPacket(ptx.UnsignedTx)
 	if err != nil {
-		return fmt.Errorf("find emulator packet: %w", err)
+		return nil, fmt.Errorf("find emulator packet: %w", err)
 	}
 	if len(packet) == 0 {
-		return fmt.Errorf("emulator packet not found")
+		return nil, fmt.Errorf("emulator packet not found")
 	}
 
 	for _, entry := range packet {
 		script, err := arkade.ReadArkadeScript(ptx, emulatorKey, entry)
 		if err != nil {
-			return fmt.Errorf("read input %d script: %w", entry.Vin, err)
+			return entry.Script, fmt.Errorf("read input %d script: %w", entry.Vin, err)
 		}
 		if err := script.Execute(ptx.UnsignedTx, fetcher, int(entry.Vin), options...); err != nil {
-			return fmt.Errorf("execute input %d script: %w", entry.Vin, err)
+			return entry.Script, fmt.Errorf("execute input %d script: %w", entry.Vin, err)
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 func arkPrevOutFetcher(ptx *psbt.Packet) (arkade.ArkPrevOutFetcher, error) {

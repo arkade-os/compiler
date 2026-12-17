@@ -48,12 +48,12 @@ This artifact is `examples/htlc` compiled, with `"..."` marking omitted values:
 |---|---|
 | `formatVersion` | Artifact schema version |
 | `contractName` | The entry contract's name |
-| `structs` | The layouts of the user structs that constructor inputs, Arkade Script inputs and witness elements use, each after the structs its fields use, in order of first use, so clients can flatten parameters the way the compiler does; absent when there are none |
+| `structs` | The layouts of the user structs that constructor inputs, Arkade Script inputs and witness elements use, each after the structs its fields use, in order of first use, so clients can flatten parameters the way the compiler does, each named as in [Names](#names); absent when there are none |
 | `constructorInputs` | One entry per source parameter, declaration order; arrays keep their size in the type, structs keep their type name |
 | `functions[]` | Spend groups: `{ name, arkade?, leaves[] }` |
 | `arkade` | `{ inputs, asm }`; absent for groups made only of standalone leaves |
 | `leaves[]` | `{ name, witness, asm }`; `witness` lists spend-time values in source order, `injected: true` marks operator signatures |
-| `contracts` | The `codeHash` of each contract a `<CONTRACT:Name(...)>` placeholder names, keyed by name; absent when there is none |
+| `contracts` | The `codeHash` of each contract a `<CONTRACT:Name(...)>` placeholder names, keyed by that name (see [Names](#names)); absent when there is none |
 | `codeHash` | SHA-256 of the compact JSON of a canonical copy of the fields before it, `formatVersion` through `contracts`, which determine the scripts; the copy renames every identifier by position (see [Verifying artifacts](#verifying-artifacts)), so names are not covered, and `source`, `compiler`, `updatedAt` and `fingerprint` are left out; `fingerprint` covers the names |
 | `source` | `{ entry, files }`: original entry source and every recursively imported file, including comments |
 | `compiler.options` | Effective compilation settings; `optimize` enables constant folding, static branch removal, and assembly optimization for Arkade Scripts |
@@ -61,6 +61,12 @@ This artifact is `examples/htlc` compiled, with `"..."` marking omitted values:
 | `fingerprint` | SHA-256 of compact artifact JSON before `fingerprint` and `updatedAt` are added; includes source, ABI, compiler settings, unresolved script templates, `contracts`, and `codeHash` |
 
 Witness `encoding` values are `schnorr-64`, `raw`, `raw-20`, `raw-32` and `scriptnum`.
+
+## Names
+
+The artifact names each struct and instantiated contract the way the entry contract's file does: by the alias that file imports it under, otherwise by its declared name. This holds for the keys of `structs` and `contracts`, every type naming a struct in `structs`, `constructorInputs`, `arkade.inputs` and `witness`, and the name in each `<CONTRACT:Name(...)>` placeholder, so a placeholder and its `contracts` entry agree. A struct or contract the entry file does not name, such as a struct that only another struct's field uses or a contract that only a library helper instantiates, keeps its declared name.
+
+Two files may declare the same name (see [Aliases](language/modules.md#aliases)), but no two structs and no two contracts share a name in one artifact: compilation fails instead, at the import that reaches one of them, and importing one under an alias in the entry file fixes it. Names stay identifiers. `contractName` is the entry contract's declared name, and since `codeHash` covers no names, an alias never changes it.
 
 ## Verifying artifacts
 
@@ -95,7 +101,7 @@ Names are not covered, so an artifact that matches `contracts.Name`, recomputed 
 
 What changes the `codeHash`:
 
-- These edits keep the `codeHash`: comments, formatting, renaming the contract, a function, a constructor or function parameter, a witness, a struct, a struct field or an instantiated contract, reordering struct declarations or imports, and declaring or importing a struct that `structs` leaves out.
+- These edits keep the `codeHash`: comments, formatting, renaming the contract, a function, a constructor or function parameter, a witness, a struct, a struct field or an instantiated contract, importing a declaration under an alias, reordering struct declarations or imports, and declaring or importing a struct that `structs` leaves out.
 - Reordering parameters, functions or leaves changes it, since positions bind arguments and order leaves, and so does any change to the scripts, the parameter, input or witness types, the struct layouts, the witness encodings or `injected`.
 - An instantiated contract's `codeHash` is part of the instantiating contract's `codeHash`, so the pin covers indirect instantiations too.
 
@@ -103,10 +109,12 @@ What changes the `codeHash`:
 
 Clients use this order to build the Taproot tree:
 
-1. Arkade Script function groups, in function declaration order.
+1. Groups of Arkade Script functions and of private functions that a tapscript tweaks a key to, in function declaration order.
 2. Standalone tapscript groups, in tapscript declaration order.
 
-This holds regardless of how the declarations are interleaved. Within an Arkade Script function's group, author-written leaves keep their declaration order, and a synthesized default leaf, when kept, comes first.
+This holds regardless of how the declarations are interleaved. Within a function's group, author-written leaves keep their declaration order, and a synthesized default leaf, when kept, comes first.
+
+A contract that extends [abstract contracts](language/modules.md#abstract-contracts) counts the functions and tapscripts it inherits as declared before its own, in the order that section gives: every abstract contract before the contracts extending it, left to right through each `is` clause.
 
 Reordering leaves can change the output key and address. Retain the original artifact to spend existing outputs.
 
@@ -116,7 +124,7 @@ A leaf's `witness` is not its stack order. The leaf script consumes the preimage
 
 The `source` bundle contains the entry file and every loaded dependency, preserving their text verbatim, including comments.
 
-- Paths are normalized and relative; native compilation strips the common directory prefix.
+- Paths are normalized and relative; native compilation strips the common directory prefix, except that a file found under an include path, and each file it imports relatively, keeps its path from that folder (see [Lookup](language/modules.md#lookup)).
 - Standalone compilation produces a one-file bundle with entry `main.ark`.
 - Recompile a bundle with the same compiler version using `compile_sources_with_options(&source.entry, &source.files, options)`, with `options` from `compiler.options`. `compile_sources` always optimizes, so it reproduces only an optimized artifact.
 
@@ -144,7 +152,7 @@ Warnings are not serialized into artifacts. They remain available on the Rust co
 - `artifactFingerprint` links the file to its artifact.
 - `functions` is keyed by spend group name and lists only groups with an Arkade Script.
 - Each `sourceMap` entry gives a run of `arkade.asm` tokens and the entry-file statement it comes from, as `{ asm: [from, to), start: [line, column], end: [line, column], message? }`. Positions are 1-based with columns in UTF-16 code units, and `message` is a `require`'s message.
-- Code inlined from an imported helper maps to its call. The prologue's input checks and the final stack cleanup are not mapped.
+- Code inlined from an imported or inherited helper maps to its call. A function or tapscript a contract inherits from an abstract contract is in another file and is not mapped. The prologue's input checks and the final stack cleanup are not mapped.
 - Positions point into the artifact's `source` bundle; the debug file holds no copy of the source.
 
 ## Arkade Script stack ABI
@@ -157,12 +165,59 @@ Warnings are not serialized into artifacts. They remain available on the Rust co
 
 Clients expand every `arkade.inputs` entry to its scalar leaves in that order, then push the whole list in reverse, so the first scalar ends up on top of the stack.
 
-Every expanded constructor input the Arkade Script reads appears as exactly one `<name>` placeholder, which instantiation replaces with a data push before the Arkade Script hash is computed:
+Every expanded constructor input the Arkade Script reads appears as a `<name>` placeholder, which instantiation replaces with a data push before the Arkade Script hash is computed. An optimized script pushes each placeholder once, where the compiler chooses, and `--no-optimize` can push one at each read, so instantiation replaces every occurrence with the same push. An input never read from the stack, for example only through `new Child(...)` or an array's `.length`, does not appear.
 
-- Inputs read more than once, and every leaf of an input read through a runtime index, open the `asm` in reversed order.
-- An input read once is pushed where it is read.
-- An input never read from the stack, for example only through `new Child(...)` or an array's `.length`, is omitted.
+Instantiation pushes each value canonically: an `int` as its minimal script number, a `bool` as the empty push or `0x01`, a `bytes20` or `bytes32` of exactly that width. The script does not check constructor values, so a non-canonical one changes what the contract does. An `int` pushed as `0x0500` reads as 5 to a lenient decoder, yet the VM rejects every numeric use of it, and a `bool` pushed as `0x02` passes `require(flag)` but fails `require(flag == true)`. A party relying on a contract someone else deployed verifies it by instantiating the artifact with the agreed values and comparing the output key, never by decoding values out of the deployed script.
 
-The VM installs the function witness first, so prologue constructor values sit above function inputs. The body reaches everything through `OP_PICK` and friends and never emits function inputs as placeholders.
+The VM installs the function witness first, so the constructor values the script pushes sit above function inputs. The body reaches everything through `OP_PICK` and friends and never emits function inputs as placeholders.
 
 After instantiation the only remaining placeholders are `<CONTRACT:Contract(<a>,<b>)>` tokens, which the runtime resolves to the child contract's 32-byte Taproot output key (witness program).
+
+## Test artifact
+
+`arkadec --tests` writes a test artifact instead of the contract artifact: each of the entry file's [unit tests](language/testing.md), compiled to an Arkade Script a test runner executes. For the `VaultTest` contract that page declares, with `"..."` marking omitted values:
+
+```json
+{
+  "formatVersion": 1,
+  "contractName": "VaultTest",
+  "constructorInputs": [],
+  "tests": [
+    { "name": "bump_adds_offset", "arkade": { "inputs": [], "asm": ["..."] }, "checks": [], "sourceMap": ["..."] },
+    {
+      "name": "vault_rejects_negative_rate",
+      "fails": "negative rate",
+      "arkade": {
+        "inputs": [],
+        "asm": ["OP_1NEGATE", "OP_0", "OP_GREATERTHANOREQUAL", "OP_VERIFY", "OP_1NEGATE", "10000", "OP_LESSTHANOREQUAL", "OP_VERIFY", "OP_1"]
+      },
+      "checks": [{ "at": 3, "message": "negative rate" }, { "at": 7, "message": "rate above basis" }],
+      "sourceMap": [
+        { "asm": [0, 4], "file": "fees.ark", "start": [11, 9], "end": [11, 44], "message": "negative rate" },
+        { "asm": [4, 8], "file": "fees.ark", "start": [12, 9], "end": [12, 51], "message": "rate above basis" }
+      ]
+    },
+    { "name": "bump_is_monotonic", "arkade": { "inputs": [{ "name": "a", "type": "int" }, { "name": "b", "type": "int" }], "asm": ["..."] }, "checks": [], "sourceMap": ["..."] }
+  ],
+  "source": { "entry": "vault.t.ark", "files": { "vault.t.ark": "...", "vault.ark": "...", "fees.ark": "..." } },
+  "compiler": { "name": "arkadec", "version": "...", "options": { "optimize": false } },
+  "updatedAt": "2026-12-16T00:00:00Z"
+}
+```
+
+It has the contract artifact's envelope, with `tests` in place of `functions` and no `codeHash` or `fingerprint`: `formatVersion`, `contractName`, `structs`, `constructorInputs`, `tests`, `contracts`, `source`, `compiler` and `updatedAt`. A client tells the two apart by `tests` and `functions`.
+
+| Field | Meaning |
+|---|---|
+| `structs`, `contracts` | As in a contract artifact, for the test contract's parameters and the tests' inputs and `<CONTRACT:...>` placeholders; absent when empty |
+| `constructorInputs` | The parameters of the test contract, or of the contract whose inline tests these are |
+| `tests[]` | The entry file's own tests, in declaration order, not those of the files it imports: `{ name, fails?, arkade, checks, sourceMap }` |
+| `fails` | The message of the `require` an [`@fails`](language/testing.md#expected-failures) test expects to fail |
+| `arkade` | `{ inputs, asm }`, as a spend group's, following the [Arkade Script stack ABI](#arkade-script-stack-abi) |
+| `checks[]` | `{ at, message }` for each `OP_VERIFY` of a `require` with a message, in assembly order; `at` is its zero-based index in `asm`. Other `OP_VERIFY`s, such as an index's bounds check, are not listed |
+| `sourceMap[]` | `{ asm: [from, to), file, start, end, message? }`, the [debug file](#debug-file)'s entry with `file`, the path in `source` of the statement's file; code inlined from another file maps to its own statement there |
+| `compiler.options` | Always `{ "optimize": false }`: test scripts are never optimized, whatever `--no-optimize` or the `optimize` option says |
+
+- A runner instantiates a test as a spend group's Arkade Script: it replaces the constructor placeholders, resolves each `<CONTRACT:...>` token with the child artifact whose `codeHash` `contracts` pins, and pushes `inputs` as the witness. Each child is compiled with the options requested for the test compile, which its own artifact's `compiler.options` records.
+- An `@fails` test passes when the VM fails with its verify error, `ErrVerify` on the Arkade VM, at an `OP_VERIFY` whose `checks` entry has the `fails` message. The VM reports a byte offset: decode the instantiated script up to it and count instructions, each push once whatever its length, to get the index `at` compares with. Use `checks` to match and `sourceMap` to report where a test failed.
+- A contract, library or test contract file with no tests, or an abstract contract, gives an empty `tests`, so tooling can compile each of them alike. A file that declares only structs has no contract to name the artifact after and is an error.

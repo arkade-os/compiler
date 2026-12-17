@@ -651,7 +651,7 @@ fn check_reports_tapscript_leaf_errors() {
 }
 
 #[test]
-fn check_reports_emission_errors_at_their_statement() {
+fn check_reports_an_unrolled_index_out_of_range_at_the_index() {
     let source = "contract C() {\n    function spend(int[2] xs) {\n        for (i, x) in xs {\n            require(xs[i + 1] == x);\n        }\n    }\n}";
     let files = BTreeMap::from([("main.ark".to_string(), source.to_string())]);
     let errors: Vec<_> = arkade_compiler::check("main.ark", &files)
@@ -663,10 +663,10 @@ fn check_reports_emission_errors_at_their_statement() {
     };
     assert_eq!(error.code.as_deref(), Some("emission"));
     let span = error.span.expect("located");
-    assert_eq!(&source[span.start..span.end], "require(xs[i + 1] == x);");
+    assert_eq!(&source[span.start..span.end], "i + 1");
     let message = compile(source).unwrap_err().to_string();
     assert!(
-        message.starts_with("line 4, column 13: array index '2' is out of range"),
+        message.starts_with("line 4, column 24: array index '2' is out of range"),
         "{message}"
     );
 }
@@ -720,9 +720,9 @@ fn arkade_scripts_over_the_vm_stack_limit_do_not_compile() {
     let source = |items: usize| {
         format!("contract C() {{ function spend(int[{items}] xs) {{ require(xs[0] == 1); }} }}")
     };
-    assert!(compile(&source(998)).is_ok());
-    let error = compile(&source(999))
-        .expect_err("999 items peak above 1000")
+    assert!(compile(&source(999)).is_ok());
+    let error = compile(&source(1000))
+        .expect_err("1000 items peak above 1000")
         .to_string();
     assert!(
         error.contains("can hold 1001 stack items, above the VM limit of 1000"),
@@ -752,9 +752,9 @@ fn witness_length_checks_count_toward_the_stack_limit() {
             "contract C() {{ function spend(bytes32[{items}] xs) {{ require(xs[0] == xs[1]); }} }}"
         )
     };
-    assert!(compile(&source(997)).is_ok());
-    let error = compile(&source(998))
-        .expect_err("998 items and a length check peak above 1000")
+    assert!(compile(&source(998)).is_ok());
+    let error = compile(&source(999))
+        .expect_err("999 items and a length check peak above 1000")
         .to_string();
     assert!(
         error.contains("can hold 1001 stack items, above the VM limit of 1000"),
@@ -781,4 +781,34 @@ fn arkade_scripts_over_the_vm_script_size_do_not_compile() {
         error.contains("at least 10001 bytes, above the VM limit of 10000"),
         "{error}"
     );
+}
+
+#[test]
+fn a_local_is_initialized_where_every_path_that_goes_on_assigns_it() {
+    let check = |body: &str| {
+        compile(&format!(
+            "contract C(pubkey k) {{ private function f(int n) {{ {body} }} function spend(signature s) {{ f(1); require(checkSig(s, k)); }} }}"
+        ))
+    };
+    // A failing `require` still goes on as far as initialization is concerned; a `return` does not.
+    let error = check("int x; if (n > 0) { require(false); } else { x = 1; } require(x == 1);")
+        .expect_err("the then path reaches the read unassigned")
+        .to_string();
+    assert!(
+        error.contains("binding 'x' may be uninitialized"),
+        "{error}"
+    );
+    check("int x; if (n > 0) { return; } else { x = 1; } require(x == 1);")
+        .expect("only the assigning path reaches the read");
+}
+
+#[test]
+fn a_call_to_a_duplicated_function_checks_against_the_first_declaration() {
+    let error = compile(
+        "contract C(pubkey k) { private function f(int a) { require(a > 0); } private function f(int a, int b) { require(a > b); } function spend(signature s) { f(1); require(checkSig(s, k)); } }",
+    )
+    .expect_err("the name is declared twice")
+    .to_string();
+    assert!(error.contains("duplicate function name 'f'"), "{error}");
+    assert!(!error.contains("expects 2 arguments"), "{error}");
 }

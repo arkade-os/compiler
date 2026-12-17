@@ -228,8 +228,6 @@ While the operator checks a proof, such as one that registers for a batch, an Ar
 - `tx.proof.field("type")` returns the encoded field bytes and fails the spend when it is absent.
 - `tx.proof.has("type")` returns presence without keeping the value.
 
-`tx.intent.field` and `tx.intent.has` are deprecated aliases, and 0.2 removes them.
-
 **Paths** use dot-separated lowercase keys or canonical decimal indexes, such as `"cosigners.0"`. Queries, wildcards, leading-zero indexes, and indexes at or above 1048576 are invalid:
 
 - for a quoted literal path, they are rejected at compile time;
@@ -300,7 +298,6 @@ So the spend fails unless the operator's clock is within `window` seconds of `th
 - Renewal is only available in Arkade Script functions and the helpers and library functions they call.
 - The no-onchain-output check covers the whole proof, so a proof that also exits an unrelated output onchain is rejected. A proof whose `onchain_output_indexes` is `null` fails it too, since the VM treats null as a missing field: a Go client must send an empty slice, not nil, as arkd's client library already does.
 - It does not bound the fee: a policy that leaves out `value` needs a check of its own, such as the fee check above.
-- The function checks no signature, so the [`unsigned-spend-path` lint](../lints.md) reports it.
 
 ## Arithmetic and curves
 
@@ -346,3 +343,5 @@ These constant operands are checked at compile time, and a value outside the ran
 | `merkleRoot` proof | A multiple of 32 bytes |
 
 The compiler rejects emitted constant pushes over 520 bytes. Constructor and witness values still need validation when the artifact is instantiated or executed.
+
+The compiler also rejects an Arkade Script over 10,000 bytes, but it counts each push of a `bytes`, `int` or `pubkey` constructor parameter at its shortest, and `--no-optimize` can push one at each read. An instance with long values can still exceed the limit, so check its size after instantiation.

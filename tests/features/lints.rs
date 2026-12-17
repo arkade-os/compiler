@@ -1,6 +1,6 @@
 use crate::common;
-use arkade_compiler::errors::ErrorCode;
-use arkade_compiler::lint::{Level, Levels, Lint};
+use arkade_compiler::diagnostics::codes::ErrorCode;
+use arkade_compiler::lints::{Level, Levels, Lint};
 use arkade_compiler::{analyze, Diagnostic, Severity};
 use std::collections::BTreeMap;
 use std::fs;
@@ -27,14 +27,10 @@ fn lints(function: &str) -> Vec<String> {
 #[test]
 fn security_lints_report_unauthorized_and_half_constrained_spends() {
     for (function, expected) in [
-        (
-            "function f(bytes p) { require(sha256(p) == hash); }",
-            &["unsigned-spend-path"][..],
-        ),
-        ("function f(signature s) { require(checkSig(s, owner)); }", &[]),
+        ("function f(signature s) { require(checkSig(s, owner)); }", &[][..]),
         (
             "function f() { require(tx.outputs[0].value >= tx.input.current.value); }",
-            &["output-script-unchecked", "outputs-shared-across-inputs", "unsigned-spend-path"],
+            &["output-script-unchecked", "outputs-shared-across-inputs"],
         ),
         (
             "function f(signature s) { require(checkSig(s, owner)); require(tx.outputs[0].value >= 1); }",
@@ -42,30 +38,28 @@ fn security_lints_report_unauthorized_and_half_constrained_spends() {
         ),
         (
             "function f() { require(tx.numInputs == 1); require(tx.outputs[0].script == tx.input.current.script); }",
-            &["output-value-unchecked", "unsigned-spend-path"],
+            &["output-value-unchecked"],
         ),
         (
             "function f() { require(this.activeInputIndex == 0); require(tx.outputs[0].script == tx.input.current.script); require(tx.outputs[0].value >= tx.input.current.value); }",
-            &["unsigned-spend-path"],
+            &[],
         ),
         (
             "function f(signature s, bytes32 m) { require(checkSigFromStack(s, oracle, m)); require(tx.outputs[this.activeInputIndex].script == tx.input.current.script); require(tx.outputs[this.activeInputIndex].value >= 1); }",
-            &["oracle-message-unbound", "unsigned-spend-path"],
+            &["oracle-message-unbound"],
         ),
         (
             "function f(signature s, bytes32 m) { require(sha256(m) == hash); require(checkSigFromStack(s, oracle, m)); require(tx.outputs[this.activeInputIndex].script == tx.input.current.script); require(tx.outputs[this.activeInputIndex].value >= 1); }",
-            &["unsigned-spend-path"],
+            &[],
         ),
         (
             "function f(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); }",
             &["offchain-locktime"],
         ),
-        ("function f() { require(1 == 2); }", &[]),
         (
-            "function f(bytes p) { require(sha256(p) == hash); } function g() { require(1 == 2); }",
-            &["unsigned-spend-path"],
+            "function f(int b) { if (b == 1) { require(1 == 2); } else { require(1 == 2); } require(tx.outputs[0].value >= 1); }",
+            &[],
         ),
-        ("function f() { require(tx.inputs[0].script == tx.input.current.script); }", &["unsigned-spend-path"]),
         (
             "function f(pubkey k, signature s) { require(checkSig(s, k)); }",
             &["signer-from-witness"],
@@ -92,6 +86,50 @@ fn security_lints_report_unauthorized_and_half_constrained_spends() {
         ),
         (
             "function f(signature s, bytes a, bytes b) { require(checkSig(s, owner)); require(sha256(a + sha256(b)) == hash); }",
+            &[],
+        ),
+        (
+            "function f(signature s, pubkey a, signature b) { require(checkSig(s, owner)); require(sha256(a + b) == hash); }",
+            &["ambiguous-hash-concat"],
+        ),
+        (
+            "function f(signature s, bytes a, bytes b) { require(checkSig(s, owner)); require(size(sha1(a + b)) == 20); }",
+            &["ambiguous-hash-concat"],
+        ),
+        (
+            "function f(signature s, bytes a, bytes b) { require(checkSig(s, owner)); require(digest(a + b, 1) == hash); }",
+            &["ambiguous-hash-concat"],
+        ),
+        (
+            "function f(signature s) { let ok = checkSig(s, owner); if (ok) { require(checkTime(100)); } else { require(checkSig(s, oracle)); } }",
+            &["signature-may-fail"],
+        ),
+        (
+            "function f(signature s) { let ok = checkSig(s, owner); require(ok); }",
+            &[],
+        ),
+        (
+            "function f(signature s) { let ok = checkSig(s, owner); if (!ok) { require(checkTime(100)); } else { require(checkSig(s, oracle)); } }",
+            &["signature-may-fail"],
+        ),
+        (
+            "function f(signature s, int b) { let ok = checkSig(s, owner); ok = ok || b == 1; require(ok); require(checkSig(s, oracle)); }",
+            &["signature-may-fail"],
+        ),
+        (
+            "function f(signature s, signature t) { bool ok; ok = checkSig(s, owner); if (ok) { require(checkTime(100)); } ok = checkSig(t, oracle); if (ok) { require(checkTime(200)); } require(checkSig(s, oracle)); }",
+            &["signature-may-fail", "signature-may-fail"],
+        ),
+        (
+            "function f(signature s, int b) { let ok = checkSig(s, owner); ok = b > 1; if (ok) { require(checkSig(s, oracle)); } else { require(checkSig(s, owner)); } }",
+            &[],
+        ),
+        (
+            "function f(signature s, int b) { if (b == 1) { let ok = checkSig(s, owner); require(ok); } else { let ok = b > 2; if (ok) { require(checkSig(s, oracle)); } else { require(checkSig(s, owner)); } } }",
+            &[],
+        ),
+        (
+            "function f(signature s, bool[2] flags, int b) { if (b == 1) { let ok = checkSig(s, owner); require(ok); } for (i, ok) in flags { if (ok) { require(checkSig(s, oracle)); } } require(checkSig(s, owner)); }",
             &[],
         ),
         (
@@ -123,88 +161,32 @@ fn security_lints_report_unauthorized_and_half_constrained_spends() {
             &["self-comparison"],
         ),
         (
-            "function f(signature s) { require(helper(s)); } private function helper(signature s) bool { return checkSig(s, owner); }",
-            &[],
-        ),
-        (
-            "function f(signature s, int b) { if (b == 1) { require(helper(s)); } else { require(b == 2); } require(helper(s)); } private function helper(signature s) bool { return checkSig(s, owner); }",
-            &[],
-        ),
-        (
-            "function f(signature s, int b) { if (b == 1) { require(checkSig(s, owner)); } else { require(b == 2); } }",
-            &["unsigned-spend-path"],
-        ),
-        (
-            "function f(int b) { if (b == 1) { require(tx.outputs[0].script == tx.input.current.script); require(tx.outputs[0].value >= tx.input.current.value); require(tx.numInputs == 1); } else { require(b == 2); } }",
-            &["unsigned-spend-path"],
-        ),
-        (
-            "function f(signature s, int b) { if (b == 1) { require(checkSig(s, owner)); } else { require(checkSig(s, oracle)); } }",
-            &[],
-        ),
-        (
-            "function f(signature s, int b) { require(b > 0); if (b == 1) { require(checkSig(s, owner)); } }",
-            &["unsigned-spend-path"],
-        ),
-        (
-            "function f(signature s, int b) { if (b == 1) { require(checkSig(s, owner)); } else if (b == 2) { require(checkSig(s, oracle)); } else { require(1 == 2); } }",
-            &[],
-        ),
-        (
-            "function f(signature s, int b) { if (b == 1) { require(checkSig(s, owner)); } else if (b == 2) { require(b == 2); } else { require(checkSig(s, oracle)); } }",
-            &["unsigned-spend-path"],
-        ),
-        (
-            "function f(signature s, bytes p, int b) { if (b == 1) { require(sha256(p) == hash); } else { require(checkSig(s, owner)); } }",
-            &["unsigned-spend-path"],
-        ),
-        (
-            "function f(bytes p, int b) { if (b == 1) { require(sha256(p) == hash); } else { require(1 == 2); } }",
-            &["unsigned-spend-path"],
-        ),
-        (
-            "function f(int b) { require(b > 0); if (b == 1) { require(1 == 2); } }",
-            &["unsigned-spend-path"],
-        ),
-        (
-            "function f(signature s, bytes p, int b) { require(checkSig(s, owner)); if (b == 1) { require(sha256(p) == hash); } }",
-            &[],
-        ),
-        (
-            "function claim() { require(tx.outputs[this.activeInputIndex].value >= tx.input.current.value); require(tx.outputs[this.activeInputIndex].script == tx.input.current.script); } function claim(bytes p, signature a, signature b) tapscript { require(sha256(p) == hash); require(checkMultisig([operator, tweak(operator, claim)], [a, b])); }",
-            &["unsigned-spend-path"],
-        ),
-        (
-            "function claim(bytes p) { require(sha256(p) == hash); require(tx.outputs[this.activeInputIndex].value >= tx.input.current.value); require(tx.outputs[this.activeInputIndex].script == tx.input.current.script); } function claim(signature a, signature b) tapscript { require(checkMultisig([operator, tweak(operator, claim)], [a, b])); }",
-            &["unsigned-spend-path"],
-        ),
-        (
-            "function f(bytes p) { require(sha256(p) == hash); } function g() { require(1 == 2); } function g(signature a, signature b) tapscript { require(checkMultisig([operator, tweak(operator, g)], [a, b])); }",
-            &["unsigned-spend-path"],
+            "function f(signature s, int a) { require(checkSig(s, owner)); require(-5 <= -5 && (-a) >= (-a)); }",
+            &["self-comparison"],
         ),
         (
             "function f(signature s) { require(checkSig(s, owner)); require(tx.outputs[0].script == tx.input.current.script); }",
             &[],
         ),
         (
-            "function w(int x) { require(x > 0); } function w(signature a, signature b, signature c) tapscript { require(checkMultisig([owner, operator, tweak(operator, w)], [a, b, c])); }",
+            "private function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operator, w))); }",
             &[],
         ),
         (
-            "function w(int x) { require(x > 0); } function w(signature a, signature b) tapscript { require(checkMultisig([operator, tweak(operator, w)], [a, b])); }",
-            &["unsigned-spend-path"],
+            "private function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operator, w))); } function now(signature a) tapscript { require(checkSig(a, tweak(operator, w))); }",
+            &["offchain-locktime"],
         ),
         (
-            "function w(int x) { require(x > 0); } function late(signature a, signature b) tapscript { require(older(blocks(144))); require(checkMultisig([owner, tweak(oracle, w)], [a, b])); }",
-            &["unsigned-spend-path"],
+            "function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operator, w))); }",
+            &["offchain-locktime"],
         ),
         (
-            "function w(int x) { require(x > 0); } function race(signature a, signature b, signature c) tapscript { require(checkMultisig([operator, owner, tweak(oracle, w)], [a, b, c])); }",
-            &[],
+            "private function w(signature s) { require(checkSig(s, owner)); require(tx.locktime >= 100); } function f(signature s) { w(s); } function late(signature a) tapscript { require(older(blocks(144))); require(checkSig(a, tweak(operator, w))); }",
+            &["offchain-locktime"],
         ),
         (
-            "const pubkey KEY = 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798; function w(int x) { require(x > 0); } function w(signature a, signature b, signature c) tapscript { require(checkMultisig([KEY, operator, tweak(operator, w)], [a, b, c], 3)); }",
-            &[],
+            "private function w(signature s, pubkey k) { require(checkSig(s, k)); } function leaf(signature a) tapscript { require(checkSig(a, tweak(operator, w))); }",
+            &["signer-from-witness"],
         ),
         (
             "const pubkey KEY = 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798; function f(signature s, signature t, signature u) tapscript { require(checkMultisig([operator, KEY, KEY], [s, t, u])); }",
@@ -213,11 +195,25 @@ fn security_lints_report_unauthorized_and_half_constrained_spends() {
     ] {
         assert_eq!(lints(function), expected, "{function}");
     }
+
+    let source = "contract C(pubkey owner, bytes32 hash) { function f(signature s, pubkey a, signature b) { require(checkSig(s, owner)); require(sha256(a + b) == hash); } }";
+    let messages: Vec<String> = diagnostics_with(source, &Levels::default())
+        .into_iter()
+        .map(|d| d.message)
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "sha256 hashes a + b joined together, which vary in length, so other values \
+             joined the same way can give the same bytes; hash each part separately \
+             before joining them"
+        ]
+    );
 }
 
 #[test]
 fn levels_allow_warn_or_deny_each_lint() {
-    let source = "contract C(int n, int unused) { function f(int x) { require(x == n); } }";
+    let source = "contract C(bytes32 h, int unused) { function f(bytes a, bytes b) { require(sha256(a + b) == h); } }";
     let codes = |levels: &Levels| {
         diagnostics_with(source, levels)
             .into_iter()
@@ -226,17 +222,17 @@ fn levels_allow_warn_or_deny_each_lint() {
     };
     let defaults = codes(&Levels::default());
     assert!(
-        defaults.contains(&("unsigned-spend-path".into(), Severity::Warning)),
+        defaults.contains(&("ambiguous-hash-concat".into(), Severity::Warning)),
         "{defaults:?}"
     );
     assert!(defaults.contains(&("unused-parameter".into(), Severity::Warning)));
 
     let mut levels = Levels::default();
-    levels.set(Lint::UnsignedSpendPath, Level::Deny);
+    levels.set(Lint::AmbiguousHashConcat, Level::Deny);
     levels.set(Lint::UnusedParameter, Level::Allow);
     assert_eq!(
         codes(&levels),
-        [("unsigned-spend-path".into(), Severity::Error)]
+        [("ambiguous-hash-concat".into(), Severity::Error)]
     );
 
     let mut levels = Levels::default();
@@ -267,63 +263,63 @@ fn lint_attributes_set_levels_on_the_node_they_precede() {
             .map(|d| (d.code.unwrap(), d.severity))
             .collect::<Vec<_>>()
     };
-    let unsigned = |attribute: &str| {
+    let hashed = |attribute: &str| {
         format!(
-            "contract C(int n) {{\n  {attribute}\n  function f(int x) {{ require(x == n); }}\n}}"
+            "contract C(bytes32 h) {{\n  {attribute}\n  function f(bytes a, bytes b) {{ require(sha256(a + b) == h); }}\n}}"
         )
     };
     let warning = |code: &str| (code.to_string(), Severity::Warning);
     let error = |code: &str| (code.to_string(), Severity::Error);
     let defaults = Levels::default();
     assert_eq!(
-        codes(&unsigned(""), &defaults),
-        [warning("unsigned-spend-path")]
+        codes(&hashed(""), &defaults),
+        [warning("ambiguous-hash-concat")]
     );
     assert!(codes(
-        &unsigned(r#"@allow(unsigned-spend-path, "a demo")"#),
+        &hashed(r#"@allow(ambiguous-hash-concat, "a demo")"#),
         &defaults
     )
     .is_empty());
     assert!(codes(
-        &unsigned(r#"@expect(unsigned-spend-path, "a demo")"#),
+        &hashed(r#"@expect(ambiguous-hash-concat, "a demo")"#),
         &defaults
     )
     .is_empty());
     assert_eq!(
-        codes(&unsigned("@deny(unsigned-spend-path)"), &defaults),
-        [error("unsigned-spend-path")]
+        codes(&hashed("@deny(ambiguous-hash-concat)"), &defaults),
+        [error("ambiguous-hash-concat")]
     );
     let mut denied = Levels::default();
-    denied.set(Lint::UnsignedSpendPath, Level::Deny);
+    denied.set(Lint::AmbiguousHashConcat, Level::Deny);
     assert!(codes(
-        &unsigned(r#"@allow(unsigned-spend-path, "reviewed")"#),
+        &hashed(r#"@allow(ambiguous-hash-concat, "reviewed")"#),
         &denied
     )
     .is_empty());
     let mut allowed = Levels::default();
-    allowed.set(Lint::UnsignedSpendPath, Level::Allow);
+    allowed.set(Lint::AmbiguousHashConcat, Level::Allow);
     assert_eq!(
-        codes(&unsigned("@warn(unsigned-spend-path)"), &allowed),
-        [warning("unsigned-spend-path")]
+        codes(&hashed("@warn(ambiguous-hash-concat)"), &allowed),
+        [warning("ambiguous-hash-concat")]
     );
     let mut deny_warnings = Levels::default();
     deny_warnings.set_named("warnings", Level::Deny).unwrap();
     assert_eq!(
-        codes(&unsigned("@warn(unsigned-spend-path)"), &deny_warnings),
-        [error("unsigned-spend-path")]
+        codes(&hashed("@warn(ambiguous-hash-concat)"), &deny_warnings),
+        [error("ambiguous-hash-concat")]
     );
     assert!(codes(
-        &unsigned(r#"@allow(unsigned-spend-path, "reviewed")"#),
+        &hashed(r#"@allow(ambiguous-hash-concat, "reviewed")"#),
         &deny_warnings
     )
     .is_empty());
     assert_eq!(
-        codes(&unsigned(r#"@allow(anyone-can-spnd, "typo")"#), &defaults),
-        [warning("unsigned-spend-path"), warning("unknown-lint")]
+        codes(&hashed(r#"@allow(anyone-can-spnd, "typo")"#), &defaults),
+        [warning("ambiguous-hash-concat"), warning("unknown-lint")]
     );
     assert_eq!(
         codes(
-            &unsigned(r#"@expect(unsigned-spend-path, self-comparison, "one does not fire")"#),
+            &hashed(r#"@expect(ambiguous-hash-concat, self-comparison, "one does not fire")"#),
             &defaults
         ),
         [warning("unfulfilled-expectation")]
@@ -348,18 +344,12 @@ fn lint_attributes_set_levels_on_the_node_they_precede() {
 #[test]
 fn malformed_lint_attributes_are_errors() {
     for (attribute, expected) in [
-        ("@allow(unsigned-spend-path)", "@allow needs a reason"),
-        (
-            r#"@expect(unsigned-spend-path, " ")"#,
-            "@expect needs a reason",
-        ),
-        (
-            "@inline(unsigned-spend-path)",
-            "unknown attribute '@inline'",
-        ),
+        ("@allow(self-comparison)", "@allow needs a reason"),
+        (r#"@expect(self-comparison, " ")"#, "@expect needs a reason"),
+        ("@inline(self-comparison)", "unknown attribute '@inline'"),
         (r#"@deny("why")"#, "@deny needs a lint"),
         (
-            r#"@deny("why", unsigned-spend-path)"#,
+            r#"@deny("why", self-comparison)"#,
             "takes lint names, then one reason",
         ),
     ] {
@@ -375,7 +365,7 @@ fn malformed_lint_attributes_are_errors() {
         );
     }
     let dangling =
-        "contract C(int n) { function f(int x) { require(x == n); @deny(unsigned-spend-path) } }";
+        "contract C(int n) { function f(int x) { require(x == n); @deny(self-comparison) } }";
     assert!(diagnostics_with(dangling, &Levels::default())
         .iter()
         .any(|d| d.severity == Severity::Error));
@@ -387,7 +377,7 @@ fn the_cli_applies_lint_levels() {
     let source = dir.path().join("c.ark");
     fs::write(
         &source,
-        "contract C(int n) { function f(int x) { require(x == n); } }",
+        "contract C(bytes32 h) { function f(bytes a, bytes b) { require(sha256(a + b) == h); } }",
     )
     .unwrap();
     let run = |args: &[&str]| {
@@ -405,33 +395,33 @@ fn the_cli_applies_lint_levels() {
     };
     let (passed, stderr) = run(&[]);
     assert!(
-        passed && stderr.contains("warning[unsigned-spend-path]"),
+        passed && stderr.contains("warning[ambiguous-hash-concat]"),
         "{stderr}"
     );
-    let (passed, stderr) = run(&["--deny", "unsigned-spend-path"]);
+    let (passed, stderr) = run(&["--deny", "ambiguous-hash-concat"]);
     assert!(
-        !passed && stderr.contains("error[unsigned-spend-path]"),
+        !passed && stderr.contains("error[ambiguous-hash-concat]"),
         "{stderr}"
     );
-    let (passed, stderr) = run(&["--allow", "unsigned-spend-path"]);
+    let (passed, stderr) = run(&["--allow", "ambiguous-hash-concat"]);
     assert!(
-        passed && !stderr.contains("unsigned-spend-path"),
+        passed && !stderr.contains("ambiguous-hash-concat"),
         "{stderr}"
     );
     let (passed, stderr) = run(&["--deny", "security"]);
     assert!(
-        !passed && stderr.contains("error[unsigned-spend-path]"),
+        !passed && stderr.contains("error[ambiguous-hash-concat]"),
         "{stderr}"
     );
     let (passed, _) = run(&["--deny", "style"]);
     assert!(passed);
-    let (passed, _) = run(&["--allow", "unsigned-spend-path", "--deny", "security"]);
+    let (passed, _) = run(&["--allow", "ambiguous-hash-concat", "--deny", "security"]);
     assert!(passed);
     let (passed, _) = run(&["--deny", "all", "--allow", "security"]);
     assert!(passed);
     let (passed, _) = run(&["--allow", "security", "--deny", "all"]);
     assert!(!passed);
-    let (passed, _) = run(&["--warn", "unsigned-spend-path", "--deny", "warnings"]);
+    let (passed, _) = run(&["--warn", "ambiguous-hash-concat", "--deny", "warnings"]);
     assert!(!passed);
     let (passed, _) = run(&["--deny", "warnings", "--allow", "warnings"]);
     assert!(passed);
@@ -527,30 +517,6 @@ fn a_tapscript_reading_an_element_or_field_uses_its_parameter() {
 }
 
 #[test]
-fn a_leaf_keyed_by_an_element_or_field_is_signed() {
-    let source = r#"struct Policy { pubkey owner; int weight; }
-    contract Vault(pubkey[2] guardians, Policy policy) {
-        function claim() { require(tx.input.current.value >= 1); }
-        function claim(signature operatorSig, signature gSig) tapscript {
-            require(checkMultisig([tweak(operator, claim), guardians[0]], [operatorSig, gSig]));
-        }
-        function release() { require(tx.input.current.value >= 1); }
-        function release(signature operatorSig, signature oSig) tapscript {
-            require(checkMultisig([tweak(operator, release), policy.owner], [operatorSig, oSig]));
-        }
-        function refund() { require(tx.input.current.value >= 1); }
-    }"#;
-    let messages: Vec<String> = diagnostics_with(source, &Levels::default())
-        .into_iter()
-        .map(|d| d.message)
-        .collect();
-    assert_eq!(
-        messages,
-        ["function 'refund' has a spending path with no transaction signature, so its other conditions alone authorize the spend"]
-    );
-}
-
-#[test]
 fn a_helper_call_counts_as_a_use_and_an_empty_branch_does_not() {
     let helper =
         "private function checked(signature s) bool { require(checkSig(s, owner)); return true; }";
@@ -568,7 +534,7 @@ fn a_helper_call_counts_as_a_use_and_an_empty_branch_does_not() {
         "{error}"
     );
     let output = arkade_compiler::compile(&checked(r#"@allow(unused-variable, "r")"#)).unwrap();
-    assert!(common::arkade_asm(&output, "spend").contains("<owner> OP_CHECKSIGVERIFY"));
+    assert_eq!(common::arkade_asm(&output, "spend"), "<owner> OP_CHECKSIG");
 
     for (parameter, body, unread) in [
         (
@@ -612,7 +578,7 @@ fn an_allowed_unused_local_is_dropped_from_the_arkade_script_stack() {
     let output = arkade_compiler::compile(source).unwrap();
     assert_eq!(
         common::arkade_asm(&output, "spend"),
-        "OP_OVER 2 OP_MUL OP_ROT 0 OP_GREATERTHAN OP_VERIFY OP_SWAP <owner> OP_CHECKSIG OP_NIP"
+        "OP_OVER OP_2 OP_MUL OP_DROP OP_SWAP OP_0 OP_GREATERTHAN OP_VERIFY <owner> OP_CHECKSIG"
     );
 }
 
@@ -634,10 +600,10 @@ fn every_lint_is_documented_and_explained() {
             .output()
             .unwrap()
     };
-    let output = explain(&["unsigned-spend-path"]);
+    let output = explain(&["signer-from-witness"]);
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success());
-    assert!(text.starts_with("unsigned-spend-path: security, warn by default"));
+    assert!(text.starts_with("signer-from-witness: security, warn by default"));
     assert!(text.contains("checkSig"), "{text}");
     assert!(!explain(&["no-such-lint"]).status.success());
 
@@ -702,12 +668,12 @@ fn findings_from_an_imported_helper_sit_at_the_call() {
 fn a_requirement_that_folds_to_false_disables_the_function() {
     for dead in ["1 > 2", "0xAB != 0xab", "!true", "1 + 1 == 3"] {
         let source = format!(
-            "contract C(int n) {{ function f(int x) {{ require({dead}); require(x == n); }} }}"
+            "contract C() {{ function f(int x) {{ require({dead}); require(tx.outputs[0].value >= x); }} }}"
         );
         assert!(
             !diagnostics_with(&source, &Levels::default())
                 .iter()
-                .any(|d| d.lint == Some(Lint::UnsignedSpendPath)),
+                .any(|d| d.lint == Some(Lint::OutputScriptUnchecked)),
             "{dead}"
         );
     }
@@ -715,10 +681,10 @@ fn a_requirement_that_folds_to_false_disables_the_function() {
 
 #[test]
 fn a_disabled_branch_keeps_the_rest_of_the_function_linted() {
-    let source = "contract C(int n) { function f(bool b, int x) { if (b) { require(false); } else { require(x == n); } } }";
+    let source = "contract C() { function f(bool b, int x) { if (b) { require(false); } else { require(tx.outputs[0].value >= x); } } }";
     assert!(diagnostics_with(source, &Levels::default())
         .iter()
-        .any(|d| d.lint == Some(Lint::UnsignedSpendPath)));
+        .any(|d| d.lint == Some(Lint::OutputScriptUnchecked)));
 }
 
 #[test]
@@ -762,4 +728,29 @@ fn an_attribute_applies_to_findings_on_its_own_node_but_not_a_sibling() {
         )),
         [Lint::UnknownLint]
     );
+}
+
+#[test]
+fn a_constant_operand_is_its_value() {
+    let with = |index: &str, scale: &str| {
+        lints(&format!(
+            "const int FIRST = 0; const int TWO = 2; function f(signature s, signature t, pubkey[2] keys, int a) {{ require(checkMultisig([keys[{index}], keys[0]], [s, t])); require(a / TWO * {scale} > 1); }}"
+        ))
+    };
+    assert_eq!(with("FIRST", "2"), with("0", "TWO"));
+    assert!(with("FIRST", "2").contains(&"duplicate-multisig-key".to_string()));
+    assert!(!with("FIRST", "2").contains(&"divide-before-multiply".to_string()));
+    assert!(with("1", "3").contains(&"divide-before-multiply".to_string()));
+    assert!(!with("1", "3").contains(&"duplicate-multisig-key".to_string()));
+}
+
+#[test]
+fn a_negated_constant_compared_with_itself_is_a_literal() {
+    let compared = |operand: &str| {
+        lints(&format!(
+            "const int K = 2; function f(int a) {{ require((-{operand}) == (-{operand})); require(a > 0); }}"
+        ))
+    };
+    assert!(!compared("K").contains(&"self-comparison".to_string()));
+    assert!(compared("a").contains(&"self-comparison".to_string()));
 }

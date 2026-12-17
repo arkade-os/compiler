@@ -1,0 +1,27 @@
+[package]
+name = "arkade-superopt"
+version = "0.2.0"
+edition = "2021"
+description = "Learns peephole rewrites for Arkade Script by exhaustive search"
+license = "MIT"
+repository = "https://github.com/arkade-os/compiler"
+publish = false
+
+# A workspace of its own: the compiler's builds, tests and CI leave this tool out.
+[workspace]
+
+[dependencies]
+arkade-compiler = { path = "../.." }
+clap = { version = "4.5.3", features = ["derive"] }
+num-bigint = "0.4.6"
+ripemd = "0.2.0"
+serde_json = "1.0.114"
+sha1 = "0.11.0"
+sha2 = "0.11"
+
+[[bin]]
+name = "superopt"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
