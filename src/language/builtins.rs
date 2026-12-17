@@ -449,7 +449,7 @@ const SPECIAL_FORMS: &[SpecialForm] = &[
             "tweak",
             &["pubkey base", "function name"],
             "pubkey",
-            "base (operator or a constructor pubkey) tweaked by the named function's Arkade Script hash. The \
+            "base (operatorKey or a constructor pubkey) tweaked by the named function's Arkade Script hash. The \
              function may be private, but not static, and returns no value. A tapscript-only key \
              expression inside checkSig or checkMultisig.",
         )
