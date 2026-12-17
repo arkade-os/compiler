@@ -2,7 +2,13 @@
 
 All notable changes to the Arkade Compiler are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `arkade-compiler` and `@arkade-os/compiler` share one version.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-17
+
+**Upgrading from 0.2.0**
+
+Keep the original artifacts for deployed contracts. Recompiling changes the Arkade Script for most functions and can change the operator-key tweak, Taproot address, `codeHash` and any parent contract's pin. For new deployments, update version pragmas to `pragma arkade ^0.3.0;` and regenerate parent and child artifacts together. The ABI, tapscript leaf templates and witness layouts are unchanged.
+
+**What's new**
 
 - Abstract contracts: an `abstract contract` can declare functions without a body, each marked `virtual` and none repeating a member it inherits, and a contract extends abstract contracts with `is Base(args)`, implementing their declarations and replacing their bodies, either one marked `override`. A contract, abstract or not, that reaches a function along its `is` paths in more than one contract, each the first on its path to define it, overrides it itself as `override(A, B)` naming those contracts, and an Arkade Script function and a tapscript of one name from contracts where neither extends the other are an error. Only a body marked `virtual` can be replaced, so a spend path its base does not mark stays as written, and an override is final unless it is marked `virtual` too. A spend group counts as one member, so a tapscript named after or tweaking a key to an inherited function, or a function named after an inherited tapscript, needs that member virtual or declared, and `override` unless it only tweaks. A helper body that is not `virtual`, replaces nothing and is no key a tapscript of its contract tweaks stays in its file: a call there always runs it, no contract extending its contract inherits it, and an extender or an unrelated base may declare a helper of the same name. The contract inherits their spend paths in a depth-first walk over its `is` clauses, binds each base's parameters to its arguments, and keeps its own parameters as the artifact's `constructorInputs`. An abstract contract is checked on its own, a diagnostic in an inherited body names the file that wrote it, and a lint there is reported once, at the compiled contract's level. A constant or literal base argument meets the operand checks of the builtins it reaches, such as `requireRenewal`'s window and a tapscript key's width. See [docs/language/modules.md](docs/language/modules.md#abstract-contracts).
 - A base argument can be an array or struct literal, nested ones included, as in `is Base([1, 2], Policy { cap: 5, fee: 1 })`, so a `test contract` can bind a base's array and struct state in source. Each element and field is a constant or a literal. An inherited body, tapscripts included, reads an element or field of one as if the literal were written in place, an index known only when spending keeps its bounds check, and each element and field meets the operand checks of the builtins it reaches. A wrong length, element or field type, or a missing, unknown or repeated field is reported at the part that is wrong, by its path, as `limits[1]` or `policy.cap`.
@@ -18,13 +24,13 @@ All notable changes to the Arkade Compiler are documented here. The format follo
 
 **Breaking**
 
-- In Rust, the AST no longer has types: `Expression::ty()` and the `return_type` of `ExprKind::Call` are removed. `ast::KeyExpr`, `ast::TapItem`, `ast::TapOperand` and `NamedTapscript::items` are removed too, since leaves are built from the HIR. `Analysis::contract()` returns the file as parsed, so constants and array sizes keep their names, and the structs and helpers of imported files are not in it. The npm package is unchanged.
+- In Rust, import syntax types from `arkade_compiler::ast` and artifact types from `arkade_compiler::artifact`. Together they replace `models`. The `errors`, `lint` and `opcodes` modules move to `diagnostics::codes`, `lints` and `vm`, respectively.
+- The Rust AST no longer exposes `Expression::ty()` or the `return_type` of `ExprKind::Call`. The compiler builds tapscript leaves from the HIR, so `KeyExpr`, `TapItem`, `TapOperand` and `NamedTapscript::items` are gone. `Analysis::contract()` returns the file as parsed, so constants and array sizes keep their names, and the structs and helpers of imported files are not in it.
 - A raw `older(0)` or `older(4194304)` is rejected, as `older(blocks(0))` is. Its leaf had no delay but skipped the operator-key check of a leaf without one.
 - A tapscript input of type `T[N]` is rejected when `N` is a constant too, such as `bytes[K]`. Only a literal size was.
 - A tapscript no longer accepts an inherited constant qualified by its own contract's name, such as `M.DELAY` in `contract M is Base` when `Base` declares `DELAY`. Write `DELAY` or `Base.DELAY`, as in a function.
 - The `unsigned-spend-path` lint is removed, since many sound spending paths check no transaction signature. An attribute naming it reports `unknown-lint`, and `--allow`, `--warn` or `--deny unsigned-spend-path` is an error.
 - `abstract`, `is`, `override`, `super` and `virtual` are reserved, so a contract, struct, field, constant, function, tapscript, parameter, local, loop variable, tapscript input or import alias can no longer take one of these names.
-- Arkade Script changes for most functions, so a recompiled contract gets a new operator-key tweak, taproot address and `codeHash`, and so does the `contracts` pin of any parent. Tapscript leaves, the ABI and witness layouts are byte-identical. Recompile and redeploy, and regenerate any artifact an SDK or wallet keeps.
 - `--no-optimize` now only lowers and inlines, so its output can be longer than 0.2.0's, which optimized even when asked not to.
 - Under `--no-optimize` a constructor placeholder can appear in an Arkade Script once per read, and placeholders no longer open the `asm` in a fixed order, so instantiation must replace every occurrence with the same push.
 
@@ -119,6 +125,7 @@ The first stable release of Arkade Language and its toolchain.
 - Diagnostics report tapscript-only and Arkade Script-only calls by context (#258) and unknown `tx` and `this` members in validation (#268), and validator errors on parameters, tapscript inputs, structs and empty contracts carry source locations (#280).
 - The script size check and `--report` count wide integer literals and one-byte data pushes at their assembled size (#296), and `--report` aligns its counts to the longest cost name (#300).
 
+[0.3.0]: https://github.com/arkade-os/compiler/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/arkade-os/compiler/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/arkade-os/compiler/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/arkade-os/compiler/compare/v0.1.0-rc.1...v0.1.0
