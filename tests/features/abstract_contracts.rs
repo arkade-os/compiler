@@ -2311,6 +2311,10 @@ fn an_array_or_struct_argument_names_the_part_that_does_not_bind() {
         error.contains("base 'B' argument 'n' expects int, got a struct literal"),
         "{error}"
     );
+    // A struct literal named after a builtin type is rejected as it is in a body.
+    let main = "import \"b.ark\"; contract M() is B(int { cap: 1 }) {}";
+    let error = compile(&[("main.ark", main), ("b.ark", base)]).unwrap_err();
+    assert!(error.contains("'int' is not a struct type"), "{error}");
 }
 
 #[test]

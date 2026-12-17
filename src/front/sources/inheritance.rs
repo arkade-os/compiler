@@ -1068,6 +1068,15 @@ impl Argument<'_> {
                 Some((value, LoadError::UnknownType { name, import: None }.into()))
             }
             (
+                Expr::StructLiteral {
+                    name: Some(name), ..
+                },
+                ..,
+            ) if ast::is_builtin_type(name) => {
+                let name = name.clone();
+                Some((value, LoadError::NotStructType { name }.into()))
+            }
+            (
                 Expr::ArrayLiteral(elements),
                 Ty::Array(element, len),
                 TypeName::Array(written, _),
