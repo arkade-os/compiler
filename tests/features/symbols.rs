@@ -148,7 +148,7 @@ fn symbols_resolve_bindings_calls_and_constants_across_files() {
 
 #[test]
 fn a_call_means_the_helper_and_not_the_tapscript_that_shares_its_name() {
-    let source = "contract C(int min) { function spend(int x) { pay(x); } private function pay(int x) { require(x > min); } function pay(signature s) tapscript { require(checkSig(s, tweak(operatorKey, pay))); } }";
+    let source = "contract C(int min) { function spend(int x) { pay(x); } private function pay(int x) { require(x > min); } function pay(signature s) tapscript { require(checkSig(s, tweak(operator, pay))); } }";
     let analysis = analyze("main.ark", &[("main.ark".into(), source.into())].into());
     let call = source.find("pay(x)").unwrap();
     let callee = analysis.symbols().definition_at("main.ark", call);

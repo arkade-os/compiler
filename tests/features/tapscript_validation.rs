@@ -14,25 +14,9 @@ contract Demo(pubkey owner, pubkey liquidator) {
         .expect_err("forfeit without the operator must fail")
         .to_string();
     assert!(
-        err.contains("must include `operatorKey` or `tweak(operatorKey, fn)`"),
+        err.contains("must include `operator` or `tweak(operator, fn)`"),
         "got: {err}"
     );
-}
-
-#[test]
-fn the_operator_key_under_its_old_name_is_rejected() {
-    for keys in ["[operator, owner]", "[tweak(operator, claim), owner]"] {
-        let src = format!(
-            "contract Demo(pubkey owner) {{ function claim() {{ require(tx.outputs[0].value >= 1); }} \
-             function settle(signature operatorSig, signature ownerSig) tapscript {{ \
-             require(checkMultisig({keys}, [operatorSig, ownerSig])); }} }}"
-        );
-        let err = compile(&src).expect_err(keys).to_string();
-        assert!(
-            err.contains("the operator key is now `operatorKey`"),
-            "{keys}: {err}"
-        );
-    }
 }
 
 #[test]
@@ -41,7 +25,7 @@ fn forfeit_leaf_with_a_tweaked_operator_is_accepted() {
 contract Demo(pubkey owner, pubkey liquidator) {
     function claim() { require(tx.outputs[0].value >= 1); }
     function liquidate(signature operatorSig, signature ownerSig) tapscript {
-        require(checkMultisig([tweak(operatorKey, claim), owner], [operatorSig, ownerSig]));
+        require(checkMultisig([tweak(operator, claim), owner], [operatorSig, ownerSig]));
     }
 }
 "#;
@@ -69,11 +53,11 @@ fn name_matched_leaf_without_a_tweak_is_rejected() {
 contract Demo(pubkey owner) {
     function spend() { require(tx.outputs[0].value >= 1); }
     function spend(signature operatorSig, signature ownerSig) tapscript {
-        require(checkMultisig([operatorKey, owner], [operatorSig, ownerSig]));
+        require(checkMultisig([operator, owner], [operatorSig, ownerSig]));
     }
 }
 "#;
-    // Bare `operatorKey` is never tweaked implicitly, so the leaf binds no Arkade Script.
+    // Bare `operator` is never tweaked implicitly, so the leaf binds no Arkade Script.
     let err = compile(src)
         .expect_err("a name-matched leaf must tweak a key to its function")
         .to_string();
@@ -133,23 +117,23 @@ fn a_tapscript_input_cannot_be_a_pushed_operand() {
     let cases = [
         (
             "pubkey k",
-            "require(checkMultisig([operatorKey, k], [operatorSig, sig]));",
+            "require(checkMultisig([operator, k], [operatorSig, sig]));",
             "a key",
         ),
         (
             "pubkey k",
-            "require(checkMultisig([operatorKey, tweak(k, claim)], [operatorSig, sig]));",
+            "require(checkMultisig([operator, tweak(k, claim)], [operatorSig, sig]));",
             "a key",
         ),
         (
             "bytes32 pre, bytes32 h",
             "require(sha256(pre) == h); \
-             require(checkMultisig([operatorKey, owner], [operatorSig, sig]));",
+             require(checkMultisig([operator, owner], [operatorSig, sig]));",
             "a hash value",
         ),
         (
             "int t",
-            "require(older(t)); require(checkMultisig([operatorKey, owner], [operatorSig, sig]));",
+            "require(older(t)); require(checkMultisig([operator, owner], [operatorSig, sig]));",
             "a timelock",
         ),
     ];
@@ -174,7 +158,7 @@ fn a_constructor_parameter_cannot_be_the_preimage() {
 contract P(pubkey owner, bytes32 pre, bytes32 h) {
     function claim(signature operatorSig, signature sig) tapscript {
         require(sha256(pre) == h);
-        require(checkMultisig([operatorKey, owner], [operatorSig, sig]));
+        require(checkMultisig([operator, owner], [operatorSig, sig]));
     }
 }
 "#;
@@ -191,8 +175,8 @@ contract P(pubkey owner, bytes32 pre, bytes32 h) {
 fn a_tapscript_input_is_consumed_at_most_once() {
     for (body, location) in [
         (
-            "require(checkMultisig([operatorKey, owner], [s, s]));",
-            "line 3, column 53",
+            "require(checkMultisig([operator, owner], [s, s]));",
+            "line 3, column 50",
         ),
         (
             "require(sha256(s) == h); require(older(blocks(144))); require(checkSig(s, owner));",

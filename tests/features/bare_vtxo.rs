@@ -6,7 +6,7 @@ use crate::common::{group, leaf_asm, witness_names};
 // A bare VTXO has no Arkade Script — it is just L1 taproot leaves:
 //   • a collaborative forfeit closure (operator + user), and
 //   • a unilateral CSV exit closure (user alone after a delay).
-// Both are standalone `tapscript`s, so `operatorKey` is the reserved key role (→ <OPERATOR_KEY>).
+// Both are standalone `tapscript`s, so `operator` is the reserved key role (→ <OPERATOR_KEY>).
 #[test]
 fn test_bare_vtxo_contract() {
     let vtxo_code = r#"
@@ -16,7 +16,7 @@ contract SingleSig(
 ) {
   // Collaborative path: operator + user (N-of-N forfeit closure).
   function cooperative(signature operatorSig, signature userSig) tapscript {
-    require(checkMultisig([operatorKey, user], [operatorSig, userSig]));
+    require(checkMultisig([operator, user], [operatorSig, userSig]));
   }
 
   // Unilateral exit: user alone after a CSV delay (exit closure).
@@ -41,7 +41,7 @@ contract SingleSig(
 
     assert_eq!(output.functions.len(), 2);
 
-    // ── cooperative closure: no Arkade Script, [operatorKey, user] ─────────
+    // ── cooperative closure: no Arkade Script, [operator, user] ─────────
     let coop = group(&output, "cooperative");
     assert!(
         coop.arkade.is_none(),

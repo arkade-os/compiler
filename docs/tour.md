@@ -47,11 +47,11 @@ contract HTLC(
 
   function claim(bytes preimage, signature operatorSig) tapscript {
     require(hash160(preimage) == preimageHash);
-    require(checkSig(operatorSig, tweak(operatorKey, claim)));
+    require(checkSig(operatorSig, tweak(operator, claim)));
   }
   function refund(signature operatorSig) tapscript {
     require(after(refundTime));
-    require(checkSig(operatorSig, tweak(operatorKey, refund)));
+    require(checkSig(operatorSig, tweak(operator, refund)));
   }
 
   function unilateral(signature senderSig) tapscript {
@@ -63,9 +63,9 @@ contract HTLC(
 
 - An Arkade Script function and a tapscript function with the same name form one [spend group](language/functions.md#spend-groups).
 - Here each Arkade Script function is a covenant: it pays at least the input's value to the receiver on `claim` or the sender on `refund`, at the output with the input's own index. The leaf with the same name is the L1 shape for that path.
-- Each leaf signs with `tweak(operatorKey, fn)`, the operator key tweaked by its function's Arkade Script hash, so the operator cosigns only once that Arkade Script passes.
+- Each leaf signs with `tweak(operator, fn)`, the operator key tweaked by its function's Arkade Script hash, so the operator cosigns only once that Arkade Script passes.
 - Without its leaf, `claim` would get a synthesized one that needs no preimage. Declaring it as `private function claim()` rules that out: a private function is spent only through the leaves that tweak a key to it.
-- `operatorKey` is the reserved key role the Arkade operator signs for, so its signatures, bare or tweaked, are marked `injected` in the artifact.
+- `operator` is the reserved key role the Arkade operator signs for, so its signatures, bare or tweaked, are marked `injected` in the artifact.
 - `new SingleSig(...)` is explained [next](#recursive-contracts-with-new).
 
 ## Recursive contracts with `new`

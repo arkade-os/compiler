@@ -139,7 +139,7 @@ fn resolve_constructor_field_placeholders(
     Ok(())
 }
 
-/// `checkSig(operatorSig, tweak(operatorKey, fn))`.
+/// `checkSig(operatorSig, tweak(operator, fn))`.
 fn synthesize_default_leaf(func: &str) -> AbiLeaf {
     AbiLeaf {
         name: func.to_string(),

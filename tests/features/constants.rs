@@ -113,7 +113,7 @@ fn arkade_script_time_comparisons_use_inspection() {
 fn tapleaf_after_uses_cltv() {
     for bound in ["500000", "DEADLINE", "deadline"] {
         let output = compile(&format!(
-            "contract Vault(int deadline) {{ const int DEADLINE = 500000; function exit(signature sig) tapscript {{ require(after({bound})); require(checkSig(sig, operatorKey)); }} }}"
+            "contract Vault(int deadline) {{ const int DEADLINE = 500000; function exit(signature sig) tapscript {{ require(after({bound})); require(checkSig(sig, operator)); }} }}"
         )).unwrap();
         let operand = if bound == "deadline" {
             "<deadline>"
@@ -230,7 +230,6 @@ fn reserved_names_cannot_be_constants() {
         "true",
         "false",
         "operator",
-        "operatorKey",
         "operatorExitDelay",
         "OPERATOR_KEY",
         "OPERATOR_EXIT_DELAY",
@@ -312,12 +311,12 @@ contract Vault() {{
     function exit(signature sig, bytes preimage) tapscript {{
         require(sha256(preimage) == {hash});
         require(older(blocks(10)));
-        require(checkSig(sig, operatorKey));
+        require(checkSig(sig, operator));
     }}
     function refund(signature sig, bytes preimage) tapscript {{
         require(hash160(preimage) == Keys.DIGEST);
         require(older(blocks(10)));
-        require(checkSig(sig, operatorKey));
+        require(checkSig(sig, operator));
     }}
     const bytes32 TAG = Keys.HASH;
     const bytes20 ID = Keys.DIGEST;
@@ -350,9 +349,9 @@ contract Vault() {{
         ("const pubkey H = \"\";", "", "constant 'H' is not a valid 'pubkey' literal"),
         ("", "function spend(bytes p) { require(sha256(p) == ID); }", "not defined between 'bytes32' and 'bytes20'"),
         ("", "function spend(bytes20 v) { require(v == TAG); }", "not defined between 'bytes20' and 'bytes32'"),
-        ("", "function exit(signature sig, bytes p) tapscript { require(sha256(p) == ID); require(older(10)); require(checkSig(sig, operatorKey)); }", "sha256 value"),
-        ("", "function exit(signature sig, bytes p) tapscript { require(sha256(p) == 0xabcd); require(older(10)); require(checkSig(sig, operatorKey)); }", "sha256 value `0xabcd` has type 'bytes'"),
-        ("", "function exit(signature sig, bytes p) tapscript { require(hash160(p) == \"\"); require(older(10)); require(checkSig(sig, operatorKey)); }", "hash160 value `0x` has type 'bytes'"),
+        ("", "function exit(signature sig, bytes p) tapscript { require(sha256(p) == ID); require(older(10)); require(checkSig(sig, operator)); }", "sha256 value"),
+        ("", "function exit(signature sig, bytes p) tapscript { require(sha256(p) == 0xabcd); require(older(10)); require(checkSig(sig, operator)); }", "sha256 value `0xabcd` has type 'bytes'"),
+        ("", "function exit(signature sig, bytes p) tapscript { require(hash160(p) == \"\"); require(older(10)); require(checkSig(sig, operator)); }", "hash160 value `0x` has type 'bytes'"),
     ] {
         let error = error(&format!(
             "contract Vault() {{ const bytes32 TAG = {hash}; const bytes20 ID = {digest}; {declaration} {body} }}"
@@ -374,7 +373,7 @@ fn pubkey_constants_are_x_only_tapscript_keys() {
     };
     let output = build(
         "function exit(signature sig) tapscript { require(older(blocks(10))); require(checkSig(sig, LOCAL)); }
-         function settle(signature operatorSig, signature oracleSig, signature ownerSig) tapscript { require(checkMultisig([operatorKey, Keys.ORACLE, owner], [operatorSig, oracleSig, ownerSig])); }",
+         function settle(signature operatorSig, signature oracleSig, signature ownerSig) tapscript { require(checkMultisig([operator, Keys.ORACLE, owner], [operatorSig, oracleSig, ownerSig])); }",
     )
     .unwrap();
     assert_eq!(
@@ -399,11 +398,11 @@ fn pubkey_constants_are_x_only_tapscript_keys() {
         ),
         (
             "function exit(signature sig) tapscript { require(older(10)); require(checkSig(sig, tweak(LOCAL, spend))); }",
-            "`LOCAL` is not `operatorKey` or a constructor pubkey",
+            "`LOCAL` is not `operator` or a constructor pubkey",
         ),
         (
             "function exit(signature sig) tapscript { require(checkSig(sig, LOCAL)); }",
-            "must include `operatorKey`",
+            "must include `operator`",
         ),
     ] {
         let error = build(members).expect_err(members).to_string();
@@ -633,7 +632,7 @@ fn constant_array_sizes_must_be_positive_integers_in_every_declaration() {
         for source in [
             "contract Vault(int[N] values) { DECL function spend() { require(true); } }",
             "contract Vault() { DECL function spend(int[N] values) { require(true); } }",
-            "contract Vault() { DECL function exit(signature[N] sigs) tapscript { require(older(10)); require(checkSig(sigs[0], operatorKey)); } }",
+            "contract Vault() { DECL function exit(signature[N] sigs) tapscript { require(older(10)); require(checkSig(sigs[0], operator)); } }",
             "contract Vault() { DECL function spend() { int[N] values = [1]; require(true); } }",
             "struct State { int[N] values; } contract Vault() { DECL function spend() { require(true); } }",
             "contract Vault() { DECL static function helper() int[N] { return [1]; } function spend() { require(true); } }",

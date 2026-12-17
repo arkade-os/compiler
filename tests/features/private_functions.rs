@@ -250,7 +250,7 @@ contract C(pubkey owner, pubkey backup, bytes32 hash, int limit) {
     function last(int x) { untweaked(x); }
     function claim(bytes32 preimage, signature operatorSig) tapscript {
         require(sha256(preimage) == hash);
-        require(checkSig(operatorSig, tweak(operatorKey, check)));
+        require(checkSig(operatorSig, tweak(operator, check)));
     }
     function late(signature ownerSig, signature backupSig) tapscript {
         require(older(blocks(10)));
@@ -302,22 +302,22 @@ fn a_private_function_has_only_the_leaves_that_tweak_to_it() {
     };
     for (leaf, name, asm) in [
         (
-            "function late(signature s) tapscript { require(older(blocks(10))); require(checkSig(s, tweak(operatorKey, pay))); }",
+            "function late(signature s) tapscript { require(older(blocks(10))); require(checkSig(s, tweak(operator, pay))); }",
             "late",
             "10 OP_CHECKSEQUENCEVERIFY OP_DROP <OPERATOR_KEY:pay> OP_CHECKSIG",
         ),
         (
-            "function pay(signature s) tapscript { require(older(blocks(10))); require(checkSig(s, tweak(operatorKey, pay))); }",
+            "function pay(signature s) tapscript { require(older(blocks(10))); require(checkSig(s, tweak(operator, pay))); }",
             "pay",
             "10 OP_CHECKSEQUENCEVERIFY OP_DROP <OPERATOR_KEY:pay> OP_CHECKSIG",
         ),
         (
-            "function pay(signature s) tapscript { require(checkSig(s, tweak(operatorKey, pay))); }",
+            "function pay(signature s) tapscript { require(checkSig(s, tweak(operator, pay))); }",
             "pay",
             "<OPERATOR_KEY:pay> OP_CHECKSIG",
         ),
         (
-            "function both(signature o, signature s) tapscript { require(checkMultisig([owner, tweak(operatorKey, pay)], [o, s])); }",
+            "function both(signature o, signature s) tapscript { require(checkMultisig([owner, tweak(operator, pay)], [o, s])); }",
             "both",
             "<owner> OP_CHECKSIGVERIFY <OPERATOR_KEY:pay> OP_CHECKSIG",
         ),
@@ -334,8 +334,7 @@ fn a_private_function_has_only_the_leaves_that_tweak_to_it() {
 
 #[test]
 fn invalid_tweaks_to_private_functions_are_rejected() {
-    let leaf =
-        "function leaf(signature s) tapscript { require(checkSig(s, tweak(operatorKey, f))); }";
+    let leaf = "function leaf(signature s) tapscript { require(checkSig(s, tweak(operator, f))); }";
     for (body, expected) in [
         (
             format!("static function f(int x) {{ require(x > 5); }} {leaf}"),
@@ -346,16 +345,16 @@ fn invalid_tweaks_to_private_functions_are_rejected() {
             "line 1, column 83: tapscript `leaf` cannot bind to `f`, which returns a value and so has no Arkade Script of its own",
         ),
         (
-            "static function f(int x) { require(x > 5); } function f(signature s) tapscript { require(checkSig(s, operatorKey)); }".into(),
+            "static function f(int x) { require(x > 5); } function f(signature s) tapscript { require(checkSig(s, operator)); }".into(),
             "tapscript `f` cannot bind to `f`, which is static",
         ),
         (
-            "private function f(int x) { require(x > 5); } function f(signature s) tapscript { require(checkSig(s, operatorKey)); }".into(),
+            "private function f(int x) { require(x > 5); } function f(signature s) tapscript { require(checkSig(s, operator)); }".into(),
             "function-bound tapscript `f` must tweak a key to `f`",
         ),
         (
             format!("private function g(int x) {{ require(x > 5); }} {leaf}"),
-            "tweak(operatorKey, f) in tapscript `leaf`: no function named `f`",
+            "tweak(operator, f) in tapscript `leaf`: no function named `f`",
         ),
         (
             format!("private function f(int x) {{ require(x > 5); if (x > 9) {{ return; }} require(x > limit); }} {leaf}"),

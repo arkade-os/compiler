@@ -55,7 +55,7 @@ fn names_resolve_to_their_declarations() {
         function spend(signature sig, int n) {
             let m = n + LIMIT;
             require(helper(m) > C.LIMIT);
-            require(checkSig(sig, owner) && checkSig(sig, operatorKey));
+            require(checkSig(sig, owner) && checkSig(sig, operator));
         }
         private function helper(int a) int { return a; }
     }";
@@ -71,7 +71,7 @@ fn names_resolve_to_their_declarations() {
         ("sig", "local sig"),
         ("owner", "Parameter owner"),
         ("sig", "local sig"),
-        ("operatorKey", "Key"),
+        ("operator", "Key"),
     ];
     assert_eq!(names(&program, source, spend), pairs(&expected));
 }
@@ -237,7 +237,7 @@ fn a_contract_inherits_the_winning_bodies_and_binds_through_its_bases() {
         override function west(signature sig) { require(checkSig(sig, l)); }
     }";
     let right = "abstract contract Right() is Root {
-        override function spend(signature sig) { require(checkSig(sig, operatorKey)); }
+        override function spend(signature sig) { require(checkSig(sig, operator)); }
     }";
     let main = "contract Main(pubkey a) is Left(a), Right {
         function own(signature sig) { require(checkSig(sig, a)); west(sig); }

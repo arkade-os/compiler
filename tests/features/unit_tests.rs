@@ -685,7 +685,7 @@ fn tests_are_called_by_no_one_and_bound_by_no_leaf() {
     let tweaked = r#"contract C(pubkey k) {
     test function t() { require(true); }
     function spend(signature s) { require(checkSig(s, k)); }
-    function leaf(signature s) tapscript { require(checkSig(s, tweak(operatorKey, t))); }
+    function leaf(signature s) tapscript { require(checkSig(s, tweak(operator, t))); }
 }"#;
     let error = failure("c.ark", &[("c.ark", tweaked)]);
     assert!(

@@ -14,11 +14,11 @@ contract HTLC(pubkey receiver, pubkey sender, bytes20 preimageHash, int refundTi
     }
     function claim(bytes preimage, signature operatorSig) tapscript {
         require(hash160(preimage) == preimageHash);
-        require(checkSig(operatorSig, tweak(operatorKey, claim)));
+        require(checkSig(operatorSig, tweak(operator, claim)));
     }
     function refund(signature operatorSig) tapscript {
         require(after(refundTime));
-        require(checkSig(operatorSig, tweak(operatorKey, refund)));
+        require(checkSig(operatorSig, tweak(operator, refund)));
     }
     function unilateral(signature senderSig) tapscript {
         require(older(exit));
@@ -88,7 +88,7 @@ fn a_forfeit_leaf_tweaked_to_a_function_replaces_its_default_leaf() {
 contract C(pubkey user, pubkey emulator) {
   function spend(signature userSig) { require(checkSig(userSig, user)); }
   function spendTap(signature operatorSig, signature emulatorSig) tapscript {
-    require(checkMultisig([operatorKey, tweak(emulator, spend)], [operatorSig, emulatorSig]));
+    require(checkMultisig([operator, tweak(emulator, spend)], [operatorSig, emulatorSig]));
   }
 }
 "#;
@@ -125,7 +125,7 @@ contract Demo(pubkey owner) {
         require(tx.outputs[0].value >= 1);
     }
     function claim(signature operatorSig, signature boundSig, signature ownerSig) tapscript {
-        require(checkMultisig([operatorKey, tweak(operatorKey, claim), owner], [operatorSig, boundSig, ownerSig]));
+        require(checkMultisig([operator, tweak(operator, claim), owner], [operatorSig, boundSig, ownerSig]));
     }
 }
 "#;

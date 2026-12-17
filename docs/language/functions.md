@@ -34,7 +34,7 @@ An Arkade Script function and its tapscript functions form one spend group. Its 
 - a tapscript function whose name matches it;
 - a tapscript function that tweaks a key to it.
 
-The group keeps a synthesized `checkSig(operatorSig, tweak(operatorKey, name))` leaf unless one of those tapscripts has no CSV delay. An offchain spend sets nSequence final, so a CSV leaf is never an offchain path. It sits beside the synthesized leaf, which keeps the Arkade Script reachable offchain.
+The group keeps a synthesized `checkSig(operatorSig, tweak(operator, name))` leaf unless one of those tapscripts has no CSV delay. An offchain spend sets nSequence final, so a CSV leaf is never an offchain path. It sits beside the synthesized leaf, which keeps the Arkade Script reachable offchain.
 
 A tapscript that tweaks nothing is a standalone leaf, which is how unilateral exits are written.
 
@@ -47,7 +47,7 @@ private function payReceiver() { ... }
 
 function claim(bytes32 preimage, signature operatorSig) tapscript {
     require(sha256(preimage) == hash);
-    require(checkSig(operatorSig, tweak(operatorKey, payReceiver)));
+    require(checkSig(operatorSig, tweak(operator, payReceiver)));
 }
 ```
 
