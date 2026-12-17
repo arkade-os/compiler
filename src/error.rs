@@ -69,8 +69,8 @@ impl fmt::Display for CompileErrorKind {
             ),
             CompileErrorKind::FailsTarget { message, found: 0 } => write!(
                 f,
-                "the `require` with the message \"{message}\" never runs in this test, as after \
-                 a `return`, so @fails cannot expect it to fail"
+                "the `require` with the message \"{message}\" never runs in this test, like one \
+                 after a `return`, so @fails cannot expect it to fail"
             ),
             CompileErrorKind::FailsTarget { message, found } => write!(
                 f,
