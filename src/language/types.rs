@@ -296,3 +296,11 @@ pub(crate) fn bytes_of_width(width: Option<usize>) -> ArkType {
         _ => ArkType::Bytes,
     }
 }
+
+/// One step into a value: a struct field or a constant array index.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Segment {
+    Field(String),
+    Index(usize),
+}

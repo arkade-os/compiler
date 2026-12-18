@@ -4,8 +4,9 @@
 use std::fmt;
 
 use crate::diagnostics::Located;
+use crate::front::rules::error::LoopRangeError;
 use crate::front::sources::LoadError;
-use crate::front::syntax::ast::{LayoutError, LoopRangeError};
+use crate::front::syntax::ast::LayoutError;
 use crate::front::syntax::parser::ParseError;
 use crate::language::constants::ConstantError;
 

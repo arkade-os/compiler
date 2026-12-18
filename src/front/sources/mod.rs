@@ -19,6 +19,7 @@ use crate::front::syntax::parser;
 use crate::front::syntax::parser::ParseError;
 use crate::front::tapscript::CheckedLeaf;
 use crate::front::Error;
+use crate::language::builtins::RESERVED_PLACEHOLDERS;
 
 mod inheritance;
 mod scope;
@@ -949,7 +950,7 @@ fn declare(
 fn reserved(alias: &str) -> bool {
     ast::is_builtin_type(alias)
         || ast::is_builtin_struct(alias)
-        || ast::RESERVED_PLACEHOLDERS.contains(&alias)
+        || RESERVED_PLACEHOLDERS.contains(&alias)
         || rules::is_reserved_word(alias)
 }
 

@@ -147,11 +147,8 @@ fn modules_import_only_from_layers_below() {
 /// Files outside `front` that still read its syntax tree; each leaves the list once it reads the
 /// HIR or `language` instead, and the list only shrinks.
 const SYNTAX_READERS: &[&str] = &[
-    "src/back/tapscript/mod.rs",
     "src/error.rs",
     "src/lib.rs",
-    "src/middle/lowering/mod.rs",
-    "src/middle/lowering/native.rs",
     "src/pipeline/analysis.rs",
     "src/pipeline/codegen.rs",
     "src/pipeline/link.rs",

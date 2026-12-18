@@ -15,11 +15,10 @@ use crate::front::program::body::{
 use crate::front::program::body::{StmtId, Target};
 use crate::front::program::ty::Ty as HirTy;
 use crate::front::program::{self, Binding, DefId, DefKind, Derived, FileId, Program};
-use crate::front::syntax::ast;
-use crate::front::syntax::ast::{group_io_source, GroupIOSource, Segment};
 use crate::front::types::typeck::Types;
 use crate::language::operators::{BinaryOperator, OperatorClass, UnaryOperator};
-use crate::language::properties::{GroupIoProperty, GroupProperty};
+use crate::language::properties::{group_io_source, GroupIOSource, GroupIoProperty, GroupProperty};
+use crate::language::types::{builtin_struct_fields, Segment};
 use crate::middle::ir;
 use crate::middle::ir::{FuncId, Function, InstId, InstKind, Module, RegionId, Ty, ValueId};
 use crate::vm::Literal;
@@ -1495,7 +1494,7 @@ pub(super) fn leaf_types(program: &Program, ty: &HirTy) -> Result<Tree<Ty>> {
                 })
                 .collect::<Result<_>>()?,
         ),
-        HirTy::Builtin(name) => match ast::builtin_struct_fields(name) {
+        HirTy::Builtin(name) => match builtin_struct_fields(name) {
             Some(fields) => Tree::Fields(
                 (fields.iter())
                     .map(|(name, ty)| {

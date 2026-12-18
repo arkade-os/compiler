@@ -6,12 +6,15 @@ use std::vec;
 pub use super::declarations::*;
 use crate::diagnostics::Span;
 use crate::language::builtins::Builtin;
+pub use crate::language::builtins::TimeUnit;
 use crate::language::operators::{BinaryOperator, UnaryOperator};
+pub use crate::language::properties::{AssetLookupSource, GroupIOSource};
 use crate::language::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
     TxProperty,
 };
 use crate::language::types::ArkType;
+pub use crate::language::types::Segment;
 use crate::vm::Opcode;
 
 /// A binding and the struct fields and constant array elements read through it,
@@ -21,13 +24,6 @@ use crate::vm::Opcode;
 pub struct Path {
     pub root: String,
     pub segments: Vec<Segment>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Segment {
-    Field(String),
-    Index(usize),
 }
 
 impl Path {
@@ -355,25 +351,6 @@ impl fmt::Display for OperandDomainError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum LoopRangeError {
-    NotConstant,
-    Reversed { start: usize, end: usize },
-}
-
-impl fmt::Display for LoopRangeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            LoopRangeError::NotConstant => {
-                f.write_str("loop range bounds must be non-negative integer compile-time constants")
-            }
-            LoopRangeError::Reversed { start, end } => {
-                write!(f, "loop range start {start} exceeds its end {end}")
-            }
-        }
-    }
-}
-
 /// Why a type has no stack layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LayoutError {
@@ -445,21 +422,6 @@ impl HashFn {
     }
 }
 
-/// Names the operator supplies; a contract cannot declare them.
-pub(crate) const OPERATOR: &str = "operator";
-pub(crate) const OPERATOR_EXIT_DELAY: &str = "operatorExitDelay";
-pub(crate) const RESERVED_NAMES: [&str; 2] = [OPERATOR, OPERATOR_EXIT_DELAY];
-/// Artifact placeholders the SDK fills; reserved as source identifiers.
-pub(crate) const RESERVED_PLACEHOLDERS: [&str; 2] = ["OPERATOR_KEY", "OPERATOR_EXIT_DELAY"];
-
-/// The unit of a `blocks(n)` or `seconds(n)` timelock operand.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum TimeUnit {
-    Blocks,
-    Seconds,
-}
-
 /// A tapscript `require` as written: its check, its message, and the check's byte range.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -527,36 +489,6 @@ pub struct NamedTapscript {
     pub override_list: Vec<Base>,
     /// Whether a contract extending this one may replace this body.
     pub is_virtual: bool,
-}
-
-/// Source of an asset lookup (input or output)
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub enum AssetLookupSource {
-    /// tx.inputs[i]
-    Input,
-    /// tx.outputs[o]
-    Output,
-}
-
-/// Source for per-group input/output access
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub enum GroupIOSource {
-    /// inputs (source=0)
-    Inputs,
-    /// outputs (source=1)
-    Outputs,
-}
-
-impl GroupIOSource {
-    /// The native struct of a record read without a property.
-    pub fn record_type(&self) -> &'static str {
-        match self {
-            GroupIOSource::Inputs => "AssetGroupInput",
-            GroupIOSource::Outputs => "AssetGroupOutput",
-        }
-    }
 }
 
 /// The byte ranges of the identifiers a node spells. Most nodes spell none, so the list is behind
@@ -883,14 +815,6 @@ impl Expression {
             }
             _ => None,
         }
-    }
-}
-
-pub(crate) fn group_io_source(name: &str) -> Option<GroupIOSource> {
-    match name {
-        "inputs" => Some(GroupIOSource::Inputs),
-        "outputs" => Some(GroupIOSource::Outputs),
-        _ => None,
     }
 }
 
