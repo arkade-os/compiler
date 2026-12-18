@@ -144,22 +144,9 @@ fn modules_import_only_from_layers_below() {
     );
 }
 
-/// Files outside `front` that still read its syntax tree; each leaves the list once it reads the
-/// HIR or `language` instead, and the list only shrinks.
-const SYNTAX_READERS: &[&str] = &[
-    "src/error.rs",
-    "src/lib.rs",
-    "src/pipeline/analysis.rs",
-    "src/pipeline/codegen.rs",
-    "src/pipeline/link.rs",
-    "src/products/artifact/abi.rs",
-    "src/products/artifact/error.rs",
-    "src/products/artifact/hash.rs",
-    "src/products/artifact/invariants.rs",
-    "src/products/artifact/mod.rs",
-    "src/products/artifact/spend_groups.rs",
-    "src/products/editor/symbols.rs",
-];
+/// Files outside `front` that still read its syntax tree, both because the public API hands it
+/// out; the list only shrinks.
+const SYNTAX_READERS: &[&str] = &["src/lib.rs", "src/pipeline/analysis.rs"];
 
 /// Whether `code` names `front::syntax` or the crate root's re-export of it.
 fn reads_syntax(code: &str) -> bool {

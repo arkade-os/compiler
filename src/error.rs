@@ -7,9 +7,9 @@ use crate::front;
 use crate::front::rules::error::LoopRangeError;
 use crate::front::rules::ValidationError;
 use crate::front::sources::LoadError;
-use crate::front::syntax::ast::LayoutError;
-use crate::front::syntax::parser::ParseError;
+use crate::front::ParseError;
 use crate::language::constants::ConstantError;
+use crate::language::declarations::LayoutError;
 use crate::products::artifact;
 use crate::vm::limits::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
 

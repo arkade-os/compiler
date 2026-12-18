@@ -10,10 +10,10 @@ use crate::back;
 use crate::diagnostics::{self};
 use crate::error::{CompileError, CompileErrorKind, InternalError};
 use crate::front::program::{self, DefId, DefKind};
-use crate::front::syntax::ast;
-use crate::front::syntax::ast::{Parameter, Path, StructDefinition};
 use crate::front::tapscript::CheckedLeaf;
+use crate::language::declarations::{flatten_value, Parameter, StructDefinition};
 use crate::language::types::ArkType;
+use crate::language::types::Path;
 use crate::middle::{ir, lowering};
 use crate::products::artifact::abi::function_inputs;
 use crate::products::artifact::cost::most_executions;
@@ -172,8 +172,7 @@ fn widths(
 ) -> Result<HashMap<String, usize>> {
     let mut widths = HashMap::new();
     for parameter in parameters {
-        for leaf in ast::flatten_value(&Path::new(&parameter.name), &parameter.param_type, structs)?
-        {
+        for leaf in flatten_value(&Path::new(&parameter.name), &parameter.param_type, structs)? {
             let width = match leaf.leaf_type.ark_type() {
                 ArkType::Signature => 64,
                 ArkType::Bytes32 => 32,
@@ -262,23 +261,21 @@ pub(crate) fn build_tests(
             .map_err(|error| error.at(program.defs[function].span))?;
         let (asm, runs) = back::stack_machine::assembly::tokens_and_runs(&block);
         let asserts = back::stack_machine::assembly::asserts(&block);
-        let attribute = program.fails.get(&function).map(|f| &f[0]);
-        let fails = match attribute.map(|attribute| &attribute.args[..]) {
-            Some([ast::AttributeArg::Text(message, _)]) => Some(message.clone()),
-            _ => None,
-        };
+        let fails = program.fails_message(function);
         // The statements of the script's checks with this message: lowering drops one that
         // never runs, such as one after a `return`, and a repeated call or an unrolled loop
         // checks one statement more than once.
-        if let (Some(message), Some(attribute)) = (&fails, attribute) {
+        if let Some((message, span)) = fails {
             let targets: HashSet<_> = (asserts.iter())
-                .filter(|(_, statement)| messages.get(statement) == Some(message))
+                .filter(|(_, statement)| {
+                    messages.get(statement).map(String::as_str) == Some(message)
+                })
                 .map(|(_, statement)| statement)
                 .collect();
             if targets.len() != 1 {
-                let (message, found) = (message.clone(), targets.len());
+                let (message, found) = (message.to_string(), targets.len());
                 let error = CompileErrorKind::FailsTarget { message, found };
-                return Err(CompileError::from(error).at(attribute.span));
+                return Err(CompileError::from(error).at(span));
             }
         }
         let checks: Vec<_> = (asserts.into_iter())
@@ -290,7 +287,7 @@ pub(crate) fn build_tests(
         test_defs.push(function);
         tests.push(TestCase {
             name: ir.name.clone(),
-            fails,
+            fails: fails.map(|(message, _)| message.to_string()),
             arkade: ArkadeScript {
                 inputs: function_inputs(program, entry, function),
                 asm,

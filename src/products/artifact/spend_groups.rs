@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::back::tapscript::{default_leaf_asm, leaf_asm};
 use crate::front::program::{DefId, Program};
-use crate::front::syntax::ast;
-use crate::front::syntax::ast::{Parameter, Path, StructDefinition};
 use crate::front::tapscript::CheckedLeaf;
+use crate::language::declarations::{flatten_value, Parameter, StructDefinition};
 use crate::language::types::ArkType;
+use crate::language::types::Path;
 use crate::products::artifact::{AbiFunctionGroup, AbiLeaf, ArkadeScript, Error, WitnessElement};
 
 fn leaf_witness(leaf: &CheckedLeaf) -> Vec<WitnessElement> {
@@ -94,7 +94,7 @@ fn resolve_constructor_field_placeholders(
         .iter()
         .map(|parameter| {
             let access = Path::new(&parameter.name);
-            ast::flatten_value(&access, &parameter.param_type, structs)
+            flatten_value(&access, &parameter.param_type, structs)
         })
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()

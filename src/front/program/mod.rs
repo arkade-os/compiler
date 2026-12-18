@@ -16,7 +16,7 @@ use crate::front::types::typeck;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::diagnostics::Span;
-use crate::front::syntax::ast::{Attribute, Contract, Function};
+use crate::front::syntax::ast::{Attribute, AttributeArg, Contract, Function};
 use crate::front::syntax::parser::Selection;
 use crate::language::constants::ConstantError;
 use crate::language::types::TypeName;
@@ -163,6 +163,16 @@ impl Program {
         leaves
             .flat_map(|(body, _)| &body.requires)
             .any(|r| matches!(&r.check, TapCheck::Sig { keys, .. } if keys.iter().any(tweaks)))
+    }
+
+    /// The message `test`'s `@fails` names, and where the attribute is; none for a malformed one,
+    /// which the rules report.
+    pub(crate) fn fails_message(&self, test: DefId) -> Option<(&str, Span)> {
+        let attribute = self.fails.get(&test)?.first()?;
+        match &attribute.args[..] {
+            [AttributeArg::Text(message, _)] => Some((message, attribute.span)),
+            _ => None,
+        }
     }
 
     /// Whether `function` is checked as an entry, as an Arkade Script runs alone: a spend path with

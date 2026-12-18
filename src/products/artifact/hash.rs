@@ -6,8 +6,8 @@ use std::result;
 use sha2::{Digest, Sha256};
 
 use super::abi::expanded_placeholder_params;
-use crate::front::syntax::ast::{Parameter, StructDefinition};
 use crate::language::builtins::RESERVED_PLACEHOLDERS;
+use crate::language::declarations::{Parameter, StructDefinition};
 use crate::language::types::TypeName;
 use crate::products::artifact::{ContractJson, Error};
 
