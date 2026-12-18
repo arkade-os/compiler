@@ -91,7 +91,6 @@ pub(crate) fn lower(program: &Program, file: FileId) -> Result<Module> {
         entry_file: file,
         module: Module::default(),
         functions: HashMap::new(),
-        test: false,
     };
     let Some(contract) = program.files[file].contract else {
         return Ok(context.module);
@@ -108,14 +107,13 @@ pub(crate) fn lower(program: &Program, file: FileId) -> Result<Module> {
 }
 
 /// Lowers each test of `file`'s contract or library, in declaration order, and each helper they
-/// call, marking the check of each `require`.
+/// call.
 pub(crate) fn lower_tests(program: &Program, file: FileId) -> Result<Module> {
     let mut context = Context {
         program,
         entry_file: file,
         module: Module::default(),
         functions: HashMap::new(),
-        test: true,
     };
     let Some(contract) = program.files[file].contract else {
         return Ok(context.module);
@@ -133,8 +131,6 @@ struct Context<'a> {
     module: Module,
     /// Each function lowered, by its definition and the contract its calls dispatch in.
     functions: HashMap<(DefId, DefId), FuncId>,
-    /// Whether the functions are tests, whose `require`s mark their checks.
-    test: bool,
 }
 
 /// What lowering tracks the current value of: each local, and whether and with what the
@@ -1440,10 +1436,9 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         self.push(region, InstKind::Op(opcode), args.to_vec(), &[]);
     }
 
-    /// In a test, marks the `OP_VERIFY` a `require` just added to `region` as its own check.
+    /// Marks the `OP_VERIFY` a `require` just added to `region` as its own check.
     fn assert_last(&mut self, region: RegionId) {
-        let last = self.function.regions[region].insts.last();
-        if let Some(&inst) = last.filter(|_| self.context.test) {
+        if let Some(&inst) = self.function.regions[region].insts.last() {
             self.function.insts[inst].asserts = self.origin;
         }
     }

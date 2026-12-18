@@ -80,7 +80,7 @@ pub(crate) struct Inst {
     pub(crate) origin: Origin,
     /// The source check a `WITHIN` makes, which is an error where it fails on constants.
     pub(crate) check: Option<Check>,
-    /// In a test, the `require` at this statement whose own check this `OP_VERIFY` is.
+    /// The `require` at this statement whose own check this `OP_VERIFY` is.
     pub(crate) asserts: Origin,
 }
 
