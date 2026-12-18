@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::result;
 
-use super::{Block, Item, Push, OVERFLOW};
+use super::{Block, Error, Item, Push};
 use crate::language::properties::GroupIoProperty;
 use crate::middle::ir::{Function, InstId, InstKind, Origin, RegionId, ValueId};
 use crate::vm::eval::push_size;
@@ -21,7 +21,7 @@ pub(crate) use greedy::applies as greedy_applies;
 use ordering::{count_uses, dependencies, nestable, postorder};
 pub(crate) use ordering::{slots_apply, strategies, Strategy};
 
-pub(super) type Result<T = ()> = result::Result<T, String>;
+pub(super) type Result<T = ()> = result::Result<T, Error>;
 
 /// What a schedule costs; the scheduler keeps the cheapest.
 pub(crate) type SizeFn<'a> = &'a dyn Fn(&[Item]) -> usize;
@@ -298,7 +298,7 @@ impl<'a> Scheduler<'a> {
     fn inst(&mut self, id: InstId, out: &mut Block) -> Result {
         // Past the limit the schedule is invalid, and each `if` costs time linear in the stack.
         if self.stack.len() > MAX_STACK_ITEMS {
-            return Err(OVERFLOW.to_string());
+            return Err(Error::Overflow);
         }
         let inst = &self.function.insts[id];
         out.push(Item::Loc(inst.origin));
@@ -357,7 +357,7 @@ impl<'a> Scheduler<'a> {
                 self.define(&results, out);
                 Ok(())
             }
-            kind => Err(format!("scheduling {kind:?} is not supported yet")),
+            kind => Err(format!("scheduling {kind:?} is not supported yet").into()),
         }
     }
 
