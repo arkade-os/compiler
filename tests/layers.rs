@@ -27,18 +27,40 @@ fn layer(module: &str) -> usize {
     found.expect("every module is in LAYERS").1
 }
 
-/// `source` without comments and inline tests.
+/// `source` without comments and inline test modules. A test module runs to the next line that
+/// starts an item, not to the first `}` alone on a line, which a test's source string may hold.
 fn code(source: &str) -> String {
-    let lines: Vec<&str> = source.lines().collect();
-    let inline_tests = lines.windows(2).position(|pair| {
-        pair[0].trim() == "#[cfg(test)]" && pair[1].starts_with("mod ") && pair[1].ends_with('{')
-    });
-    lines[..inline_tests.unwrap_or(lines.len())]
-        .iter()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .copied()
-        .collect::<Vec<_>>()
-        .join("\n")
+    const ITEMS: &[&str] = &[
+        "pub",
+        "fn ",
+        "use ",
+        "impl",
+        "struct ",
+        "enum ",
+        "const ",
+        "static ",
+        "mod ",
+        "type ",
+        "trait ",
+        "#[",
+        "macro_rules!",
+    ];
+    let mut kept = Vec::new();
+    let mut in_tests = false;
+    let mut lines = source.lines().peekable();
+    while let Some(line) = lines.next() {
+        let next = lines.peek().copied().unwrap_or_default();
+        if ITEMS.iter().any(|item| line.starts_with(item)) {
+            in_tests = false;
+        }
+        if line.trim() == "#[cfg(test)]" && next.starts_with("mod ") && next.ends_with('{') {
+            in_tests = true;
+            lines.next();
+        } else if !in_tests && !line.trim_start().starts_with("//") {
+            kept.push(line);
+        }
+    }
+    kept.join("\n")
 }
 
 /// The top-level modules `source` names through `crate::`, outside comments and tests.
@@ -148,17 +170,45 @@ fn modules_import_only_from_layers_below() {
 /// out; the list only shrinks.
 const SYNTAX_READERS: &[&str] = &["src/lib.rs", "src/pipeline/analysis.rs"];
 
+/// The syntax tree's modules and types that the crate root re-exports.
+const ROOT_SYNTAX: &[&str] = &[
+    "ast",
+    "parser",
+    "Contract",
+    "Expression",
+    "Function",
+    "Parameter",
+    "StructDefinition",
+];
+
 /// Whether `code` names `front::syntax` or the crate root's re-export of it.
 fn reads_syntax(code: &str) -> bool {
     let code: String = code.split_whitespace().collect();
-    let grouped = code.match_indices("front::{").any(|(at, _)| {
-        let group = &code[at..];
-        group[..group.find('}').unwrap_or(group.len())].contains("syntax")
-    });
-    grouped
-        || ["front::syntax", "crate::ast", "crate::parser"]
-            .iter()
-            .any(|p| code.contains(p))
+    let after = |prefix: &str| -> Vec<&str> {
+        (code.match_indices(prefix))
+            .map(|(at, _)| &code[at + prefix.len()..])
+            .collect()
+    };
+    after("front::")
+        .into_iter()
+        .any(|rest| named(rest).contains(&"syntax"))
+        || (after("crate::").into_iter())
+            .any(|rest| named(rest).iter().any(|name| ROOT_SYNTAX.contains(name)))
+}
+
+/// The first segment of each path at the start of `rest`, inside a `{…}` group or alone.
+fn named(rest: &str) -> Vec<&str> {
+    match rest.strip_prefix('{') {
+        Some(group) => (group[..group.find('}').unwrap_or(group.len())].split([',', '{']))
+            .map(first_segment)
+            .collect(),
+        None => vec![first_segment(rest)],
+    }
+}
+
+fn first_segment(path: &str) -> &str {
+    let end = path.find(|c: char| !(c.is_alphanumeric() || c == '_'));
+    &path[..end.unwrap_or(path.len())]
 }
 
 fn syntax_readers(dir: &Path, found: &mut BTreeSet<String>) {
@@ -209,4 +259,6 @@ fn the_syntax_scan_sees_every_import_form() {
     assert!(!reads_syntax(&code("use crate::front::Program;")));
     let after_tests = "#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n\nuse crate::ast::Contract;\n";
     assert!(reads_syntax(&code(after_tests)));
+    let brace_in_string = "#[cfg(test)]\nmod tests {\n    const S: &str = \"c {\n}\";\n    use crate::ast::Contract;\n}\n";
+    assert!(!reads_syntax(&code(brace_in_string)));
 }
