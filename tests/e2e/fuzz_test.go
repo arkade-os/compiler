@@ -104,7 +104,7 @@ func envInt(t *testing.T, name string, fallback int64) int64 {
 func runArkadeScript(t *testing.T, contract artifact, values map[string][]byte) error {
 	serverKey, emulatorKey := fixedPrivateKey(1), fixedPrivateKey(2)
 	group := arkadeScriptGroup(t, contract, "spend")
-	instance := instantiateGroup(t, contract, "spend", nil, serverKey.PubKey(), emulatorKey.PubKey())
+	instance := instantiateGroup(t, contract, "spend", values, serverKey.PubKey(), emulatorKey.PubKey())
 	spend := spendingPSBTWithWitness(t, fundingTx(instance.pkScript, 10_000), instance, 10_000,
 		instance.pkScript, arkadeScriptWitness(t, contract, group, values))
 	_, err := executeArkadeScripts(spend, emulatorKey.PubKey())

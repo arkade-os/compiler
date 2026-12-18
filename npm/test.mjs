@@ -40,7 +40,7 @@ function run(command, args, cwd = temporary) {
 
 let browser;
 try {
-    const [packed] = JSON.parse(run('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', temporary], directory));
+    const [packed] = Object.values(JSON.parse(run('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', temporary], directory)));
     const contents = packed.files.map(file => file.path);
     for (const file of ['browser/index.js', 'browser/index.d.ts', 'browser/runtime.js', 'node/index.js', 'node/runtime.js', 'wasm/arkade_compiler.js', 'wasm/arkade_compiler_bg.wasm']) {
         assert(contents.includes(`dist/${file}`), `packed package missing ${file}`);
@@ -169,6 +169,18 @@ try {
     assert.deepEqual(testsUnoptimized.contracts.map(normalized), [normalized(grandAlone.artifact)]);
     assert.deepEqual(testsUnoptimized.artifact.contracts, { Grand: grandAlone.artifact.codeHash });
     assert.deepEqual(tests.contracts.map(normalized), [normalized(grand)]);
+    const inline = { entry: 'vault.ark', files: {
+        'vault.ark': 'contract Vault(int limit) { function spend(int x) { require(x <= limit); } test function positive() { require(limit > 0); } }',
+    } };
+    const combined = (await esm.compileTests(inline)).artifact;
+    const { artifact: regular, debug } = await esm.compile(inline);
+    assert.deepEqual(combined.functions, [{ ...regular.functions[0], sourceMap: debug.functions.spend.sourceMap }]);
+    assert.equal(regular.functions[0].sourceMap, undefined);
+    assert.deepEqual(combined.tests.map(test => test.name), ['positive']);
+    assert.deepEqual(combined.compiler.options, regular.compiler.options);
+    assert.equal(combined.codeHash, undefined);
+    assert.equal(combined.fingerprint, undefined);
+    assert.equal(regular.tests, undefined);
     const testsFailure = await esm.compileTests(invalidSource);
     assert.equal(testsFailure.artifact, null);
     assert.equal(testsFailure.contracts, null);
@@ -200,11 +212,13 @@ void (await compileTests(input)).artifact.tests;
 declare const testResult: CompileTestsResult;
 if (testResult.artifact !== null) {
     const testArtifact: TestArtifact = testResult.artifact;
+    const groups: CompilerArtifact['functions'] | undefined = testArtifact.functions;
+    const ranges: DebugInfo['functions'][string]['sourceMap'] | undefined = testArtifact.functions?.[0]?.sourceMap;
     const first: TestCase | undefined = testArtifact.tests[0];
     const at: number | undefined = first?.checks[0]?.at;
     const file: string | undefined = first?.sourceMap[0]?.file;
     const children: CompilerArtifact[] = testResult.contracts;
-    void at; void file; void children;
+    void at; void file; void children; void groups; void ranges;
 }
 declare const diagnostic: Diagnostic;
 const fixes: Suggestion[] = diagnostic.suggestions;

@@ -183,11 +183,10 @@ impl Analysis {
             .map(|(artifact, _)| artifact)
     }
 
-    /// The test artifact: the tests of the entry file's contract, library or test contract, each
-    /// compiled unoptimized whatever `options` says, with the artifact of every contract a test
-    /// instantiates, compiled with `options` as [`Analysis::compile_with_contracts`] compiles
-    /// them. An abstract contract or a file without tests has an empty `tests`. Fails as
-    /// [`Analysis::compile_with`] does.
+    /// The entry file's unoptimized tests alongside its spend groups, if any. The spend groups
+    /// and every contract they or the tests instantiate compile with `options` as in
+    /// [`Analysis::compile_with_contracts`]. An abstract contract or a file without tests has
+    /// an empty `tests`. Fails as [`Analysis::compile_with`] does.
     pub fn compile_tests_with(
         &self,
         options: crate::CompileOptions,

@@ -614,7 +614,16 @@ impl<'a> Lowerer<'a> {
                     _ => None,
                 }
             }
-            None => self.member(DefKind::Function, name),
+            // A test contract also calls by name the helpers of its bases it does not inherit.
+            // ponytail: of two with one name, the later in its ancestry wins silently; report the
+            // clash if tests trip over it.
+            None => self.member(DefKind::Function, name).or_else(|| {
+                let owner = self.owner?;
+                let bases = self.program.ancestry(owner).into_iter().rev();
+                bases
+                    .filter_map(|base| self.program.member(base, DefKind::Function, name))
+                    .find(|&helper| self.program.test_reaches(owner, helper))
+            }),
         };
         let function = function.into();
         self.record(names.last(), function);

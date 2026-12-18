@@ -156,10 +156,6 @@ pub(crate) enum ValidationError {
     TestCalled {
         name: String,
     },
-    QualifyHelper {
-        name: String,
-        owner: String,
-    },
     StaticCallsNonStatic {
         caller: String,
         callee: String,
@@ -511,9 +507,9 @@ impl ValidationError {
             | ValidationError::RequireConditionNotBool { .. }
             | ValidationError::UndefinedComparison { .. }
             | ValidationError::ConcatenateNonBytes { .. } => "type",
-            ValidationError::UnknownFunction { .. }
-            | ValidationError::FileScopedHelper { .. }
-            | ValidationError::QualifyHelper { .. } => ErrorCode::UnknownFunction.id(),
+            ValidationError::UnknownFunction { .. } | ValidationError::FileScopedHelper { .. } => {
+                ErrorCode::UnknownFunction.id()
+            }
             ValidationError::UndefinedName { .. } => ErrorCode::UnknownName.id(),
             ValidationError::AlreadyReported => "reported",
             _ => "validation",
@@ -705,10 +701,6 @@ impl fmt::Display for ValidationError {
                 f,
                 "private function '{name}' in '{owner}' is not virtual, so no contract extending \
                  '{owner}' inherits it; mark it `virtual`"
-            ),
-            ValidationError::QualifyHelper { name, owner } => write!(
-                f,
-                "helper '{name}' stays in the file of '{owner}'; call it as '{owner}.{name}(...)'"
             ),
             ValidationError::TestCalled { name } => {
                 write!(f, "test function '{name}' cannot be called")
