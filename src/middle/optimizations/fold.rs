@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::language::domains::{self, OperandError};
 use crate::middle::ir::rebuild::{Rebuild, Rewrite};
 use crate::middle::ir::{Check, Def, InstId, InstKind, Module, Origin, RegionId, ValueId};
 use crate::vm::eval::{as_bool, eval, push_size};
@@ -24,6 +25,29 @@ impl Module {
             let mut folder = Folder::default();
             function.rebuild(&mut folder);
             folder.failed
+        })
+    }
+
+    /// The first builtin operand that may take a value its domain rejects in code that runs,
+    /// with where the operand is written.
+    pub(crate) fn failed_operand(&self) -> Option<(OperandError, Origin)> {
+        self.functions.iter().find_map(|(_, function)| {
+            let folded = function.rebuild(&mut Folder::default());
+            let possible = folded.possible_values();
+            folded.operands.iter().find_map(|operand| {
+                let (builtin, index) = (operand.builtin, operand.index);
+                let error = possible
+                    .get(&operand.value)?
+                    .iter()
+                    .find_map(|value| match value {
+                        Literal::Int(number) => {
+                            domains::domain_error(builtin, index, number.clone())
+                                .or_else(|| domains::size_error(builtin, index, number))
+                        }
+                        Literal::Bytes(bytes) => domains::width_error(builtin, index, bytes.len()),
+                    })?;
+                Some((error, operand.at))
+            })
         })
     }
 }

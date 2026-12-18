@@ -2,6 +2,12 @@
 
 All notable changes to the Arkade Compiler are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `arkade-compiler` and `@arkade-os/compiler` share one version.
 
+## [Unreleased]
+
+**Breaking**
+
+- A builtin's operand is checked wherever its value is known, not only where it is written as a constant: a helper's argument or return value, a local, an array element, a loop index, a library helper's, and each value either arm of an `if` may give it. Code that never runs, such as an arm of an `if` on a constant or the right side of a `||` whose left side is true, is not checked. A contract that passes an out-of-range value on a path that runs no longer compiles. A value that may take more than 8 constants goes unchecked. A `checkMultisig` threshold out of range is reported with its value.
+
 ## [0.3.0] - 2026-12-18
 
 **Upgrading from 0.2.0**

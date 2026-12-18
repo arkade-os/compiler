@@ -142,7 +142,9 @@ impl Lowerer<'_, '_> {
                 packet_type,
                 presence_only,
             } => {
-                let args = vec![self.scalar(region, *packet_type)?];
+                let kind = self.scalar(region, *packet_type)?;
+                self.operand(region, kind, ("tx.packet", 0), *packet_type);
+                let args = vec![kind];
                 self.packet(region, Opcode::InspectPacket, args, *presence_only)
             }
             Expr::InputPacketInspect {
@@ -150,10 +152,9 @@ impl Lowerer<'_, '_> {
                 packet_type,
                 presence_only,
             } => {
-                let args = vec![
-                    self.scalar(region, *packet_type)?,
-                    self.scalar(region, *index)?,
-                ];
+                let kind = self.scalar(region, *packet_type)?;
+                self.operand(region, kind, ("tx.inputs[].packet", 1), *packet_type);
+                let args = vec![kind, self.scalar(region, *index)?];
                 self.packet(region, Opcode::InspectInputPacket, args, *presence_only)
             }
             Expr::Tunnel {
@@ -486,8 +487,12 @@ impl Lowerer<'_, '_> {
             Lowering::Opcodes(_) | Lowering::Check(_) => {}
         }
         let mut operands = Vec::new();
-        for &arg in args {
-            operands.extend(self.expr(region, arg)?.leaves());
+        for (index, &arg) in args.iter().enumerate() {
+            let operand = self.expr(region, arg)?;
+            if let Tree::Leaf(value) = operand {
+                self.operand(region, value, (builtin.name, index), arg);
+            }
+            operands.extend(operand.leaves());
         }
         if builtin.id == BuiltinId::Bytes2Uint {
             let zero = InstKind::Const(Literal::Bytes(vec![0]));
@@ -608,7 +613,9 @@ impl Lowerer<'_, '_> {
             operands.extend(g2.leaves());
         }
         operands.push(self.int(region, g1.len()));
-        operands.push(self.scalar(region, args[2])?);
+        let curve = self.scalar(region, args[2])?;
+        self.operand(region, curve, ("ecPairing", 2), args[2]);
+        operands.push(curve);
         let pairing = InstKind::Op(Opcode::EcPairing);
         Ok(Tree::Leaf(self.push_value(
             region,

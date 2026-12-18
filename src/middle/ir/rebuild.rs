@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use super::{Function, InstId, InstKind, Module, Origin, RegionId, Ty, ValueId};
+use super::{Function, InstId, InstKind, Module, Operand, Origin, RegionId, Ty, ValueId};
 
 pub(crate) trait Rewrite {
     /// The copy's values for `id`'s results.
@@ -20,6 +20,8 @@ pub(crate) struct Rebuild<'a> {
     pub(crate) from: &'a Function,
     pub(crate) to: &'a mut Function,
     pub(crate) values: HashMap<ValueId, ValueId>,
+    /// The region of the copy each region copied so far went into.
+    pub(crate) regions: HashMap<RegionId, RegionId>,
     /// The call an inlined body is copied for: its statement replaces any of another file.
     pub(crate) site: Origin,
 }
@@ -52,10 +54,13 @@ impl Function {
             from: self,
             to: &mut copy,
             values: renamed.collect(),
+            regions: HashMap::new(),
             site: None,
         };
         let yields = ir.region(pass, self.body, body);
+        let operands = ir.operands(self);
         copy.regions[body].yields = yields;
+        copy.operands.extend(operands);
         copy
     }
 }
@@ -75,6 +80,7 @@ impl Rebuild<'_> {
 
     /// Appends `region`'s instructions to `into`.
     fn insts<P: Rewrite + ?Sized>(&mut self, pass: &mut P, region: RegionId, into: RegionId) {
+        self.regions.insert(region, into);
         pass.enter(region);
         for &id in &self.from.regions[region].insts {
             let results = pass.inst(self, id, into);
@@ -195,8 +201,24 @@ impl Rebuild<'_> {
         self.to.insts[copy].results.clone()
     }
 
+    /// The operands of `function` read in code the copy kept, as the copy names and places them.
+    pub(crate) fn operands(&self, function: &Function) -> Vec<Operand> {
+        let kept = function.operands.iter().filter_map(|operand| {
+            Some(Operand {
+                value: *self.values.get(&operand.value)?,
+                region: *self.regions.get(&operand.region)?,
+                at: self.seen(operand.at),
+                ..operand.clone()
+            })
+        });
+        kept.collect()
+    }
+
     fn origin(&self, id: InstId) -> Origin {
-        let origin = self.from.insts[id].origin;
+        self.seen(self.from.insts[id].origin)
+    }
+
+    fn seen(&self, origin: Origin) -> Origin {
         match (self.site, origin) {
             (Some(site), Some((file, _))) if file != site.0 => Some(site),
             _ => origin,

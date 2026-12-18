@@ -1234,6 +1234,31 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         Ok(value)
     }
 
+    /// Records `value`, read in `region`, as operand `index` of `builtin`, written as `expr`.
+    pub(super) fn operand(
+        &mut self,
+        region: RegionId,
+        value: ValueId,
+        (builtin, index): (&'static str, usize),
+        expr: ExprId,
+    ) {
+        let span = self
+            .source_map
+            .exprs
+            .get(&expr)
+            .copied()
+            .unwrap_or_default();
+        let at = Some((self.file, span));
+        let operand = ir::Operand {
+            value,
+            region,
+            builtin,
+            index,
+            at,
+        };
+        self.function.operands.push(operand);
+    }
+
     /// Marks the `WITHIN` that defines `within` as `check`.
     pub(super) fn tag_check(&mut self, within: ValueId, check: ir::Check) {
         if let ir::Def::Result(inst, _) = self.function.values[within].def {
