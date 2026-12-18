@@ -1,0 +1,141 @@
+{
+  "version": 2,
+  "structs": [],
+  "definitions": [],
+  "cards": [
+    {
+      "id": "card-1",
+      "definition": {
+        "kind": "source",
+        "entry": "single_sig/single_sig.ark"
+      },
+      "bindings": {
+        "user": "1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "assumed": {
+        "sats": "10000",
+        "assets": []
+      },
+      "label": "Alice"
+    }
+  ],
+  "recipients": [
+    {
+      "id": "recipient-1",
+      "label": "Merchant",
+      "outputKey": ""
+    },
+    {
+      "id": "recipient-2",
+      "label": "Cold wallet",
+      "outputKey": ""
+    }
+  ],
+  "funding": [
+    {
+      "id": "funding-1",
+      "label": "Onchain deposit",
+      "kind": "bitcoin",
+      "origin": "fixture",
+      "sats": "50000",
+      "assets": [],
+      "packets": [],
+      "confirmedAt": 100
+    }
+  ],
+  "steps": [
+    {
+      "id": "boarding",
+      "name": "boarding",
+      "scope": "boarding",
+      "ops": [],
+      "packets": [],
+      "inputs": [
+        {
+          "from": {
+            "kind": "funding",
+            "id": "funding-1"
+          },
+          "witness": {}
+        }
+      ],
+      "outputs": [
+        {
+          "target": {
+            "kind": "card",
+            "id": "card-1"
+          },
+          "sats": "50000",
+          "assets": []
+        }
+      ]
+    },
+    {
+      "id": "step-1",
+      "name": "spend",
+      "scope": "arkade",
+      "inputs": [
+        {
+          "from": {
+            "kind": "card",
+            "id": "card-1"
+          },
+          "witness": {},
+          "path": "spend"
+        }
+      ],
+      "outputs": [
+        {
+          "sats": "50000",
+          "assets": [],
+          "target": {
+            "kind": "recipient",
+            "id": "recipient-1"
+          }
+        }
+      ],
+      "ops": [],
+      "packets": []
+    },
+    {
+      "id": "step-2",
+      "name": "unilateral",
+      "scope": "exit",
+      "inputs": [
+        {
+          "from": {
+            "kind": "card",
+            "id": "card-1"
+          },
+          "witness": {},
+          "path": "unilateral"
+        }
+      ],
+      "outputs": [
+        {
+          "sats": "49000",
+          "assets": [],
+          "target": {
+            "kind": "recipient",
+            "id": "recipient-2"
+          }
+        }
+      ],
+      "ops": [],
+      "packets": []
+    }
+  ],
+  "assets": [],
+  "scenario": {
+    "height": 100,
+    "tipTime": 1800000000,
+    "now": 1800000000,
+    "blockSeconds": 600,
+    "confirmations": 1,
+    "exitDelay": 1024,
+    "operatorAvailable": true,
+    "executed": {},
+    "published": {}
+  },
+  "positions": {}
+}

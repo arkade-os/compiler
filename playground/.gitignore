@@ -1,5 +1,6 @@
 # Packed compiler browser assets
 pkg/
+studio/
 
 # Generated from examples/*.ark
 contracts.js

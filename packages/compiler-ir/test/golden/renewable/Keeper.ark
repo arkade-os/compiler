@@ -1,0 +1,18 @@
+// Graph actor: keeper
+contract Keeper(pubkey owner) {
+  // Graph renewal: keeper
+  @allow(unsigned-spend-path, "renewal keeps the script and assets, and bounds the fee")
+  function renew() {
+    require(checkTime(this.expiry - 7200));
+    require(tx.proof.field("type") == "register");
+    require(tx.proof.field("onchain_output_indexes") == "[]");
+    require(this.tunnel(this.activeInputIndex - 1, {script: true, value: false, assets: true}));
+    require(tx.outputs[this.activeInputIndex - 1].value + 100 >= tx.input.current.value);
+  }
+
+  // Graph exit: keeper-exit
+  function unilateralExit(signature exitSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(exitSig, owner));
+  }
+}

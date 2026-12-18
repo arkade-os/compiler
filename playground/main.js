@@ -82,6 +82,14 @@ let openTabs = [];
 let fileContents = {}; // Cache of file contents for each open file
 let expandedFolders = new Set(); // Track which folders are expanded
 let lastCompiledSource = null; // Source that produced the current output
+let workspace = 'source';
+let studio = null;
+let studioLoading = null;
+let studioCompilerError = null;
+let studioExplorerTimer;
+let sourceReady = false;
+let pendingStudioBundle = null;
+let pendingStudioSource = null;
 
 // ── localStorage persistence ──────────────────────────────────────
 const STORAGE_KEY = 'arkade-playground';
@@ -99,6 +107,7 @@ function saveToStorage() {
         data.examples[id] = { name: ex.name, code: ex.code };
     }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    scheduleStudioExplorerRefresh();
 }
 
 function loadFromStorage() {
@@ -273,7 +282,7 @@ function projectMatchingBundle(bundle) {
     return null;
 }
 
-function resolveSharedBundle(bundle) {
+function resolveSharedBundle(bundle, name = 'Shared') {
     const candidates = sharedBundleCandidates(bundle);
     const index = workspaceIndex();
     for (let i = candidates.length - 1; i >= 0; i--) {
@@ -286,12 +295,12 @@ function resolveSharedBundle(bundle) {
     }
     const installed = candidates[candidates.length - 1];
     const id = uniqueId('shared', projects);
-    projects[id] = { name: 'Shared', description: '', files: { ...installed.files } };
+    projects[id] = { name, description: '', files: { ...installed.files } };
     return { project: id, file: installed.entry, created: true };
 }
 
-function openSharedBundle(bundle) {
-    const target = resolveSharedBundle(bundle);
+function openSharedBundle(bundle, name) {
+    const target = resolveSharedBundle(bundle, name);
     if (target.created) saveToStorage();
     if (target.example) selectExample(target.example);
     else selectProjectFile(target.project, target.file);
@@ -327,19 +336,22 @@ async function loadFromUrl() {
     try {
         const source = await decompressCode(location.hash.slice(isProject ? 9 : 6));
         if (!isProject) return { entry: 'main.ark', files: { 'main.ark': source } };
-        const bundle = JSON.parse(source);
-        if (typeof bundle.entry !== 'string' || !bundle.files || Array.isArray(bundle.files)
-            || typeof bundle.files !== 'object' || !Object.hasOwn(bundle.files, bundle.entry)
-            || Object.entries(bundle.files).some(([path, text]) => typeof text !== 'string'
-                || !path.endsWith('.ark') || /[<>"'&\\:\u0000-\u001f]/.test(path)
-                || path.split('/').some(part => !part || part === '.' || part === '..'))) {
-            throw new Error('Invalid shared source bundle');
-        }
-        return bundle;
+        return validateSourceBundle(JSON.parse(source));
     } catch (e) {
         console.warn('Failed to decode shared contract from URL:', e);
         return null;
     }
+}
+
+function validateSourceBundle(bundle) {
+    if (!bundle || typeof bundle.entry !== 'string' || !bundle.files || Array.isArray(bundle.files)
+        || typeof bundle.files !== 'object' || !Object.hasOwn(bundle.files, bundle.entry)
+        || Object.entries(bundle.files).some(([path, text]) => typeof text !== 'string'
+            || !path.endsWith('.ark') || /[<>"'&\\:\u0000-\u001f]/.test(path)
+            || path.split('/').some(part => !part || part === '.' || part === '..'))) {
+        throw new Error('Invalid shared source bundle');
+    }
+    return bundle;
 }
 
 // ── File management helpers ───────────────────────────────────────
@@ -449,10 +461,10 @@ function deleteFolder(folderId) {
     if (!projects[folderId]) return;
     // Close all tabs from this folder
     const tabsToClose = openTabs.filter(t => t.project === folderId).map(t => t.id);
-    for (const tabId of tabsToClose) {
-        closeTab(tabId);
-    }
     delete projects[folderId];
+    for (const tabId of tabsToClose) {
+        closeTab(tabId, true);
+    }
     expandedFolders.delete(folderId);
     saveToStorage();
     renderFileTree();
@@ -461,17 +473,17 @@ function deleteFolder(folderId) {
 function deleteFileInFolder(folderId, fileName) {
     const project = projects[folderId];
     if (!project || !project.files[fileName]) return;
-    const tabId = `${folderId}:${fileName}`;
-    closeTab(tabId);
+    // The file goes first, so closing its tab can neither pick it as the default file nor save the editor back into it.
     delete project.files[fileName];
+    closeTab(`${folderId}:${fileName}`, true);
     saveToStorage();
     renderFileTree();
 }
 
 function deleteExample(exampleId) {
     if (!examples[exampleId]) return;
-    closeTab(exampleId);
     delete examples[exampleId];
+    closeTab(exampleId, true);
     saveToStorage();
     renderFileTree();
 }
@@ -813,6 +825,142 @@ function compilerUrl(choice) {
         : `https://cdn.jsdelivr.net/npm/@arkade-os/compiler@${choice}/dist/browser/index.js`;
 }
 
+function studioCompilerSettings() {
+    if (!compilerName) return null;
+    return {
+        url: new URL(compilerUrl(compilerName), document.baseURI).href,
+        optimize: document.getElementById('optimize-toggle').checked,
+    };
+}
+
+function syncStudioCompiler() {
+    studio?.updateCompiler(studioCompilerSettings(), studioCompilerError);
+}
+
+function refreshStudioExplorer() {
+    clearTimeout(studioExplorerTimer);
+    studio?.refreshExplorer?.();
+}
+
+function scheduleStudioExplorerRefresh() {
+    if (!studio) return;
+    clearTimeout(studioExplorerTimer);
+    studioExplorerTimer = setTimeout(refreshStudioExplorer, 160);
+}
+
+function installStudioProject(bundle) {
+    saveCurrentFile();
+    openSharedBundle(bundle, 'Studio');
+    void doCompile();
+}
+
+// Throws on a bundle the editor cannot open. Studio catches that and shows the message.
+function openStudioProject(bundle) {
+    validateSourceBundle(bundle);
+    setWorkspace('source');
+    if (sourceReady) installStudioProject(bundle);
+    else pendingStudioBundle = bundle;
+}
+
+// Adds files to the project `name` for Studio's examples, keeping the user's own edits to them.
+function addStudioSources(name, files) {
+    const id = generateId(name);
+    const project = projects[id] ?? (projects[id] = { name, description: '', files: {} });
+    for (const [file, source] of Object.entries(files)) {
+        if (!Object.hasOwn(project.files, file)) project.files[file] = source;
+    }
+    saveToStorage();
+    renderFileTree();
+    return id;
+}
+
+function explorerSources() {
+    const { entry, files } = sourceFiles();
+    return { entry, files, entries: Object.keys(workspaceIndex().locations).sort() };
+}
+
+function openEditorInStudio() {
+    if (!sourceReady) return;
+    saveCurrentFile();
+    const source = { entry: currentSourceEntry() };
+    setWorkspace('studio');
+    if (studio) studio.openSource(source);
+    else pendingStudioSource = source;
+}
+
+function loadStudio() {
+    if (studio || studioLoading) return;
+    const message = document.getElementById('studio-message');
+    message.hidden = false;
+    message.textContent = 'Loading Studio…';
+    studioLoading = import('./studio/studio.js').then(({ mountStudio }) => {
+        if (workspace !== 'studio') return;
+        studio = mountStudio(document.getElementById('studio-host'), {
+            compiler: studioCompilerSettings(),
+            openInEditor: openStudioProject,
+            addSources: addStudioSources,
+            explorerSources,
+            revealSource(path, line) {
+                if (!sourceReady || (currentSourceEntry() !== path && !openSourcePath(path))) return false;
+                setWorkspace('source');
+                if (line) {
+                    editor.setPosition({ lineNumber: line, column: 1 });
+                    editor.revealLineInCenter(line);
+                }
+                editor.focus();
+                return true;
+            },
+        });
+        if (studioCompilerError) syncStudioCompiler();
+        if (pendingStudioSource) {
+            studio.openSource(pendingStudioSource);
+            pendingStudioSource = null;
+        }
+        message.hidden = true;
+    }).catch(error => {
+        message.textContent = `Could not load Studio. ${error.message}`;
+    }).finally(() => { studioLoading = null; });
+}
+
+function setWorkspace(view, updateUrl = true) {
+    workspace = view;
+    const source = view === 'source';
+    document.getElementById('source-workspace').hidden = !source;
+    document.getElementById('studio-workspace').hidden = source;
+    for (const control of document.querySelectorAll('[data-source-only]')) control.hidden = !source;
+    for (const tab of document.querySelectorAll('[data-workspace]')) {
+        const active = tab.dataset.workspace === view;
+        tab.setAttribute('aria-selected', String(active));
+        tab.tabIndex = active ? 0 : -1;
+    }
+    if (updateUrl) {
+        const url = new URL(location.href);
+        if (source) url.searchParams.delete('view');
+        else url.searchParams.set('view', 'studio');
+        history.replaceState(null, '', url);
+    }
+    if (source) editor?.layout();
+    else if (studio) refreshStudioExplorer();
+    else loadStudio();
+}
+
+function initWorkspaces() {
+    document.getElementById('open-in-studio-btn').addEventListener('click', openEditorInStudio);
+    const tabs = [...document.querySelectorAll('[data-workspace]')];
+    for (const [index, tab] of tabs.entries()) {
+        tab.addEventListener('click', () => setWorkspace(tab.dataset.workspace));
+        tab.addEventListener('keydown', event => {
+            const target = { ArrowLeft: 1 - index, ArrowRight: 1 - index, Home: 0, End: 1 }[event.key];
+            if (target === undefined) return;
+            event.preventDefault();
+            setWorkspace(tabs[target].dataset.workspace);
+            tabs[target].focus();
+        });
+    }
+    const view = new URLSearchParams(location.search).get('view');
+    setWorkspace(view === 'studio' ? 'studio' : 'source', false);
+}
+
 // Production hosts start on the latest npm release.
 const PRODUCTION_HOSTS = new Set(['arkade.run', 'arkade-os.github.io']);
 const PREVIEW_DOMAIN = 'arkade.run';
@@ -889,14 +1037,16 @@ async function useCompiler(choice, request) {
     compiler = module;
     compilerName = choice;
     wasmReady = true;
+    studioCompilerError = null;
     // The builtins come from the compiler, so the tokenizer is set again to highlight them.
     window.arkadeUseDocs(docs);
-    monaco.languages.setMonarchTokensProvider('arkade', window.arkadeMonarch);
+    if (editor) monaco.languages.setMonarchTokensProvider('arkade', window.arkadeMonarch);
     // The bundled build reports the last release's version, so it is named instead.
     const label = choice === 'master' ? bundledBuild(location) : `v${ver}`;
     document.getElementById('compiler-version').textContent = label;
     document.getElementById('footer-version').textContent = label;
     document.getElementById('compiler-select').value = choice;
+    syncStudioCompiler();
     lint();
     return true;
 }
@@ -932,7 +1082,9 @@ async function initCompiler() {
         await (compilerLoading ??= loadCompiler().catch(err => { compilerLoading = null; throw err; }));
     } catch (err) {
         console.error('Failed to initialize compiler:', err);
-        showError(`Failed to load compiler: ${err.message}. Pick another compiler or reload the page.`);
+        studioCompilerError = `Failed to load compiler: ${err.message}. Pick another compiler or reload the page.`;
+        syncStudioCompiler();
+        showError(studioCompilerError);
     }
     return wasmReady;
 }
@@ -1181,6 +1333,23 @@ function openSourcePath(path) {
     return Boolean(location);
 }
 
+function selectDefaultFile() {
+    const example = examples.single_sig ? 'single_sig' : Object.keys(examples)[0];
+    if (example) {
+        selectExample(example);
+        return;
+    }
+    const entry = Object.keys(workspaceIndex().locations)[0];
+    if (entry && openSourcePath(entry)) return;
+    currentProject = null;
+    currentFile = null;
+    editor?.setValue('');
+    const label = document.getElementById('current-file');
+    if (label) label.textContent = 'No file open';
+    updateFileTabs();
+    renderFileTree();
+}
+
 // Keep `source` as the text of the playground file `sourceFiles()` names `path`, one the editor
 // does not show.
 function storeSourcePath(path, source) {
@@ -1313,7 +1482,7 @@ function switchToTab(tabId) {
 }
 
 // Close a tab
-function closeTab(tabId) {
+function closeTab(tabId, deleted = false) {
     const idx = openTabs.findIndex(t => t.id === tabId);
     if (idx === -1) return;
 
@@ -1323,13 +1492,14 @@ function closeTab(tabId) {
     // If closing active tab, switch to another
     const activeTabId = currentProject ? `${currentProject}:${currentFile}` : currentFile;
     if (tabId === activeTabId) {
+        if (deleted) currentProject = currentFile = null;
         if (openTabs.length > 0) {
             const newTab = openTabs[Math.min(idx, openTabs.length - 1)];
             switchToTab(newTab.id);
             return;
         } else {
             // No tabs left, load default
-            selectExample('single_sig');
+            selectDefaultFile();
             return;
         }
     }
@@ -1345,6 +1515,10 @@ function updateCurrentFileName(name) {
 
 // Initialize Monaco Editor
 function initMonaco() {
+    if (typeof require !== 'function') {
+        showError('Could not load the source editor. Reload the page to try again.');
+        return;
+    }
     require.config({
         paths: {
             'vs': 'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.57.0/min/vs'
@@ -1397,11 +1571,12 @@ function initMonaco() {
 
         // Create editor
         editor = monaco.editor.create(document.getElementById('editor'), {
-            value: examples.single_sig.code,
+            value: workspaceIndex().files[currentSourceEntry()] ?? '',
             language: 'arkade',
             theme: 'arkade-dark',
             automaticLayout: true,
             minimap: { enabled: false },
+            fontFamily: '"Geist Mono", ui-monospace, monospace',
             fontSize: 14,
             lineNumbers: 'on',
             renderLineHighlight: 'all',
@@ -1429,6 +1604,7 @@ function initMonaco() {
                 markDirty();
             }
             lint();
+            scheduleStudioExplorerRefresh();
         });
 
         // Load shared contract from URL hash if present
@@ -1437,10 +1613,18 @@ function initMonaco() {
                 openSharedBundle(bundle);
                 history.replaceState(null, '', location.pathname + location.search);
             }
+            sourceReady = true;
+            document.getElementById('open-in-studio-btn').disabled = false;
+            if (pendingStudioBundle) {
+                const generated = pendingStudioBundle;
+                pendingStudioBundle = null;
+                installStudioProject(generated);
+            }
+            scheduleStudioExplorerRefresh();
         });
 
         markDirty();
-        initCompiler();
+        if (wasmReady) lint();
     });
 }
 
@@ -1469,6 +1653,11 @@ function compilationSources() {
     return sourceFiles();
 }
 
+function currentSourceEntry() {
+    return currentProject ? `${currentProject}/${currentFile}`
+        : examplePaths[currentFile] || `_examples/${currentFile || 'main'}.ark`;
+}
+
 // Every playground source, with the editor's text as the current entry.
 function sourceFiles() {
     const files = {};
@@ -1485,9 +1674,8 @@ function sourceFiles() {
     for (const [path, source] of Object.entries(bundledExamples)) {
         if (!Object.hasOwn(files, path)) files[path] = source;
     }
-    const entry = currentProject ? `${currentProject}/${currentFile}`
-        : examplePaths[currentFile] || `_examples/${currentFile || 'main'}.ark`;
-    files[entry] = editor.getValue();
+    const entry = currentSourceEntry();
+    if (editor) files[entry] = editor.getValue();
     return { entry, files };
 }
 
@@ -1681,6 +1869,7 @@ function displayJson(artifact) {
         readOnly: true,
         automaticLayout: true,
         minimap: { enabled: false },
+        fontFamily: '"Geist Mono", ui-monospace, monospace',
         scrollBeyondLastLine: false,
         fontSize: 13,
         foldingStrategy: 'indentation',
@@ -2078,14 +2267,10 @@ document.addEventListener('DOMContentLoaded', () => {
     // Expand Examples folder by default
     expandedFolders.add('_examples');
 
-    // Render file tree
-    renderFileTree();
+    selectDefaultFile();
 
-    // Set initial file state
-    currentFile = 'single_sig';
-    openTabs.push({ id: 'single_sig', project: null, file: 'single_sig', name: 'SingleSig.ark' });
-    fileContents['single_sig'] = examples.single_sig.code;
-    updateFileTabs();
+    initWorkspaces();
+    void initCompiler();
 
     // Initialize Monaco
     initMonaco();
@@ -2101,11 +2286,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Compile button
     document.getElementById('compile-btn').addEventListener('click', doCompile);
-    document.getElementById('optimize-toggle').addEventListener('change', doCompile);
+    document.getElementById('optimize-toggle').addEventListener('change', () => {
+        syncStudioCompiler();
+        if (workspace === 'source') void doCompile();
+        else markDirty();
+    });
 
     // Cmd/Ctrl+S → compile (prevent browser save dialog)
     document.addEventListener('keydown', (e) => {
-        if ((e.metaKey || e.ctrlKey) && e.key === 's') {
+        if (workspace === 'source' && (e.metaKey || e.ctrlKey) && e.key === 's') {
             e.preventDefault();
             doCompile();
         }
@@ -2127,10 +2316,15 @@ document.addEventListener('DOMContentLoaded', () => {
         } catch (err) {
             if (request !== compilerRequest) return;
             // With no compiler active, the next compile starts the page's compiler again.
+            const message = `Failed to load compiler ${choice}: ${err.message}`;
             if (compilerName) event.target.value = compilerName;
-            else compilerLoading = null;
+            else {
+                compilerLoading = null;
+                studioCompilerError = message;
+                syncStudioCompiler();
+            }
             console.error('Failed to switch compiler:', err);
-            showError(`Failed to load compiler ${choice}: ${err.message}`);
+            showError(message);
             return;
         }
         const url = new URL(location.href);
