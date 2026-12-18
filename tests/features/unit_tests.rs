@@ -383,17 +383,15 @@ test contract VaultTest(pubkey k) is Vault(k, 7) {
     let owns = case(&artifact, "owns");
     let files: Vec<_> = owns.source_map.iter().map(|r| r.file.as_str()).collect();
     assert_eq!(files, ["base.ark", "vault.ark", "vault.t.ark"]);
-    // A helper that stays in its base's file is called qualified.
-    let unqualified = sources[2].1.replace("Base.scaled(2)", "scaled(2)");
-    let error = failure(
+    // A test calls the helpers that stay in its bases' files bare too, to the same scripts.
+    let bare = (sources[2].1.replace("Base.scaled", "scaled")).replace("Vault.own", "own");
+    let bare = tests(
         "vault.t.ark",
-        &[sources[0], sources[1], ("vault.t.ark", &unqualified)],
+        &[sources[0], sources[1], ("vault.t.ark", &bare)],
     );
-    assert!(
-        error
-            .contains("helper 'scaled' stays in the file of 'Base'; call it as 'Base.scaled(...)'"),
-        "{error}"
-    );
+    for name in ["scales", "owns"] {
+        assert_eq!(asm(case(&bare, name)), asm(case(&artifact, name)), "{name}");
+    }
 }
 
 #[test]

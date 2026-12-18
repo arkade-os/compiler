@@ -274,13 +274,11 @@ impl Checker<'_> {
         } = self.node(expr)
         {
             // Another file lends only its static helpers, and the members its contract inherits;
-            // a test contract also reaches the helpers it names qualified, as `Vault.bump`.
+            // a test contract also reaches its bases' helpers and its libraries' functions.
             let program = self.program;
             let contract = program.files[self.file].contract;
             let inherited = |def: &DefId| contract.is_some_and(|c| program.inherits(c, *def));
-            let tested = |def: &DefId| {
-                name.contains('.') && contract.is_some_and(|c| program.test_reaches(c, *def))
-            };
+            let tested = |def: &DefId| contract.is_some_and(|c| program.test_reaches(c, *def));
             let callee = match function {
                 Res::Def(def)
                     if program.defs[*def].kind == DefKind::Function
@@ -301,7 +299,6 @@ impl Checker<'_> {
             let hidden = (ancestry.iter())
                 .filter_map(|&base| program.member(base, DefKind::Function, name))
                 .find(|&helper| contract.is_some_and(|c| program.stays_in_file(c, helper)));
-            let test_contract = contract.is_some_and(|c| program.test_contracts.contains(&c));
             match (callee, hidden) {
                 // `require(ok, 5);` parses as a call only because its message is not a string.
                 (None, _) if name == "require" && !value_position && args.len() == 2 => {
@@ -310,10 +307,7 @@ impl Checker<'_> {
                 (None, Some(helper)) => {
                     let owner = program.defs[program.owner(helper)].name.clone();
                     let name = name.clone();
-                    issues.push(match test_contract {
-                        true => ValidationError::QualifyHelper { name, owner }.into(),
-                        false => ValidationError::FileScopedHelper { name, owner }.into(),
-                    });
+                    issues.push(ValidationError::FileScopedHelper { name, owner }.into());
                 }
                 (None, None) => {
                     let issue = ValidationIssue::from(ValidationError::UnknownFunction {

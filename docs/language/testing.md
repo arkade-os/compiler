@@ -42,7 +42,7 @@ import "./fees.ark";
 
 test contract VaultTest() is Vault(5, 3) {
     test function bump_adds_offset() {
-        require(Vault.bump(1) == 4);
+        require(bump(1) == 4);
     }
 
     @fails("negative rate")
@@ -52,7 +52,7 @@ test contract VaultTest() is Vault(5, 3) {
 
     // The runner supplies fixed or fuzzed inputs in either order.
     test function bump_is_monotonic(int a, int b) {
-        require(a < b || Vault.bump(a) >= Vault.bump(b));
+        require(a < b || bump(a) >= bump(b));
     }
 }
 ```
@@ -79,10 +79,10 @@ A test is not part of its contract: the contract's spend groups, leaves and `cod
 
 A test in a contract or library sees what an Arkade Script function there sees: its helpers unqualified, private ones included, and its constructor state. A contract's tests compile with its constructor parameters as placeholders, which the runner fills.
 
-A test contract calls a helper of a contract it extends, directly or through other bases, and any function of a library it imports, `private` included, qualified by the contract or library that declares it: `Vault.bump(1)`, `Fees.checkRate(-1)`. The call runs the body it names.
+A test contract sees the contracts it extends, directly or through other bases, as a test in a contract sees its contract: it calls their helpers unqualified, `private` and `static` ones included, as `bump(1)`. It calls any function of a library it imports, `private` included, qualified by the library: `Fees.checkRate(-1)`.
 
-- A helper of a contract that is not abstract, and a helper of an abstract contract that [stays in its file](modules.md#order-and-scope), must be called qualified, so two bases' helpers of one name are never ambiguous. A helper the test contract inherits, such as a `virtual` one, can be called unqualified too.
-- A helper reads its contract's constructor state through the base's binding: in `VaultTest() is Vault(5, 3)`, `Vault.bump` reads `offset` as `3`.
+- An unqualified name is the test contract's own member, else one it inherits, else the helper of that name of the base that comes last in its [inheritance order](modules.md#order-and-scope). A call qualified by the contract that declares a helper, as `Vault.bump(1)`, runs the body it names, so it reaches another base's helper of the same name.
+- A helper reads its contract's constructor state through the base's binding: in `VaultTest() is Vault(5, 3)`, `bump` reads `offset` as `3`.
 - Outside a test contract, private visibility is unchanged.
 
 ## Expected failures
