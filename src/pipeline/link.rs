@@ -383,8 +383,6 @@ fn restore_names<'a>(
     if names.is_empty() {
         return Ok(false);
     }
-    // The file writes only names it sees, so a stand-in can be only a struct the structs' fields
-    // name, or a contract an imported helper instantiates in an Arkade Script.
     for definition in structs {
         if let Some(name) = names.get(&definition.name) {
             definition.name = name.clone();
@@ -393,11 +391,21 @@ fn restore_names<'a>(
             rename_type(&mut field.param_type, &names);
         }
     }
-    for token in scripts.flat_map(|arkade| &mut arkade.asm) {
-        let child = token.strip_prefix("<CONTRACT:");
-        if let Some((local, rest)) = child.and_then(|child| child.split_once('(')) {
-            if let Some(name) = names.get(local) {
-                *token = format!("<CONTRACT:{name}({rest}");
+    for script in scripts {
+        // An inherited input can name a struct hidden from the entry file.
+        for input in &mut script.inputs {
+            let ty = &mut input.param_type;
+            let end = ty.find('[').unwrap_or(ty.len());
+            if let Some(name) = names.get(&ty[..end]) {
+                ty.replace_range(..end, name);
+            }
+        }
+        for token in &mut script.asm {
+            let child = token.strip_prefix("<CONTRACT:");
+            if let Some((local, rest)) = child.and_then(|child| child.split_once('(')) {
+                if let Some(name) = names.get(local) {
+                    *token = format!("<CONTRACT:{name}({rest}");
+                }
             }
         }
     }

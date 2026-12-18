@@ -336,6 +336,25 @@ contract Parent(pubkey k) {
 }
 
 #[test]
+fn inherited_spend_inputs_use_the_declared_struct_name_in_both_artifacts() {
+    let main = r#"import { Base } from "base.ark";
+struct Amount { int y; }
+contract Vault() is Base() { test function ok() { require(true); } }"#;
+    let base = "struct Amount { int x; }
+abstract contract Base() {
+    function spend(Amount a, Amount[2][3] b) { require(a.x == b[0][0].x); }
+}";
+    let sources = [("main.ark", main), ("base.ark", base)];
+    let regular = project("main.ark", &sources).unwrap();
+    let test = tests("main.ark", &sources);
+    for group in [&regular.functions[0], &test.spend_groups[0].group] {
+        let inputs = &group.arkade.as_ref().unwrap().inputs;
+        assert_eq!(inputs[0].param_type, "Amount");
+        assert_eq!(inputs[1].param_type, "Amount[2][3]");
+    }
+}
+
+#[test]
 fn a_struct_in_a_spend_group_cannot_share_a_name_with_a_different_test_input() {
     let main = r#"import { Payment } from "pay.ark";
 struct Amount { int y; }
