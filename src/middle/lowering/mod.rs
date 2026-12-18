@@ -560,9 +560,11 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             self.function.regions[else_region]
                 .yields
                 .extend(&else_leaves);
-            let ty = |value: ValueId| self.function.values[value].ty;
-            let joined = then_leaves.iter().zip(&else_leaves);
-            types.extend(joined.map(|(&a, &b)| ty(a).join(ty(b))));
+            let declared = self.var_types(*var)?;
+            if declared.len() != then_leaves.len() {
+                return unsupported("a joined value whose type has another number of leaves");
+            }
+            types.extend(declared);
         }
         for ty in types {
             let def = ir::Def::Result(branch, self.function.insts[branch].results.len());
@@ -640,7 +642,11 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 let Tree::Elements(elements) = subtree(&root, &array.segments)? else {
                     return unsupported("indexing a value that is not an array");
                 };
-                let updated = self.insert(region, elements, *index, value)?;
+                let element = match self.program.place_ty(&self.types.locals, array) {
+                    HirTy::Array(element, _) => self.leaf_types(&element)?,
+                    _ => return unsupported("indexing a value that is not an array"),
+                };
+                let updated = self.insert(region, elements, *index, value, &element)?;
                 let updated = replace(&root, &array.segments, updated)?;
                 self.vars.insert(Var::Local(local), Some(updated));
             }
@@ -669,20 +675,28 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 let Tree::Elements(elements) = self.expr(region, *base)? else {
                     return unsupported("indexing a value that is not an array");
                 };
-                (*base, self.insert(region, &elements, *index, value)?)
+                let element = match self.types.exprs.get(base) {
+                    Some(HirTy::Array(element, _)) => self.leaf_types(element)?,
+                    _ => return unsupported("indexing a value that is not an array"),
+                };
+                (
+                    *base,
+                    self.insert(region, &elements, *index, value, &element)?,
+                )
             }
             _ => return unsupported("assigning to a value that is not stored"),
         };
         self.store(region, base, updated)
     }
 
-    /// `elements` with the one at `index` replaced by `value`.
+    /// `elements`, each of leaf types `element`, with the one at `index` replaced by `value`.
     fn insert(
         &mut self,
         region: RegionId,
         elements: &[Tree<ValueId>],
         index: ExprId,
         value: Tree<ValueId>,
+        element: &[Ty],
     ) -> Result<Tree<ValueId>> {
         if let Some(index) = self.known_index(index, elements.len()) {
             let mut elements = elements.to_vec();
@@ -697,8 +711,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         let mut updated = vec![Vec::new(); elements.len()];
         for (leaf, &new) in value.leaves().iter().enumerate() {
             let column: Vec<ValueId> = columns.iter().map(|leaves| leaves[leaf]).collect();
-            let ty = |value: ValueId| self.function.values[value].ty;
-            let types: Vec<Ty> = column.iter().map(|&old| ty(old).join(ty(new))).collect();
+            let types = vec![element[leaf]; column.len()];
             let mut args = vec![index, new];
             args.extend(&column);
             let inst = self.push(region, InstKind::Insert, args, &types);
@@ -823,6 +836,32 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         })
     }
 
+    /// The leaf types the front end gave `ty`.
+    fn leaf_types(&self, ty: &HirTy) -> Result<Vec<Ty>> {
+        Ok(leaf_types(self.program, ty)?.leaves())
+    }
+
+    /// The leaf types the front end gave `expr`.
+    fn expr_types(&self, expr: ExprId) -> Result<Vec<Ty>> {
+        match self.types.exprs.get(&expr) {
+            Some(ty) => self.leaf_types(ty),
+            None => unsupported("an expression without a type"),
+        }
+    }
+
+    /// The leaf types of what `var` holds: a local's declared type, the function's result, or the
+    /// flag that it returned.
+    fn var_types(&self, var: Var) -> Result<Vec<Ty>> {
+        match var {
+            Var::Local(local) => match self.types.locals.get(&local) {
+                Some(ty) => self.leaf_types(ty),
+                None => unsupported("a local without a type"),
+            },
+            Var::Returned => Ok(vec![Ty::Bool]),
+            Var::Result => Ok(self.function.result_types.clone()),
+        }
+    }
+
     fn binary(
         &mut self,
         region: RegionId,
@@ -844,19 +883,21 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             self.function.regions[constant].yields = vec![short];
             return Ok(self.function.insts[branch].results[0]);
         }
+        let numeric = |ty: &Ty| matches!(ty, Ty::Int | Ty::Bool);
+        let leaf_types = (self.expr_types(left)?, self.expr_types(right)?);
+        let numeric = (leaf_types.0.iter().zip(&leaf_types.1))
+            .map(|(left, right)| numeric(left) && numeric(right))
+            .collect::<Vec<_>>();
         let (left, right) = (self.expr(region, left)?, self.expr(region, right)?);
         if let (Tree::Leaf(left), Tree::Leaf(right)) = (&left, &right) {
             let (left, right) = (*left, *right);
-            let numeric = |v: ValueId| matches!(self.function.values[v].ty, Ty::Int | Ty::Bool);
-            let ty = self
-                .types
-                .exprs
-                .get(&expr)
-                .map_or(Ok(Ty::Bool), scalar_ty)?;
-            if op == BinaryOperator::Add && !(numeric(left) && numeric(right)) {
+            let [ty] = self.expr_types(expr)?[..] else {
+                return unsupported("a comparison or arithmetic result that is not one item");
+            };
+            if op == BinaryOperator::Add && !numeric[0] {
                 return Ok(self.op(region, Opcode::Cat, &[left, right], ty));
             }
-            let opcodes = op.opcodes(numeric(left) && numeric(right));
+            let opcodes = op.opcodes(numeric[0]);
             let mut value = self.op(region, opcodes[0], &[left, right], ty);
             for &opcode in &opcodes[1..] {
                 value = self.op(region, opcode, &[value], ty);
@@ -867,8 +908,8 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             return unsupported("ordering structs or arrays");
         }
         let mut equal = None;
-        for (left, right) in left.leaves().into_iter().zip(right.leaves()) {
-            let numeric = matches!(self.function.values[left].ty, Ty::Int | Ty::Bool);
+        let leaves = left.leaves().into_iter().zip(right.leaves());
+        for ((left, right), &numeric) in leaves.zip(&numeric) {
             let opcode = if numeric {
                 Opcode::NumEqual
             } else {
@@ -1173,9 +1214,13 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         let index = self.bounded_index(region, index, elements.len(), array)?;
         let leaves: Vec<ValueId> = elements.iter().flat_map(Tree::leaves).collect();
         let width = elements[0].leaves().len();
-        let ty = |leaf: &ValueId| self.function.values[*leaf].ty;
-        let column = |at: usize| leaves[at..].iter().step_by(width).map(ty).reduce(Ty::join);
-        let types: Vec<Ty> = (0..width).map(|at| column(at).expect("a row")).collect();
+        let types = match self.types.exprs.get(&access) {
+            Some(element) => self.leaf_types(element)?,
+            None => return unsupported("an element read without a type"),
+        };
+        if types.len() != width {
+            return unsupported("an element whose type has another number of leaves");
+        }
         let param = |leaf: &ValueId| match self.function.values[*leaf].def {
             ir::Def::Param(_, at) => Some(at),
             ir::Def::Result(..) => None,
