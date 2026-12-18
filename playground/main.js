@@ -1726,7 +1726,7 @@ function displayAsm(artifact, debug) {
     for (const group of artifact.functions) {
         if (group.arkade?.asm.length) {
             html += `<span class="asm-function">${group.name} <span class="asm-variant">(arkade script)</span></span>\n`;
-            html += arkadeScriptListing(group.arkade.asm, debug.functions[group.name]?.sourceMap) + '\n';
+            html += arkadeScriptListing(group.arkade.asm, group.sourceMap ?? debug?.functions[group.name]?.sourceMap) + '\n';
         }
         for (const leaf of group.leaves) {
             const label = leaf.name === group.name ? group.name : `${group.name}/${leaf.name}`;

@@ -121,8 +121,9 @@ pub fn compile_sources_with_diagnostics(
 
 /// The test artifact of a virtual project, as `compile_sources_with_diagnostics` compiles a
 /// contract: a JSON object with `artifact`, the test artifact as a JSON string or `null` on any
-/// error, `contracts`, a JSON array of the artifacts of the contracts its tests instantiate,
-/// compiled with `optimize`, and `diagnostics`. Tests always compile unoptimized.
+/// error, `contracts`, a JSON array of the artifacts of the contracts its tests or spend groups
+/// instantiate, and `diagnostics`. The entry's spend groups and instantiated contracts compile
+/// with `optimize`. Tests always compile unoptimized.
 #[wasm_bindgen]
 pub fn compile_tests_with_diagnostics(
     entry: &str,

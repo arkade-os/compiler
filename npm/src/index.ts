@@ -170,12 +170,14 @@ export interface TestCase {
     sourceMap: TestSourceRange[];
 }
 
-/** The tests a file declares, compiled unoptimized; it has `tests` where a contract artifact has `functions`. */
+/** The entry file's unoptimized tests and, for a concrete contract, its regular spend groups. */
 export interface TestArtifact {
     formatVersion: number;
     contractName: string;
     structs?: StructDefinition[];
     constructorInputs: Parameter[];
+    /** Each Arkade Script carries its entry-file source map. Standalone tapscript groups have none. */
+    functions?: (SpendGroup & { sourceMap?: SourceRange[] })[];
     tests: TestCase[];
     /** The `codeHash` of each contract a `<CONTRACT:Name(...)>` placeholder names, by name. */
     contracts?: Record<string, string>;
@@ -186,7 +188,7 @@ export interface TestArtifact {
 
 /**
  * Source errors are diagnostics with a `null` artifact, not a rejection. `contracts` holds the
- * artifact of every contract a test instantiates, compiled with `optimize`.
+ * artifact of every contract the spend groups or tests instantiate, compiled with `optimize`.
  */
 export type CompileTestsResult =
     | { artifact: TestArtifact; contracts: CompilerArtifact[]; diagnostics: Diagnostic[] }
@@ -277,7 +279,7 @@ export async function compile(input: CompileInput, options?: CompileOptions): Pr
 
 /**
  * Compile the tests of a virtual source project's entry file into a test artifact. Tests always
- * compile unoptimized; `optimize` applies to the contracts they instantiate, and `debug` is ignored.
+ * compile unoptimized. `optimize` applies to spend groups and instantiated contracts. `debug` is ignored.
  */
 export async function compileTests(input: CompileInput, options?: CompileOptions): Promise<CompileTestsResult> {
     const { entry, files } = serializeInput(input);

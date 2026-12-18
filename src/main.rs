@@ -33,9 +33,8 @@ struct Args {
     #[arg(long, value_name = "DIR", conflicts_with_all = ["output", "check"])]
     out_dir: Option<String>,
 
-    /// Write the test artifact, `<ContractName>.tests.json`, with the file's tests compiled
-    /// unoptimized, instead of the contract artifact; with --out-dir, also the artifact of each
-    /// contract a test instantiates
+    /// Write `<ContractName>.tests.json` with the file's unoptimized tests and its spend groups,
+    /// if any. With --out-dir, also write each contract the tests or spend groups instantiate
     #[arg(long, conflicts_with_all = ["check", "debug", "report"])]
     tests: bool,
 

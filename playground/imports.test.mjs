@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { deflateRawSync } from 'node:zlib';
 import * as contracts from './contracts.js';
-import { builtinDocs, compile, check, completionsAt, symbolAt, version } from '../npm/dist/node/index.js';
+import { builtinDocs, compile, compileTests, check, completionsAt, symbolAt, version } from '../npm/dist/node/index.js';
 
 const storage = new Map();
 const context = vm.createContext({
@@ -515,6 +515,9 @@ context.mappedResult = await compile({ entry: 'main.ark', files: { 'main.ark': w
 vm.runInContext('displayAsm(mappedResult.artifact, mappedResult.debug)', context);
 assert.match(elements['asm-output'].innerHTML, /arkade script/);
 assert.match(elements['asm-output'].innerHTML, /tapscript leaf/);
+const combined = await compileTests(mapped.artifact.source);
+displayAsm(combined.artifact);
+assert.deepEqual([...vm.runInContext('asmRuns', context)], sourceMap);
 
 function loadStored(saved) {
     const store = { 'arkade-playground': JSON.stringify(saved) };
