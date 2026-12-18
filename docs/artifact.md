@@ -205,14 +205,14 @@ After instantiation the only remaining placeholders are `<CONTRACT:Contract(<a>,
 }
 ```
 
-For a concrete contract such as `Vault`, the test artifact contains both `spendGroups` and `tests`. A runner can exercise the same spend paths a normal compile produces and run the inline tests from one file. Identify a test artifact by the presence of `tests`, even when empty. It omits the deployment fields `functions`, `codeHash` and `fingerprint` so clients can distinguish the two artifact types.
+For a concrete contract such as `Vault`, the test artifact contains both `functions` and `tests`. A runner can exercise the same spend paths a normal compile produces and run the inline tests from one file. Identify a test artifact by the presence of `tests`, even when empty. It has no `codeHash` or `fingerprint`.
 
 | Field | Meaning |
 |---|---|
 | `structs`, `contracts` | Struct definitions and child contract hashes used by the constructor, spend groups and tests. Absent when empty |
 | `constructorInputs` | The parameters of the test contract, or of the contract whose inline tests these are |
-| `spendGroups[]` | The concrete contract's spend groups, including tapscript leaves, as in a normal compile. Omitted for libraries, abstract contracts and test contracts |
-| `spendGroups[].sourceMap` | For each group with an Arkade Script, the same entry-file ranges as in the [debug file](#debug-file). Standalone tapscript groups omit this field |
+| `functions[]` | The concrete contract's spend groups, including tapscript leaves, as in a normal compile. Omitted for libraries, abstract contracts and test contracts |
+| `functions[].sourceMap` | For each group with an Arkade Script, the same entry-file ranges as in the [debug file](#debug-file). Standalone tapscript groups omit this field |
 | `tests[]` | The entry file's own tests, in declaration order, not those of the files it imports: `{ name, fails?, arkade, checks, sourceMap }` |
 | `fails` | The message of the `require` an [`@fails`](language/testing.md#expected-failures) test expects to fail |
 | `arkade` | `{ inputs, asm }`, as a spend group's, following the [Arkade Script stack ABI](#arkade-script-stack-abi) |

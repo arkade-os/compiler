@@ -339,7 +339,7 @@ pub(crate) fn build_tests(
         name: program.defs[contract].name.clone(),
         structs: used,
         parameters,
-        spend_groups: Vec::new(),
+        functions: Vec::new(),
         tests,
         contracts,
         source: Some(source),

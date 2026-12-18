@@ -162,7 +162,6 @@ try {
     assert.equal(tests.artifact.tests[0].sourceMap[0].file, 'fees.ark');
     assert.deepEqual(tests.artifact.compiler.options, { optimize: false });
     assert.equal(tests.artifact.functions, undefined);
-    assert.equal(tests.artifact.spendGroups, undefined);
     assert.equal(tests.artifact.codeHash, undefined);
     const grandAlone = await esm.compile({ entry: 'grand.ark', files: tested.files }, { optimize: false });
     const testsUnoptimized = await esm.compileTests(tested, { optimize: false });
@@ -175,8 +174,7 @@ try {
     } };
     const combined = (await esm.compileTests(inline)).artifact;
     const { artifact: regular, debug } = await esm.compile(inline);
-    assert.equal(combined.functions, undefined);
-    assert.deepEqual(combined.spendGroups, [{ ...regular.functions[0], sourceMap: debug.functions.spend.sourceMap }]);
+    assert.deepEqual(combined.functions, [{ ...regular.functions[0], sourceMap: debug.functions.spend.sourceMap }]);
     assert.equal(regular.functions[0].sourceMap, undefined);
     assert.deepEqual(combined.tests.map(test => test.name), ['positive']);
     assert.deepEqual(combined.compiler.options, regular.compiler.options);
@@ -214,8 +212,8 @@ void (await compileTests(input)).artifact.tests;
 declare const testResult: CompileTestsResult;
 if (testResult.artifact !== null) {
     const testArtifact: TestArtifact = testResult.artifact;
-    const groups: CompilerArtifact['functions'] | undefined = testArtifact.spendGroups;
-    const ranges: DebugInfo['functions'][string]['sourceMap'] | undefined = testArtifact.spendGroups?.[0]?.sourceMap;
+    const groups: CompilerArtifact['functions'] | undefined = testArtifact.functions;
+    const ranges: DebugInfo['functions'][string]['sourceMap'] | undefined = testArtifact.functions?.[0]?.sourceMap;
     const first: TestCase | undefined = testArtifact.tests[0];
     const at: number | undefined = first?.checks[0]?.at;
     const file: string | undefined = first?.sourceMap[0]?.file;

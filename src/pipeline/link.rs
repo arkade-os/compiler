@@ -146,7 +146,7 @@ impl ModuleGraph {
             .map_err(EmitError::Codegen)?;
             artifact.source = spend.source;
             artifact.compiler = spend.compiler;
-            artifact.spend_groups = spend
+            artifact.functions = spend
                 .functions
                 .into_iter()
                 .map(|mut group| {
@@ -165,7 +165,7 @@ impl ModuleGraph {
             artifact.structs.splice(..0, spend.structs);
         }
         let scripts = artifact
-            .spend_groups
+            .functions
             .iter_mut()
             .filter_map(|function| function.group.arkade.as_mut())
             .chain(artifact.tests.iter_mut().map(|test| &mut test.arkade));
