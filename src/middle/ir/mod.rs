@@ -7,6 +7,7 @@ mod print;
 pub(crate) mod rebuild;
 #[cfg(test)]
 mod tests;
+mod values;
 mod verify;
 
 use crate::diagnostics::Span;
@@ -36,6 +37,18 @@ pub(crate) struct Function {
     pub(crate) regions: Arena<Region>,
     /// The region whose parameters are the function's and whose yields it returns.
     pub(crate) body: RegionId,
+    /// The builtin operands whose values the language restricts, which emit nothing.
+    pub(crate) operands: Vec<Operand>,
+}
+
+/// Operand `index` of builtin `builtin`, `value`, read in `region` and written at `at`.
+#[derive(Debug, Clone)]
+pub(crate) struct Operand {
+    pub(crate) value: ValueId,
+    pub(crate) region: RegionId,
+    pub(crate) builtin: &'static str,
+    pub(crate) index: usize,
+    pub(crate) at: Origin,
 }
 
 /// The type of a stack item. Structs and arrays are split into their fields and elements.
@@ -137,6 +150,7 @@ impl Function {
             insts: Arena::default(),
             regions,
             body,
+            operands: Vec::new(),
         };
         for (index, &ty) in params.iter().enumerate() {
             let def = Def::Param(body, index);

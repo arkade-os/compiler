@@ -23,11 +23,11 @@ use crate::front::syntax::ast::{group_io_source, GroupIOSource, Path, Segment};
 use crate::front::types::typeck::{self, Types};
 use crate::language::builtins;
 use crate::language::constants::ConstantError;
+use crate::language::domains;
 use crate::language::operators::{BinaryOperator, OperatorClass, UnaryOperator};
 use crate::language::properties::{GroupIoProperty, GroupProperty};
 use crate::language::types::TypeName;
 use crate::language::types::{is_resolved, ArkType};
-use crate::vm::assembly::Op;
 
 /// Where a binding comes from, which decides whether an assignment may change it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1717,22 +1717,17 @@ impl<'a> Checker<'a> {
         }
         for (index, &operand) in operands.iter().enumerate() {
             let value = self.constant(operand).ok();
-            if let Some(error) = value.and_then(|value| operands::domain_error(name, index, value))
-            {
-                issues.push(ValidationError::OperandDomain(error).at(self.span(operand)));
+            if let Some(error) = value.and_then(|value| domains::domain_error(name, index, value)) {
+                issues.push(ValidationError::Operand(error).at(self.span(operand)));
             }
         }
-        if name == "modExp" {
-            for (&operand, label) in operands.iter().zip(["base", "exponent", "modulus"]) {
-                if self.ty(operand) != ArkType::Int {
-                    continue;
-                }
-                if let Ok(value) = self.constant(operand) {
-                    if Op::Push(value).pushes_more_than(64) {
-                        let error = ValidationError::ModExpOperandSize { operand: label };
-                        issues.push(error.at(self.span(operand)));
-                    }
-                }
+        for (index, &operand) in operands.iter().enumerate() {
+            if self.ty(operand) != ArkType::Int {
+                continue;
+            }
+            let value = self.constant(operand).ok();
+            if let Some(error) = value.and_then(|value| domains::size_error(name, index, &value)) {
+                issues.push(ValidationError::Operand(error).at(self.span(operand)));
             }
         }
         // Checked here rather than in emission, which folding can skip.
@@ -1747,25 +1742,9 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let width = |index: usize| operands.get(index).and_then(|&o| self.width(o));
-        let byte_rule =
-            match name {
-                "checkSigFromStack" | "checkSigFromStackVerify" => width(2)
-                    .filter(|&width| width != 32)
-                    .map(|width| ValidationError::MessageWidth {
-                        builtin: name,
-                        width,
-                    }),
-                "merkleRoot" => width(2).filter(|width| width % 32 != 0).map(|width| {
-                    ValidationError::ProofWidth {
-                        builtin: name,
-                        width,
-                    }
-                }),
-                _ => None,
-            };
-        if let Some(error) = byte_rule {
-            issues.push(error.at(self.span(expr)));
+        let width = operands.get(2).and_then(|&operand| self.width(operand));
+        if let Some(error) = width.and_then(|width| domains::width_error(name, 2, width)) {
+            issues.push(ValidationError::Operand(error).at(self.span(expr)));
         }
         // OP_ECPAIRING bounds its work at 16 pairs.
         if let Some(pairs) = length.filter(|&pairs| name == "ecPairing" && pairs > 16) {
