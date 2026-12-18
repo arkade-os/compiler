@@ -187,8 +187,9 @@ fn widths(
 }
 
 /// The test artifact of `entry`'s contract or library: each of its tests, inlined with every
-/// instruction at its own statement, in whatever file, and compiled unoptimized, each `require` with its own
-/// `OP_VERIFY`. `paths` gives a file's path in `source` where it is not the path it is read by.
+/// instruction at its own statement in whatever file, compiled unoptimized, and each `require`
+/// with its own `OP_VERIFY`. `paths` gives a file's path in `source` where it is not the path it
+/// is read by.
 pub(crate) fn build_tests(
     program: &program::Program,
     entry: program::FileId,

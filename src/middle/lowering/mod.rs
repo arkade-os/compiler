@@ -881,6 +881,9 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         }
         let numeric = |ty: &Ty| matches!(ty, Ty::Int | Ty::Bool);
         let leaf_types = (self.expr_types(left)?, self.expr_types(right)?);
+        if leaf_types.0.is_empty() || leaf_types.0.len() != leaf_types.1.len() {
+            return unsupported("operands of different shapes");
+        }
         let numeric = (leaf_types.0.iter().zip(&leaf_types.1))
             .map(|(left, right)| numeric(left) && numeric(right))
             .collect::<Vec<_>>();
