@@ -194,3 +194,19 @@ fn only_front_reads_the_syntax_tree() {
         "no longer read the syntax tree, so remove from SYNTAX_READERS: {gone:?}"
     );
 }
+
+#[test]
+fn the_syntax_scan_sees_every_import_form() {
+    for reader in [
+        "use crate::ast::Contract;",
+        "use crate::{ast::Contract};",
+        "use crate::{diagnostics::Span, parser};",
+        "use crate::Contract;",
+        "use crate::front::{syntax::ast, Program};",
+    ] {
+        assert!(reads_syntax(&code(reader)), "{reader}");
+    }
+    assert!(!reads_syntax(&code("use crate::front::Program;")));
+    let after_tests = "#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n\nuse crate::ast::Contract;\n";
+    assert!(reads_syntax(&code(after_tests)));
+}
