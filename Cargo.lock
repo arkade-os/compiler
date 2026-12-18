@@ -65,6 +65,7 @@ dependencies = [
 name = "arkade-compiler"
 version = "0.3.0"
 dependencies = [
+ "arkade-engine",
  "chrono",
  "clap",
  "console_error_panic_hook",
@@ -75,6 +76,14 @@ dependencies = [
  "sha2",
  "tempfile",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "arkade-engine"
+version = "0.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
