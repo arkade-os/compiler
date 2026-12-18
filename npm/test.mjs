@@ -40,7 +40,7 @@ function run(command, args, cwd = temporary) {
 
 let browser;
 try {
-    const [packed] = JSON.parse(run('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', temporary], directory));
+    const [packed] = Object.values(JSON.parse(run('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', temporary], directory)));
     const contents = packed.files.map(file => file.path);
     for (const file of ['browser/index.js', 'browser/index.d.ts', 'browser/runtime.js', 'node/index.js', 'node/runtime.js', 'wasm/arkade_compiler.js', 'wasm/arkade_compiler_bg.wasm']) {
         assert(contents.includes(`dist/${file}`), `packed package missing ${file}`);
