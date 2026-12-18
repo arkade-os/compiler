@@ -20,7 +20,7 @@ pub(crate) struct Rebuild<'a> {
     pub(crate) from: &'a Function,
     pub(crate) to: &'a mut Function,
     pub(crate) values: HashMap<ValueId, ValueId>,
-    /// The call an inlined body is copied for: its statement replaces any of another file.
+    /// The call an inlined body is copied for: the site of its instructions from another file.
     pub(crate) site: Origin,
 }
 
@@ -99,7 +99,8 @@ impl Rebuild<'_> {
         };
         let types = self.from.types(&inst.results);
         let (copy, then_copy, else_copy) = self.to.push_if(into, args[0], &types);
-        self.to.insts[copy].origin = self.origin(id);
+        self.to.insts[copy].origin = self.from.insts[id].origin;
+        self.to.insts[copy].site = self.site(id);
         let yields = self.region(pass, then, then_copy);
         self.to.regions[then_copy].yields = yields;
         let yields = self.region(pass, otherwise, else_copy);
@@ -128,7 +129,8 @@ impl Rebuild<'_> {
         let condition = self.args(id)[0];
         let (copy, then_copy, else_copy) =
             self.to.push_if(into, condition, &self.from.types(&results));
-        self.to.insts[copy].origin = self.origin(id);
+        self.to.insts[copy].origin = self.from.insts[id].origin;
+        self.to.insts[copy].site = self.site(id);
         for (arm, arm_copy) in [(then, then_copy), (otherwise, else_copy)] {
             self.insts(pass, arm, arm_copy);
             let yields = only(&self.from.regions[arm].yields);
@@ -190,17 +192,18 @@ impl Rebuild<'_> {
         into: RegionId,
     ) -> Vec<ValueId> {
         let copy = self.to.push(into, kind, args, types);
-        self.to.insts[copy].origin = self.origin(id);
+        self.to.insts[copy].origin = self.from.insts[id].origin;
+        self.to.insts[copy].site = self.site(id);
         self.to.insts[copy].check = self.from.insts[id].check.clone();
         self.to.insts[copy].asserts = self.from.insts[id].asserts;
         self.to.insts[copy].results.clone()
     }
 
-    fn origin(&self, id: InstId) -> Origin {
-        let origin = self.from.insts[id].origin;
-        match (self.site, origin) {
+    fn site(&self, id: InstId) -> Origin {
+        let inst = &self.from.insts[id];
+        match (self.site, inst.site.or(inst.origin)) {
             (Some(site), Some((file, _))) if file != site.0 => Some(site),
-            _ => origin,
+            _ => inst.site,
         }
     }
 }

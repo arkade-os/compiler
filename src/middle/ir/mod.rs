@@ -78,6 +78,8 @@ pub(crate) struct Inst {
     pub(crate) results: Vec<ValueId>,
     pub(crate) region: RegionId,
     pub(crate) origin: Origin,
+    /// The call that inlined this instruction from another file, as that call's file sees it.
+    pub(crate) site: Origin,
     /// The source check a `WITHIN` makes, which is an error where it fails on constants.
     pub(crate) check: Option<Check>,
     /// The `require` at this statement whose own check this `OP_VERIFY` is.
@@ -167,6 +169,7 @@ impl Function {
             results: Vec::new(),
             region,
             origin: None,
+            site: None,
             check: None,
             asserts: None,
         });

@@ -86,6 +86,7 @@ pub(crate) fn build_artifact(
         })?
         .checked("lowering", false)
         .inline()
+        .at_call_sites()
         .checked("inlining", true);
     if let Some((error, at, origin)) = failed_check(&module) {
         // Spans of an imported helper index another file: its call's statement stands in.
@@ -186,7 +187,7 @@ fn widths(
 }
 
 /// The test artifact of `entry`'s contract or library: each of its tests, inlined with every
-/// statement keeping its own file and compiled unoptimized, each `require` with its own
+/// instruction at its own statement, in whatever file, and compiled unoptimized, each `require` with its own
 /// `OP_VERIFY`. `paths` gives a file's path in `source` where it is not the path it is read by.
 pub(crate) fn build_tests(
     program: &program::Program,
@@ -211,7 +212,7 @@ pub(crate) fn build_tests(
             message: unsupported.0,
         })?
         .checked("lowering", false)
-        .inline_keeping_origins()
+        .inline()
         .checked("inlining", true);
     let path = |file: program::FileId| program.files[file].path.clone();
     if let Some((error, at, origin)) = failed_check(&module) {
