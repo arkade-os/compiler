@@ -46,6 +46,7 @@ impl Function {
             &self.types(self.params()),
             self.result_types.clone(),
         );
+        copy.def = self.def;
         let renamed = self.params().iter().copied().zip(copy.params().to_vec());
         let body = copy.body;
         let mut ir = Rebuild {

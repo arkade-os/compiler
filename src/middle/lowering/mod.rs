@@ -236,8 +236,11 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             lowerer.function.regions[body_region].yields = value.leaves();
         }
         let Lowerer {
-            context, function, ..
+            context,
+            mut function,
+            ..
         } = lowerer;
+        function.def = Some(def);
         let id = context.module.functions.alloc(function);
         if !entry {
             context.functions.insert((def, contract), id);

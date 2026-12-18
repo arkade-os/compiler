@@ -99,23 +99,19 @@ pub(crate) fn build_artifact(
         });
     }
     // Before folding, which could turn a push the VM rejects into a constant result.
-    oversized_literal(&module, |error, name| {
-        match functions.iter().find(|&&f| program.defs[f].name == name) {
-            Some(&function) => locate(error, function),
-            None => error,
-        }
+    oversized_literal(&module, |error, ir| match ir.def {
+        Some(function) => locate(error, function),
+        None => error,
     })?;
     let module = module.optimize(options);
-    let irs: HashMap<&str, &ir::Function> = module
-        .functions
-        .iter()
-        .map(|(_, ir)| (ir.name.as_str(), ir))
+    let irs: HashMap<DefId, &ir::Function> = (module.functions.iter())
+        .filter_map(|(_, ir)| Some((ir.def?, ir)))
         .collect();
     let widths = widths(&parameters, &structs)?;
-    let mut scripts: HashMap<String, ArkadeScript> = HashMap::new();
+    let mut scripts: HashMap<DefId, ArkadeScript> = HashMap::new();
     for &function in &functions {
-        let name = &program.defs[function].name;
-        let Some(&ir) = irs.get(name.as_str()) else {
+        let Some(&ir) = irs.get(&function) else {
+            let name = &program.defs[function].name;
             return Err(InternalError::Codegen {
                 message: format!("no IR for '{name}'"),
             }
@@ -141,7 +137,7 @@ pub(crate) fn build_artifact(
             },
             costs,
         };
-        scripts.insert(name.clone(), script);
+        scripts.insert(function, script);
     }
 
     json.functions =
@@ -207,15 +203,7 @@ pub(crate) fn build_tests(
     };
     let parameters = program.constructor(entry, contract);
     let structs = program.struct_table(entry);
-    let tests_of = program.children(contract, DefKind::Function);
-    let tests_of: Vec<DefId> = tests_of.filter(|f| program.tests.contains(f)).collect();
-    let test = |name: &str| {
-        tests_of
-            .iter()
-            .copied()
-            .find(|&f| program.defs[f].name == name)
-    };
-    let at_test = |error: CompileError, name: &str| match test(name) {
+    let at_test = |error: CompileError, test: Option<DefId>| match test {
         Some(function) => error.at(program.defs[function].span),
         None => error,
     };
@@ -236,7 +224,7 @@ pub(crate) fn build_tests(
             None => error,
         });
     }
-    oversized_literal(&module, at_test)?;
+    oversized_literal(&module, |error, ir| at_test(error, ir.def))?;
     let bundled = |file| {
         let path = path(file);
         paths.get(&path).cloned().unwrap_or(path)
@@ -262,8 +250,9 @@ pub(crate) fn build_tests(
     }
     let widths = widths(&parameters, &structs)?;
     let mut tests = Vec::new();
+    let mut test_defs = Vec::new();
     for (_, ir) in module.functions.iter() {
-        let Some(function) = test(&ir.name) else {
+        let Some(function) = ir.def.filter(|def| program.tests.contains(def)) else {
             return Err(InternalError::Codegen {
                 message: format!("no test '{}'", ir.name),
             }
@@ -298,6 +287,7 @@ pub(crate) fn build_tests(
                 Some(TestCheck { at, message })
             })
             .collect();
+        test_defs.push(function);
         tests.push(TestCase {
             name: ir.name.clone(),
             fails,
@@ -325,11 +315,8 @@ pub(crate) fn build_tests(
             // A test reaches `new` through a helper of another file, so locate the test.
             None => {
                 let test = (tests.iter())
-                    .find(|test| children([&test.arkade].into_iter()).contains(&name));
-                match test {
-                    Some(test) => at_test(error, &test.name),
-                    None => error,
-                }
+                    .position(|test| children([&test.arkade].into_iter()).contains(&name));
+                at_test(error, test.map(|at| test_defs[at]))
             }
         })?;
         contracts.insert(name, hash);
@@ -386,7 +373,7 @@ fn failed_check(module: &ir::Module) -> Option<(CompileError, ir::Origin, ir::Or
 /// the error of the function it names.
 fn oversized_literal(
     module: &ir::Module,
-    locate: impl Fn(CompileError, &str) -> CompileError,
+    locate: impl Fn(CompileError, &ir::Function) -> CompileError,
 ) -> Result<()> {
     for (_, ir) in module.functions.iter() {
         let oversized = ir.insts.iter().any(|(_, inst)| match &inst.kind {
@@ -397,7 +384,7 @@ fn oversized_literal(
             let error = CompileError::from(CompileErrorKind::ElementSizeLimit {
                 function: ir.name.clone(),
             });
-            return Err(locate(error, &ir.name));
+            return Err(locate(error, ir));
         }
     }
     Ok(())

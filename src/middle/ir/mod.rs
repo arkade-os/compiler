@@ -10,7 +10,7 @@ mod tests;
 mod verify;
 
 use crate::diagnostics::Span;
-use crate::front::program::FileId;
+use crate::front::program::{DefId, FileId};
 use crate::language::properties::GroupIoProperty;
 use crate::support::arena::{Arena, Idx};
 use crate::vm::{Literal, Opcode};
@@ -30,6 +30,8 @@ pub(crate) struct Module {
 
 pub(crate) struct Function {
     pub(crate) name: String,
+    /// The definition lowered into this function, if a program's.
+    pub(crate) def: Option<DefId>,
     pub(crate) result_types: Vec<Ty>,
     pub(crate) values: Arena<Value>,
     pub(crate) insts: Arena<Inst>,
@@ -132,6 +134,7 @@ impl Function {
         let body = regions.alloc(Region::default());
         let mut function = Function {
             name: name.to_string(),
+            def: None,
             result_types: results,
             values: Arena::default(),
             insts: Arena::default(),

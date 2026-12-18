@@ -30,7 +30,7 @@ pub(crate) fn build(
     parameters: &[Parameter],
     structs: &[StructDefinition],
     leaves: &[CheckedLeaf],
-    mut scripts: HashMap<String, ArkadeScript>,
+    mut scripts: HashMap<DefId, ArkadeScript>,
 ) -> Result<Vec<AbiFunctionGroup>, Error> {
     // A tweak joins that function's group. A leaf that tweaks nothing keeps its own name.
     let mut grouped: BTreeMap<String, Vec<AbiLeaf>> = BTreeMap::new();
@@ -54,7 +54,7 @@ pub(crate) fn build(
         .collect();
     for function in functions {
         let name = &program.defs[*function].name;
-        let arkade = scripts.remove(name);
+        let arkade = scripts.remove(function);
         let mut leaves = grouped.remove(name).unwrap_or_default();
         // A CSV leaf leaves the default beside it, which keeps the script reachable offchain.
         if !program.private.contains(function) && !offchain.contains(name.as_str()) {
