@@ -1,0 +1,21 @@
+pragma arkade ^0.3.0;
+
+// A virtual output a keeper renews into each new batch without the owner's key.
+// `renew` tunnels it to its own script, so its successor keeps the
+// operator signer key it was created under.
+contract RenewableCoin(pubkey owner) {
+  // Anyone: within a day of expiry, the same script, value and assets.
+  function renew() {
+    requireRenewal();
+  }
+
+  // Owner, with the operator: anywhere.
+  function spend(signature ownerSig) {
+    require(checkSig(ownerSig, owner));
+  }
+
+  function unilateral(signature ownerSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(ownerSig, owner));
+  }
+}
