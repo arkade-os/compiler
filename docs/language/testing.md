@@ -79,7 +79,7 @@ A test is not part of its contract: the contract's spend groups, leaves and `cod
 
 A test in a contract or library sees what an Arkade Script function there sees: its helpers unqualified, private ones included, and its constructor state. A contract's tests compile with its constructor parameters as placeholders, which the runner fills.
 
-A test contract sees the contracts it extends, directly or through other bases, as a test in a contract sees its contract: it calls their helpers unqualified, `private` and `static` ones included, as `bump(1)`. It calls any function of a library it imports, `private` included, qualified by the library: `Fees.checkRate(-1)`.
+A test contract calls the helpers of the contracts it extends, directly or through other bases, unqualified, `private` and `static` ones included, as `bump(1)`. It calls any function of a library it imports, `private` included, qualified by the library: `Fees.checkRate(-1)`.
 
 - An unqualified name is the test contract's own member, else one it inherits, else the helper of that name of the base that comes last in its [inheritance order](modules.md#order-and-scope). A call qualified by the contract that declares a helper, as `Vault.bump(1)`, runs the body it names, so it reaches another base's helper of the same name.
 - A helper reads its contract's constructor state through the base's binding: in `VaultTest() is Vault(5, 3)`, `bump` reads `offset` as `3`.
