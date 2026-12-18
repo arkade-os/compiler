@@ -347,6 +347,17 @@ fn values_joined_or_indexed_take_the_types_the_front_end_gave_them() {
 }
 
 #[test]
+fn a_join_into_a_byte_alias_takes_arms_of_any_bytes() {
+    let source = "contract C() { function spend(bool f, bytes a, bytes b) {
+        pubkey k = a;
+        if (f) { k = b; }
+        require(k == a);
+    } }";
+    let printed = lowered(source);
+    assert!(printed.contains(": pubkey = if "), "{printed}");
+}
+
+#[test]
 fn an_array_written_at_a_runtime_index_is_checked_and_rebuilt() {
     let source = "contract C() { function spend(int i) {
         int[2] xs = [1, 2];
