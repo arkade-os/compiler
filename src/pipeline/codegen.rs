@@ -410,7 +410,9 @@ fn oversized_literal(
 fn arkade_script_for(
     ir: &ir::Function,
     widths: &HashMap<String, usize>,
-    compile: impl FnOnce(&ir::Function) -> result::Result<back::arkade_script::Script, String>,
+    compile: impl FnOnce(
+        &ir::Function,
+    ) -> result::Result<back::arkade_script::Script, back::stack_machine::Error>,
 ) -> Result<(back::stack_machine::Block, Vec<Cost>)> {
     // An instruction's operands are on the stack at once, a row select's one column at a time:
     // a bound found before scheduling, which takes time quadratic in the stack.
@@ -423,11 +425,13 @@ fn arkade_script_for(
         let function = ir.name.clone();
         return Err(CompileErrorKind::StackLimit { function, peak }.into());
     }
-    let script = compile(ir).map_err(|message| match message.as_str() {
-        back::stack_machine::OVERFLOW => CompileErrorKind::StackOverflow {
+    let script = compile(ir).map_err(|error| match error {
+        back::stack_machine::Error::Overflow => CompileErrorKind::StackOverflow {
             function: ir.name.clone(),
         },
-        _ => CompileErrorKind::Internal(InternalError::Codegen { message }),
+        back::stack_machine::Error::Internal(message) => {
+            CompileErrorKind::Internal(InternalError::Codegen { message })
+        }
     })?;
     let ops: Vec<SpannedOp> = back::stack_machine::assembly::ops(&script.block)
         .into_iter()

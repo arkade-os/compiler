@@ -13,8 +13,26 @@ use crate::middle::ir::Origin;
 use crate::vm::Literal;
 use crate::vm::Opcode;
 
-/// The error of a function whose every schedule holds more than `MAX_STACK_ITEMS` at once.
-pub(crate) const OVERFLOW: &str = "every schedule overflows the stack";
+/// Why the stack machine has no program for a function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Error {
+    /// Every schedule holds more than `MAX_STACK_ITEMS` at once.
+    Overflow,
+    /// A compiler bug: a schedule the scheduler cannot build or the validator rejects.
+    Internal(String),
+}
+
+impl From<String> for Error {
+    fn from(message: String) -> Self {
+        Error::Internal(message)
+    }
+}
+
+impl From<&str> for Error {
+    fn from(message: &str) -> Self {
+        Error::Internal(message.to_string())
+    }
+}
 
 pub(crate) type Block = Vec<Item>;
 
