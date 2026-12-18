@@ -516,6 +516,7 @@ vm.runInContext('displayAsm(mappedResult.artifact, mappedResult.debug)', context
 assert.match(elements['asm-output'].innerHTML, /arkade script/);
 assert.match(elements['asm-output'].innerHTML, /tapscript leaf/);
 const combined = await compileTests(mapped.artifact.source);
+assert.ok(combined.artifact, JSON.stringify(combined.diagnostics));
 displayAsm(combined.artifact);
 assert.deepEqual([...vm.runInContext('asmRuns', context)], sourceMap);
 

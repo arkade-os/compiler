@@ -146,7 +146,7 @@ impl ModuleGraph {
             .map_err(EmitError::Codegen)?;
             artifact.source = spend.source;
             artifact.compiler = spend.compiler;
-            artifact.functions = spend
+            artifact.spend_groups = spend
                 .functions
                 .into_iter()
                 .map(|mut group| {
@@ -157,13 +157,15 @@ impl ModuleGraph {
                     TestFunctionGroup { group, source_map }
                 })
                 .collect();
+            // Both paths use the same local names and child cache. Merge before restoring
+            // declared names so distinct declarations that would collide are diagnosed.
             artifact.contracts.extend(spend.contracts);
             let used: HashSet<_> = spend.structs.iter().map(|s| &s.name).collect();
             artifact.structs.retain(|s| !used.contains(&s.name));
             artifact.structs.splice(..0, spend.structs);
         }
         let scripts = artifact
-            .functions
+            .spend_groups
             .iter_mut()
             .filter_map(|function| function.group.arkade.as_mut())
             .chain(artifact.tests.iter_mut().map(|test| &mut test.arkade));

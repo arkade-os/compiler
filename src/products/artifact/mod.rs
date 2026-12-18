@@ -192,9 +192,9 @@ pub struct TestArtifact {
     /// The parameters whose placeholders the runner fills, as for a contract.
     #[serde(rename = "constructorInputs")]
     pub parameters: Vec<Parameter>,
-    /// The entry contract's spend groups with their source maps. Only concrete contracts have them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub functions: Vec<TestFunctionGroup>,
+    /// Only concrete contracts have spend groups. The `functions` key identifies a deployable artifact.
+    #[serde(rename = "spendGroups", default, skip_serializing_if = "Vec::is_empty")]
+    pub spend_groups: Vec<TestFunctionGroup>,
     /// The entry file's own tests, in declaration order.
     pub tests: Vec<TestCase>,
     /// The `codeHash` of each contract a `<CONTRACT:Name(...)>` placeholder names, by name.

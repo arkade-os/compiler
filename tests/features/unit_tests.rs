@@ -208,7 +208,7 @@ fn library_tests_run_the_helper_arithmetic_and_verify_each_require() {
     let artifact = tests("fees.ark", &[("fees.ark", FEES)]);
     assert_eq!(artifact.name, "Fees");
     assert!(artifact.parameters.is_empty());
-    assert!(artifact.functions.is_empty());
+    assert!(artifact.spend_groups.is_empty());
     let half = case(&artifact, "calculates_half");
     // The literal arguments do not fold away the helper's checks or arithmetic.
     let tokens = asm(half);
@@ -273,11 +273,12 @@ fn inline_tests_leave_the_production_artifact_unchanged() {
         let (artifact, _) =
             tests_with("vault.ark", &[("vault.ark", with_tests)], optimize).unwrap();
         let json = serde_json::to_value(&artifact).unwrap();
+        assert!(serde_json::from_value::<ContractJson>(json.clone()).is_err());
         let mut expected = groups(&a);
         assert!(expected[0].get("sourceMap").is_none());
         expected[0]["sourceMap"] = a.debug_info()["functions"]["spend"]["sourceMap"].clone();
-        assert_eq!(json["functions"], expected);
-        assert!(json["functions"][1].get("sourceMap").is_none());
+        assert_eq!(json["spendGroups"], expected);
+        assert!(json["spendGroups"][1].get("sourceMap").is_none());
         let decoded: TestArtifact = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(serde_json::to_value(decoded).unwrap(), json);
         assert_eq!(json["compiler"]["options"]["optimize"], optimize);
@@ -610,12 +611,12 @@ fn an_abstract_contract_or_a_file_without_tests_has_no_tests() {
     let base = "abstract contract A(int x) { function spend() { require(x > 0); } }";
     let artifact = tests("a.ark", &[("a.ark", base)]);
     assert!(artifact.tests.is_empty());
-    assert!(artifact.functions.is_empty());
+    assert!(artifact.spend_groups.is_empty());
     assert_eq!(artifact.parameters.len(), 1);
     let vault = r#"import "a.ark"; contract Vault(int n) is A(n) {}"#;
     let artifact = tests("vault.ark", &[("vault.ark", vault), ("a.ark", base)]);
     assert!(artifact.tests.is_empty());
-    let group = serde_json::to_value(&artifact.functions[0]).unwrap();
+    let group = serde_json::to_value(&artifact.spend_groups[0]).unwrap();
     assert_eq!(group["name"], "spend");
     assert_eq!(group["sourceMap"], serde_json::json!([]));
     assert_eq!(artifact.name, "Vault");

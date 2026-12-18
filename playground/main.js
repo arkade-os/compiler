@@ -1723,7 +1723,7 @@ function displayAsm(artifact, debug) {
     linkAsmToSource(container);
     let html = '';
     asmRuns = [];
-    for (const group of artifact.functions) {
+    for (const group of artifact.functions ?? artifact.spendGroups ?? []) {
         if (group.arkade?.asm.length) {
             html += `<span class="asm-function">${group.name} <span class="asm-variant">(arkade script)</span></span>\n`;
             html += arkadeScriptListing(group.arkade.asm, group.sourceMap ?? debug?.functions[group.name]?.sourceMap) + '\n';

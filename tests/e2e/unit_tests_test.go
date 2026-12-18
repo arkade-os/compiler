@@ -14,9 +14,10 @@ import (
 
 type testArtifact struct {
 	artifact
-	Tests       []testCase `json:"tests"`
-	CodeHash    *string    `json:"codeHash"`
-	Fingerprint *string    `json:"fingerprint"`
+	SpendGroups []functionGroup `json:"spendGroups"`
+	Tests       []testCase      `json:"tests"`
+	CodeHash    *string         `json:"codeHash"`
+	Fingerprint *string         `json:"fingerprint"`
 }
 
 type testCase struct {
@@ -53,7 +54,7 @@ func compileTests(t *testing.T, source string) testArtifact {
 	if err := json.Unmarshal(data, &tests); err != nil {
 		t.Fatalf("decode test artifact: %v", err)
 	}
-	if tests.Tests == nil || tests.CodeHash != nil || tests.Fingerprint != nil {
+	if tests.Tests == nil || tests.Functions != nil || tests.CodeHash != nil || tests.Fingerprint != nil {
 		t.Fatalf("invalid test artifact for %s", source)
 	}
 	return tests
@@ -135,10 +136,12 @@ func TestUnitTests(t *testing.T) {
 		return values
 	}
 	// Execute the public spend path and the inline test from the same artifact.
-	if err := runArkadeScript(t, vault.artifact, ints("minimum", 5, "offset", 3, "amount", 2)); err != nil {
+	spend := vault.artifact
+	spend.Functions = vault.SpendGroups
+	if err := runArkadeScript(t, spend, ints("minimum", 5, "offset", 3, "amount", 2)); err != nil {
 		t.Fatalf("Vault.spend at the minimum: %v", err)
 	}
-	if err := runArkadeScript(t, vault.artifact, ints("minimum", 5, "offset", 3, "amount", 1)); err == nil {
+	if err := runArkadeScript(t, spend, ints("minimum", 5, "offset", 3, "amount", 1)); err == nil {
 		t.Fatal("Vault.spend accepted an amount below the minimum")
 	}
 	for _, tc := range []struct {

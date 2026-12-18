@@ -177,7 +177,7 @@ export interface TestArtifact {
     structs?: StructDefinition[];
     constructorInputs: Parameter[];
     /** Each Arkade Script carries its entry-file source map. Standalone tapscript groups have none. */
-    functions?: (SpendGroup & { sourceMap?: SourceRange[] })[];
+    spendGroups?: (SpendGroup & { sourceMap?: SourceRange[] })[];
     tests: TestCase[];
     /** The `codeHash` of each contract a `<CONTRACT:Name(...)>` placeholder names, by name. */
     contracts?: Record<string, string>;
