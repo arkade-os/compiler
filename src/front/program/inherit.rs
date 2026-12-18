@@ -222,7 +222,7 @@ impl Program {
     /// Whether `member`, a function of a contract `contract` extends, stays in its file, so that
     /// `contract` does not inherit it: a helper [`Program::file_scoped`] holds, or for a test
     /// contract a private body of a contract that is not abstract and overrides nothing, which a
-    /// test calls qualified by its contract.
+    /// test calls bare or qualified by its contract.
     pub(crate) fn stays_in_file(&self, contract: DefId, member: DefId) -> bool {
         if self.file_scoped.contains(&member) {
             return true;
@@ -236,9 +236,9 @@ impl Program {
             && self.extends(contract, owner)
     }
 
-    /// Whether a test contract `contract` may call `function` qualified by its owner though it
-    /// is not an exported static helper: a helper with a body of a contract it extends, or a
-    /// function of a library.
+    /// Whether a test contract `contract` may call `function` though it is not an exported static
+    /// helper: a helper with a body of a contract it extends, bare or qualified by its owner, or a
+    /// function of a library, qualified.
     pub(crate) fn test_reaches(&self, contract: DefId, function: DefId) -> bool {
         let owner = self.owner(function);
         self.test_contracts.contains(&contract)
@@ -313,7 +313,7 @@ impl Program {
 
     /// The functions of other files that `contract` compiles: those it inherits, then the helpers
     /// that stay in their files which those call, directly or through one another, and for a test
-    /// contract which its own functions call, as its tests call its bases' helpers qualified.
+    /// contract which its own functions call, as its tests call its bases' helpers.
     pub(crate) fn inherited_functions(&self, contract: DefId) -> Vec<DefId> {
         let mut functions = self.inherited(contract, DefKind::Function);
         let own: Vec<_> = match self.test_contracts.contains(&contract) {
