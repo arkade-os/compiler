@@ -18,7 +18,7 @@ fn tunnel_mask(out: &ContractJson, function: &str) -> String {
         .iter()
         .position(|op| op == "OP_TUNNEL")
         .unwrap_or_else(|| panic!("{function} has no OP_TUNNEL: {asm:?}"));
-    assert_eq!(asm[at - 1], "OP_0", "{function} excepts no assets");
+    assert_eq!(asm[at - 1], "OP_0", "{function} has no asset exceptions");
     asm[at - 2].clone()
 }
 
@@ -38,4 +38,26 @@ fn renewal_keeps_the_script_and_so_the_signer() {
 fn migration_frees_the_script_but_carries_value_and_assets() {
     let out = example("migratable_identity.ark");
     assert_eq!(tunnel_mask(&out, "migrate"), "OP_6");
+    let asm = arkade_asm_tokens(&out, "migrate").join(" ");
+    for check in [
+        "OP_INSPECTNUMINPUTS OP_1 OP_NUMEQUALVERIFY",
+        "<admin> OP_CHECKSIGVERIFY",
+        "OP_INSPECTINASSETLOOKUP",
+    ] {
+        assert!(asm.contains(check), "migrate lost `{check}`: {asm}");
+    }
+}
+
+#[test]
+fn unilateral_exit_needs_the_key_after_the_delay() {
+    for (file, key) in [
+        ("renewable_coin.ark", "<owner>"),
+        ("migratable_identity.ark", "<admin>"),
+    ] {
+        assert_eq!(
+            leaf_asm(&example(file), "unilateral", "unilateral"),
+            format!("<OPERATOR_EXIT_DELAY> OP_CHECKSEQUENCEVERIFY OP_DROP {key} OP_CHECKSIG"),
+            "{file}"
+        );
+    }
 }

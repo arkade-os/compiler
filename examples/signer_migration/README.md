@@ -20,7 +20,7 @@ Before the cutoff, the owner moves it with `spend` to the same contract built fo
 in 0  RenewableCoin, old signer  (spend)   out 0  RenewableCoin, new signer: same value, same assets
 ```
 
-Without the owner, it can only move if the operator projects the successor, as the signer upgrade on spend in arkade-os/emulator#204 does. `renew` runs in the proof that registers the coin for a batch, where input 0 is the proof's message and the coin at input 1 pairs with output 0. The client marks out 0 with a signer upgrade, and the operator runs the Arkade Script on a copy of the proof where out 0 pays the old key, so the mask-7 tunnel passes. The contract needs no change:
+Without the owner, it can only move if the operator projects the successor, as the signer upgrade on spend proposed in arkade-os/emulator#204 does. Until the operator runs it, this path does not work, and the owner's `spend` is the way to move the coin. `renew` runs in the proof that registers the coin for a batch, where input 0 is the proof's message and the coin at input 1 pairs with output 0. The client marks out 0 with a signer upgrade, and the operator runs the Arkade Script on a copy of the proof where out 0 pays the old key, so the mask-7 tunnel passes. The contract needs no change:
 
 ```text
 proof  in 0  message
