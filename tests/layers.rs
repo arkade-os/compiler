@@ -27,18 +27,23 @@ fn layer(module: &str) -> usize {
     found.expect("every module is in LAYERS").1
 }
 
-/// The top-level modules `source` names through `crate::`, outside comments and tests.
-fn imported(source: &str) -> BTreeSet<String> {
+/// `source` without comments and inline tests.
+fn code(source: &str) -> String {
     let lines: Vec<&str> = source.lines().collect();
     let inline_tests = lines.windows(2).position(|pair| {
         pair[0].trim() == "#[cfg(test)]" && pair[1].starts_with("mod ") && pair[1].ends_with('{')
     });
-    let code: String = lines[..inline_tests.unwrap_or(lines.len())]
+    lines[..inline_tests.unwrap_or(lines.len())]
         .iter()
         .filter(|line| !line.trim_start().starts_with("//"))
         .copied()
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\n")
+}
+
+/// The top-level modules `source` names through `crate::`, outside comments and tests.
+fn imported(source: &str) -> BTreeSet<String> {
+    let code = code(source);
     let mut modules = BTreeSet::new();
     for (at, _) in code.match_indices("crate::") {
         let rest = &code[at + "crate::".len()..];
@@ -136,5 +141,72 @@ fn modules_import_only_from_layers_below() {
     assert!(
         violations.is_empty(),
         "imports against the layers: {violations:?}"
+    );
+}
+
+/// Files outside `front` that still read its syntax tree; each leaves the list once it reads the
+/// HIR or `language` instead, and the list only shrinks.
+const SYNTAX_READERS: &[&str] = &[
+    "src/back/tapscript/mod.rs",
+    "src/error.rs",
+    "src/lib.rs",
+    "src/middle/lowering/mod.rs",
+    "src/middle/lowering/native.rs",
+    "src/pipeline/analysis.rs",
+    "src/pipeline/codegen.rs",
+    "src/pipeline/link.rs",
+    "src/products/artifact/abi.rs",
+    "src/products/artifact/error.rs",
+    "src/products/artifact/hash.rs",
+    "src/products/artifact/invariants.rs",
+    "src/products/artifact/mod.rs",
+    "src/products/artifact/spend_groups.rs",
+    "src/products/editor/symbols.rs",
+];
+
+/// Whether `code` names `front::syntax` or the crate root's re-export of it.
+fn reads_syntax(code: &str) -> bool {
+    let code: String = code.split_whitespace().collect();
+    let grouped = code.match_indices("front::{").any(|(at, _)| {
+        let group = &code[at..];
+        group[..group.find('}').unwrap_or(group.len())].contains("syntax")
+    });
+    grouped
+        || ["front::syntax", "crate::ast", "crate::parser"]
+            .iter()
+            .any(|p| code.contains(p))
+}
+
+fn syntax_readers(dir: &Path, found: &mut BTreeSet<String>) {
+    for entry in fs::read_dir(dir).expect("source directory") {
+        let path = entry.expect("entry").path();
+        if path == Path::new("src/front") || path.file_stem().is_some_and(|s| s == "tests") {
+            continue;
+        }
+        if path.is_dir() {
+            syntax_readers(&path, found);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            let source = fs::read_to_string(&path).expect("source file");
+            if reads_syntax(&code(&source)) {
+                found.insert(path.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+}
+
+#[test]
+fn only_front_reads_the_syntax_tree() {
+    let mut found = BTreeSet::new();
+    syntax_readers(Path::new("src"), &mut found);
+    let listed: BTreeSet<String> = SYNTAX_READERS.iter().map(|s| s.to_string()).collect();
+    let new: Vec<&String> = found.difference(&listed).collect();
+    let gone: Vec<&String> = listed.difference(&found).collect();
+    assert!(
+        new.is_empty(),
+        "only front reads front::syntax; read the HIR, or move the item to language: {new:?}"
+    );
+    assert!(
+        gone.is_empty(),
+        "no longer read the syntax tree, so remove from SYNTAX_READERS: {gone:?}"
     );
 }
