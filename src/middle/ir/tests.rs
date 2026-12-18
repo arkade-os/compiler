@@ -328,6 +328,25 @@ fn spend(v0: int, v1: bool) -> () {
 }
 
 #[test]
+fn values_joined_or_indexed_take_the_types_the_front_end_gave_them() {
+    let joined = "contract C(pubkey owner, pubkey other) { function spend(bool flag) {
+        bytes key = owner;
+        if (flag) { key = other; }
+        require(sha256(key) == sha256(owner));
+    } }";
+    let printed = lowered(joined);
+    assert!(printed.contains(": bytes = if "), "{printed}");
+    let indexed = "contract C(pubkey a, pubkey b) { function spend(int i) {
+        bytes[2] keys = [a, b];
+        keys[i] = a;
+        require(sha256(keys[i]) == sha256(a));
+    } }";
+    let printed = lowered(indexed);
+    assert!(printed.contains(": bytes = insert"), "{printed}");
+    assert!(printed.contains(": bytes = select"), "{printed}");
+}
+
+#[test]
 fn an_array_written_at_a_runtime_index_is_checked_and_rebuilt() {
     let source = "contract C() { function spend(int i) {
         int[2] xs = [1, 2];
