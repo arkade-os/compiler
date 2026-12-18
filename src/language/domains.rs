@@ -68,7 +68,7 @@ pub(crate) fn width_error(name: &'static str, index: usize, width: usize) -> Opt
                 width,
             })
         }
-        ("merkleRoot", 2) if width % 32 != 0 => Some(OperandError::ProofWidth {
+        ("merkleRoot", 2) if !width.is_multiple_of(32) => Some(OperandError::ProofWidth {
             builtin: name,
             width,
         }),
