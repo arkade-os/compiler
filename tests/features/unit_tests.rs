@@ -64,7 +64,7 @@ fn files(sources: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The test artifact of `entry`, and the contracts its tests instantiate, with `optimize`.
+/// The test artifact of `entry` and the contracts its functions and tests instantiate.
 fn tests_with(
     entry: &str,
     sources: &[(&str, &str)],
@@ -208,6 +208,7 @@ fn library_tests_run_the_helper_arithmetic_and_verify_each_require() {
     let artifact = tests("fees.ark", &[("fees.ark", FEES)]);
     assert_eq!(artifact.name, "Fees");
     assert!(artifact.parameters.is_empty());
+    assert!(artifact.functions.is_empty());
     let half = case(&artifact, "calculates_half");
     // The literal arguments do not fold away the helper's checks or arithmetic.
     let tokens = asm(half);
@@ -241,7 +242,7 @@ fn inline_tests_leave_the_production_artifact_unchanged() {
     private function bump(int value) int { return value + offset; }
     function spend(signature sig, int amount) {
         require(checkSig(sig, owner));
-        require(bump(amount) > 10, "too small");
+        require(bump(amount) > 5 + 5, "too small");
     }
     function exit(signature sig) tapscript {
         require(older(144));
@@ -269,6 +270,20 @@ fn inline_tests_leave_the_production_artifact_unchanged() {
         assert_eq!(a.code_hash, b.code_hash);
         let groups = |json: &ContractJson| serde_json::to_value(&json.functions).unwrap();
         assert_eq!(groups(&a), groups(&b));
+        let (artifact, _) =
+            tests_with("vault.ark", &[("vault.ark", with_tests)], optimize).unwrap();
+        let json = serde_json::to_value(&artifact).unwrap();
+        assert!(serde_json::from_value::<ContractJson>(json.clone()).is_err());
+        let mut expected = groups(&a);
+        assert!(expected[0].get("sourceMap").is_none());
+        expected[0]["sourceMap"] = a.debug_info()["functions"]["spend"]["sourceMap"].clone();
+        assert_eq!(json["functions"], expected);
+        assert!(json["functions"][1].get("sourceMap").is_none());
+        let decoded: TestArtifact = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), json);
+        assert_eq!(json["compiler"]["options"]["optimize"], optimize);
+        assert!(json.get("codeHash").is_none() && json.get("fingerprint").is_none());
+        assert!(asm(case(&artifact, "bumps")).contains(&"OP_VERIFY"));
         assert_eq!(a.debug_info()["functions"], b.debug_info()["functions"]);
         assert_eq!(
             a.functions.iter().map(|g| &g.name).collect::<Vec<_>>(),
@@ -290,7 +305,86 @@ fn inline_tests_leave_the_production_artifact_unchanged() {
 }
 
 #[test]
-fn optimize_applies_only_to_the_contracts_tests_instantiate() {
+fn contract_decoder_accepts_metadata_but_rejects_even_empty_tests() {
+    let mut json = serde_json::to_value(arkade_compiler::compile(VAULT).unwrap()).unwrap();
+    json["metadata"] = serde_json::json!({"label": "Vault"});
+    json["warnings"] = serde_json::json!(["warning"]);
+    let decoded: ContractJson = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(decoded.warnings, ["warning"]);
+    json["tests"] = serde_json::json!([]);
+    assert!(serde_json::from_value::<ContractJson>(json).is_err());
+}
+
+#[test]
+fn spend_groups_and_tests_share_their_structs_and_child_contracts() {
+    let main = r#"import "a.ark"; import "b.ark";
+struct Amount { int n; }
+struct Payment { Amount amount; }
+struct Sample { Amount value; }
+contract Parent(pubkey k) {
+    function spend(Payment p) {
+        require(p.amount.n > 0);
+        require(tx.outputs[0].script == new A(k));
+    }
+    test function check(Sample s) {
+        require(s.value.n > 0);
+        require(tx.outputs[0].script == new B(k));
+    }
+}"#;
+    let a = "contract A(pubkey k) { function spend(signature s) { require(checkSig(s, k)); } }";
+    let b = "contract B(pubkey k) { function spend(signature s) { require(checkSig(s, k)); require(tx.outputs[0].value > 0); } }";
+    let files = [("main.ark", main), ("a.ark", a), ("b.ark", b)];
+    let (artifact, children) = tests_with("main.ark", &files, true).unwrap();
+    let names: Vec<_> = artifact.structs.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Amount", "Payment", "Sample"]);
+    assert_eq!(children.len(), 2);
+    for child in children {
+        assert_eq!(
+            artifact.contracts.get(&child.name),
+            child.code_hash.as_ref()
+        );
+    }
+}
+
+#[test]
+fn inherited_spend_inputs_use_the_declared_struct_name_in_both_artifacts() {
+    let main = r#"import { Base } from "base.ark";
+struct Amount { int y; }
+contract Vault() is Base() { test function ok() { require(true); } }"#;
+    let base = "struct Amount { int x; }
+abstract contract Base() {
+    function spend(Amount a, Amount[2][3] b) { require(a.x == b[0][0].x); }
+}";
+    let sources = [("main.ark", main), ("base.ark", base)];
+    let regular = project("main.ark", &sources).unwrap();
+    let test = tests("main.ark", &sources);
+    for group in [&regular.functions[0], &test.functions[0].group] {
+        let inputs = &group.arkade.as_ref().unwrap().inputs;
+        assert_eq!(inputs[0].param_type, "Amount");
+        assert_eq!(inputs[1].param_type, "Amount[2][3]");
+    }
+}
+
+#[test]
+fn a_struct_in_a_spend_group_cannot_share_a_name_with_a_different_test_input() {
+    let main = r#"import { Payment } from "pay.ark";
+struct Amount { int y; }
+contract Parent() {
+    function spend(Payment p) { require(p.amount.x > 0); }
+    test function check(Amount a) { require(a.y > 0); }
+}"#;
+    let pay = "struct Amount { int x; } struct Payment { Amount amount; }";
+    let sources = [("main.ark", main), ("pay.ark", pay)];
+    project("main.ark", &sources).unwrap();
+    let error = failure("main.ark", &sources);
+    assert!(
+        error.contains("two structs would be named 'Amount'"),
+        "{error}"
+    );
+}
+
+#[test]
+fn test_scripts_stay_unoptimized_when_their_children_are_optimized() {
     let sources = [
         (
             "child.t.ark",
@@ -545,9 +639,14 @@ fn an_abstract_contract_or_a_file_without_tests_has_no_tests() {
     let base = "abstract contract A(int x) { function spend() { require(x > 0); } }";
     let artifact = tests("a.ark", &[("a.ark", base)]);
     assert!(artifact.tests.is_empty());
+    assert!(artifact.functions.is_empty());
     assert_eq!(artifact.parameters.len(), 1);
-    let artifact = tests("vault.ark", &[("vault.ark", VAULT)]);
+    let vault = r#"import "a.ark"; contract Vault(int n) is A(n) {}"#;
+    let artifact = tests("vault.ark", &[("vault.ark", vault), ("a.ark", base)]);
     assert!(artifact.tests.is_empty());
+    let group = serde_json::to_value(&artifact.functions[0]).unwrap();
+    assert_eq!(group["name"], "spend");
+    assert_eq!(group["sourceMap"], serde_json::json!([]));
     assert_eq!(artifact.name, "Vault");
 }
 

@@ -15,7 +15,9 @@ use crate::front::rules;
 use crate::front::sources::{import_path, rename_type, LoadError, LoadedFile, ModuleGraph};
 use crate::front::syntax::ast::StructDefinition;
 use crate::products::artifact::hash;
-use crate::products::artifact::{ArkadeScript, ContractJson, SourceBundle, TestArtifact};
+use crate::products::artifact::{
+    ArkadeScript, ContractJson, SourceBundle, TestArtifact, TestFunctionGroup,
+};
 
 pub(super) enum EmitError {
     /// The entry declares no contract to compile, as a library or an abstract contract does.
@@ -86,9 +88,8 @@ impl ModuleGraph {
         .map_err(EmitError::Codegen)
     }
 
-    /// The test artifact of `entry`, a contract, library or test contract, with each contract a
-    /// test instantiates compiled with `options` and kept in `contracts`, as `compile_entry` does.
-    /// An abstract contract has no tests, so its artifact lists none.
+    /// The tests of `entry` and, for a concrete contract, its spend groups. Both share the
+    /// names and child contracts of one artifact.
     pub(super) fn compile_tests_entry(
         &self,
         entry: &str,
@@ -105,7 +106,7 @@ impl ModuleGraph {
                 name: entry.to_string(),
             }))
         })?;
-        codegen::build_tests(&self.program, file, bundle, paths, warnings, &mut |name| {
+        let mut child_hash = |name: &str, tests| {
             let hash = match self.program.files[file].names.get(name) {
                 Some(&child) => {
                     let path = &self.program.files[self.program.defs[child].file].path;
@@ -117,7 +118,7 @@ impl ModuleGraph {
                 .into()),
             };
             hash.map_err(
-                |error| match first_new_site(&self.program, file, name, true) {
+                |error| match first_new_site(&self.program, file, name, tests) {
                     Some((span, file)) if error.span.is_none() => CompileError {
                         file,
                         ..error.at(span)
@@ -125,18 +126,57 @@ impl ModuleGraph {
                     _ => error,
                 },
             )
-        })
-        .and_then(|mut artifact| {
-            let scripts = artifact.tests.iter_mut().map(|test| &mut test.arkade);
-            restore_names(
-                root,
-                &mut artifact.structs,
-                scripts,
-                &mut artifact.contracts,
-            )?;
-            Ok(artifact)
-        })
-        .map_err(EmitError::Codegen)
+        };
+        let mut artifact =
+            codegen::build_tests(&self.program, file, bundle, paths, warnings, &mut |name| {
+                child_hash(name, true)
+            })
+            .map_err(EmitError::Codegen)?;
+        let contract = &root.contract;
+        if !contract.is_library && !contract.is_abstract && !contract.is_test {
+            let spend = codegen::build_artifact(
+                &self.program,
+                file,
+                &root.leaves,
+                artifact.source.take().expect("build_tests sets source"),
+                Vec::new(),
+                options,
+                &mut |name| child_hash(name, false),
+            )
+            .map_err(EmitError::Codegen)?;
+            artifact.source = spend.source;
+            artifact.compiler = spend.compiler;
+            artifact.functions = spend
+                .functions
+                .into_iter()
+                .map(|mut group| {
+                    let source_map = group
+                        .arkade
+                        .as_mut()
+                        .map(|script| mem::take(&mut script.source_map));
+                    TestFunctionGroup { group, source_map }
+                })
+                .collect();
+            // Both paths use the same local names and child cache. Merge before restoring
+            // declared names so distinct declarations that would collide are diagnosed.
+            artifact.contracts.extend(spend.contracts);
+            let used: HashSet<_> = spend.structs.iter().map(|s| &s.name).collect();
+            artifact.structs.retain(|s| !used.contains(&s.name));
+            artifact.structs.splice(..0, spend.structs);
+        }
+        let scripts = artifact
+            .functions
+            .iter_mut()
+            .filter_map(|function| function.group.arkade.as_mut())
+            .chain(artifact.tests.iter_mut().map(|test| &mut test.arkade));
+        restore_names(
+            root,
+            &mut artifact.structs,
+            scripts,
+            &mut artifact.contracts,
+        )
+        .map_err(EmitError::Codegen)?;
+        Ok(artifact)
     }
 
     /// The `source` bundle of `entry`, the files it reaches by their bundle paths in `paths`, and
@@ -343,8 +383,6 @@ fn restore_names<'a>(
     if names.is_empty() {
         return Ok(false);
     }
-    // The file writes only names it sees, so a stand-in can be only a struct the structs' fields
-    // name, or a contract an imported helper instantiates in an Arkade Script.
     for definition in structs {
         if let Some(name) = names.get(&definition.name) {
             definition.name = name.clone();
@@ -353,11 +391,21 @@ fn restore_names<'a>(
             rename_type(&mut field.param_type, &names);
         }
     }
-    for token in scripts.flat_map(|arkade| &mut arkade.asm) {
-        let child = token.strip_prefix("<CONTRACT:");
-        if let Some((local, rest)) = child.and_then(|child| child.split_once('(')) {
-            if let Some(name) = names.get(local) {
-                *token = format!("<CONTRACT:{name}({rest}");
+    for script in scripts {
+        // An inherited input can name a struct hidden from the entry file.
+        for input in &mut script.inputs {
+            let ty = &mut input.param_type;
+            let end = ty.find('[').unwrap_or(ty.len());
+            if let Some(name) = names.get(&ty[..end]) {
+                ty.replace_range(..end, name);
+            }
+        }
+        for token in &mut script.asm {
+            let child = token.strip_prefix("<CONTRACT:");
+            if let Some((local, rest)) = child.and_then(|child| child.split_once('(')) {
+                if let Some(name) = names.get(local) {
+                    *token = format!("<CONTRACT:{name}({rest}");
+                }
             }
         }
     }

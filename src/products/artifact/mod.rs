@@ -12,7 +12,7 @@ pub(crate) use error::Error;
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{de, Deserialize, Deserializer, Serialize};
 
 use crate::front::syntax::ast::{Parameter, StructDefinition};
 
@@ -152,8 +152,26 @@ pub struct ContractJson {
     pub updated_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
-    #[serde(skip_serializing, default)]
+    #[serde(skip_serializing, flatten, deserialize_with = "contract_metadata")]
     pub warnings: Vec<String>,
+}
+
+/// Read warnings and reject the test artifact's `tests` key, even when empty.
+/// Other metadata outside the contract schema is ignored.
+fn contract_metadata<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    struct Metadata {
+        #[serde(default)]
+        warnings: Vec<String>,
+        #[serde(default, rename = "tests", deserialize_with = "reject_tests")]
+        _tests: (),
+    }
+
+    fn reject_tests<'de, D: Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+        Err(de::Error::custom("unexpected tests in a contract artifact"))
+    }
+
+    Ok(Metadata::deserialize(d)?.warnings)
 }
 
 impl ContractJson {
@@ -179,9 +197,8 @@ impl ContractJson {
     }
 }
 
-/// The test artifact `--tests` writes: a file's tests, each an Arkade Script a runner executes.
-/// It has the envelope of [`ContractJson`], with `tests` for `functions` and no `codeHash` or
-/// `fingerprint`, so it never passes for a deployable contract.
+/// The test artifact `--tests` writes. It always has `tests` and omits the deployable
+/// artifact's `codeHash` and `fingerprint`.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct TestArtifact {
     #[serde(rename = "formatVersion")]
@@ -193,6 +210,9 @@ pub struct TestArtifact {
     /// The parameters whose placeholders the runner fills, as for a contract.
     #[serde(rename = "constructorInputs")]
     pub parameters: Vec<Parameter>,
+    /// The entry contract's spend groups with their source maps. Only concrete contracts have them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub functions: Vec<TestFunctionGroup>,
     /// The entry file's own tests, in declaration order.
     pub tests: Vec<TestCase>,
     /// The `codeHash` of each contract a `<CONTRACT:Name(...)>` placeholder names, by name.
@@ -206,6 +226,17 @@ pub struct TestArtifact {
     pub updated_at: Option<String>,
     #[serde(skip_serializing, default)]
     pub warnings: Vec<String>,
+}
+
+/// A spend group in a test artifact.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct TestFunctionGroup {
+    #[serde(flatten)]
+    pub group: AbiFunctionGroup,
+    /// The Arkade Script's entry-file ranges from [`ContractJson::debug_info`], absent for
+    /// tapscript-only groups.
+    #[serde(rename = "sourceMap", skip_serializing_if = "Option::is_none")]
+    pub source_map: Option<Vec<SourceRange>>,
 }
 
 /// A test function: it passes when its Arkade Script succeeds with its inputs as the witness, or
