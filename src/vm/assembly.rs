@@ -143,17 +143,24 @@ pub(crate) fn decimal_scriptnum(value: &str, limit: usize) -> Option<Vec<u8>> {
     if digits.is_empty() || !digits.bytes().all(|digit| digit.is_ascii_digit()) {
         return None;
     }
-    let mut bytes = decimal_magnitude(digits, limit)?;
-    while bytes.last() == Some(&0) {
-        bytes.pop();
+    Some(scriptnum(
+        decimal_magnitude(digits, limit)?,
+        value.starts_with('-'),
+    ))
+}
+
+/// A little-endian magnitude as a minimal sign-magnitude Script number.
+pub(crate) fn scriptnum(mut magnitude: Vec<u8>, negative: bool) -> Vec<u8> {
+    while magnitude.last() == Some(&0) {
+        magnitude.pop();
     }
-    let sign = if value.starts_with('-') { 0x80 } else { 0 };
-    match bytes.last_mut() {
+    let sign = if negative { 0x80 } else { 0 };
+    match magnitude.last_mut() {
         None => {}
         Some(last) if *last & 0x80 == 0 => *last |= sign,
-        Some(_) => bytes.push(sign),
+        Some(_) => magnitude.push(sign),
     }
-    Some(bytes)
+    magnitude
 }
 
 fn scriptnum_len(number: i64) -> usize {
