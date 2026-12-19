@@ -1,11 +1,14 @@
 package e2e
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/arkade-os/emulator/pkg/arkade"
@@ -22,6 +25,7 @@ type testArtifact struct {
 type testCase struct {
 	Name      string            `json:"name"`
 	Fails     *string           `json:"fails"`
+	Cases     [][]string        `json:"cases"`
 	Arkade    assembly          `json:"arkade"`
 	Checks    []testCheck       `json:"checks"`
 	SourceMap []testSourceRange `json:"sourceMap"`
@@ -112,6 +116,36 @@ func passed(test testCase, script []byte, err error) bool {
 	})
 }
 
+// caseValues is a case's push tokens as the witness values of the test's expanded inputs.
+func caseValues(t *testing.T, tests testArtifact, test testCase, tokens []string) map[string][]byte {
+	t.Helper()
+
+	var names []string
+	for _, input := range test.Arkade.Inputs {
+		names = append(names, flattenInput(input.Name, input.Type, tests.Structs)...)
+	}
+	if len(names) != len(tokens) {
+		t.Fatalf("case has %d values for %d inputs", len(tokens), len(names))
+	}
+	values := map[string][]byte{}
+	for i, name := range names {
+		if hexDigits, ok := strings.CutPrefix(tokens[i], "0x"); ok {
+			data, err := hex.DecodeString(hexDigits)
+			if err != nil {
+				t.Fatalf("case value %q: %v", tokens[i], err)
+			}
+			values[name] = data
+			continue
+		}
+		number, ok := new(big.Int).SetString(tokens[i], 10)
+		if !ok {
+			t.Fatalf("case value %q is no push token", tokens[i])
+		}
+		values[name] = scriptBigInt(t, number)
+	}
+	return values
+}
+
 // instructionIndex is the index in `asm` of the instruction at byte offset position of script:
 // each push counts once, whatever its length.
 func instructionIndex(script []byte, position int) int {
@@ -170,6 +204,27 @@ func TestUnitTests(t *testing.T) {
 				t.Fatalf("passed = %v, want %v; VM error: %v", !tc.pass, tc.pass, err)
 			}
 		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		pass []bool
+	}{
+		{"ordered_cases", []bool{true, true}},
+		{"mixed_cases", []bool{true, false}},
+		{"second_fails_case", []bool{true}},
+		{"nested_cases", []bool{true, false}},
+	} {
+		test := testNamed(t, vaultTest, tc.name)
+		if len(test.Cases) != len(tc.pass) {
+			t.Fatalf("%s has %d cases, want %d", tc.name, len(test.Cases), len(tc.pass))
+		}
+		for i, tokens := range test.Cases {
+			script, err := runTest(t, vaultTest, test, caseValues(t, vaultTest, test, tokens))
+			if passed(test, script, err) != tc.pass[i] {
+				t.Fatalf("%s case %d: passed = %v; VM error: %v", tc.name, i, !tc.pass[i], err)
+			}
+		}
 	}
 
 	// The expected failure is located in the file of the helper that holds it.

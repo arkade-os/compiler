@@ -982,3 +982,92 @@ contract P(int k) { function spend() { require(k > 0); } }"#;
         .visible_at("p.ark", production.find("require").unwrap());
     assert!(!visible.iter().any(|(name, _)| *name == "Vault.bump"));
 }
+
+#[test]
+fn each_case_lists_a_push_token_per_input_leaf() {
+    let source = r#"struct Fraction { int n; int d; }
+    library L {
+        const int BASIS = 10_000;
+
+        @case(1, 2)
+        @case(-7, -14)
+        @case(BASIS, BASIS * 2)
+        test function doubles(int x, int want) {
+            require(x * 2 == want);
+        }
+
+        @case(0x00FF, true, "ab", [1, 2], [Fraction { d: 3, n: 1 }, Fraction { n: 0, d: 1 }])
+        test function mixed(bytes b, bool flag, bytes text, int[2] xs, Fraction[2] fs) {
+            require(flag && b.length == text.length && xs[0] < fs[0].d);
+        }
+
+        test function plain() {
+            require(1 == 1);
+        }
+    }"#;
+    let artifact = tests("l.ark", &[("l.ark", source)]);
+    assert_eq!(
+        case(&artifact, "doubles").cases,
+        [["1", "2"], ["-7", "-14"], ["10000", "20000"]]
+    );
+    assert_eq!(
+        case(&artifact, "mixed").cases,
+        [["0x00ff", "1", "0x6162", "1", "2", "1", "3", "0", "1"]]
+    );
+    let json = serde_json::to_value(&artifact).unwrap();
+    assert!(json["tests"][2].get("cases").is_none());
+    assert_eq!(
+        json["tests"][1]["arkade"]["inputs"][4]["type"],
+        "Fraction[2]"
+    );
+}
+
+#[test]
+fn a_case_gives_each_parameter_a_constant_of_its_type() {
+    let library = |members: &str| format!("struct P {{ int x; int y; }} library L {{ {members} }}");
+    let error = |members: &str| failure("l.ark", &[("l.ark", &library(members))]);
+    for (members, expected) in [
+        (
+            "@case(1) test function t(int a, int b) { require(a == b); }",
+            "@case gives 1 values to 2 parameters",
+        ),
+        (
+            "@case(1) test function t() { require(1 == 1); }",
+            "@case gives 1 values to 0 parameters",
+        ),
+        (
+            "@case(true) test function t(int a) { require(a == 1); }",
+            "@case value 'a' expects int, got bool",
+        ),
+        (
+            "@case(0x00) test function t(bytes32 a) { require(a.length == 32); }",
+            "@case value 'a' expects bytes32, got bytes",
+        ),
+        (
+            "@case([1, true]) test function t(int[2] a) { require(a[0] == 1); }",
+            "@case value 'a[1]' expects int, got bool",
+        ),
+        (
+            "@case([1]) test function t(int[2] a) { require(a[0] == 1); }",
+            "@case value 'a' expects int[2], got int[1]",
+        ),
+        (
+            "@case(P { x: 1 }) test function t(P p) { require(p.x == 1); }",
+            "@case value 'p' is missing the field 'y'",
+        ),
+        (
+            "@case(a + 1) test function t(int a) { require(a == 1); }",
+            "@case value 'a' must be a constant or a literal",
+        ),
+        (
+            "@case(tx.version) test function t(int a) { require(a == 1); }",
+            "@case value 'a' must be a constant or a literal",
+        ),
+        (
+            "@case(1) function f(int a) int { return a; }",
+            "@case applies only to a test function",
+        ),
+    ] {
+        assert_eq!(error(members), expected, "{members}");
+    }
+}

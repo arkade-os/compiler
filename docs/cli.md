@@ -19,6 +19,7 @@ arkadec contract.ark -o out.json
 arkadec contract.ark --out-dir build     # writes build/<ContractName>.json for it and each contract it instantiates
 arkadec contract.ark --check             # diagnostics only, no artifact
 arkadec vault.t.ark --tests              # writes <ContractName>.tests.json with the file's unit tests
+arkadec vault.t.ark --tests --run        # runs them on the operator's VM (built with --features engine)
 ```
 
 | Option | Effect |
@@ -32,6 +33,7 @@ arkadec vault.t.ark --tests              # writes <ContractName>.tests.json with
 | `--debug` | Also writes `<name>.debug.json` with Arkade Script source maps; see [Debug file](artifact.md#debug-file) |
 | `--report` | Prints each Arkade Script's bytes, stack peak and opcode execution counts; see [Script report](#script-report) |
 | `--tests` | Writes the [test artifact](artifact.md#test-artifact) with the file's [unit tests](language/testing.md), `<ContractName>.tests.json`, instead of the artifact; see [Tests](#tests) |
+| `--run` | With `--tests`, runs each test on the operator's VM instead of writing the artifact; see [Tests](#tests) |
 | `--allow`, `--warn`, `--deny <lint>` | Set lint levels; see [Lints](lints.md#from-the-command-line) |
 | `--explain [<id>]` | Prints what a lint or an error code (`unknown-name`, `unknown-function`) reports, why it matters and how to fix it; with no id, lists every lint, with its category and default level, and every error code |
 | `--builtins` | Prints every builtin and `tx`/`this` member, with its signature and docs, as JSON |
@@ -61,6 +63,7 @@ A contract that uses `new Child(...)` pins the child's `codeHash` in its `contra
 - For a concrete contract the same file also contains the regular spend groups in `functions`, including a source map for each Arkade Script. Test scripts always compile unoptimized. `--no-optimize` applies to the spend groups and to contracts instantiated by either the spend groups or the tests. `--out-dir` writes those child artifacts beside `<ContractName>.tests.json`. Write test outputs to a directory of their own when a production build there used other options, since a child of the same name is overwritten.
 - It takes `--include-path` and the lint flags, and cannot be combined with `--check`, `--debug` or `--report`. `--check` checks a file's tests as source but does not compile their scripts, so only `--tests` reports what code generation finds in them.
 - A test contract compiles only with `--tests`; without it, compiling one is an error that names the flag.
+- `--run`, in an `arkadec` built with `--features engine` (which needs Go), runs each test on the emulator's VM linked into the binary and exits with status 1 when one fails. A test with [cases](language/testing.md#cases) runs once for each, reported as `name[0] (values)`. A test left with inputs or constructor placeholders to fill is skipped.
 
 ## Packages
 

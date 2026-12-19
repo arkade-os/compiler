@@ -62,6 +62,7 @@ pub(crate) enum ValidationError {
     FailsPlacement,
     FailsArguments,
     FailsRepeated,
+    CasePlacement,
     FailsTarget {
         message: String,
     },
@@ -597,9 +598,11 @@ impl fmt::Display for ValidationError {
                 "no `require` this test runs, directly or through the functions it calls, has \
                  the message \"{message}\""
             ),
+            ValidationError::CasePlacement => f.write_str("@case applies only to a test function"),
             ValidationError::UnknownAttribute { name } => write!(
                 f,
-                "unknown attribute '@{name}'; expected @allow, @warn, @deny, @expect or @fails"
+                "unknown attribute '@{name}'; expected @allow, @warn, @deny, @expect, @fails or \
+                 @case"
             ),
             ValidationError::AttributeWithoutLint { name } => {
                 write!(f, "@{name} needs a lint to name")

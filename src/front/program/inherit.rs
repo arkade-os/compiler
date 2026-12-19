@@ -22,6 +22,12 @@ pub(crate) struct Base {
     pub(crate) args: Option<Vec<(Body, BodySourceMap)>>,
 }
 
+/// A test's `@case`: a value for each of its parameters, read in the test's contract or library.
+pub(crate) struct Case {
+    pub(crate) span: Span,
+    pub(crate) values: Vec<(Body, BodySourceMap)>,
+}
+
 /// What a contract binds an inherited parameter to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Binding {
@@ -185,6 +191,25 @@ impl Program {
         let args: Vec<_> = (source.ast.bases.iter())
             .map(|base| base.args.as_ref().map(lower))
             .collect();
+        let tests = self.children(owner, DefKind::Function);
+        let cases: Vec<_> = (tests.zip(&source.ast.functions))
+            .map(|(test, function)| {
+                let cases = function.attributes.iter().filter(|a| a.name == "case");
+                let cases = cases.map(|attribute| Case {
+                    span: attribute.span,
+                    values: (attribute.args.iter())
+                        .filter_map(|arg| match arg {
+                            ast::AttributeArg::Value(value) => Some(value),
+                            _ => None,
+                        })
+                        .map(|value| lower::value(self, file, owner, value, false))
+                        .collect(),
+                });
+                (test, cases.collect::<Vec<_>>())
+            })
+            .filter(|(_, cases)| !cases.is_empty())
+            .collect();
+        self.cases.extend(cases);
         let bases = self.bases.get_mut(&owner).expect("bases were resolved");
         for (base, args) in bases.iter_mut().zip(args) {
             base.args = args;

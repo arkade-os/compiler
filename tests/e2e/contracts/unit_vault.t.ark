@@ -1,6 +1,11 @@
 import "./unit_vault.ark";
 import "./unit_fees.ark";
 
+struct Pair {
+    int low;
+    int high;
+}
+
 test contract VaultTest() is Vault(5, 3) {
     test function bump_adds_offset() {
         require(Vault.bump(1) == 4);
@@ -19,6 +24,33 @@ test contract VaultTest() is Vault(5, 3) {
     // Passes only when the runner pushes `a` and `b` in the order the artifact lists them.
     test function ordered(int a, int b) {
         require(a < b, "ordered");
+    }
+
+    @case(1, 2)
+    @case(-3, 0)
+    test function ordered_cases(int a, int b) {
+        require(a < b, "ordered");
+    }
+
+    // Its second case fails: 5 is in neither order below 5.
+    @case(4, 5)
+    @case(5, 5)
+    test function mixed_cases(int a, int b) {
+        require(a < b, "ordered");
+    }
+
+    @fails("second")
+    @case(1)
+    test function second_fails_case(int a) {
+        require(a > 0, "first");
+        require(a > 1, "second");
+    }
+
+    // Its second case fails: the runner must push the leaves in the order `inputs` expand to.
+    @case([1, 2], Pair { low: 3, high: 4 })
+    @case([2, 1], Pair { low: 3, high: 4 })
+    test function nested_cases(int[2] values, Pair pair) {
+        require(values[0] < values[1] && values[1] < pair.low && pair.low < pair.high);
     }
 
     // Fails: "negative rate" fails before "rate above basis" runs.

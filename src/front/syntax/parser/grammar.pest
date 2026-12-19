@@ -23,7 +23,14 @@ pragma_head = { SOI ~ pragma_stmt }
 main = { SOI ~ pragma_stmt? ~ import_stmt* ~ struct_definition* ~ (attribute* ~ (contract | library))? ~ EOI }
 
 // Outer attribute of the contract, function or statement after it: @name(arg, ...)
-attribute = { "@" ~ identifier ~ "(" ~ attribute_arg ~ ("," ~ attribute_arg)* ~ ","? ~ ")" }
+// `@case` takes values instead, as a base's arguments are written.
+attribute = {
+    "@" ~ (
+        case_keyword ~ "(" ~ constructor_args ~ ")" |
+        identifier ~ "(" ~ attribute_arg ~ ("," ~ attribute_arg)* ~ ","? ~ ")"
+    )
+}
+case_keyword = @{ "case" ~ !(ASCII_ALPHANUMERIC | "_") }
 attribute_arg = _{ string_literal | attribute_name }
 attribute_name = @{ ASCII_ALPHA ~ (ASCII_ALPHANUMERIC | "-" | "_")* }
 

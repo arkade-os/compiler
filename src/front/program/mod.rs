@@ -22,7 +22,7 @@ use crate::language::constants::ConstantError;
 use crate::language::types::TypeName;
 use crate::support::arena::{Arena, Idx};
 use body::{Body, BodySourceMap, Key, Res, Root, StmtId, TapBody, TapCheck, TypeRef};
-pub(crate) use inherit::{Base, Binding, Derived, Literal};
+pub(crate) use inherit::{Base, Binding, Case, Derived, Literal};
 
 pub(crate) type FileId = Idx<File>;
 pub(crate) type DefId = Idx<Def>;
@@ -104,6 +104,8 @@ pub(crate) struct Program {
     pub(crate) test_contracts: HashSet<DefId>,
     /// Each test's `@fails` attributes, which name the `require` it expects to fail.
     pub(crate) fails: HashMap<DefId, Vec<Attribute>>,
+    /// Each test's `@case` attributes, in source order.
+    pub(crate) cases: HashMap<DefId, Vec<Case>>,
     /// Each function's body and each constant's value.
     pub(crate) bodies: HashMap<DefId, (Body, BodySourceMap)>,
     pub(crate) tapscripts: HashMap<DefId, (TapBody, BodySourceMap)>,
@@ -368,7 +370,11 @@ impl Program {
             let arguments = bases.iter().flat_map(|base| base.args.iter().flatten());
             arguments.map(move |(_, map)| (owner, map))
         });
-        bodies.chain(arguments)
+        let cases = self.cases.iter().flat_map(move |(&test, cases)| {
+            let values = cases.iter().flat_map(|case| &case.values);
+            values.map(move |(_, map)| (self.owner(test), map))
+        });
+        bodies.chain(arguments).chain(cases)
     }
 
     /// `kind` named `name` in `owner`.

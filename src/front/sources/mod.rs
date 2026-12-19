@@ -700,7 +700,9 @@ fn load(
         let contract = parsed.ast;
         // A file whose import failed has no bases to check against.
         if failed.is_none() {
-            if let Err(error) = inheritance::check(&collected.program, hir_file) {
+            let checked = inheritance::check(&collected.program, hir_file)
+                .and_then(|()| inheritance::cases(&collected.program, hir_file));
+            if let Err(error) = checked {
                 if let Some(on_file) = &mut collected.on_file {
                     on_file(&collected.program, hir_file, &selections);
                 }
