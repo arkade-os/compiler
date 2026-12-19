@@ -243,6 +243,7 @@ fn the_syntax_scan_sees_every_import_form() {
         "use crate::Contract;",
         "use crate::front::{syntax::ast, Program};",
         "use crate::{diagnostics::{Span}, ast::Contract};",
+        "use crate::{{ast::Contract}};",
         "use arkade_compiler::ast::Contract;",
         "use arkade_compiler::{diagnostics::Span, Contract};",
         "const Q: char = '\"'; use crate::ast::Contract;",
