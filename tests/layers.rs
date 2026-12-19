@@ -60,15 +60,66 @@ fn code(source: &str) -> String {
             kept.push(line);
         }
     }
-    kept.join("\n")
+    without_literals(&kept.join("\n"))
+}
+
+/// `code` without comments and with each string literal emptied; a `'"'` stays a char.
+fn without_literals(code: &str) -> String {
+    let mut out = String::new();
+    let mut rest = code;
+    while let Some(c) = rest.chars().next() {
+        let skip_to = |rest: &str, start: usize, end: &str| {
+            rest[start..]
+                .find(end)
+                .map_or(rest.len(), |i| start + i + end.len())
+        };
+        let skipped = if rest.starts_with("//") {
+            rest.find('\n').unwrap_or(rest.len())
+        } else if rest.starts_with("/*") {
+            skip_to(rest, 2, "*/")
+        } else if rest.starts_with("'\"'") {
+            3
+        } else if let Some(hashes) = rest
+            .strip_prefix('r')
+            .map(|r| r.len() - r.trim_start_matches('#').len())
+            .filter(|&n| rest[1 + n..].starts_with('"'))
+        {
+            out.push_str("\"\"");
+            skip_to(rest, 2 + hashes, &format!("\"{}", "#".repeat(hashes)))
+        } else if c == '"' {
+            let mut end = 1;
+            let mut escaped = false;
+            for (i, c) in rest[1..].char_indices() {
+                end = 1 + i + c.len_utf8();
+                match c {
+                    '"' if !escaped => break,
+                    '\\' => escaped = !escaped,
+                    _ => escaped = false,
+                }
+            }
+            out.push_str("\"\"");
+            end
+        } else {
+            out.push(c);
+            c.len_utf8()
+        };
+        rest = &rest[skipped.min(rest.len())..];
+    }
+    out
 }
 
 /// The top-level modules `source` names through `crate::`, outside comments and tests.
 fn imported(source: &str) -> BTreeSet<String> {
-    let code = code(source);
+    let mut modules = heads(&code(source), "crate::");
+    modules.remove("self");
+    modules
+}
+
+/// The first segment of each path after `prefix` in `code`, alone or in a `{…}` group.
+fn heads(code: &str, prefix: &str) -> BTreeSet<String> {
     let mut modules = BTreeSet::new();
-    for (at, _) in code.match_indices("crate::") {
-        let rest = &code[at + "crate::".len()..];
+    for (at, _) in code.match_indices(prefix) {
+        let rest = code[at + prefix.len()..].trim_start();
         let Some(group) = rest.strip_prefix('{') else {
             modules.insert(identifier(rest));
             continue;
@@ -91,7 +142,6 @@ fn imported(source: &str) -> BTreeSet<String> {
         }
     }
     modules.remove("");
-    modules.remove("self");
     modules
 }
 
@@ -183,32 +233,12 @@ const ROOT_SYNTAX: &[&str] = &[
 
 /// Whether `code` names `front::syntax` or the crate root's re-export of it.
 fn reads_syntax(code: &str) -> bool {
-    let code: String = code.split_whitespace().collect();
-    let after = |prefix: &str| -> Vec<&str> {
-        (code.match_indices(prefix))
-            .map(|(at, _)| &code[at + prefix.len()..])
-            .collect()
+    let root = |prefix| {
+        heads(code, prefix)
+            .into_iter()
+            .any(|name| ROOT_SYNTAX.contains(&&*name))
     };
-    after("front::")
-        .into_iter()
-        .any(|rest| named(rest).contains(&"syntax"))
-        || (after("crate::").into_iter())
-            .any(|rest| named(rest).iter().any(|name| ROOT_SYNTAX.contains(name)))
-}
-
-/// The first segment of each path at the start of `rest`, inside a `{…}` group or alone.
-fn named(rest: &str) -> Vec<&str> {
-    match rest.strip_prefix('{') {
-        Some(group) => (group[..group.find('}').unwrap_or(group.len())].split([',', '{']))
-            .map(first_segment)
-            .collect(),
-        None => vec![first_segment(rest)],
-    }
-}
-
-fn first_segment(path: &str) -> &str {
-    let end = path.find(|c: char| !(c.is_alphanumeric() || c == '_'));
-    &path[..end.unwrap_or(path.len())]
+    heads(code, "front::").contains("syntax") || root("crate::") || root("arkade_compiler::")
 }
 
 fn syntax_readers(dir: &Path, found: &mut BTreeSet<String>) {
