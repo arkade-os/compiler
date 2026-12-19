@@ -113,6 +113,7 @@ statement_kind = _{
     let_binding |
     var_assign |
     require_stmt |
+    assume_stmt |
     function_call_stmt |
     variable_declaration
 }
@@ -160,12 +161,15 @@ require_stmt = {
     "require" ~ "(" ~ require_expression ~ ("," ~ string_literal)? ~ ","? ~ ")" ~ ";"
 }
 
+assume_keyword = @{ "assume" ~ !(ASCII_ALPHANUMERIC | "_") }
+assume_stmt = { assume_keyword ~ "(" ~ general_expression ~ ","? ~ ")" ~ ";" }
+
 require_expression = _{
     general_expression
 }
 
 function_call_stmt = {
-    identifier ~ ("." ~ identifier)? ~ call_args ~ ";"
+    !assume_keyword ~ identifier ~ ("." ~ identifier)? ~ call_args ~ ";"
 }
 
 variable_declaration = {

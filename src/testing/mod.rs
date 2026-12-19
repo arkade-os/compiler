@@ -1,9 +1,13 @@
-//! Runs the tests of a test artifact on a VM: each `@case`, or values a caller names.
-//! The VM is a trait, so the engine linked with the `engine` feature, a host's, and a fake one
-//! in a test all serve.
+//! Runs the tests of a test artifact on a VM: each `@case`, values a caller names, and generated
+//! ones. The VM is a trait, so the engine linked with the `engine` feature, a host's, and a
+//! fake one in a test all serve.
+
+mod fuzz;
 
 use std::collections::BTreeMap;
 use std::str;
+
+pub use fuzz::{Counterexample, Fuzz, Fuzzed};
 
 use crate::front::syntax::ast::{flatten_value, Path, TypeLeaf};
 use crate::language::types::TypeName;
@@ -42,6 +46,8 @@ pub struct Failure {
 pub enum Verdict {
     Passed,
     Failed,
+    /// The inputs broke an `assume`, so the run says nothing about the test.
+    Discarded,
 }
 
 /// How one run of a test went.
@@ -64,6 +70,7 @@ pub struct Location {
 
 /// One test of an artifact, instantiated on a VM.
 pub struct Runner<'a> {
+    artifact: &'a TestArtifact,
     test: &'a TestCase,
     leaves: Vec<TypeLeaf>,
     script: Box<dyn Script>,
@@ -85,6 +92,7 @@ impl<'a> Runner<'a> {
         }
         let script = vm.load(&test.arkade.asm, values)?;
         Ok(Runner {
+            artifact,
             test,
             leaves,
             script,
@@ -108,6 +116,7 @@ impl<'a> Runner<'a> {
             (test.checks.iter()).any(|check| check.at == at && check.message == *message)
         };
         let verdict = match (&test.fails, verify) {
+            (_, Some(at)) if test.assumes.contains(&at) => Verdict::Discarded,
             (None, _) if failure.is_none() => Verdict::Passed,
             (Some(message), Some(at)) if expected(message, at) => Verdict::Passed,
             _ => Verdict::Failed,
@@ -171,38 +180,45 @@ pub struct Run {
 pub struct Report {
     pub test: String,
     pub runs: Vec<Run>,
+    /// Its generated inputs, when asked for and the test has inputs.
+    pub fuzzed: Option<Result<Fuzzed, String>>,
 }
 
 /// Runs every test of `artifact`, in order: each of its cases, or the test once when it has
-/// none, with `values` filling the constructor placeholders and the inputs no case gives.
+/// none, with `values` filling the constructor placeholders and the inputs no case gives. With
+/// `fuzz`, a test with inputs also runs with generated ones, in place of the run without a case.
 pub fn run_tests(
     vm: &dyn Vm,
     artifact: &TestArtifact,
     values: &BTreeMap<String, Vec<u8>>,
+    fuzz: Option<Fuzz>,
 ) -> Vec<Report> {
     let report = |test: &TestCase| {
-        let mut runs = Vec::new();
+        let (mut runs, mut fuzzed) = (Vec::new(), None);
         match Runner::new(vm, artifact, test, values) {
             Err(reason) => runs.push(Run {
                 case: None,
                 outcome: Err(reason),
             }),
             Ok(runner) => {
+                let fuzz = fuzz.filter(|_| !runner.leaves().is_empty());
                 runs.extend((0..test.cases.len()).map(|case| Run {
                     case: Some(case),
                     outcome: runner.case(case),
                 }));
-                if runs.is_empty() {
+                if runs.is_empty() && fuzz.is_none() {
                     runs.push(Run {
                         case: None,
                         outcome: runner.named(values),
                     });
                 }
+                fuzzed = fuzz.map(|fuzz| runner.fuzz(fuzz));
             }
         }
         Report {
             test: test.name.clone(),
             runs,
+            fuzzed,
         }
     };
     artifact.tests.iter().map(report).collect()

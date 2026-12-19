@@ -114,6 +114,8 @@ pub(crate) enum Stmt {
     Require {
         condition: ExprId,
         message: Option<String>,
+        /// Written `assume(...)`.
+        assume: bool,
     },
     Declare {
         local: LocalId,

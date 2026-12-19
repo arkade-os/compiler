@@ -63,6 +63,7 @@ pub(crate) enum ValidationError {
     FailsArguments,
     FailsRepeated,
     CasePlacement,
+    AssumePlacement,
     FailsTarget {
         message: String,
     },
@@ -599,6 +600,9 @@ impl fmt::Display for ValidationError {
                  the message \"{message}\""
             ),
             ValidationError::CasePlacement => f.write_str("@case applies only to a test function"),
+            ValidationError::AssumePlacement => {
+                f.write_str("assume applies only in a test function")
+            }
             ValidationError::UnknownAttribute { name } => write!(
                 f,
                 "unknown attribute '@{name}'; expected @allow, @warn, @deny, @expect, @fails or \

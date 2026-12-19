@@ -48,6 +48,17 @@ struct Args {
     #[arg(long, requires = "tests", conflicts_with_all = ["output", "out_dir"])]
     run: bool,
 
+    /// With --run, also run each test that takes inputs with this many generated ones; a
+    /// failing input is printed as the `@case` that repeats it
+    #[cfg(feature = "engine")]
+    #[arg(long, value_name = "N", requires = "run")]
+    fuzz: Option<u32>,
+
+    /// With --fuzz, the seed of the generated inputs, to repeat a run; random when omitted
+    #[cfg(feature = "engine")]
+    #[arg(long, value_name = "SEED", requires = "fuzz")]
+    seed: Option<u64>,
+
     /// Disable constant folding, static branch removal, and assembly optimizations
     #[arg(long)]
     no_optimize: bool,
@@ -206,7 +217,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             };
             #[cfg(feature = "engine")]
             if args.run {
-                process::exit(run_tests(&output));
+                let fuzz = args.fuzz.map(|rounds| testing::Fuzz {
+                    rounds,
+                    seed: args
+                        .seed
+                        .unwrap_or_else(|| u64::from(process::id()) ^ now()),
+                });
+                process::exit(run_tests(&output, fuzz));
             }
             let file = format!("{}.tests.json", output.name);
             let artifact = serde_json::to_string_pretty(&output)?;
@@ -369,10 +386,19 @@ fn shown(file: &str) -> String {
         .to_string()
 }
 
+#[cfg(feature = "engine")]
+fn now() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH);
+    elapsed.map_or(0, |elapsed| {
+        elapsed.as_secs() ^ u64::from(elapsed.subsec_nanos())
+    })
+}
+
 /// Runs every test, each case of one that has cases, prints one line per run and returns the
 /// exit status. A test left with an input or placeholder to fill is skipped.
 #[cfg(feature = "engine")]
-fn run_tests(artifact: &TestArtifact) -> i32 {
+fn run_tests(artifact: &TestArtifact, fuzz: Option<testing::Fuzz>) -> i32 {
     use testing::{Outcome, Verdict};
     let (mut passed, mut failed, mut skipped) = (0, 0, 0);
     println!(
@@ -386,6 +412,9 @@ fn run_tests(artifact: &TestArtifact) -> i32 {
         }
         let error = outcome.failure.as_ref().map(|failure| &failure.message);
         match (fails, error) {
+            (_, _) if outcome.verdict == Verdict::Discarded => {
+                println!("  the inputs break an assume")
+            }
             (Some(message), Some(error)) => {
                 println!("  expected to fail at \"{message}\", failed with: {error}")
             }
@@ -393,7 +422,7 @@ fn run_tests(artifact: &TestArtifact) -> i32 {
             (None, error) => println!("  {}", error.map_or("", |error| error)),
         }
     };
-    let reports = testing::run_tests(&testing::Engine, artifact, &Default::default());
+    let reports = testing::run_tests(&testing::Engine, artifact, &Default::default(), fuzz);
     for (test, report) in artifact.tests.iter().zip(reports) {
         for run in report.runs {
             let name = match run.case {
@@ -415,6 +444,33 @@ fn run_tests(artifact: &TestArtifact) -> i32 {
                     println!("test {name} ... skipped ({reason})");
                 }
             }
+        }
+        let (name, seed) = (&test.name, fuzz.map_or(0, |fuzz| fuzz.seed));
+        match report.fuzzed {
+            None => {}
+            Some(Err(reason)) => {
+                skipped += 1;
+                println!("test {name} (fuzz) ... skipped ({reason})");
+            }
+            Some(Ok(fuzzed)) => match fuzzed.failure {
+                Some(failure) => {
+                    failed += 1;
+                    println!("test {name} (fuzz) ... FAILED");
+                    println!("  {}", failure.source);
+                    explain(&test.fails, &failure.outcome);
+                    println!("  input {} of --seed {seed}", fuzzed.runs);
+                }
+                None if fuzzed.runs == 0 => {
+                    failed += 1;
+                    println!("test {name} (fuzz) ... FAILED");
+                    println!("  all {} inputs broke an assume", fuzzed.discarded);
+                }
+                None => {
+                    passed += 1;
+                    let (runs, discarded) = (fuzzed.runs, fuzzed.discarded);
+                    println!("test {name} (fuzz: {runs} inputs, {discarded} discarded) ... ok");
+                }
+            },
         }
     }
     let result = if failed == 0 { "ok" } else { "FAILED" };

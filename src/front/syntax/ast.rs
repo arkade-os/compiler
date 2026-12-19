@@ -280,6 +280,8 @@ pub enum Statement {
     Return(Option<Expression>),
     /// require(expr, "message"); aborts unless the bool `expr` holds.
     Require(Expression),
+    /// assume(expr); in a test: a run whose inputs break `expr` is discarded, not failed.
+    Assume(Expression),
     /// type name; — no value or stack slot until assignment.
     Declaration {
         name: String,

@@ -914,6 +914,10 @@ fn parse_statement(function_name: &str, pair: Pair<Rule>) -> Result<Vec<LocatedS
 
             Statement::Require(condition)
         }
+        Rule::assume_stmt => {
+            let condition = pair.into_inner().nth(1).ok_or(missing("condition"))?;
+            Statement::Assume(expr::parse_expression(condition)?)
+        }
         Rule::let_binding => {
             let mut inner = pair.into_inner();
             let name = inner
@@ -1672,6 +1676,26 @@ mod tests {
         ));
         assert_eq!(attributes[0].name, "case");
         assert!(parse("library L { @allow(1, \"why\") function f() int { return 1; } }").is_err());
+    }
+
+    #[test]
+    fn assume_is_a_statement_only_when_called_bare() {
+        let source = r#"library L {
+    test function t(int assume, int x) {
+        assume(x > assume,);
+        assume = 1;
+        require(assumed(assume) == x);
+    }
+}"#;
+        let statements = &parse(source).unwrap().functions[0].statements;
+        assert!(matches!(statements[0].statement, Statement::Assume(_)));
+        assert!(matches!(
+            statements[1].statement,
+            Statement::VarAssign { .. }
+        ));
+        assert!(matches!(statements[2].statement, Statement::Require(_)));
+        assert!(parse("library L { test function t() { assume(); } }").is_err());
+        assert!(parse("library L { test function t() { assume(true, \"m\"); } }").is_err());
     }
 
     #[test]

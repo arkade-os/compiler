@@ -161,6 +161,12 @@ impl<'a> Lowerer<'a> {
             Statement::Require(condition) => Stmt::Require {
                 condition: self.expr(condition),
                 message: located.message.clone(),
+                assume: false,
+            },
+            Statement::Assume(condition) => Stmt::Require {
+                condition: self.expr(condition),
+                message: None,
+                assume: true,
             },
             Statement::Declaration {
                 name,

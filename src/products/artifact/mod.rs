@@ -254,6 +254,10 @@ pub struct TestCase {
     pub arkade: ArkadeScript,
     /// The `OP_VERIFY` of each `require` with a message, in assembly order.
     pub checks: Vec<TestCheck>,
+    /// The `OP_VERIFY` of each `assume`, by its index in `asm`: a run that fails there is
+    /// discarded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assumes: Vec<usize>,
     /// The statement, in any file of `source`, each run of `asm` tokens comes from.
     #[serde(rename = "sourceMap")]
     pub source_map: Vec<TestSourceRange>,

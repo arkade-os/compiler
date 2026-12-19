@@ -66,9 +66,10 @@ Files that fail validation still get symbols. On the returned `Symbols`, `defini
 
 | Item | Does |
 |---|---|
-| `run_tests(&vm, &artifact, &values)` | Runs every test: each `@case`, or the test once with the inputs `values` names. Returns a `Report` for each test |
-| `Runner::new(&vm, &artifact, test, &values)` | One test instantiated with `values` filling its constructor placeholders; `run(inputs)`, `case(index)` and `named(&values)` run it, and `leaves()` lists its inputs expanded to scalars |
-| `Outcome` | A run's `verdict` (`Passed` or `Failed`), the VM's `failure`, and the `location` of the statement it failed in |
+| `run_tests(&vm, &artifact, &values, fuzz)` | Runs every test: each `@case`, or the test once with the inputs `values` names, and with `Some(Fuzz { rounds, seed })` each test that takes inputs with generated ones. Returns a `Report` for each test |
+| `Runner::new(&vm, &artifact, test, &values)` | One test instantiated with `values` filling its constructor placeholders; `run(inputs)`, `case(index)`, `named(&values)` and `fuzz(fuzz)` run it, and `leaves()` lists its inputs expanded to scalars |
+| `Outcome` | A run's `verdict` (`Passed`, `Failed`, or `Discarded` when the inputs broke an `assume`), the VM's `failure`, and the `location` of the statement it failed in |
+| `Fuzzed` | How many generated inputs ran and how many were discarded, and the first failing one, shrunk, as the `@case(...)` source that repeats it |
 
 ## WASM
 

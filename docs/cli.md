@@ -34,6 +34,8 @@ arkadec vault.t.ark --tests --run        # runs them on the operator's VM (built
 | `--report` | Prints each Arkade Script's bytes, stack peak and opcode execution counts; see [Script report](#script-report) |
 | `--tests` | Writes the [test artifact](artifact.md#test-artifact) with the file's [unit tests](language/testing.md), `<ContractName>.tests.json`, instead of the artifact; see [Tests](#tests) |
 | `--run` | With `--tests`, runs each test on the operator's VM instead of writing the artifact; see [Tests](#tests) |
+| `--fuzz <n>` | With `--run`, also runs each test that takes inputs with `n` generated sets of them; see [Tests](#tests) |
+| `--seed <seed>` | With `--fuzz`, the seed the inputs are generated from; random when omitted |
 | `--allow`, `--warn`, `--deny <lint>` | Set lint levels; see [Lints](lints.md#from-the-command-line) |
 | `--explain [<id>]` | Prints what a lint or an error code (`unknown-name`, `unknown-function`) reports, why it matters and how to fix it; with no id, lists every lint, with its category and default level, and every error code |
 | `--builtins` | Prints every builtin and `tx`/`this` member, with its signature and docs, as JSON |
@@ -63,7 +65,8 @@ A contract that uses `new Child(...)` pins the child's `codeHash` in its `contra
 - For a concrete contract the same file also contains the regular spend groups in `functions`, including a source map for each Arkade Script. Test scripts always compile unoptimized. `--no-optimize` applies to the spend groups and to contracts instantiated by either the spend groups or the tests. `--out-dir` writes those child artifacts beside `<ContractName>.tests.json`. Write test outputs to a directory of their own when a production build there used other options, since a child of the same name is overwritten.
 - It takes `--include-path` and the lint flags, and cannot be combined with `--check`, `--debug` or `--report`. `--check` checks a file's tests as source but does not compile their scripts, so only `--tests` reports what code generation finds in them.
 - A test contract compiles only with `--tests`; without it, compiling one is an error that names the flag.
-- `--run`, in an `arkadec` built with `--features engine` (which needs Go), runs each test on the emulator's VM linked into the binary and exits with status 1 when one fails. A test with [cases](language/testing.md#cases) runs once for each, reported as `name[0] (values)`. A test left with inputs or constructor placeholders to fill is skipped.
+- `--run`, in an `arkadec` built with `--features engine` (which needs Go), runs each test on the emulator's VM linked into the binary and exits with status 1 when one fails. A test with [cases](language/testing.md#cases) runs once for each, reported as `name[0] (values)`. A test left with inputs or constructor placeholders to fill is skipped, unless `--fuzz` gives it inputs.
+- `--fuzz <n>` runs each test that takes inputs with `n` generated sets of them that meet its [`assume`s](language/testing.md#assumptions), after its cases, reported as `name (fuzz: 100 inputs, 12 discarded)`. Integers favor zero, the edges of 32 and 64 bits and small magnitudes, and reach 127 bits; a `pubkey` is one of eight valid keys, and the other byte types are random or all zeros. The first failing set is shrunk toward zeros and printed as the `@case(...)` line that repeats it, with the seed. A test fails when every set breaks an `assume`, and is skipped when an input has a type with no generator, such as `AssetGroup`. The same `--seed` generates the same inputs for a test of the same name.
 
 ## Packages
 
