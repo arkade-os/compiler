@@ -253,10 +253,22 @@ fn the_syntax_scan_sees_every_import_form() {
         "use crate::{diagnostics::Span, parser};",
         "use crate::Contract;",
         "use crate::front::{syntax::ast, Program};",
+        "use crate::{diagnostics::{Span}, ast::Contract};",
+        "use arkade_compiler::ast::Contract;",
+        "use arkade_compiler::{diagnostics::Span, Contract};",
+        "let q = '\"'; use crate::ast::Contract;",
     ] {
         assert!(reads_syntax(&code(reader)), "{reader}");
     }
-    assert!(!reads_syntax(&code("use crate::front::Program;")));
+    for other in [
+        "use crate::front::Program;",
+        "/* use crate::ast::Contract; */",
+        "let path = 1; // use crate::ast::Contract;",
+        "const S: &str = \"crate::ast::Contract\";",
+        "const S: &str = r#\"a \"crate::ast::Contract\" b\"#;",
+    ] {
+        assert!(!reads_syntax(&code(other)), "{other}");
+    }
     let after_tests = "#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n\nuse crate::ast::Contract;\n";
     assert!(reads_syntax(&code(after_tests)));
     let brace_in_string = "#[cfg(test)]\nmod tests {\n    const S: &str = \"c {\n}\";\n    use crate::ast::Contract;\n}\n";
