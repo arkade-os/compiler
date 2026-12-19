@@ -3,6 +3,8 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
+use syn::punctuated::Punctuated;
+use syn::visit::{self, Visit};
 
 /// Each top-level module's layer, from the bottom.
 const LAYERS: &[(&str, usize)] = &[
@@ -27,127 +29,82 @@ fn layer(module: &str) -> usize {
     found.expect("every module is in LAYERS").1
 }
 
-/// `source` without comments and inline test modules. A test module runs to the next line that
-/// starts an item, not to the first `}` alone on a line, which a test's source string may hold.
-fn code(source: &str) -> String {
-    const ITEMS: &[&str] = &[
-        "pub",
-        "fn ",
-        "use ",
-        "impl",
-        "struct ",
-        "enum ",
-        "const ",
-        "static ",
-        "mod ",
-        "type ",
-        "trait ",
-        "#[",
-        "macro_rules!",
-    ];
-    let mut kept = Vec::new();
-    let mut in_tests = false;
-    let mut lines = source.lines().peekable();
-    while let Some(line) = lines.next() {
-        let next = lines.peek().copied().unwrap_or_default();
-        if ITEMS.iter().any(|item| line.starts_with(item)) {
-            in_tests = false;
-        }
-        if line.trim() == "#[cfg(test)]" && next.starts_with("mod ") && next.ends_with('{') {
-            in_tests = true;
-            lines.next();
-        } else if !in_tests && !line.trim_start().starts_with("//") {
-            kept.push(line);
-        }
-    }
-    without_literals(&kept.join("\n"))
+/// Every path `source` names, in `use` trees and in code, outside `#[cfg(test)]` items.
+fn paths(source: &str) -> Vec<Vec<String>> {
+    let file = syn::parse_file(source).expect("source parses");
+    let mut paths = Paths(Vec::new());
+    paths.visit_file(&file);
+    paths.0
 }
 
-/// `code` without comments and with each string literal emptied; a `'"'` stays a char.
-fn without_literals(code: &str) -> String {
-    let mut out = String::new();
-    let mut rest = code;
-    while let Some(c) = rest.chars().next() {
-        let skip_to = |rest: &str, start: usize, end: &str| {
-            rest[start..]
-                .find(end)
-                .map_or(rest.len(), |i| start + i + end.len())
-        };
-        let skipped = if rest.starts_with("//") {
-            rest.find('\n').unwrap_or(rest.len())
-        } else if rest.starts_with("/*") {
-            skip_to(rest, 2, "*/")
-        } else if rest.starts_with("'\"'") {
-            3
-        } else if let Some(hashes) = rest
-            .strip_prefix('r')
-            .map(|r| r.len() - r.trim_start_matches('#').len())
-            .filter(|&n| rest[1 + n..].starts_with('"'))
-        {
-            out.push_str("\"\"");
-            skip_to(rest, 2 + hashes, &format!("\"{}", "#".repeat(hashes)))
-        } else if c == '"' {
-            let mut end = 1;
-            let mut escaped = false;
-            for (i, c) in rest[1..].char_indices() {
-                end = 1 + i + c.len_utf8();
-                match c {
-                    '"' if !escaped => break,
-                    '\\' => escaped = !escaped,
-                    _ => escaped = false,
-                }
-            }
-            out.push_str("\"\"");
-            end
-        } else {
-            out.push(c);
-            c.len_utf8()
-        };
-        rest = &rest[skipped.min(rest.len())..];
-    }
-    out
+struct Paths(Vec<Vec<String>>);
+
+fn tests_only(attrs: &[syn::Attribute]) -> bool {
+    let test = |attr: &syn::Attribute| attr.parse_args::<syn::Ident>().is_ok_and(|i| i == "test");
+    attrs
+        .iter()
+        .any(|attr| attr.path().is_ident("cfg") && test(attr))
 }
 
-/// The top-level modules `source` names through `crate::`, outside comments and tests.
+impl Visit<'_> for Paths {
+    fn visit_item_mod(&mut self, item: &syn::ItemMod) {
+        if !tests_only(&item.attrs) {
+            visit::visit_item_mod(self, item);
+        }
+    }
+
+    fn visit_item_fn(&mut self, item: &syn::ItemFn) {
+        if !tests_only(&item.attrs) {
+            visit::visit_item_fn(self, item);
+        }
+    }
+
+    fn visit_item_use(&mut self, item: &syn::ItemUse) {
+        if !tests_only(&item.attrs) {
+            expand(&item.tree, &mut Vec::new(), &mut self.0);
+        }
+    }
+
+    fn visit_path(&mut self, path: &syn::Path) {
+        let segments = path.segments.iter().map(|s| s.ident.to_string());
+        self.0.push(segments.collect());
+        visit::visit_path(self, path);
+    }
+
+    /// Macro arguments are opaque tokens; those of `format!`, `assert!` and the like parse as
+    /// expressions.
+    fn visit_macro(&mut self, mac: &syn::Macro) {
+        let parser = Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
+        if let Ok(args) = mac.parse_body_with(parser) {
+            args.iter().for_each(|arg| self.visit_expr(arg));
+        }
+    }
+}
+
+/// Each path a `use` tree names, ending in the imported item.
+fn expand(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+    let with = |prefix: &[String], last: &syn::Ident| [prefix, &[last.to_string()]].concat();
+    match tree {
+        syn::UseTree::Path(path) => {
+            prefix.push(path.ident.to_string());
+            expand(&path.tree, prefix, out);
+            prefix.pop();
+        }
+        syn::UseTree::Name(name) => out.push(with(prefix, &name.ident)),
+        syn::UseTree::Rename(rename) => out.push(with(prefix, &rename.ident)),
+        syn::UseTree::Glob(_) => out.push(prefix.clone()),
+        syn::UseTree::Group(group) => {
+            (group.items.iter()).for_each(|tree| expand(tree, prefix, out))
+        }
+    }
+}
+
+/// The top-level modules `source` names through `crate::`, outside tests.
 fn imported(source: &str) -> BTreeSet<String> {
-    let mut modules = heads(&code(source), "crate::");
-    modules.remove("self");
-    modules
-}
-
-/// The first segment of each path after `prefix` in `code`, alone or in a `{…}` group.
-fn heads(code: &str, prefix: &str) -> BTreeSet<String> {
-    let mut modules = BTreeSet::new();
-    for (at, _) in code.match_indices(prefix) {
-        let rest = code[at + prefix.len()..].trim_start();
-        let Some(group) = rest.strip_prefix('{') else {
-            modules.insert(identifier(rest));
-            continue;
-        };
-        let mut depth = 1;
-        let mut starts = true;
-        for (i, c) in group.char_indices() {
-            match c {
-                '{' => depth += 1,
-                '}' if depth == 1 => break,
-                '}' => depth -= 1,
-                ',' if depth == 1 => starts = true,
-                c if c.is_whitespace() => {}
-                _ if starts && depth == 1 => {
-                    modules.insert(identifier(&group[i..]));
-                    starts = false;
-                }
-                _ => {}
-            }
-        }
-    }
-    modules.remove("");
-    modules
-}
-
-fn identifier(text: &str) -> String {
-    let end = text.find(|c: char| !(c.is_alphanumeric() || c == '_'));
-    text[..end.unwrap_or(text.len())].to_string()
+    let after_crate =
+        |path: Vec<String>| (path.len() > 1 && path[0] == "crate").then(|| path[1].clone());
+    let modules = paths(source).into_iter().filter_map(after_crate);
+    modules.filter(|module| module != "self").collect()
 }
 
 fn edges(dir: &Path, module: Option<&str>, found: &mut BTreeSet<(String, String)>) {
@@ -179,16 +136,19 @@ fn owner_of(name: &str, facade: &str) -> String {
     if LAYERS.iter().any(|(module, _)| *module == name) {
         return name.to_string();
     }
-    let uses = facade
-        .split(';')
-        .filter_map(|s| s.trim().strip_prefix("pub use "));
-    let names = |items: &str| {
-        items
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .any(|n| n == name)
-    };
-    let found = uses.filter(|items| names(items)).map(identifier).next();
-    found.unwrap_or_else(|| "lib".to_string())
+    let file = syn::parse_file(facade).expect("lib.rs parses");
+    let mut exported = Vec::new();
+    for item in file.items {
+        if let syn::Item::Use(item) = item {
+            if matches!(item.vis, syn::Visibility::Public(_)) {
+                expand(&item.tree, &mut Vec::new(), &mut exported);
+            }
+        }
+    }
+    let found = exported
+        .into_iter()
+        .find(|path| path.last().is_some_and(|last| last == name));
+    found.map_or_else(|| "lib".to_string(), |path| path[0].clone())
 }
 
 #[test]
@@ -231,14 +191,13 @@ const ROOT_SYNTAX: &[&str] = &[
     "StructDefinition",
 ];
 
-/// Whether `code` names `front::syntax` or the crate root's re-export of it.
-fn reads_syntax(code: &str) -> bool {
-    let root = |prefix| {
-        heads(code, prefix)
-            .into_iter()
-            .any(|name| ROOT_SYNTAX.contains(&&*name))
-    };
-    heads(code, "front::").contains("syntax") || root("crate::") || root("arkade_compiler::")
+/// Whether `source` names `front::syntax` or the crate root's re-export of it.
+fn reads_syntax(source: &str) -> bool {
+    paths(source).iter().any(|path| {
+        let root = path.len() > 1 && ["crate", "arkade_compiler"].contains(&path[0].as_str());
+        root && ROOT_SYNTAX.contains(&path[1].as_str())
+            || path.windows(2).any(|pair| pair == ["front", "syntax"])
+    })
 }
 
 fn syntax_readers(dir: &Path, found: &mut BTreeSet<String>) {
@@ -251,7 +210,7 @@ fn syntax_readers(dir: &Path, found: &mut BTreeSet<String>) {
             syntax_readers(&path, found);
         } else if path.extension().is_some_and(|e| e == "rs") {
             let source = fs::read_to_string(&path).expect("source file");
-            if reads_syntax(&code(&source)) {
+            if reads_syntax(&source) {
                 found.insert(path.to_string_lossy().replace('\\', "/"));
             }
         }
@@ -286,21 +245,21 @@ fn the_syntax_scan_sees_every_import_form() {
         "use crate::{diagnostics::{Span}, ast::Contract};",
         "use arkade_compiler::ast::Contract;",
         "use arkade_compiler::{diagnostics::Span, Contract};",
-        "let q = '\"'; use crate::ast::Contract;",
+        "const Q: char = '\"'; use crate::ast::Contract;",
     ] {
-        assert!(reads_syntax(&code(reader)), "{reader}");
+        assert!(reads_syntax(reader), "{reader}");
     }
     for other in [
         "use crate::front::Program;",
         "/* use crate::ast::Contract; */",
-        "let path = 1; // use crate::ast::Contract;",
+        "const P: u8 = 1; // use crate::ast::Contract;",
         "const S: &str = \"crate::ast::Contract\";",
         "const S: &str = r#\"a \"crate::ast::Contract\" b\"#;",
     ] {
-        assert!(!reads_syntax(&code(other)), "{other}");
+        assert!(!reads_syntax(other), "{other}");
     }
     let after_tests = "#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n\nuse crate::ast::Contract;\n";
-    assert!(reads_syntax(&code(after_tests)));
+    assert!(reads_syntax(after_tests));
     let brace_in_string = "#[cfg(test)]\nmod tests {\n    const S: &str = \"c {\n}\";\n    use crate::ast::Contract;\n}\n";
-    assert!(!reads_syntax(&code(brace_in_string)));
+    assert!(!reads_syntax(brace_in_string));
 }
