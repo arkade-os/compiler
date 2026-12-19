@@ -572,10 +572,13 @@ pub(crate) fn build_ast(pairs: Pairs<Rule>) -> Result<Contract, Error> {
 
 fn parse_attribute(pair: Pair<Rule>) -> Result<Attribute> {
     let span = pair.as_span().into();
-    let mut inner = pair.into_inner();
+    let mut inner = pair.into_inner().peekable();
     let name = inner.next().ok_or(ParseError::Missing {
         part: "attribute name",
     })?;
+    let values = inner.next_if(|arg| arg.as_rule() == Rule::constructor_args);
+    let values = values.map(expr::parse_constructor_args).transpose()?;
+    let values = values.into_iter().flatten().map(AttributeArg::Value);
     let args = inner
         .map(|arg| {
             let span = arg.as_span().into();
@@ -586,7 +589,8 @@ fn parse_attribute(pair: Pair<Rule>) -> Result<Attribute> {
                 _ => AttributeArg::Name(arg.as_str().to_string(), span),
             })
         })
-        .collect::<Result<_>>()?;
+        .collect::<Result<Vec<_>>>()?;
+    let args = values.chain(args).collect();
     Ok(Attribute {
         name: name.as_str().to_string(),
         name_span: name.as_span().into(),
@@ -1644,6 +1648,30 @@ mod tests {
             let error = parse(&source).unwrap_err().to_string();
             assert!(error.contains(expected), "{statement}: {error}");
         }
+    }
+
+    #[test]
+    fn case_takes_values_and_other_attributes_take_names() {
+        let source = r#"library L {
+    @case([1, -2], Pair { low: 3, high: N })
+    @fails("m")
+    @cases(some-lint, "why")
+    test function t(int[2] xs, Pair pair) { require(xs[0] < pair.low, "m"); }
+}"#;
+        let attributes = &parse(source).unwrap().functions[0].attributes;
+        assert!(matches!(
+            &attributes[0].args[..],
+            [AttributeArg::Value(_), AttributeArg::Value(_)]
+        ));
+        assert!(matches!(&attributes[1].args[..], [AttributeArg::Text(..)]));
+        // A name that only starts with `case` takes names, as any other attribute.
+        assert_eq!(attributes[2].name, "cases");
+        assert!(matches!(
+            &attributes[2].args[..],
+            [AttributeArg::Name(..), AttributeArg::Text(..)]
+        ));
+        assert_eq!(attributes[0].name, "case");
+        assert!(parse("library L { @allow(1, \"why\") function f() int { return 1; } }").is_err());
     }
 
     #[test]

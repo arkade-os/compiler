@@ -107,9 +107,12 @@ pub(crate) fn check(
     body::check(program, file, &mut issues);
     assets::check(program, file, &mut issues);
     let own = |def: &&program::DefId| program.defs[**def].file == file;
-    let on_tests: HashSet<Span> = (program.fails.iter().filter(|(def, _)| own(def)))
-        .flat_map(|(_, attributes)| attributes.iter().map(|attribute| attribute.span))
-        .collect();
+    let fails = (program.fails.iter().filter(|(def, _)| own(def)))
+        .flat_map(|(_, attributes)| attributes.iter().map(|attribute| attribute.span));
+    let cases = (program.cases.iter())
+        .filter(|(def, _)| own(def) && program.tests.contains(def))
+        .flat_map(|(_, cases)| cases.iter().map(|case| case.span));
+    let on_tests: HashSet<Span> = fails.chain(cases).collect();
     for (_, attributes) in &program.files[file].attributes {
         for attribute in attributes {
             let on_test = on_tests.contains(&attribute.span);

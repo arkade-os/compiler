@@ -111,33 +111,37 @@ pub(crate) enum InheritanceError {
         name: String,
         owner: String,
     },
+    CaseValueCount {
+        expected: usize,
+        actual: usize,
+    },
     BaseArgumentCount {
         base: String,
         expected: usize,
         actual: usize,
     },
     BaseArgumentNotBindable {
-        base: String,
+        binder: Binder,
         parameter: String,
     },
     BaseArgumentNotConstant {
-        base: String,
+        binder: Binder,
         parameter: String,
     },
     BaseArgumentType {
-        base: String,
+        binder: Binder,
         parameter: String,
         expected: String,
         actual: String,
     },
     BaseArgumentField {
-        base: String,
+        binder: Binder,
         parameter: String,
         field: String,
         problem: FieldProblem,
     },
     BaseArgumentGidx {
-        base: String,
+        binder: Binder,
         parameter: String,
         value: String,
     },
@@ -320,23 +324,29 @@ impl fmt::Display for InheritanceError {
                 f,
                 "base '{base}' expects {expected} arguments, got {actual}"
             ),
-            InheritanceError::BaseArgumentNotBindable { base, parameter } => write!(
+            InheritanceError::CaseValueCount { expected, actual } => {
+                write!(f, "@case gives {actual} values to {expected} parameters")
+            }
+            InheritanceError::BaseArgumentNotBindable { binder, parameter } => write!(
                 f,
-                "base '{base}' argument '{parameter}' must be a constructor parameter, a \
-                 constant or a literal"
+                "{binder} '{parameter}' must be a constructor parameter, a constant or a literal"
             ),
-            InheritanceError::BaseArgumentNotConstant { base, parameter } => write!(
-                f,
-                "base '{base}' argument '{parameter}' must be a constant or a literal; only a \
-                 whole argument can be a constructor parameter"
-            ),
+            InheritanceError::BaseArgumentNotConstant { binder, parameter } => {
+                write!(f, "{binder} '{parameter}' must be a constant or a literal")?;
+                match binder {
+                    Binder::Base(_) => {
+                        f.write_str("; only a whole argument can be a constructor parameter")
+                    }
+                    Binder::Case => Ok(()),
+                }
+            }
             InheritanceError::BaseArgumentField {
-                base,
+                binder,
                 parameter,
                 field,
                 problem,
             } => {
-                write!(f, "base '{base}' argument '{parameter}' ")?;
+                write!(f, "{binder} '{parameter}' ")?;
                 match problem {
                     FieldProblem::Unknown => write!(f, "has no field '{field}'"),
                     FieldProblem::Repeated => write!(f, "sets the field '{field}' twice"),
@@ -344,23 +354,19 @@ impl fmt::Display for InheritanceError {
                 }
             }
             InheritanceError::BaseArgumentGidx {
-                base,
+                binder,
                 parameter,
                 value,
             } => write!(
                 f,
-                "base '{base}' argument '{parameter}' is {value}, out of the asset id gidx range \
-                 0 to 65535"
+                "{binder} '{parameter}' is {value}, out of the asset id gidx range 0 to 65535"
             ),
             InheritanceError::BaseArgumentType {
-                base,
+                binder,
                 parameter,
                 expected,
                 actual,
-            } => write!(
-                f,
-                "base '{base}' argument '{parameter}' expects {expected}, got {actual}"
-            ),
+            } => write!(f, "{binder} '{parameter}' expects {expected}, got {actual}"),
             InheritanceError::BaseBoundTwice { base } => {
                 write!(f, "base '{base}' is bound more than once")
             }
@@ -982,9 +988,9 @@ fn arguments(
                 Expr::ArrayLiteral(_) | Expr::StructLiteral { .. }
             );
             let error = if !literal && program.argument(body).is_none() {
-                let base = base.name.clone();
+                let binder = Binder::Base(base.name.clone());
                 let parameter = name;
-                let error = InheritanceError::BaseArgumentNotBindable { base, parameter };
+                let error = InheritanceError::BaseArgumentNotBindable { binder, parameter };
                 Some((value, error.into()))
             } else {
                 let ty = program.def_ty(parameter);
@@ -992,7 +998,7 @@ fn arguments(
                 let argument = Argument {
                     program,
                     file,
-                    base: &base.name,
+                    binder: Binder::Base(base.name.clone()),
                     body,
                     types: typeck::value(program, body),
                 };
@@ -1035,11 +1041,77 @@ fn arguments(
     Ok(())
 }
 
+/// What gives a parameter its value: a base's argument or a test's `@case`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Binder {
+    Base(String),
+    Case,
+}
+
+impl fmt::Display for Binder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Binder::Base(base) => write!(f, "base '{base}' argument"),
+            Binder::Case => f.write_str("@case value"),
+        }
+    }
+}
+
+/// Check that each `@case` of `file`'s tests gives every parameter a constant or literal of its
+/// type.
+pub(super) fn cases(program: &Program, file: FileId) -> Result<(), LoadFailure> {
+    let Some(owner) = program.files[file].contract else {
+        return Ok(());
+    };
+    for test in program.children(owner, DefKind::Function) {
+        let cases = program
+            .cases
+            .get(&test)
+            .filter(|_| program.tests.contains(&test));
+        for case in cases.into_iter().flatten() {
+            let (function, function_map) = &program.bodies[&test];
+            if case.values.len() != function.params.len() {
+                let (expected, actual) = (function.params.len(), case.values.len());
+                let error = InheritanceError::CaseValueCount { expected, actual };
+                return Err(fail(error, case.span));
+            }
+            for ((body, map), &param) in case.values.iter().zip(&function.params) {
+                let Root::Value(value) = body.root else {
+                    continue;
+                };
+                let local = &function.locals[param];
+                let ty = local.ty.as_ref().map_or(Ty::Unknown, |ty| program.ty(ty));
+                let written = program.spelled(file, &function_map.types[&param], &ty);
+                let argument = Argument {
+                    program,
+                    file,
+                    binder: Binder::Case,
+                    body,
+                    types: typeck::value(program, body),
+                };
+                let path = ast::Path::new(local.name.clone());
+                let mismatch = argument.mismatch(value, &ty, &written, path);
+                let unknown = || {
+                    let part = program.literal(body, value).err()?;
+                    let parameter = local.name.clone();
+                    let binder = Binder::Case;
+                    let error = InheritanceError::BaseArgumentNotConstant { binder, parameter };
+                    Some((part, error.into()))
+                };
+                if let Some((at, error)) = mismatch.or_else(unknown) {
+                    return Err(fail(error, map.exprs[&at]));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// An argument of an `is` clause, in `file`, binding a parameter of `base`.
 struct Argument<'a> {
     program: &'a Program,
     file: FileId,
-    base: &'a str,
+    binder: Binder,
     body: &'a Body,
     types: Types,
 }
@@ -1056,7 +1128,7 @@ impl Argument<'_> {
         path: ast::Path,
     ) -> Option<(ExprId, Error)> {
         let program = self.program;
-        let base = self.base.to_string();
+        let binder = self.binder.clone();
         let error = |error: InheritanceError| Some((value, error.into()));
         match (&self.body.exprs[value], ty, written) {
             // The scope of an `is` clause is checked after it binds, so a name is checked here.
@@ -1095,7 +1167,7 @@ impl Argument<'_> {
             ) if named.as_ref().is_none_or(|named| program.ty(named) == *ty) => {
                 let declared = self.fields(ty);
                 let field_error = |field: &str, problem| InheritanceError::BaseArgumentField {
-                    base: base.clone(),
+                    binder: binder.clone(),
                     parameter: path.key(),
                     field: field.to_string(),
                     problem,
@@ -1132,7 +1204,7 @@ impl Argument<'_> {
                 gidx.map(|(gidx, value)| {
                     let parameter = path.field("gidx").key();
                     let error = InheritanceError::BaseArgumentGidx {
-                        base,
+                        binder,
                         parameter,
                         value,
                     };
@@ -1147,7 +1219,7 @@ impl Argument<'_> {
                 let untyped = matches!(node, Expr::StructLiteral { .. }) && !known;
                 if untyped || known && !expected.accepts(&actual) {
                     return error(InheritanceError::BaseArgumentType {
-                        base,
+                        binder,
                         parameter: path.key(),
                         expected: written.to_string(),
                         actual: match untyped {
@@ -1162,7 +1234,7 @@ impl Argument<'_> {
                 let constant = constants::evaluate_expr(program, &self.body.exprs, value).is_ok();
                 (!whole && !constant).then(|| {
                     let parameter = path.key();
-                    let error = InheritanceError::BaseArgumentNotConstant { base, parameter };
+                    let error = InheritanceError::BaseArgumentNotConstant { binder, parameter };
                     (value, error.into())
                 })
             }

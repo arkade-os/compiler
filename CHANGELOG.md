@@ -2,6 +2,10 @@
 
 All notable changes to the Arkade Compiler are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `arkade-compiler` and `@arkade-os/compiler` share one version.
 
+## [Unreleased]
+
+- `@case(value, ...)` on a `test function` gives its parameters one set of values, and a test takes any number of them. A value is written as a base's argument is: a literal, a constant or operators on them, and an array or struct literal of them for a parameter of that type, checked against the parameter's type and reported by its path. The test artifact lists them as `tests[].cases`, each leaf of each input as an `asm` push token, for a runner to run the test once for each. See [docs/language/testing.md](docs/language/testing.md#cases).
+
 ## [0.3.0] - 2026-12-18
 
 **Upgrading from 0.2.0**

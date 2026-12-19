@@ -1,4 +1,4 @@
-//! Whether each attribute is well formed: `@fails`, and the lint attributes, whose levels `lint`
+//! Whether each attribute is well formed: `@fails`, `@case`'s placement, and the lint attributes, whose levels `lint`
 //! applies.
 
 use super::ValidationError;
@@ -17,6 +17,9 @@ pub(crate) fn error(attribute: &Attribute, on_test: bool) -> Option<(ValidationE
             _ => ValidationError::FailsArguments,
         };
         return Some((error, attribute.span));
+    }
+    if attribute.name == "case" {
+        return (!on_test).then_some((ValidationError::CasePlacement, attribute.span));
     }
     let name = attribute.name.clone();
     let Some(kind) = Kind::from_name(&name) else {
