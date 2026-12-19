@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use arkade_compiler::artifact::{TestArtifact, TestCase};
-use arkade_compiler::testing::{run_tests, Engine, Outcome, Report, Runner, Verdict};
+use arkade_compiler::testing::{run_tests, Engine, Fuzz, Outcome, Report, Runner, Verdict};
 use arkade_compiler::{analyze_file, CompileOptions};
 
 fn artifact(file: &str) -> TestArtifact {
@@ -123,7 +123,7 @@ fn a_missing_value_is_refused_not_failed() {
 #[test]
 fn each_case_runs_with_its_own_values() {
     let vault_test = artifact("unit_vault.t.ark");
-    let reports = run_tests(&Engine, &vault_test, &BTreeMap::new());
+    let reports = run_tests(&Engine, &vault_test, &BTreeMap::new(), None);
     let passed = |name: &str| -> Vec<bool> {
         let runs = &report(&reports, name).runs;
         assert!(runs.iter().enumerate().all(|(i, run)| run.case == Some(i)));
@@ -142,4 +142,41 @@ fn each_case_runs_with_its_own_values() {
     let plain = &report(&reports, "ordered").runs;
     assert_eq!(plain.len(), 1);
     assert!(plain[0].case.is_none() && plain[0].outcome.is_err());
+}
+
+#[test]
+fn fuzzing_shrinks_a_failure_and_repeats_from_its_seed() {
+    let halves = artifact("unit_fuzz.ark");
+    let fuzz = Fuzz {
+        rounds: 100,
+        seed: 7,
+    };
+    let reports = run_tests(&Engine, &halves, &BTreeMap::new(), Some(fuzz));
+    let fuzzed = |name: &str| report(&reports, name).fuzzed.clone().unwrap().unwrap();
+
+    let within = fuzzed("half_is_within_one");
+    assert_eq!((within.runs, within.failure), (100, None));
+    assert!(within.discarded > 0);
+
+    let inexact = fuzzed("division_is_exact").failure.unwrap();
+    assert_eq!(inexact.source, "@case(Ratio { n: 1, d: 2 })");
+    assert_eq!(inexact.outcome.verdict, Verdict::Failed);
+    assert_eq!(inexact.outcome.location.unwrap().line, 21);
+
+    let nothing = fuzzed("nothing_satisfies");
+    assert_eq!((nothing.runs, nothing.failure), (0, None));
+
+    let case = &report(&reports, "a_case_can_break_an_assume").runs[0];
+    assert_eq!(case.outcome.clone().unwrap().verdict, Verdict::Discarded);
+
+    assert_eq!(
+        run_tests(&Engine, &halves, &BTreeMap::new(), Some(fuzz)),
+        reports
+    );
+    let other = Fuzz { seed: 8, ..fuzz };
+    let other = run_tests(&Engine, &halves, &BTreeMap::new(), Some(other));
+    assert_ne!(
+        report(&other, "half_is_within_one"),
+        report(&reports, "half_is_within_one")
+    );
 }

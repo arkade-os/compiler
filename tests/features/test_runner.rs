@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use arkade_compiler::artifact::TestArtifact;
-use arkade_compiler::testing::{run_tests, Failure, Report, Runner, Script, Verdict, Vm};
+use arkade_compiler::testing::{run_tests, Failure, Fuzz, Report, Runner, Script, Verdict, Vm};
 use arkade_compiler::{analyze, CompileOptions};
 
 const SOURCE: &str = r#"struct Pair { int x; bool on; }
@@ -67,6 +67,19 @@ impl Script for Fake {
     }
 }
 
+fn int(item: &[u8]) -> i128 {
+    let Some((&last, rest)) = item.split_last() else {
+        return 0;
+    };
+    let magnitude = (rest.iter().rev()).fold(i128::from(last & 0x7f), |n, &byte| {
+        n << 8 | i128::from(byte)
+    });
+    match last & 0x80 {
+        0 => magnitude,
+        _ => -magnitude,
+    }
+}
+
 fn report<'a>(reports: &'a [Report], name: &str) -> &'a Report {
     reports.iter().find(|report| report.test == name).unwrap()
 }
@@ -119,7 +132,7 @@ fn a_case_gives_each_leaf_its_item_first_leaf_on_top() {
         record.borrow_mut().push(inputs.to_vec());
         None
     }));
-    let reports = run_tests(&vm, &artifact, &BTreeMap::new());
+    let reports = run_tests(&vm, &artifact, &BTreeMap::new(), None);
 
     let shaped = report(&reports, "shaped");
     assert_eq!(shaped.runs[0].case, Some(0));
@@ -152,5 +165,64 @@ fn a_case_gives_each_leaf_its_item_first_leaf_on_top() {
     assert_eq!(
         names,
         ["pairs.0.x", "pairs.0.on", "pairs.1.x", "pairs.1.on", "tail"]
+    );
+}
+
+#[test]
+fn fuzzing_finds_shrinks_and_repeats_a_failure() {
+    let artifact = artifact();
+    let property = artifact
+        .tests
+        .iter()
+        .find(|test| test.name == "property")
+        .unwrap();
+    let (assume, odd) = (property.assumes[0], property.checks[1].at);
+    // `@fails("odd")` holds unless b is even: the smallest such input is (0, 2).
+    let vm = Fake(Rc::new(move |inputs| match inputs {
+        [_, b] if int(b) == 0 => Some((true, assume)),
+        [_, b] if int(b) % 2 != 0 => Some((true, odd)),
+        _ => None,
+    }));
+    let fuzz = Fuzz {
+        rounds: 50,
+        seed: 3,
+    };
+    let reports = run_tests(&vm, &artifact, &BTreeMap::new(), Some(fuzz));
+
+    let property = report(&reports, "property");
+    assert!(property.runs.is_empty());
+    let fuzzed = property.fuzzed.clone().unwrap().unwrap();
+    let failure = fuzzed.failure.unwrap();
+    assert_eq!(failure.source, "@case(0, 2)");
+    assert_eq!(failure.outcome.verdict, Verdict::Failed);
+
+    let shaped = report(&reports, "shaped");
+    assert_eq!(shaped.runs.len(), 1);
+    let fuzzed = shaped.fuzzed.clone().unwrap().unwrap();
+    assert_eq!(
+        (fuzzed.runs, fuzzed.discarded, fuzzed.failure),
+        (50, 0, None)
+    );
+    assert_eq!(report(&reports, "plain").fuzzed, None);
+    let grouped = report(&reports, "grouped").fuzzed.clone().unwrap();
+    assert_eq!(
+        grouped.unwrap_err(),
+        "input group: no generator for AssetGroup"
+    );
+
+    assert_eq!(
+        run_tests(&vm, &artifact, &BTreeMap::new(), Some(fuzz)),
+        reports
+    );
+    let discards = Fake(Rc::new(move |_| Some((true, assume))));
+    let reports = run_tests(&discards, &artifact, &BTreeMap::new(), Some(fuzz));
+    let fuzzed = report(&reports, "property")
+        .fuzzed
+        .clone()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (fuzzed.runs, fuzzed.discarded, fuzzed.failure),
+        (0, 500, None)
     );
 }
