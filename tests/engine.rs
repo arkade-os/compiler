@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use arkade_compiler::artifact::{TestArtifact, TestCase};
-use arkade_compiler::testing::{run_tests, Engine, Outcome, Report, Runner, Verdict};
+use arkade_compiler::testing::{run_tests, Engine, Outcome, Report, Runner, Verdict, Vm};
 use arkade_compiler::{analyze_file, CompileOptions};
 
 fn artifact(file: &str) -> TestArtifact {
@@ -142,4 +142,18 @@ fn each_case_runs_with_its_own_values() {
     let plain = &report(&reports, "ordered").runs;
     assert_eq!(plain.len(), 1);
     assert!(plain[0].case.is_none() && plain[0].outcome.is_err());
+}
+
+#[test]
+fn a_spend_group_of_the_test_artifact_runs_on_the_vm() {
+    let vault = artifact("unit_vault.ark");
+    let spend = (vault.functions.iter())
+        .find(|function| function.group.name == "spend")
+        .unwrap();
+    let asm = &spend.group.arkade.as_ref().unwrap().asm;
+    let script = Engine
+        .load(asm, &ints(&[("minimum", 5), ("offset", 3)]))
+        .unwrap();
+    assert_eq!(script.run(&[int(2)]), Ok(()));
+    assert!(script.run(&[int(1)]).is_err());
 }
