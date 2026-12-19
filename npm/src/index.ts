@@ -169,6 +169,8 @@ export interface TestCase {
     cases?: string[][];
     arkade: ArkadeScript;
     checks: TestCheck[];
+    /** The index in `arkade.asm` of each `assume`'s `OP_VERIFY`: a run failing there is discarded. */
+    assumes?: number[];
     sourceMap: TestSourceRange[];
 }
 

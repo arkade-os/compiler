@@ -42,6 +42,8 @@ pub struct Failure {
 pub enum Verdict {
     Passed,
     Failed,
+    /// The inputs broke an `assume`, so the run says nothing about the test.
+    Discarded,
 }
 
 /// How one run of a test went.
@@ -108,6 +110,7 @@ impl<'a> Runner<'a> {
             (test.checks.iter()).any(|check| check.at == at && check.message == *message)
         };
         let verdict = match (&test.fails, verify) {
+            (_, Some(at)) if test.assumes.contains(&at) => Verdict::Discarded,
             (None, _) if failure.is_none() => Verdict::Passed,
             (Some(message), Some(at)) if expected(message, at) => Verdict::Passed,
             _ => Verdict::Failed,

@@ -386,6 +386,9 @@ fn run_tests(artifact: &TestArtifact) -> i32 {
         }
         let error = outcome.failure.as_ref().map(|failure| &failure.message);
         match (fails, error) {
+            (_, _) if outcome.verdict == Verdict::Discarded => {
+                println!("  the inputs break an assume")
+            }
             (Some(message), Some(error)) => {
                 println!("  expected to fail at \"{message}\", failed with: {error}")
             }

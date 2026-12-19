@@ -248,15 +248,21 @@ pub(crate) fn build_tests(
         }
     }
     let mut messages = HashMap::new();
+    let mut assumed = HashSet::new();
     for (&def, (body, map)) in &program.bodies {
         for (statement, node) in body.stmts.iter() {
-            if let program::body::Stmt::Require {
-                message: Some(message),
-                ..
-            } = node
-            {
-                let at = (program.defs[def].file, map.stmts[&statement]);
-                messages.insert(at, message.clone());
+            let at = (program.defs[def].file, map.stmts[&statement]);
+            match node {
+                program::body::Stmt::Require { assume: true, .. } => {
+                    assumed.insert(at);
+                }
+                program::body::Stmt::Require {
+                    message: Some(message),
+                    ..
+                } => {
+                    messages.insert(at, message.clone());
+                }
+                _ => {}
             }
         }
     }
@@ -292,6 +298,10 @@ pub(crate) fn build_tests(
                 return Err(CompileError::from(error).at(attribute.span));
             }
         }
+        let assumes = (asserts.iter())
+            .filter(|(_, statement)| assumed.contains(statement))
+            .map(|(at, _)| *at)
+            .collect();
         let checks: Vec<_> = (asserts.into_iter())
             .filter_map(|(at, statement)| {
                 let message = messages.get(&statement)?.clone();
@@ -314,6 +324,7 @@ pub(crate) fn build_tests(
                 costs,
             },
             checks,
+            assumes,
             source_map: test_source_map(&runs, &files, &messages),
         });
     }

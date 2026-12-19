@@ -68,7 +68,7 @@ Files that fail validation still get symbols. On the returned `Symbols`, `defini
 |---|---|
 | `run_tests(&vm, &artifact, &values)` | Runs every test: each `@case`, or the test once with the inputs `values` names. Returns a `Report` for each test |
 | `Runner::new(&vm, &artifact, test, &values)` | One test instantiated with `values` filling its constructor placeholders; `run(inputs)`, `case(index)` and `named(&values)` run it, and `leaves()` lists its inputs expanded to scalars |
-| `Outcome` | A run's `verdict` (`Passed` or `Failed`), the VM's `failure`, and the `location` of the statement it failed in |
+| `Outcome` | A run's `verdict` (`Passed`, `Failed`, or `Discarded` when the inputs broke an `assume`), the VM's `failure`, and the `location` of the statement it failed in |
 
 ## WASM
 

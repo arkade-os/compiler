@@ -122,6 +122,16 @@ pub(crate) fn check(
         }
     }
     fails::check(program, file, &mut issues);
+    for (def, (body, map)) in &program.bodies {
+        if program.defs[*def].file != file || program.tests.contains(def) {
+            continue;
+        }
+        for (statement, node) in body.stmts.iter() {
+            if matches!(node, program::body::Stmt::Require { assume: true, .. }) {
+                issues.push(ValidationError::AssumePlacement.at(map.stmts[&statement]));
+            }
+        }
+    }
     // Errors leave their expressions `Unknown`, so this backstop runs only on a clean contract.
     issues.retain(|issue| issue.kind != ValidationError::AlreadyReported);
     if issues.is_empty() {

@@ -14,6 +14,7 @@ library L {
 
     @fails("odd")
     test function property(int a, int b) {
+        assume(b != 0);
         require(a < 100, "big");
         require(b % 2 == 0, "odd");
     }
@@ -71,13 +72,14 @@ fn report<'a>(reports: &'a [Report], name: &str) -> &'a Report {
 }
 
 #[test]
-fn a_verdict_follows_fails_then_success() {
+fn a_verdict_follows_assumes_then_fails_then_success() {
     let artifact = artifact();
     let property = artifact
         .tests
         .iter()
         .find(|test| test.name == "property")
         .unwrap();
+    let assume = property.assumes[0];
     let check = |message: &str| {
         let found = property
             .checks
@@ -91,6 +93,7 @@ fn a_verdict_follows_fails_then_success() {
         (Some((true, odd)), Verdict::Passed),
         (Some((true, big)), Verdict::Failed),
         (Some((false, odd)), Verdict::Failed),
+        (Some((true, assume)), Verdict::Discarded),
     ] {
         let vm = Fake(Rc::new(move |_| fails));
         let runner = Runner::new(&vm, &artifact, property, &BTreeMap::new()).unwrap();
@@ -98,8 +101,9 @@ fn a_verdict_follows_fails_then_success() {
         assert_eq!(outcome.verdict, verdict, "{fails:?}");
         let line = outcome.location.map(|at| (at.file, at.line));
         let expected = match fails {
-            Some((_, at)) if at == big => Some(7),
-            Some(_) => Some(8),
+            Some((_, at)) if at == assume => Some(7),
+            Some((_, at)) if at == big => Some(8),
+            Some(_) => Some(9),
             None => None,
         };
         assert_eq!(line, expected.map(|line| ("l.ark".to_string(), line)));

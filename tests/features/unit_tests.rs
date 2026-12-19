@@ -1023,6 +1023,38 @@ fn each_case_lists_a_push_token_per_input_leaf() {
 }
 
 #[test]
+fn each_assume_lists_its_verify_and_stays_in_tests() {
+    let source = r#"library L {
+        function positive(int x) bool { return x > 0; }
+
+        test function halves(int x, int y) {
+            assume(positive(x));
+            require(x / 2 <= x, "grows");
+            assume(y != 0);
+            require(x / y <= x);
+        }
+
+        test function plain() { require(1 == 1); }
+    }"#;
+    let artifact = tests("l.ark", &[("l.ark", source)]);
+    let halves = case(&artifact, "halves");
+    assert_eq!(halves.assumes.len(), 2);
+    assert!(halves
+        .assumes
+        .iter()
+        .all(|&at| asm(halves)[at] == "OP_VERIFY"));
+    let grows = checks(halves)[0].0;
+    assert!(halves.assumes[0] < grows && grows < halves.assumes[1]);
+    let json = serde_json::to_value(&artifact).unwrap();
+    assert!(json["tests"][1].get("assumes").is_none());
+
+    let outside = "library L { function f(int x) int { assume(x > 0); return x; } }";
+    assert!(failure("l.ark", &[("l.ark", outside)]).contains("assume applies only in a test"));
+    let not_bool = "library L { test function t(int x) { assume(x); require(x == x); } }";
+    assert!(failure("l.ark", &[("l.ark", not_bool)]).contains("bool"));
+}
+
+#[test]
 fn a_case_gives_each_parameter_a_constant_of_its_type() {
     let library = |members: &str| format!("struct P {{ int x; int y; }} library L {{ {members} }}");
     let error = |members: &str| failure("l.ark", &[("l.ark", &library(members))]);
