@@ -1,68 +1,17 @@
-// Package vm runs Arkade Script on the emulator's engine behind a JSON interface that the C and
-// WASM wrappers share.
+// Package vm runs Arkade Script on the emulator's engine behind the JSON interface of the C ABI.
 package vm
 
 import (
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sync"
 
 	"github.com/arkade-os/compiler/engine/go/runner"
-	"github.com/arkade-os/emulator/pkg/arkade"
-	"github.com/btcsuite/btcd/txscript/v2"
-	"github.com/btcsuite/btcd/wire/v2"
 )
 
-type request struct {
-	Script string   `json:"script"`
-	Stack  []string `json:"stack"`
-}
-
 type response struct {
-	Stack []string `json:"stack,omitempty"`
-	Error string   `json:"error,omitempty"`
-	// Instruction is the index of the failing instruction, each push counting once.
-	Instruction *int `json:"instruction,omitempty"`
-	// Verify: the VM failed an OP_VERIFY.
-	Verify bool `json:"verify,omitempty"`
-}
-
-func execute(input []byte) (out response) {
-	var req request
-	if err := json.Unmarshal(input, &req); err != nil {
-		return response{Error: "request: " + err.Error()}
-	}
-	script, err := hex.DecodeString(req.Script)
-	if err != nil {
-		return response{Error: "script: " + err.Error()}
-	}
-	stack := make([][]byte, len(req.Stack))
-	for i, item := range req.Stack {
-		if stack[i], err = hex.DecodeString(item); err != nil {
-			return response{Error: fmt.Sprintf("stack[%d]: %v", i, err)}
-		}
-	}
-
-	tx := wire.NewMsgTx(2)
-	tx.AddTxIn(&wire.TxIn{})
-	engine, err := arkade.NewEngine(script, tx, 0, nil, nil, 0, nil)
-	if err != nil {
-		return response{Error: err.Error()}
-	}
-	engine.SetStack(stack)
-	for instruction, done := 0, false; !done; instruction++ {
-		if done, err = engine.Step(); err != nil {
-			var scriptErr txscript.Error
-			verify := errors.As(err, &scriptErr) && scriptErr.ErrorCode == txscript.ErrVerify
-			return response{Error: err.Error(), Instruction: &instruction, Verify: verify}
-		}
-	}
-	for _, item := range engine.GetStack() {
-		out.Stack = append(out.Stack, hex.EncodeToString(item))
-	}
-	return out
+	Error string `json:"error,omitempty"`
 }
 
 type loadRequest struct {
@@ -159,10 +108,4 @@ func guarded(run func() any) []byte {
 	}()
 	encoded, _ := json.Marshal(out)
 	return encoded
-}
-
-// Execute runs a JSON request and returns the JSON response. A panic in the VM becomes an error
-// response instead of aborting the host.
-func Execute(input []byte) []byte {
-	return guarded(func() any { return execute(input) })
 }

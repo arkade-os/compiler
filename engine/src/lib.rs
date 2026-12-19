@@ -5,10 +5,9 @@
 use std::collections::BTreeMap;
 use std::ffi::{c_char, CStr};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 extern "C" {
-    fn arkade_execute(input: *const c_char, length: usize) -> *mut c_char;
     fn arkade_load(input: *const c_char, length: usize) -> *mut c_char;
     fn arkade_run(handle: u64, input: *const c_char, length: usize) -> *mut c_char;
     fn arkade_unload(handle: u64);
@@ -37,39 +36,12 @@ pub struct Failure {
     pub verify: bool,
 }
 
-#[derive(Serialize)]
-struct Request {
-    script: String,
-    stack: Vec<String>,
-}
-
 #[derive(Deserialize)]
 struct Response {
-    #[serde(default)]
-    stack: Vec<String>,
     error: Option<String>,
     instruction: Option<usize>,
     #[serde(default)]
     verify: bool,
-}
-
-/// Runs `script` on the VM from `stack` (bottom first) in a one-input transaction and returns
-/// the final stack.
-pub fn execute(script: &[u8], stack: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, Failure> {
-    let request = Request {
-        script: hex(script),
-        stack: stack.iter().map(|item| hex(item)).collect(),
-    };
-    let input = serde_json::to_vec(&request).expect("request serializes");
-    let response: Response = unsafe { call(arkade_execute, &input) };
-    match response.error {
-        Some(message) => Err(Failure {
-            message,
-            instruction: response.instruction,
-            verify: response.verify,
-        }),
-        None => Ok(response.stack.iter().map(|item| unhex(item)).collect()),
-    }
 }
 
 /// An Arkade Script instantiated on the VM, ready to run with any witness.
@@ -127,30 +99,9 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn unhex(text: &str) -> Vec<u8> {
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("the engine returns hex"))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn adds_on_the_vm() {
-        // 2 3 OP_ADD
-        assert_eq!(execute(&[0x52, 0x53, 0x93], &[]), Ok(vec![vec![5]]));
-    }
-
-    #[test]
-    fn reports_where_verify_failed() {
-        // OP_0 OP_VERIFY
-        let failure = execute(&[0x00, 0x69], &[]).unwrap_err();
-        assert_eq!(failure.instruction, Some(1), "{}", failure.message);
-        assert!(failure.verify);
-    }
 
     #[test]
     fn a_loaded_script_runs_with_each_witness() {
@@ -164,7 +115,10 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_initial_stack() {
-        assert_eq!(execute(&[0x93], &[vec![2], vec![3]]), Ok(vec![vec![5]]));
+    fn reads_the_witness_bottom_first() {
+        let asm = ["OP_SUB", "3", "OP_NUMEQUAL"].map(String::from);
+        let script = Script::load(&asm, &BTreeMap::new()).unwrap();
+        assert_eq!(script.run(&[vec![5], vec![2]]), Ok(()));
+        assert!(script.run(&[vec![2], vec![5]]).is_err());
     }
 }
