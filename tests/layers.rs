@@ -264,3 +264,113 @@ fn the_syntax_scan_sees_every_import_form() {
     let brace_in_string = "#[cfg(test)]\nmod tests {\n    const S: &str = \"c {\n}\";\n    use crate::ast::Contract;\n}\n";
     assert!(!reads_syntax(brace_in_string));
 }
+
+/// The paths `source`, the file of `module`, names within the crate, from its root.
+fn resolved(source: &str, module: &[String]) -> Vec<Vec<String>> {
+    let resolve = |path: Vec<String>| {
+        let mut base = match path.first().map(String::as_str) {
+            Some("crate") => Vec::new(),
+            Some("self" | "super") => module.to_vec(),
+            _ => return None,
+        };
+        let mut rest = path
+            .iter()
+            .skip_while(|s| *s == "crate" || *s == "self")
+            .peekable();
+        while rest.next_if(|s| *s == "super").is_some() {
+            base.pop();
+        }
+        Some([base, rest.cloned().collect()].concat())
+    };
+    paths(source).into_iter().filter_map(resolve).collect()
+}
+
+/// The module a file under `src` defines.
+fn module_of(file: &Path) -> Vec<String> {
+    let relative = file
+        .strip_prefix("src")
+        .expect("under src")
+        .with_extension("");
+    let mut module: Vec<String> = relative
+        .iter()
+        .map(|s| s.to_string_lossy().into())
+        .collect();
+    if module.last().is_some_and(|last| last == "mod") {
+        module.pop();
+    }
+    module
+}
+
+/// The files under `dir`, outside tests, that name a path under `target` and under none of `own`.
+fn reaching(dir: &Path, target: &[&str], own: &[&[&str]]) -> BTreeSet<String> {
+    let under = |path: &[String], prefix: &[&str]| {
+        path.len() >= prefix.len() && path.iter().zip(prefix).all(|(a, b)| a == b)
+    };
+    let mut found = BTreeSet::new();
+    for entry in fs::read_dir(dir).expect("source directory") {
+        let path = entry.expect("entry").path();
+        if path.file_stem().is_some_and(|s| s == "tests") {
+            continue;
+        }
+        if path.is_dir() {
+            found.extend(reaching(&path, target, own));
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            let source = fs::read_to_string(&path).expect("source file");
+            let named = resolved(&source, &module_of(&path));
+            if named
+                .iter()
+                .any(|p| under(p, target) && !own.iter().any(|o| under(p, o)))
+            {
+                found.insert(path.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn the_parser_reads_nothing_else_of_the_front_end() {
+    // `front::Error` is the error of reading sources, parsing among them.
+    let own: &[&[&str]] = &[
+        &["front", "syntax"],
+        &["front", "Error"],
+        &["front", "ErrorKind"],
+    ];
+    let found = reaching(Path::new("src/front/syntax"), &["front"], own);
+    assert!(
+        found.is_empty(),
+        "front::syntax reads the rest of front: {found:?}"
+    );
+}
+
+#[test]
+fn arkade_script_and_tapscript_share_no_emission_code() {
+    let script = reaching(
+        Path::new("src/back/arkade_script"),
+        &["back", "tapscript"],
+        &[],
+    );
+    let leaves = reaching(
+        Path::new("src/back/tapscript"),
+        &["back", "arkade_script"],
+        &[],
+    );
+    assert!(
+        script.is_empty() && leaves.is_empty(),
+        "{script:?} {leaves:?}"
+    );
+}
+
+#[test]
+fn paths_resolve_from_the_crate_root() {
+    let module = ["front", "syntax", "parser"].map(String::from);
+    let found = resolved("use super::super::types::Ty; use self::expr::E;", &module);
+    let expected = [
+        vec!["front", "types", "Ty"],
+        vec!["front", "syntax", "parser", "expr", "E"],
+    ];
+    assert_eq!(
+        found,
+        expected.map(|p| p.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    );
+}
