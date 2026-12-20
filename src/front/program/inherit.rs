@@ -72,19 +72,6 @@ impl Literal {
         }
         (part, segments.len())
     }
-
-    /// Each scalar under `path`, by its key as `ast::Path::key` spells it: `ps[0].x`.
-    pub(crate) fn scalars(&self, path: ast::Path) -> Vec<(String, String)> {
-        match self {
-            Literal::Scalar(value) => vec![(path.key(), value.clone())],
-            Literal::Elements(elements) => (elements.iter().enumerate())
-                .flat_map(|(index, element)| element.scalars(path.clone().index(index)))
-                .collect(),
-            Literal::Fields(fields) => (fields.iter())
-                .flat_map(|(name, field)| field.scalars(path.clone().field(name)))
-                .collect(),
-        }
-    }
 }
 
 /// A deployable contract that extends abstract contracts, which checks the bodies it inherits as
@@ -113,7 +100,7 @@ impl Program {
             });
             bases.collect()
         };
-        let functions = (source.ast.functions.iter()).filter(|f| !f.is_imported());
+        let functions = source.ast.functions.iter();
         let lists = (functions.map(|f| &f.override_list))
             .chain(source.ast.tapscripts.iter().map(|t| &t.override_list));
         let members = self.children(owner, DefKind::Function);
@@ -235,7 +222,7 @@ impl Program {
     /// Whether `member`, a function of a contract `contract` extends, stays in its file, so that
     /// `contract` does not inherit it: a helper [`Program::file_scoped`] holds, or for a test
     /// contract a private body of a contract that is not abstract and overrides nothing, which a
-    /// test calls qualified by its contract.
+    /// test calls bare or qualified by its contract.
     pub(crate) fn stays_in_file(&self, contract: DefId, member: DefId) -> bool {
         if self.file_scoped.contains(&member) {
             return true;
@@ -249,9 +236,9 @@ impl Program {
             && self.extends(contract, owner)
     }
 
-    /// Whether a test contract `contract` may call `function` qualified by its owner though it
-    /// is not an exported static helper: a helper with a body of a contract it extends, or a
-    /// function of a library.
+    /// Whether a test contract `contract` may call `function` though it is not an exported static
+    /// helper: a helper with a body of a contract it extends, bare or qualified by its owner, or a
+    /// function of a library, qualified.
     pub(crate) fn test_reaches(&self, contract: DefId, function: DefId) -> bool {
         let owner = self.owner(function);
         self.test_contracts.contains(&contract)
@@ -326,7 +313,7 @@ impl Program {
 
     /// The functions of other files that `contract` compiles: those it inherits, then the helpers
     /// that stay in their files which those call, directly or through one another, and for a test
-    /// contract which its own functions call, as its tests call its bases' helpers qualified.
+    /// contract which its own functions call, as its tests call its bases' helpers.
     pub(crate) fn inherited_functions(&self, contract: DefId) -> Vec<DefId> {
         let mut functions = self.inherited(contract, DefKind::Function);
         let own: Vec<_> = match self.test_contracts.contains(&contract) {
@@ -352,6 +339,17 @@ impl Program {
             }
         }
         functions
+    }
+
+    /// The functions that `contract` compiles to an Arkade Script each: those it inherits, then
+    /// its own.
+    pub(crate) fn script_functions(&self, contract: DefId) -> Vec<DefId> {
+        let derived = self.derived(contract);
+        let inherited = self.inherited_functions(contract).into_iter();
+        let functions = inherited.chain(self.children(contract, DefKind::Function));
+        functions
+            .filter(|&function| self.has_own_script(derived, function))
+            .collect()
     }
 
     /// The function a call to `function`, written `name`, runs in `derived`: the member the
@@ -453,7 +451,7 @@ impl Program {
                     .map(|(name, field)| Ok((name.clone(), self.literal(body, *field)?)))
                     .collect::<Result<_, _>>()?,
             ),
-            _ => match constants::evaluate_expr(self, body, expr) {
+            _ => match constants::evaluate_expr(self, &body.exprs, expr) {
                 Ok(value) => Literal::Scalar(value),
                 Err(_) => return Err(expr),
             },

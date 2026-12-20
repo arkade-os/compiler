@@ -12,14 +12,12 @@ use pest::Parser;
 use pest_derive::Parser;
 
 use crate::diagnostics::{Diagnostic, Span};
-use crate::front::constants::legacy_ast_folding;
 use crate::front::syntax::ast::{
     AssignmentTarget, Attribute, AttributeArg, Base, Constant, Contract, ExprKind, Expression,
     Function, LocatedStatement, NamedTapscript, Parameter, Statement, StructDefinition,
 };
-use crate::front::{Error, ErrorKind};
+use crate::front::Error;
 use crate::language::builtins;
-use crate::language::constants::ConstantError;
 use crate::language::limits::{BRACKET_COST, MAX_NESTING_COST};
 use crate::language::types::{ArraySize, TypeName};
 
@@ -36,16 +34,11 @@ mod tapscript;
 pub(crate) use error::ParseError;
 pub(crate) use expr::reserved_function_signature;
 
-#[cfg(test)]
-use crate::front::constants::leaf;
 use error::Result;
 
 #[cfg(test)]
 pub fn parse(source: &str) -> Result<Contract, Error> {
-    let mut contract = build_ast(parse_main(source)?, &[])?;
-    legacy_ast_folding::evaluate_declarations(&mut contract)?;
-    leaf::fill_tap_items(&mut contract)?;
-    Ok(contract)
+    build_ast(parse_main(source)?)
 }
 
 /// A name `import { ... } from` lists, with its span, and the alias `as` gives it, with its span.
@@ -522,7 +515,7 @@ pub(crate) fn parse_error_diagnostic(
     Diagnostic::error(file, error.variant.message().into_owned()).with_span(Span { start, end })
 }
 
-pub(crate) fn build_ast(pairs: Pairs<Rule>, constants: &[Constant]) -> Result<Contract, Error> {
+pub(crate) fn build_ast(pairs: Pairs<Rule>) -> Result<Contract, Error> {
     let mut contract = Contract {
         name: String::new(),
         span: Default::default(),
@@ -535,7 +528,7 @@ pub(crate) fn build_ast(pairs: Pairs<Rule>, constants: &[Constant]) -> Result<Co
         functions: Vec::new(),
         tapscripts: Vec::new(),
         imports: Vec::new(),
-        constants: constants.to_vec(),
+        constants: Vec::new(),
         declaration: Default::default(),
         attributes: Vec::new(),
     };
@@ -670,23 +663,6 @@ fn parse_contract(contract: &mut Contract, pair: Pair<Rule>) -> Result<(), Error
         })
         .collect::<Result<Vec<_>, _>>()?;
     contract.constants.extend(constants);
-    // An invalid constant is reported before the bodies that read it; the HIR takes the
-    // constants unfolded, so only a copy is resolved here. In a contract that extends others, a
-    // name it does not declare may be a constant it inherits, which the loader resolves.
-    // ponytail: the values of the constants after the first that reads such a name are then
-    // checked only after the bases; resolve each on its own if a base argument reading one needs
-    // its error first.
-    if let Err(error) = legacy_ast_folding::evaluate_declarations(&mut contract.clone()) {
-        let unknown = match &error.kind {
-            ErrorKind::Constant(ConstantError::InConstant { error, .. }) => {
-                matches!(**error, ConstantError::UnknownConstant { .. })
-            }
-            _ => false,
-        };
-        if contract.bases.is_empty() || !unknown {
-            return Err(error);
-        }
-    }
 
     let mut attributes = Vec::new();
     for func_pair in inner_pairs {
@@ -871,7 +847,6 @@ fn parse_function(pair: Pair<Rule>, is_library: bool) -> Result<Function, Error>
         is_override,
         override_list,
         is_virtual,
-        origin: None,
     })
 }
 
@@ -1379,11 +1354,33 @@ mod tests {
                 "tx.assetGroups[0].inputs[0].amountX",
                 "tx.assetGroups[0].inputs[0].amountX",
             ),
-            (r#"tx.packet("a b", "//x")"#, r#"tx.packet("a b","//x")"#),
         ] {
             assert!(
                 matches!(value(chain), Ok(ExprKind::Name(p)) if p.key() == path),
                 "{chain}"
+            );
+        }
+        for (call, method, count) in [
+            (r#"tx.packet("a b", "//x")"#, "packet", 2),
+            ("tx.packet.has()", "has", 0),
+            ("tx.inputs[0].packet(1, 2)", "packet", 2),
+            ("tx.inputs[0].packet.has()", "has", 0),
+            (r#"tx.proof.field("a", "b")"#, "field", 2),
+            ("tx.proof.has()", "has", 0),
+            ("tx.outputs[0].assets.lookup(t, g)", "lookup", 2),
+            ("tx.inputs[0].assets.has()", "has", 0),
+            ("tx.outputs[0].assets.tryLookup(t, g)", "tryLookup", 2),
+            ("tx.assetGroups.has()", "has", 0),
+            ("tx.assetGroups.lookup(t, g).delta", "lookup", 2),
+            ("tx.assetGroups[0].controlIs()", "controlIs", 0),
+        ] {
+            assert!(
+                matches!(
+                    value(call).unwrap_err().kind,
+                    ErrorKind::Parse(ParseError::WrongArgumentCount { name, got, .. })
+                        if name == method && got == count
+                ),
+                "{call}"
             );
         }
         for call in ["a.b.c(x)", "f(x).controlIs(id)", "(Lib).f(x)"] {
@@ -1646,73 +1643,6 @@ mod tests {
             let source = format!("contract C() {{ function spend() {{ {statement} }} }}");
             let error = parse(&source).unwrap_err().to_string();
             assert!(error.contains(expected), "{statement}: {error}");
-        }
-    }
-
-    #[test]
-    fn expression_spans_cover_their_source_and_nest() {
-        let source = "contract C(bytes a, bytes32 h, int[2] xs) { function spend(int n) {
-            require(sha256(cat(a, a)) == h);
-            let total = xs[n] + -n * 2;
-            let mask = ~a ^ a;
-            let flipped = -~n;
-            let grouped = (n) + ((2));
-            let prefixed = -!(n);
-            let packet = tx.packet(-!(n));
-            let sum = tx.assetGroups[n].sumInputs;
-            let owned = tx.assetGroups.lookup(id).controlIs(AssetId { txid: h, gidx: n });
-            require(total > 0);
-        } }";
-        let contract = parse(source).expect("parses");
-        let text = |e: &Expression| &source[e.span.start..e.span.end];
-        fn walk<'a>(e: &'a Expression, out: &mut Vec<&'a Expression>) {
-            out.push(e);
-            for child in ast::child_exprs(e) {
-                assert!(
-                    e.span.start <= child.span.start && child.span.end <= e.span.end,
-                    "{child:?} escapes {e:?}"
-                );
-                walk(child, out);
-            }
-        }
-        let mut nodes = Vec::new();
-        for statement in &contract.functions[0].statements {
-            match &statement.statement {
-                Statement::Require(value) | Statement::LetBinding { value, .. } => {
-                    walk(value, &mut nodes)
-                }
-                other => panic!("unexpected statement {other:?}"),
-            }
-        }
-        let texts: Vec<&str> = nodes.iter().map(|e| text(e)).collect();
-        for expected in [
-            "sha256(cat(a, a))",
-            "cat(a, a)",
-            "h",
-            "xs[n] + -n * 2",
-            "xs[n]",
-            "-n * 2",
-            "-n",
-            "~a ^ a",
-            "~a",
-            "-~n",
-            "~n",
-            "(n) + ((2))",
-            "(n)",
-            "((2))",
-            "-!(n)",
-            "!(n)",
-            "tx.packet(-!(n))",
-            "tx.assetGroups[n].sumInputs",
-            "tx.assetGroups.lookup(id).controlIs(AssetId { txid: h, gidx: n })",
-            "AssetId { txid: h, gidx: n }",
-            "total",
-            "0",
-        ] {
-            assert!(
-                texts.contains(&expected),
-                "no node spans {expected:?} in {texts:?}"
-            );
         }
     }
 

@@ -9,10 +9,10 @@ use chrono::Utc;
 use crate::back;
 use crate::diagnostics::{self};
 use crate::error::{CompileError, CompileErrorKind, InternalError};
-use crate::front::program;
+use crate::front::program::{self, DefId, DefKind};
 use crate::front::syntax::ast;
-use crate::front::syntax::ast::{Contract, Function, Parameter, Path, StructDefinition};
-use crate::front::tapscript;
+use crate::front::syntax::ast::{Parameter, Path, StructDefinition};
+use crate::front::tapscript::CheckedLeaf;
 use crate::language::types::ArkType;
 use crate::middle::{ir, lowering};
 use crate::products::artifact::abi::function_inputs;
@@ -22,8 +22,8 @@ use crate::products::artifact::invariants;
 use crate::products::artifact::source_map::{require_messages, source_map, test_source_map};
 use crate::products::artifact::spend_groups;
 use crate::products::artifact::{
-    ArkadeScript, CompilerInfo, ContractJson, Cost, FunctionInput, SourceBundle, TestArtifact,
-    TestCase, TestCheck, ARTIFACT_FORMAT_VERSION,
+    ArkadeScript, CompilerInfo, ContractJson, Cost, SourceBundle, TestArtifact, TestCase,
+    TestCheck, ARTIFACT_FORMAT_VERSION,
 };
 use crate::vm::assembly::{Op, SpannedOp};
 use crate::vm::limits::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
@@ -31,35 +31,41 @@ use crate::vm::{Literal, Opcode};
 
 type Result<T, E = CompileError> = result::Result<T, E>;
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the HIR comes in beside the AST until tapscript leaves are built from it too"
-)]
+/// Compile the contract of the file `entry`, whose checked tapscripts are `leaves`.
 pub(crate) fn build_artifact(
     program: &program::Program,
     entry: program::FileId,
-    contract: &Contract,
-    leaves: &[tapscript::CheckedLeaf],
+    leaves: &[CheckedLeaf],
     source: SourceBundle,
     warnings: Vec<String>,
     options: crate::CompileOptions,
     child_code_hash: &mut dyn FnMut(&str) -> Result<String>,
 ) -> Result<ContractJson> {
-    let parameters = contract.parameters.clone();
+    let contract = program.files[entry].contract;
+    let contract = contract.expect("the rules require an entrypoint");
+    let parameters = program.constructor(entry, contract);
+    let structs = program.struct_table(entry);
+    let functions = program.script_functions(contract);
+    // Each span of an inherited function is in the file that wrote it.
+    let origin = |function: DefId| {
+        let file = program.defs[function].file;
+        (file != entry).then(|| program.files[file].path.clone())
+    };
+    let locate = |error: CompileError, function: DefId| CompileError {
+        file: origin(function),
+        ..error.at(program.defs[function].span)
+    };
     let entry_source = source.files.get(&source.entry).cloned().unwrap_or_default();
     let entry_lines = diagnostics::Lines::new(&entry_source);
-    let mut messages = HashMap::new();
-    // An inherited function's statements are in another file, so the source map leaves them out.
-    let own = |f: &&Function| !f.is_imported() && f.origin.is_none();
-    for function in contract.functions.iter().filter(own) {
-        require_messages(&function.statements, &mut messages);
-    }
+    let own = program.children(contract, DefKind::Function);
+    let messages = own.flat_map(|function| require_messages(program, function));
+    let messages: HashMap<_, _> = messages.collect();
 
     let mut json = ContractJson {
         format_version: ARTIFACT_FORMAT_VERSION,
-        name: contract.name.clone(),
+        name: program.defs[contract].name.clone(),
         structs: Vec::new(),
-        parameters,
+        parameters: parameters.clone(),
         functions: Vec::new(),
         contracts: Default::default(),
         code_hash: None,
@@ -93,62 +99,54 @@ pub(crate) fn build_artifact(
         });
     }
     // Before folding, which could turn a push the VM rejects into a constant result.
-    oversized_literal(&module, contract)?;
+    oversized_literal(&module, |error, name| {
+        match functions.iter().find(|&&f| program.defs[f].name == name) {
+            Some(&function) => locate(error, function),
+            None => error,
+        }
+    })?;
     let module = module.optimize(options);
     let irs: HashMap<&str, &ir::Function> = module
         .functions
         .iter()
         .map(|(_, ir)| (ir.name.as_str(), ir))
         .collect();
+    let widths = widths(&parameters, &structs)?;
     let mut scripts: HashMap<String, ArkadeScript> = HashMap::new();
-    for function in contract
-        .functions
-        .iter()
-        .filter(|f| contract.has_own_script(f))
-    {
-        let Some(&ir) = irs.get(function.name.as_str()) else {
+    for &function in &functions {
+        let name = &program.defs[function].name;
+        let Some(&ir) = irs.get(name.as_str()) else {
             return Err(InternalError::Codegen {
-                message: format!("no IR for '{}'", function.name),
+                message: format!("no IR for '{name}'"),
             }
             .into());
         };
-        scripts.insert(
-            function.name.clone(),
-            arkade_script_for(
-                function,
-                ir,
-                &contract.parameters,
-                &contract.structs,
-                |ir| back::arkade_script::compile(ir, options),
-            )
-            .map(|(inputs, block, costs)| {
-                let ops: Vec<SpannedOp> = back::stack_machine::assembly::ops(&block)
-                    .into_iter()
-                    .map(|(op, origin)| {
-                        let span = origin.filter(|(file, _)| *file == entry);
-                        (op, span.map(|(_, span)| span))
-                    })
-                    .collect();
-                ArkadeScript {
-                    inputs,
-                    asm: ops.iter().map(|(op, _)| op.spell()).collect(),
-                    source_map: match own(&function) {
-                        true => source_map(&ops, &entry_lines, &messages),
-                        false => Vec::new(),
-                    },
-                    costs,
-                }
+        let (block, costs) =
+            arkade_script_for(ir, &widths, |ir| back::arkade_script::compile(ir, options))
+                .map_err(|error| locate(error, function))?;
+        let ops: Vec<SpannedOp> = back::stack_machine::assembly::ops(&block)
+            .into_iter()
+            .map(|(op, origin)| {
+                let span = origin.filter(|(file, _)| *file == entry);
+                (op, span.map(|(_, span)| span))
             })
-            // Each span of an inherited function is in the file that wrote it.
-            .map_err(|error| CompileError {
-                file: function.origin.clone(),
-                ..error.at(function.span)
-            })?,
-        );
+            .collect();
+        let script = ArkadeScript {
+            inputs: function_inputs(program, entry, function),
+            asm: ops.iter().map(|(op, _)| op.spell()).collect(),
+            // An inherited function's statements are in another file, so its map is empty.
+            source_map: match origin(function) {
+                None => source_map(&ops, &entry_lines, &messages),
+                Some(_) => Vec::new(),
+            },
+            costs,
+        };
+        scripts.insert(name.clone(), script);
     }
 
-    json.functions = spend_groups::build(contract, leaves, scripts)?;
-    json.structs = used_structs(&json, &contract.structs);
+    json.functions =
+        spend_groups::build(program, &functions, &parameters, &structs, leaves, scripts)?;
+    json.structs = used_structs(&json, &structs);
 
     let output_issues = invariants::violations(&json);
     if !output_issues.is_empty() {
@@ -171,18 +169,56 @@ pub(crate) fn build_artifact(
     Ok(json)
 }
 
+/// The bytes of each fixed-width placeholder the constructor fills, by name; 0 for the others.
+fn widths(
+    parameters: &[Parameter],
+    structs: &[StructDefinition],
+) -> Result<HashMap<String, usize>> {
+    let mut widths = HashMap::new();
+    for parameter in parameters {
+        for leaf in ast::flatten_value(&Path::new(&parameter.name), &parameter.param_type, structs)?
+        {
+            let width = match leaf.leaf_type.ark_type() {
+                ArkType::Signature => 64,
+                ArkType::Bytes32 => 32,
+                ArkType::Bytes20 => 20,
+                _ => 0,
+            };
+            widths.insert(leaf.emitted_name, width);
+        }
+    }
+    Ok(widths)
+}
+
 /// The test artifact of `entry`'s contract or library: each of its tests, inlined with every
 /// statement keeping its own file and compiled unoptimized, each `require` with its own
 /// `OP_VERIFY`. `paths` gives a file's path in `source` where it is not the path it is read by.
 pub(crate) fn build_tests(
     program: &program::Program,
     entry: program::FileId,
-    contract: &Contract,
     source: SourceBundle,
     paths: &BTreeMap<String, String>,
     warnings: Vec<String>,
     child_code_hash: &mut dyn FnMut(&str) -> Result<String>,
 ) -> Result<TestArtifact> {
+    let Some(contract) = program.files[entry].contract else {
+        let name = program.files[entry].path.clone();
+        return Err(InternalError::ContractNotLoaded { name }.into());
+    };
+    let parameters = program.constructor(entry, contract);
+    let structs = program.struct_table(entry);
+    let tests_of = program.children(contract, DefKind::Function);
+    let tests_of: Vec<DefId> = tests_of.filter(|f| program.tests.contains(f)).collect();
+    let test = |name: &str| {
+        tests_of
+            .iter()
+            .copied()
+            .find(|&f| program.defs[f].name == name)
+    };
+    let at_test = |error: CompileError, name: &str| match test(name) {
+        Some(function) => error.at(program.defs[function].span),
+        None => error,
+    };
     let module = lowering::lower_tests(program, entry)
         .map_err(|unsupported| InternalError::Codegen {
             message: unsupported.0,
@@ -200,7 +236,7 @@ pub(crate) fn build_tests(
             None => error,
         });
     }
-    oversized_literal(&module, contract)?;
+    oversized_literal(&module, at_test)?;
     let bundled = |file| {
         let path = path(file);
         paths.get(&path).cloned().unwrap_or(path)
@@ -224,31 +260,20 @@ pub(crate) fn build_tests(
             }
         }
     }
+    let widths = widths(&parameters, &structs)?;
     let mut tests = Vec::new();
     for (_, ir) in module.functions.iter() {
-        let function = contract
-            .functions
-            .iter()
-            .find(|f| f.is_test && f.name == ir.name);
-        let Some(function) = function else {
+        let Some(function) = test(&ir.name) else {
             return Err(InternalError::Codegen {
                 message: format!("no test '{}'", ir.name),
             }
             .into());
         };
-        let (inputs, block, costs) = arkade_script_for(
-            function,
-            ir,
-            &contract.parameters,
-            &contract.structs,
-            back::arkade_script::compile_test,
-        )
-        .map_err(|error| error.at(function.span))?;
+        let (block, costs) = arkade_script_for(ir, &widths, back::arkade_script::compile_test)
+            .map_err(|error| error.at(program.defs[function].span))?;
         let (asm, runs) = back::stack_machine::assembly::tokens_and_runs(&block);
         let asserts = back::stack_machine::assembly::asserts(&block);
-        let owner = program.files[entry].contract;
-        let def = owner.and_then(|o| program.member(o, program::DefKind::Function, &ir.name));
-        let attribute = def.and_then(|def| program.fails.get(&def)).map(|f| &f[0]);
+        let attribute = program.fails.get(&function).map(|f| &f[0]);
         let fails = match attribute.map(|attribute| &attribute.args[..]) {
             Some([ast::AttributeArg::Text(message, _)]) => Some(message.clone()),
             _ => None,
@@ -274,10 +299,10 @@ pub(crate) fn build_tests(
             })
             .collect();
         tests.push(TestCase {
-            name: function.name.clone(),
+            name: ir.name.clone(),
             fails,
             arkade: ArkadeScript {
-                inputs,
+                inputs: function_inputs(program, entry, function),
                 asm,
                 source_map: Vec::new(),
                 costs,
@@ -286,12 +311,12 @@ pub(crate) fn build_tests(
             source_map: test_source_map(&runs, &files, &messages),
         });
     }
-    let structs = structs_used(
-        &contract.parameters,
+    let used = structs_used(
+        &parameters,
         (tests.iter())
             .flat_map(|test| &test.arkade.inputs)
             .map(|input| &input.param_type),
-        &contract.structs,
+        &structs,
     );
     let mut contracts = BTreeMap::new();
     for name in children(tests.iter().map(|test| &test.arkade)) {
@@ -301,11 +326,8 @@ pub(crate) fn build_tests(
             None => {
                 let test = (tests.iter())
                     .find(|test| children([&test.arkade].into_iter()).contains(&name));
-                let function = test.and_then(|test| {
-                    (contract.functions.iter()).find(|f| f.is_test && f.name == test.name)
-                });
-                match function {
-                    Some(function) => error.at(function.span),
+                match test {
+                    Some(test) => at_test(error, &test.name),
                     None => error,
                 }
             }
@@ -314,9 +336,10 @@ pub(crate) fn build_tests(
     }
     Ok(TestArtifact {
         format_version: ARTIFACT_FORMAT_VERSION,
-        name: contract.name.clone(),
-        structs,
-        parameters: contract.parameters.clone(),
+        name: program.defs[contract].name.clone(),
+        structs: used,
+        parameters,
+        functions: Vec::new(),
         tests,
         contracts,
         source: Some(source),
@@ -359,42 +382,36 @@ fn failed_check(module: &ir::Module) -> Option<(CompileError, ir::Origin, ir::Or
     Some((error.into(), at, origin))
 }
 
-/// Fails at the function of `module` that pushes a constant the VM rejects.
-fn oversized_literal(module: &ir::Module, contract: &Contract) -> Result<()> {
+/// Fails at the function of `module` that pushes a constant the VM rejects, as `locate` places
+/// the error of the function it names.
+fn oversized_literal(
+    module: &ir::Module,
+    locate: impl Fn(CompileError, &str) -> CompileError,
+) -> Result<()> {
     for (_, ir) in module.functions.iter() {
         let oversized = ir.insts.iter().any(|(_, inst)| match &inst.kind {
             ir::InstKind::Const(literal) => literal_op(literal).pushes_more_than(MAX_ELEMENT_SIZE),
             _ => false,
         });
         if oversized {
-            let span = contract
-                .functions
-                .iter()
-                .find(|f| f.name == ir.name)
-                .map(|f| f.span);
             let error = CompileError::from(CompileErrorKind::ElementSizeLimit {
                 function: ir.name.clone(),
             });
-            return Err(match span {
-                Some(span) => error.at(span),
-                None => error,
-            });
+            return Err(locate(error, &ir.name));
         }
     }
     Ok(())
 }
 
-/// `function`'s inputs, the block `compile` schedules for its IR, and what the block costs,
-/// failing past the VM's stack, script and element size limits. Compute budgets are
+/// The block `compile` schedules for `ir`, and what the block costs, failing past the VM's stack,
+/// script and element size limits, with `widths` the bytes of each placeholder. Compute budgets are
 /// deployment-configurable; compare the reported counts with the operator's limits rather than
 /// enforcing defaults here.
 fn arkade_script_for(
-    function: &Function,
     ir: &ir::Function,
-    constructor_parameters: &[Parameter],
-    structs: &[StructDefinition],
+    widths: &HashMap<String, usize>,
     compile: impl FnOnce(&ir::Function) -> result::Result<back::arkade_script::Script, String>,
-) -> Result<(Vec<FunctionInput>, back::stack_machine::Block, Vec<Cost>)> {
+) -> Result<(back::stack_machine::Block, Vec<Cost>)> {
     // An instruction's operands are on the stack at once, a row select's one column at a time:
     // a bound found before scheduling, which takes time quadratic in the stack.
     let operands = ir.insts.iter().map(|(_, inst)| match inst.kind {
@@ -403,12 +420,12 @@ fn arkade_script_for(
     });
     let operands = operands.max();
     if let Some(peak) = operands.filter(|&operands| operands > MAX_STACK_ITEMS) {
-        let function = function.name.clone();
+        let function = ir.name.clone();
         return Err(CompileErrorKind::StackLimit { function, peak }.into());
     }
     let script = compile(ir).map_err(|message| match message.as_str() {
         back::stack_machine::OVERFLOW => CompileErrorKind::StackOverflow {
-            function: function.name.clone(),
+            function: ir.name.clone(),
         },
         _ => CompileErrorKind::Internal(InternalError::Codegen { message }),
     })?;
@@ -417,33 +434,20 @@ fn arkade_script_for(
         .map(|(op, _)| (op, None))
         .collect();
     let peak = script.peak;
-    let mut widths = HashMap::new();
-    for parameter in constructor_parameters {
-        for leaf in ast::flatten_value(&Path::new(&parameter.name), &parameter.param_type, structs)?
-        {
-            let width = match leaf.leaf_type.ark_type() {
-                ArkType::Signature => 64,
-                ArkType::Bytes32 => 32,
-                ArkType::Bytes20 => 20,
-                _ => 0,
-            };
-            widths.insert(leaf.emitted_name, width);
-        }
-    }
     let width = |name: &str| widths.get(name).copied().unwrap_or(0);
     // A lower bound: a variable-width parameter counts as its shortest push, so an instance
     // with long values can still exceed the limit.
     let size: usize = ops.iter().map(|(op, _)| op.min_size(&width)).sum();
     if peak > MAX_STACK_ITEMS {
         return Err(CompileErrorKind::StackLimit {
-            function: function.name.clone(),
+            function: ir.name.clone(),
             peak,
         }
         .into());
     }
     if size > MAX_SCRIPT_SIZE {
         return Err(CompileErrorKind::ScriptSizeLimit {
-            function: function.name.clone(),
+            function: ir.name.clone(),
             size,
         }
         .into());
@@ -453,7 +457,7 @@ fn arkade_script_for(
         .any(|(op, _)| op.pushes_more_than(MAX_ELEMENT_SIZE))
     {
         return Err(CompileErrorKind::ElementSizeLimit {
-            function: function.name.clone(),
+            function: ir.name.clone(),
         }
         .into());
     }
@@ -477,7 +481,7 @@ fn arkade_script_for(
     for (opcode, count) in executions {
         costs.push(cost(opcode.name(), count));
     }
-    Ok((function_inputs(&function.parameters), script.block, costs))
+    Ok((script.block, costs))
 }
 
 fn literal_op(literal: &Literal) -> Op {

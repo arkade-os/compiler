@@ -436,19 +436,11 @@ pub(crate) fn parse_call(name: String, args: Vec<Pair<Rule>>, span: Span) -> Res
         .map(parse_expression)
         .collect::<Result<_, _>>()?;
     let Some(builtin) = builtin else {
-        let return_type = None;
-        return Ok(Expression::new(
-            ExprKind::Call {
-                name,
-                args,
-                return_type,
-            },
-            span,
-        ));
+        return Ok(Expression::new(ExprKind::Call { name, args }, span));
     };
     if !builtin.accepts_arity(args.len()) {
         return Err(ParseError::WrongArgumentCount {
-            name: builtin.name,
+            name: builtin.name.to_string(),
             signature: builtin.signature(),
             got: args.len(),
         });

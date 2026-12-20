@@ -10,8 +10,8 @@ use crate::diagnostics::Span;
 use crate::front::program::body::{Expr, ExprId, Stmt, StmtId};
 use crate::front::program::{FileId, Program};
 use crate::front::rules::body::{checkers, Checker};
-use crate::front::syntax::ast::{AssetLookupSource, Contract};
-use crate::front::tapscript::functions_with_offchain_leaf;
+use crate::front::syntax::ast::AssetLookupSource;
+use crate::front::tapscript::CheckedLeaf;
 use crate::language::builtins::BuiltinId;
 use crate::language::properties::{InputProperty, OutputProperty, ThisProperty, TxProperty};
 
@@ -92,11 +92,13 @@ impl Facts {
 }
 
 pub(super) fn check(
-    contract: &Contract,
     (program, file): (&Program, FileId),
+    leaves: &[CheckedLeaf],
     findings: &mut Vec<Finding>,
 ) {
-    let offchain = functions_with_offchain_leaf(contract);
+    let offchain: HashSet<&str> = (leaves.iter().filter(|leaf| leaf.forfeit))
+        .map(|leaf| leaf.group.as_str())
+        .collect();
     for (at, statements) in checkers(program, file) {
         // A declaration is linted on each body that implements it.
         if !program.has_own_script(at.derived, at.function)
@@ -115,7 +117,7 @@ pub(super) fn check(
         Walk::into_helpers().statements(&at, statements, &mut facts);
         let (name, span) = (at.function_name(), program.defs[at.function].span);
         // A private function has no default leaf, so with only CSV leaves it has no offchain path.
-        if program.private.contains(&at.function) && !offchain.contains(&name) {
+        if program.private.contains(&at.function) && !offchain.contains(name.as_str()) {
             facts.locktime.clear();
         }
         let first = findings.len();

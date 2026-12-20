@@ -44,7 +44,7 @@ A constant key must be a 32-byte x-only key: a tapscript signature check accepts
 
 ## Binding a leaf to an Arkade Script function
 
-- Any leaf without a CSV delay is a forfeit path and must include `operator` or `tweak(operator, fn)`. Any `older(...)` counts as a CSV delay, even one whose delay is zero; `blocks(n)` and `seconds(n)` reject zero.
+- A leaf without `older(...)` is a forfeit path and must include `operator` or `tweak(operator, fn)`. The compiler rejects zero delays in literals and constants, including `older(0)` and `older(4194304)`. If a constructor parameter supplies the delay, check that it encodes a [positive delay](builtins.md#older-and-after) at instantiation.
 - `fn` in a tweak is an Arkade Script function or a `private function` without a return type, which then has [its own spend group](functions.md#private-functions-with-a-spend-group). A static function is an error.
 - A leaf whose name matches a function must tweak at least one key to that function, so it binds the function's Arkade Script. Bare `operator` is never tweaked implicitly.
 - Such a leaf must also have no CSV delay, unless the function is private. A CSV leaf sits beside an Arkade Script function's synthesized leaf, which carries the function's name, so give it another name. It still joins the function's spend group through its tweak.

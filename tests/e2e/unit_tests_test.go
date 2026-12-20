@@ -12,15 +12,11 @@ import (
 	"github.com/btcsuite/btcd/txscript/v2"
 )
 
-// testArtifact is what `arkadec --tests` writes: a contract artifact's envelope with tests in
-// place of spend groups.
 type testArtifact struct {
-	Name              string             `json:"contractName"`
-	Structs           []structDefinition `json:"structs"`
-	ConstructorInputs []abiInput         `json:"constructorInputs"`
-	Tests             []testCase         `json:"tests"`
-	Functions         json.RawMessage    `json:"functions"`
-	CodeHash          *string            `json:"codeHash"`
+	artifact
+	Tests       []testCase `json:"tests"`
+	CodeHash    *string    `json:"codeHash"`
+	Fingerprint *string    `json:"fingerprint"`
 }
 
 type testCase struct {
@@ -57,8 +53,8 @@ func compileTests(t *testing.T, source string) testArtifact {
 	if err := json.Unmarshal(data, &tests); err != nil {
 		t.Fatalf("decode test artifact: %v", err)
 	}
-	if tests.Functions != nil || tests.CodeHash != nil {
-		t.Fatalf("test artifact %s passes for a contract artifact", source)
+	if tests.Tests == nil || tests.CodeHash != nil || tests.Fingerprint != nil {
+		t.Fatalf("invalid test artifact for %s", source)
 	}
 	return tests
 }
@@ -137,6 +133,13 @@ func TestUnitTests(t *testing.T) {
 			values[pairs[i].(string)] = scriptInt(t, int64(pairs[i+1].(int)))
 		}
 		return values
+	}
+	// Execute the public spend path and the inline test from the same artifact.
+	if err := runArkadeScript(t, vault.artifact, ints("minimum", 5, "offset", 3, "amount", 2)); err != nil {
+		t.Fatalf("Vault.spend at the minimum: %v", err)
+	}
+	if err := runArkadeScript(t, vault.artifact, ints("minimum", 5, "offset", 3, "amount", 1)); err == nil {
+		t.Fatal("Vault.spend accepted an amount below the minimum")
 	}
 	for _, tc := range []struct {
 		tests  testArtifact

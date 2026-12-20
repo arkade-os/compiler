@@ -61,11 +61,6 @@ impl Analysis {
             table.add_references(&program);
         }
         let loaded = loaded.map(|loaded| ModuleGraph { program, ..loaded });
-        // TODO(ir): emission still reads the loader's AST, so debug builds check that the HIR
-        // names and types what it does.
-        if let (true, Ok(loaded)) = (cfg!(debug_assertions), &loaded) {
-            loaded.check_hir(&loaded.program);
-        }
         Analysis {
             entry,
             loaded,
@@ -108,8 +103,8 @@ impl Analysis {
         }
     }
 
-    /// The entry file's typed AST, when it analyzed without errors. A contract that extends
-    /// abstract contracts lists only its own members.
+    /// The entry file's AST as parsed, when the file analyzed without errors: constants keep their
+    /// names and expressions, and neither imported nor inherited members are in it.
     pub fn contract(&self) -> Option<&Contract> {
         let loaded = self.loaded.as_ref().ok()?;
         Some(&loaded.modules[&self.entry].contract)
@@ -188,11 +183,10 @@ impl Analysis {
             .map(|(artifact, _)| artifact)
     }
 
-    /// The test artifact: the tests of the entry file's contract, library or test contract, each
-    /// compiled unoptimized whatever `options` says, with the artifact of every contract a test
-    /// instantiates, compiled with `options` as [`Analysis::compile_with_contracts`] compiles
-    /// them. An abstract contract or a file without tests has an empty `tests`. Fails as
-    /// [`Analysis::compile_with`] does.
+    /// The entry file's unoptimized tests alongside its spend groups, if any. The spend groups
+    /// and every contract they or the tests instantiate compile with `options` as in
+    /// [`Analysis::compile_with_contracts`]. An abstract contract or a file without tests has
+    /// an empty `tests`. Fails as [`Analysis::compile_with`] does.
     pub fn compile_tests_with(
         &self,
         options: crate::CompileOptions,

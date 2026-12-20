@@ -88,6 +88,13 @@ pub(crate) fn check(
 ) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
     let declarations = declarations::Declarations::new(program, file);
+    declarations.constants(&mut issues);
+    // Every use of a value whose type has no size would report it again.
+    // ponytail: this also hides the file's unrelated errors until its constants are fixed; skip
+    // only the issues that read an unsized value if that costs authors a second compile.
+    if !issues.is_empty() && declarations.reads_failed_size() {
+        return issues;
+    }
     declarations.structs(&mut issues);
     declarations.entrypoint(require_entrypoint, &mut issues);
     declarations.names(&mut issues);
@@ -234,7 +241,7 @@ fn check_unused(
         let Some((body, map)) = program.tapscripts.get(&tapscript) else {
             continue;
         };
-        let used = liveness::tapscript_reads(program, body);
+        let used = liveness::tapscript_reads(body);
         for &input in &body.inputs {
             let name = &body.locals[input].name;
             if !used.contains(name.as_str()) {
@@ -269,6 +276,8 @@ mod tests {
 
     use super::*;
     use crate::diagnostics::Span;
+    use crate::front::program::body::{Expr, ExprId};
+    use crate::front::program::ty::Ty;
     use crate::front::syntax::ast;
     use crate::front::syntax::ast::ExprKind;
     use crate::front::syntax::ast::{Contract, Function, Parameter};
@@ -511,7 +520,6 @@ contract Demo() {
                 is_override: false,
                 override_list: Vec::new(),
                 is_virtual: false,
-                origin: None,
             }],
             tapscripts: Vec::new(),
             imports: vec![],
@@ -643,42 +651,20 @@ contract Demo() {
             &mut paths,
         );
         assert!(!paths.is_empty());
-        // Emission reads the AST's types, so each expression of it has one.
-        fn untyped(statements: &[LocatedStatement], found: &mut Vec<Span>) {
-            for located in statements {
-                let mut pending = located.statement.expressions();
-                while let Some(expression) = pending.pop() {
-                    if *expression.ty() == ArkType::Unknown {
-                        found.push(expression.span);
-                    }
-                    pending.extend(ast::child_exprs(expression));
-                }
-                match &located.statement {
-                    Statement::IfElse {
-                        then_body,
-                        else_body,
-                        ..
-                    } => {
-                        untyped(then_body, found);
-                        untyped(else_body.as_deref().unwrap_or_default(), found);
-                    }
-                    Statement::ForIn { body, .. }
-                    | Statement::ForCount { body, .. }
-                    | Statement::ForRange { body, .. } => untyped(body, found),
-                    _ => {}
-                }
-            }
-        }
         for path in paths {
             let analysis = crate::analyze_file(&path);
-            let contract = analysis
-                .contract()
+            let (program, _) = analysis
+                .hir()
                 .unwrap_or_else(|| panic!("{} does not compile", path.display()));
-            let mut found = Vec::new();
-            for function in contract.functions.iter().filter(|f| !f.is_imported()) {
-                untyped(&function.statements, &mut found);
+            for (def, types) in &program.body_types {
+                let (body, map) = &program.bodies[def];
+                let untyped = |(expr, _): &(ExprId, &Expr)| {
+                    types.exprs.get(expr).is_none_or(|ty| *ty == Ty::Unknown)
+                };
+                let untyped = body.exprs.iter().filter(untyped);
+                let found: Vec<_> = untyped.map(|(expr, _)| map.exprs[&expr]).collect();
+                assert!(found.is_empty(), "{}: {found:?}", path.display());
             }
-            assert!(found.is_empty(), "{}: {found:?}", path.display());
         }
 
         let group = "let g = tx.assetGroups.lookup(aid);";

@@ -69,6 +69,7 @@ pub(super) fn tapscript(
         message: require.message.clone(),
     });
     let requires = requires.collect();
+    lowerer.map.requires = tapscript.requires.iter().map(|r| r.span).collect();
     lowerer.map.declaration = tapscript.declaration;
     let body = TapBody {
         exprs: lowerer.exprs,
@@ -518,11 +519,12 @@ impl<'a> Lowerer<'a> {
         }
         let member = |kind| self.member(kind, name);
         let parameter = self.stateful.then(|| member(DefKind::Parameter)).flatten();
-        match (parameter.or_else(|| member(DefKind::Constant)), name) {
-            (Some(def), _) => Res::Def(def),
-            (None, OPERATOR) => Res::Operator(Operator::Key),
-            (None, OPERATOR_EXIT_DELAY) => Res::Operator(Operator::ExitDelay),
-            (None, _) => self.global(name),
+        // No constructor parameter or constant may take the operator's names.
+        match (name, parameter.or_else(|| member(DefKind::Constant))) {
+            (OPERATOR, _) => Res::Operator(Operator::Key),
+            (OPERATOR_EXIT_DELAY, _) => Res::Operator(Operator::ExitDelay),
+            (_, Some(def)) => Res::Def(def),
+            (_, None) => self.global(name),
         }
     }
 
@@ -557,12 +559,15 @@ impl<'a> Lowerer<'a> {
         match key {
             TapKey::Binding(binding) => Key::Expr(self.expr(binding)),
             TapKey::Tweak { base, func, names } => {
-                let base = self.value(base);
-                self.record(names.first(), base);
+                let base = self.place(&Path::new(base), names);
                 let function = self.member(DefKind::Function, func);
                 let function = function.into();
                 self.record(names.get(1), function);
-                Key::Tweak { base, function }
+                Key::Tweak {
+                    base,
+                    name: func.clone(),
+                    function,
+                }
             }
         }
     }
@@ -609,7 +614,16 @@ impl<'a> Lowerer<'a> {
                     _ => None,
                 }
             }
-            None => self.member(DefKind::Function, name),
+            // A test contract also calls by name the helpers of its bases it does not inherit.
+            // ponytail: of two with one name, the later in its ancestry wins silently; report the
+            // clash if tests trip over it.
+            None => self.member(DefKind::Function, name).or_else(|| {
+                let owner = self.owner?;
+                let bases = self.program.ancestry(owner).into_iter().rev();
+                bases
+                    .filter_map(|base| self.program.member(base, DefKind::Function, name))
+                    .find(|&helper| self.program.test_reaches(owner, helper))
+            }),
         };
         let function = function.into();
         self.record(names.last(), function);

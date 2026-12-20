@@ -13,7 +13,7 @@ pub enum TypeName {
     Array(Box<TypeName>, ArraySize),
 }
 
-/// An array length; constant folding resolves every `Const` to `Fixed`.
+/// An array length; every one in an artifact is `Fixed`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ArraySize {

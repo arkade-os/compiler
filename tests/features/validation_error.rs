@@ -497,6 +497,18 @@ fn builtin_calls_take_arity_and_reserved_names_from_the_registry() {
             "function spend(bytes a) { require(hash160(a, a) == substr(a, 0, 20)); }",
             "wrong number of arguments to `hash160`: expected hash160(data), got 2",
         ),
+        (
+            "function spend(bytes32 t, int g) { require(tx.outputs[0].assets.lookup(t, g) == 1); }",
+            "wrong number of arguments to `lookup`: expected lookup(AssetId assetId), got 2",
+        ),
+        (
+            "function spend() { require(tx.inputs[0].assets.has()); }",
+            "wrong number of arguments to `has`: expected has(AssetId assetId), got 0",
+        ),
+        (
+            "function spend(AssetId a) { require(tx.assetGroups.lookup(a, a).delta == 0); }",
+            "wrong number of arguments to `lookup`: expected lookup(AssetId assetId), got 2",
+        ),
     ] {
         let source = format!("contract C() {{ {body} }}");
         let error = compile(&source).expect_err(body).to_string();

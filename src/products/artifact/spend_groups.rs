@@ -4,96 +4,72 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::back::tapscript::{default_leaf_asm, leaf_asm};
+use crate::front::program::{DefId, Program};
 use crate::front::syntax::ast;
-use crate::front::syntax::ast::{Contract, NamedTapscript, Parameter, Path, TapItem};
-use crate::front::tapscript::{functions_keeping_default_leaf, CheckedLeaf};
+use crate::front::syntax::ast::{Parameter, Path, StructDefinition};
+use crate::front::tapscript::CheckedLeaf;
 use crate::language::types::ArkType;
 use crate::products::artifact::{AbiFunctionGroup, AbiLeaf, ArkadeScript, Error, WitnessElement};
 
-/// Tapscript inputs are scalars; the validator rejects array types here.
-pub fn leaf_witness(ts: &NamedTapscript) -> Vec<WitnessElement> {
-    let mut out = Vec::new();
-    let injected = injected_signature_names(ts);
-    for p in &ts.inputs {
-        push_witness_param(p, injected.contains(&p.name), &mut out);
-    }
-    out
-}
-
-fn injected_signature_names(ts: &NamedTapscript) -> HashSet<String> {
-    let mut names = HashSet::new();
-    for item in &ts.items {
-        if let TapItem::Sig { keys, sigs, .. } = item {
-            for (key, sig) in keys.iter().zip(sigs) {
-                if key.is_operator() {
-                    names.insert(sig.to_string());
-                }
-            }
-        }
-    }
-    names
-}
-
-fn push_witness_param(p: &Parameter, injected: bool, out: &mut Vec<WitnessElement>) {
-    out.push(WitnessElement {
-        name: p.name.clone(),
-        elem_type: p.param_type.to_string(),
-        encoding: p.param_type.ark_type().encoding().to_string(),
-        injected,
+fn leaf_witness(leaf: &CheckedLeaf) -> Vec<WitnessElement> {
+    let inputs = leaf.witness.iter().map(|input| WitnessElement {
+        name: input.name.clone(),
+        elem_type: input.ty.to_string(),
+        encoding: input.ty.ark_type().encoding().to_string(),
+        injected: input.injected,
     });
+    inputs.collect()
 }
 
-/// One group per function with its own script, then one per standalone leaf. `leaves` are the
-/// contract's tapscripts as `check_module` checked them, in declaration order.
+/// One group per function of `functions`, which each have their own script, then one per
+/// standalone leaf. `leaves` are the contract's tapscripts as `check_module` checked them, in
+/// declaration order, and `parameters` its constructor's.
 pub(crate) fn build(
-    contract: &Contract,
+    program: &Program,
+    functions: &[DefId],
+    parameters: &[Parameter],
+    structs: &[StructDefinition],
     leaves: &[CheckedLeaf],
     mut scripts: HashMap<String, ArkadeScript>,
 ) -> Result<Vec<AbiFunctionGroup>, Error> {
     // A tweak joins that function's group. A leaf that tweaks nothing keeps its own name.
     let mut grouped: BTreeMap<String, Vec<AbiLeaf>> = BTreeMap::new();
 
-    // A shorter list would silently drop leaves from the artifact. `check_module` checks only the
-    // tapscripts with a body, which are all of them here: an abstract contract never emits, and a
-    // contract that is not abstract neither declares a tapscript nor keeps an inherited declaration.
-    if leaves.len() != contract.tapscripts.len() {
-        return Err(Error::LeavesMismatch);
-    }
-    for (ts, leaf) in contract.tapscripts.iter().zip(leaves) {
+    for leaf in leaves {
         let mut asm = leaf_asm(leaf);
-        resolve_constructor_field_placeholders(&mut asm, contract)?;
+        resolve_constructor_field_placeholders(&mut asm, parameters, structs)?;
         grouped
-            .entry(leaf.group().to_string())
+            .entry(leaf.group.clone())
             .or_default()
             .push(AbiLeaf {
-                name: ts.name.clone(),
-                witness: leaf_witness(ts),
+                name: leaf.name.clone(),
+                witness: leaf_witness(leaf),
                 asm,
             });
     }
 
     let mut groups = Vec::new();
-    let default_leaves = functions_keeping_default_leaf(contract);
-    for f in contract
-        .functions
-        .iter()
-        .filter(|f| contract.has_own_script(f))
-    {
-        let arkade = scripts.remove(&f.name);
-        let mut leaves = grouped.remove(&f.name).unwrap_or_default();
-        if default_leaves.contains(f.name.as_str()) {
-            leaves.insert(0, synthesize_default_leaf(&f.name));
+    let offchain: HashSet<&str> = (leaves.iter().filter(|leaf| leaf.forfeit))
+        .map(|leaf| leaf.group.as_str())
+        .collect();
+    for function in functions {
+        let name = &program.defs[*function].name;
+        let arkade = scripts.remove(name);
+        let mut leaves = grouped.remove(name).unwrap_or_default();
+        // A CSV leaf leaves the default beside it, which keeps the script reachable offchain.
+        if !program.private.contains(function) && !offchain.contains(name.as_str()) {
+            leaves.insert(0, synthesize_default_leaf(name));
         }
         groups.push(AbiFunctionGroup {
-            name: f.name.clone(),
+            name: name.clone(),
             arkade,
             leaves,
         });
     }
 
     // Standalone groups follow function groups, in tapscript declaration order.
-    for ts in &contract.tapscripts {
-        if let Some((name, leaves)) = grouped.remove_entry(&ts.name) {
+    for leaf in leaves {
+        if let Some((name, leaves)) = grouped.remove_entry(&leaf.name) {
             groups.push(AbiFunctionGroup {
                 name,
                 arkade: None,
@@ -111,14 +87,14 @@ pub(crate) fn build(
 
 fn resolve_constructor_field_placeholders(
     asm: &mut [String],
-    contract: &Contract,
+    parameters: &[Parameter],
+    structs: &[StructDefinition],
 ) -> Result<(), Error> {
-    let replacements = contract
-        .parameters
+    let replacements = parameters
         .iter()
         .map(|parameter| {
             let access = Path::new(&parameter.name);
-            ast::flatten_value(&access, &parameter.param_type, &contract.structs)
+            ast::flatten_value(&access, &parameter.param_type, structs)
         })
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()

@@ -2,10 +2,6 @@
 //! definitions, so a library's constant needs no renaming to be read in another file. The
 //! arithmetic is `language::constants`', which code generation folds with.
 
-pub(crate) mod leaf;
-pub(crate) mod legacy_ast_evaluation;
-pub(crate) mod legacy_ast_folding;
-
 use std::collections::HashMap;
 use std::result;
 
@@ -14,6 +10,7 @@ use crate::front::program::{Binding, DefId, DefKind, Derived, Literal, Program};
 use crate::front::syntax::ast::Segment;
 use crate::language::constants::{self, ConstantError};
 use crate::language::types::TypeName;
+use crate::support::arena::Arena;
 
 type Result<T> = result::Result<T, ConstantError>;
 
@@ -36,16 +33,20 @@ pub(crate) fn evaluate(
     evaluator.values
 }
 
-/// The value of `expr`, an expression of `body` built from literals, constants and operators.
-pub(crate) fn evaluate_expr(program: &Program, body: &Body, expr: ExprId) -> Result<String> {
-    evaluate_in(program, None, body, expr)
+/// The value of `expr`, one of `exprs` built from literals, constants and operators.
+pub(crate) fn evaluate_expr(
+    program: &Program,
+    exprs: &Arena<Expr>,
+    expr: ExprId,
+) -> Result<String> {
+    evaluate_in(program, None, exprs, expr)
 }
 
 /// [`evaluate_expr`] in `derived`, where a parameter it binds to a value reads as that value.
 pub(crate) fn evaluate_in(
     program: &Program,
     derived: Option<&Derived>,
-    body: &Body,
+    exprs: &Arena<Expr>,
     expr: ExprId,
 ) -> Result<String> {
     let mut evaluator = Evaluator {
@@ -59,11 +60,11 @@ pub(crate) fn evaluate_in(
         error @ (ConstantError::RequiresBool { .. }
         | ConstantError::RequiresSameType { .. }
         | ConstantError::ExpectedInteger),
-    ) = evaluator.expr_type(body, expr)
+    ) = evaluator.expr_type(exprs, expr)
     {
         return Err(error);
     }
-    evaluator.evaluate(body, expr)
+    evaluator.evaluate(exprs, expr)
 }
 
 /// The expressions `expr` evaluates. A tunnel policy field that folds is its value, so its
@@ -71,7 +72,7 @@ pub(crate) fn evaluate_in(
 pub(crate) fn evaluated_operands(program: &Program, body: &Body, expr: ExprId) -> Vec<ExprId> {
     let mut operands = body.exprs[expr].children();
     if let Expr::Tunnel { policy, .. } = &body.exprs[expr] {
-        let folds = |field: &ExprId| evaluate_expr(program, body, *field).is_ok();
+        let folds = |field: &ExprId| evaluate_expr(program, &body.exprs, *field).is_ok();
         operands.retain(|operand| !policy.contains(operand) || !folds(operand));
     }
     operands
@@ -108,8 +109,8 @@ impl<'a> Evaluator<'a> {
         self.active.push(constant);
         // A nested failure already names the constant it came from; keep that one name.
         let result = self
-            .expr_type(body, value)
-            .and_then(|_| self.evaluate(body, value))
+            .expr_type(&body.exprs, value)
+            .and_then(|_| self.evaluate(&body.exprs, value))
             .map_err(|error| match error {
                 ConstantError::InConstant { .. } | ConstantError::InvalidLiteral { .. } => error,
                 _ => ConstantError::InConstant {
@@ -135,22 +136,22 @@ impl<'a> Evaluator<'a> {
 
     /// The value of the constant, or of the scalar of a literal the instance binds a parameter
     /// to, `expr` reads.
-    fn read(&mut self, body: &Body, expr: ExprId) -> Result<String> {
-        if let Some(value) = self.bound(body, expr).and_then(Literal::scalar) {
+    fn read(&mut self, exprs: &Arena<Expr>, expr: ExprId) -> Result<String> {
+        if let Some(value) = self.bound(exprs, expr).and_then(Literal::scalar) {
             return Ok(value.to_string());
         }
-        let constant = self.constant(body, expr)?;
+        let constant = self.constant(exprs, expr)?;
         self.value(constant)
     }
 
     /// The part of a literal the instance binds a parameter to that `expr` reads, through
     /// constant indexes and fields.
-    fn bound(&mut self, body: &Body, expr: ExprId) -> Option<&'a Literal> {
+    fn bound(&mut self, exprs: &Arena<Expr>, expr: ExprId) -> Option<&'a Literal> {
         let mut index = |index: ExprId| {
-            let index = self.evaluate(body, index).ok()?.parse().ok();
+            let index = self.evaluate(exprs, index).ok()?.parse().ok();
             index.map(Segment::Index)
         };
-        match &body.exprs[expr] {
+        match &exprs[expr] {
             Expr::Path(place) => self.bound_place(place),
             Expr::ArrayIndex { array, index: at } => {
                 let segment = index(*at)?;
@@ -158,11 +159,11 @@ impl<'a> Evaluator<'a> {
             }
             Expr::IndexAccess { value, index: at } => {
                 let segment = index(*at)?;
-                self.bound(body, *value)?.part(&segment)
+                self.bound(exprs, *value)?.part(&segment)
             }
             Expr::FieldAccess { value, field } => {
                 let field = Segment::Field(field.clone());
-                self.bound(body, *value)?.part(&field)
+                self.bound(exprs, *value)?.part(&field)
             }
             _ => None,
         }
@@ -183,8 +184,8 @@ impl<'a> Evaluator<'a> {
     }
 
     /// The constant `place` reads, or the error naming what it reads instead.
-    fn constant(&self, body: &Body, expr: ExprId) -> Result<DefId> {
-        let Expr::Path(place) = &body.exprs[expr] else {
+    fn constant(&self, exprs: &Arena<Expr>, expr: ExprId) -> Result<DefId> {
+        let Expr::Path(place) = &exprs[expr] else {
             return Err(ConstantError::NotConstantExpression);
         };
         let name = match place.res {
@@ -192,45 +193,45 @@ impl<'a> Evaluator<'a> {
                 if place.segments.is_empty() {
                     return Ok(def);
                 }
-                self.program.defs[def].name.clone()
+                place.written.key()
             }
             Res::Def(def) => self.program.defs[def].name.clone(),
-            Res::Local(local) => body.locals[local].name.clone(),
+            Res::Local(_) => place.written.root.clone(),
             Res::Operator(_) | Res::Err => place.written.key(),
         };
         Err(ConstantError::UnknownConstant { name })
     }
 
     /// Type-check the operands `evaluate` short-circuits past, without evaluating arithmetic.
-    fn expr_type(&mut self, body: &Body, expr: ExprId) -> Result<&'static str> {
-        match &body.exprs[expr] {
+    fn expr_type(&mut self, exprs: &Arena<Expr>, expr: ExprId) -> Result<&'static str> {
+        match &exprs[expr] {
             Expr::Literal(text) => Ok(constants::literal_type(text)),
             Expr::Path(_)
             | Expr::ArrayIndex { .. }
             | Expr::IndexAccess { .. }
-            | Expr::FieldAccess { .. } => Ok(constants::literal_type(&self.read(body, expr)?)),
-            Expr::Unary { op, value } => constants::unary_type(*op, self.expr_type(body, *value)?),
+            | Expr::FieldAccess { .. } => Ok(constants::literal_type(&self.read(exprs, expr)?)),
+            Expr::Unary { op, value } => constants::unary_type(*op, self.expr_type(exprs, *value)?),
             Expr::BinaryOp { left, op, right } => {
-                let left = self.expr_type(body, *left)?;
-                constants::binary_type(left, *op, self.expr_type(body, *right)?)
+                let left = self.expr_type(exprs, *left)?;
+                constants::binary_type(left, *op, self.expr_type(exprs, *right)?)
             }
             _ => Err(ConstantError::NotConstantExpression),
         }
     }
 
-    fn evaluate(&mut self, body: &Body, expr: ExprId) -> Result<String> {
-        match &body.exprs[expr] {
+    fn evaluate(&mut self, exprs: &Arena<Expr>, expr: ExprId) -> Result<String> {
+        match &exprs[expr] {
             Expr::Literal(text) => Ok(text.clone()),
             Expr::Path(_)
             | Expr::ArrayIndex { .. }
             | Expr::IndexAccess { .. }
-            | Expr::FieldAccess { .. } => self.read(body, expr),
-            Expr::Unary { op, value } => constants::fold_unary(*op, self.evaluate(body, *value)?),
+            | Expr::FieldAccess { .. } => self.read(exprs, expr),
+            Expr::Unary { op, value } => constants::fold_unary(*op, self.evaluate(exprs, *value)?),
             Expr::BinaryOp { left, op, right } => {
-                let left = self.evaluate(body, *left)?;
+                let left = self.evaluate(exprs, *left)?;
                 match constants::short_circuit(&left, *op) {
                     Some(value) => value,
-                    None => constants::fold_binary(left, *op, self.evaluate(body, *right)?),
+                    None => constants::fold_binary(left, *op, self.evaluate(exprs, *right)?),
                 }
             }
             _ => Err(ConstantError::NotConstantExpression),

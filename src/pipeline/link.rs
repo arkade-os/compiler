@@ -9,13 +9,15 @@ use super::codegen;
 use crate::diagnostics::{self, Diagnostic, Severity, Span};
 use crate::error::{CompileError, InternalError};
 use crate::front::lints::Levels;
+use crate::front::program::body::{Expr, Res};
+use crate::front::program::{DefKind, FileId, Program};
 use crate::front::rules;
-use crate::front::sources::{
-    import_path, rename_type, visit_statements, LoadError, LoadedFile, ModuleGraph,
-};
-use crate::front::syntax::ast::{Contract, ExprKind, Function, StructDefinition};
+use crate::front::sources::{import_path, rename_type, LoadError, LoadedFile, ModuleGraph};
+use crate::front::syntax::ast::StructDefinition;
 use crate::products::artifact::hash;
-use crate::products::artifact::{ArkadeScript, ContractJson, SourceBundle, TestArtifact};
+use crate::products::artifact::{
+    ArkadeScript, ContractJson, SourceBundle, TestArtifact, TestFunctionGroup,
+};
 
 pub(super) enum EmitError {
     /// The entry declares no contract to compile, as a library or an abstract contract does.
@@ -38,7 +40,6 @@ impl ModuleGraph {
         contracts: &mut BTreeMap<String, ContractJson>,
     ) -> Result<ContractJson, EmitError> {
         let root = &self.modules[entry];
-        let contract = root.merged.as_ref().unwrap_or(&root.contract);
         if root.contract.is_library {
             return Err(EmitError::NotDeployable(LoadError::LibraryEntry));
         }
@@ -57,14 +58,14 @@ impl ModuleGraph {
         codegen::build_artifact(
             &self.program,
             file,
-            contract,
             &root.leaves,
             bundle,
             warnings,
             options,
             &mut |name| {
-                let hash = match root.names.get(name) {
-                    Some((path, _)) => {
+                let hash = match self.program.files[file].names.get(name) {
+                    Some(&child) => {
+                        let path = &self.program.files[self.program.defs[child].file].path;
                         self.compile_child(path, files, paths, options, levels, contracts)
                     }
                     None => Err(InternalError::ContractNotLoaded {
@@ -72,22 +73,23 @@ impl ModuleGraph {
                     }
                     .into()),
                 };
-                hash.map_err(|error| match first_new_site(contract, name, false) {
-                    Some((span, file)) if error.span.is_none() => CompileError {
-                        file,
-                        ..error.at(span)
+                hash.map_err(
+                    |error| match first_new_site(&self.program, file, name, false) {
+                        Some((span, file)) if error.span.is_none() => CompileError {
+                            file,
+                            ..error.at(span)
+                        },
+                        _ => error,
                     },
-                    _ => error,
-                })
+                )
             },
         )
         .and_then(|mut json| restore_declared_names(root, &mut json).map(|()| json))
         .map_err(EmitError::Codegen)
     }
 
-    /// The test artifact of `entry`, a contract, library or test contract, with each contract a
-    /// test instantiates compiled with `options` and kept in `contracts`, as `compile_entry` does.
-    /// An abstract contract has no tests, so its artifact lists none.
+    /// The tests of `entry` and, for a concrete contract, its spend groups. Both share the
+    /// names and child contracts of one artifact.
     pub(super) fn compile_tests_entry(
         &self,
         entry: &str,
@@ -98,50 +100,83 @@ impl ModuleGraph {
         contracts: &mut BTreeMap<String, ContractJson>,
     ) -> Result<TestArtifact, EmitError> {
         let root = &self.modules[entry];
-        let contract = &root.contract;
         let (bundle, warnings) = self.bundle(entry, files, paths, levels)?;
         let file = self.program.file(entry).ok_or_else(|| {
             EmitError::Codegen(CompileError::from(InternalError::ContractNotLoaded {
                 name: entry.to_string(),
             }))
         })?;
-        codegen::build_tests(
-            &self.program,
-            file,
-            contract,
-            bundle,
-            paths,
-            warnings,
-            &mut |name| {
-                let hash = match root.names.get(name) {
-                    Some((path, _)) => {
-                        self.compile_child(path, files, paths, options, levels, contracts)
-                    }
-                    None => Err(InternalError::ContractNotLoaded {
-                        name: name.to_string(),
-                    }
-                    .into()),
-                };
-                hash.map_err(|error| match first_new_site(contract, name, true) {
+        let mut child_hash = |name: &str, tests| {
+            let hash = match self.program.files[file].names.get(name) {
+                Some(&child) => {
+                    let path = &self.program.files[self.program.defs[child].file].path;
+                    self.compile_child(path, files, paths, options, levels, contracts)
+                }
+                None => Err(InternalError::ContractNotLoaded {
+                    name: name.to_string(),
+                }
+                .into()),
+            };
+            hash.map_err(
+                |error| match first_new_site(&self.program, file, name, tests) {
                     Some((span, file)) if error.span.is_none() => CompileError {
                         file,
                         ..error.at(span)
                     },
                     _ => error,
+                },
+            )
+        };
+        let mut artifact =
+            codegen::build_tests(&self.program, file, bundle, paths, warnings, &mut |name| {
+                child_hash(name, true)
+            })
+            .map_err(EmitError::Codegen)?;
+        let contract = &root.contract;
+        if !contract.is_library && !contract.is_abstract && !contract.is_test {
+            let spend = codegen::build_artifact(
+                &self.program,
+                file,
+                &root.leaves,
+                artifact.source.take().expect("build_tests sets source"),
+                Vec::new(),
+                options,
+                &mut |name| child_hash(name, false),
+            )
+            .map_err(EmitError::Codegen)?;
+            artifact.source = spend.source;
+            artifact.compiler = spend.compiler;
+            artifact.functions = spend
+                .functions
+                .into_iter()
+                .map(|mut group| {
+                    let source_map = group
+                        .arkade
+                        .as_mut()
+                        .map(|script| mem::take(&mut script.source_map));
+                    TestFunctionGroup { group, source_map }
                 })
-            },
+                .collect();
+            // Both paths use the same local names and child cache. Merge before restoring
+            // declared names so distinct declarations that would collide are diagnosed.
+            artifact.contracts.extend(spend.contracts);
+            let used: HashSet<_> = spend.structs.iter().map(|s| &s.name).collect();
+            artifact.structs.retain(|s| !used.contains(&s.name));
+            artifact.structs.splice(..0, spend.structs);
+        }
+        let scripts = artifact
+            .functions
+            .iter_mut()
+            .filter_map(|function| function.group.arkade.as_mut())
+            .chain(artifact.tests.iter_mut().map(|test| &mut test.arkade));
+        restore_names(
+            root,
+            &mut artifact.structs,
+            scripts,
+            &mut artifact.contracts,
         )
-        .and_then(|mut artifact| {
-            let scripts = artifact.tests.iter_mut().map(|test| &mut test.arkade);
-            restore_names(
-                root,
-                &mut artifact.structs,
-                scripts,
-                &mut artifact.contracts,
-            )?;
-            Ok(artifact)
-        })
-        .map_err(EmitError::Codegen)
+        .map_err(EmitError::Codegen)?;
+        Ok(artifact)
     }
 
     /// The `source` bundle of `entry`, the files it reaches by their bundle paths in `paths`, and
@@ -348,8 +383,6 @@ fn restore_names<'a>(
     if names.is_empty() {
         return Ok(false);
     }
-    // The file writes only names it sees, so a stand-in can be only a struct the structs' fields
-    // name, or a contract an imported helper instantiates in an Arkade Script.
     for definition in structs {
         if let Some(name) = names.get(&definition.name) {
             definition.name = name.clone();
@@ -358,11 +391,21 @@ fn restore_names<'a>(
             rename_type(&mut field.param_type, &names);
         }
     }
-    for token in scripts.flat_map(|arkade| &mut arkade.asm) {
-        let child = token.strip_prefix("<CONTRACT:");
-        if let Some((local, rest)) = child.and_then(|child| child.split_once('(')) {
-            if let Some(name) = names.get(local) {
-                *token = format!("<CONTRACT:{name}({rest}");
+    for script in scripts {
+        // An inherited input can name a struct hidden from the entry file.
+        for input in &mut script.inputs {
+            let ty = &mut input.param_type;
+            let end = ty.find('[').unwrap_or(ty.len());
+            if let Some(name) = names.get(&ty[..end]) {
+                ty.replace_range(..end, name);
+            }
+        }
+        for token in &mut script.asm {
+            let child = token.strip_prefix("<CONTRACT:");
+            if let Some((local, rest)) = child.and_then(|child| child.split_once('(')) {
+                if let Some(name) = names.get(local) {
+                    *token = format!("<CONTRACT:{name}({rest}");
+                }
             }
         }
     }
@@ -373,36 +416,52 @@ fn restore_names<'a>(
     Ok(true)
 }
 
-/// The span of the first `new name(...)` in the functions `contract` compiles, own or inherited:
-/// its spending paths, or with `tests` its tests, then the helpers they call; with the file an
-/// inherited one is in.
-fn first_new_site(contract: &Contract, name: &str, tests: bool) -> Option<(Span, Option<String>)> {
-    let entry = |f: &&Function| match tests {
-        true => f.is_test,
-        false => contract.has_own_script(f),
+/// The span of the first `new name(...)` in the functions `entry`'s contract compiles, own or
+/// inherited: its spending paths, or with `tests` its tests, then the helpers they call; with the
+/// file an inherited one is in.
+fn first_new_site(
+    program: &Program,
+    entry: FileId,
+    name: &str,
+    tests: bool,
+) -> Option<(Span, Option<String>)> {
+    let target = Res::Def(*program.files[entry].names.get(name)?);
+    let contract = program.files[entry].contract?;
+    let derived = program.derived(contract);
+    let mut compiled = match tests {
+        true => (program.children(contract, DefKind::Function))
+            .filter(|function| program.tests.contains(function))
+            .collect(),
+        false => program.script_functions(contract),
     };
-    let mut compiled: Vec<_> = contract.functions.iter().filter(entry).collect();
-    let mut span = None;
     let mut next = 0;
     while let Some(&function) = compiled.get(next) {
         next += 1;
-        let mut statements = function.statements.clone();
-        let _ = visit_statements(&mut statements, &mut |expression| {
-            match &expression.kind {
-                ExprKind::ContractInstance { contract_name, .. } if contract_name == name => {
-                    span.get_or_insert((expression.span, function.origin.clone()));
+        let (body, map) = &program.bodies[&function];
+        for (id, expr) in body.exprs.iter() {
+            match expr {
+                Expr::ContractInstance { contract, .. } if *contract == target => {
+                    let file = program.defs[function].file;
+                    let origin = (file != entry).then(|| program.files[file].path.clone());
+                    return Some((map.exprs[&id], origin));
                 }
-                // An imported helper's spans index its own file.
-                ExprKind::Call { name: callee, .. }
-                    if !compiled.iter().any(|f| f.name == *callee) =>
-                {
-                    let helper = (contract.functions.iter()).find(|f| f.name == *callee);
-                    compiled.extend(helper.filter(|helper| !helper.is_imported()));
+                Expr::Call {
+                    function: Res::Def(callee),
+                    name,
+                    ..
+                } => {
+                    let callee = program.dispatch(derived, *callee, name);
+                    let owner = program.owner(callee);
+                    // An imported helper's site is not this contract's to report, nor for a
+                    // test a base's, which the test's own span stands in for.
+                    let own = owner == contract || !tests && program.extends(contract, owner);
+                    if own && !compiled.contains(&callee) {
+                        compiled.push(callee);
+                    }
                 }
                 _ => {}
             }
-            Ok(())
-        });
+        }
     }
-    span
+    None
 }

@@ -1,5 +1,4 @@
 //! The abstract syntax tree of an Arkade Language contract, as the parser builds it.
-//! Constant folding and `legacy_ast::annotate` rewrite it in place before compilation.
 use std::fmt;
 use std::ops::Deref;
 use std::vec;
@@ -143,23 +142,6 @@ pub struct Contract {
 }
 
 impl Contract {
-    /// Whether `function` compiles to an Arkade Script of its own: always without a modifier, and
-    /// as a private function that returns no value once a tapscript tweaks a key to it. A test
-    /// never does: it compiles only into a test artifact.
-    pub(crate) fn has_own_script(&self, function: &Function) -> bool {
-        let tweaks =
-            |key: &KeyExpr| matches!(key, KeyExpr::Tweak { func, .. } if *func == function.name);
-        if function.is_test {
-            return false;
-        }
-        !function.is_private
-            || !function.is_static
-                && function.return_type.is_none()
-                && self.tapscripts.iter().flat_map(|ts| &ts.items).any(
-                    |item| matches!(item, TapItem::Sig { keys, .. } if keys.iter().any(tweaks)),
-                )
-    }
-
     /// Each node of this file that has attributes, with the node's declaration span: the
     /// contract, its functions and tapscripts, and their statements.
     pub(crate) fn attributed(&self) -> Vec<(Span, &[Attribute])> {
@@ -183,7 +165,7 @@ impl Contract {
             }
         }
         let mut out = vec![(self.declaration, &self.attributes[..])];
-        for function in self.functions.iter().filter(|f| !f.is_imported()) {
+        for function in &self.functions {
             out.push((function.declaration, &function.attributes));
             walk(&function.statements, &mut out);
         }
@@ -214,7 +196,7 @@ pub enum AttributeArg {
     Text(String, Span),
 }
 
-/// A compile-time constant, folded into every use site before validation.
+/// A compile-time constant.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Constant {
@@ -268,17 +250,6 @@ pub struct Function {
     pub override_list: Vec<Base>,
     /// Whether a contract extending this one may replace this body.
     pub is_virtual: bool,
-    /// The file that wrote it, when the contract inherits it from an abstract contract there.
-    // TODO(ir): only `instance::inherit`'s copies set it, so it and the code locating and
-    // source-mapping by it go once emission reads the HIR.
-    pub(crate) origin: Option<String>,
-}
-
-impl Function {
-    // An imported helper is named `file.name` and was already checked in its defining file.
-    pub(crate) fn is_imported(&self) -> bool {
-        self.name.contains('.')
-    }
 }
 
 /// A statement with the byte range of its source text.
@@ -357,29 +328,6 @@ pub enum AssignmentTarget {
     Access(Box<Expression>),
     Binding(Path),
     ArrayIndex { array: Path, index: Box<Expression> },
-}
-
-impl Statement {
-    /// The expressions the statement itself evaluates, in source order, not those of nested
-    /// statements.
-    pub(crate) fn expressions(&self) -> Vec<&Expression> {
-        match self {
-            Statement::Call(expression)
-            | Statement::Return(Some(expression))
-            | Statement::Require(expression) => vec![expression],
-            Statement::LetBinding { value, .. } => vec![value],
-            Statement::VarAssign {
-                target: AssignmentTarget::ArrayIndex { index, .. } | AssignmentTarget::Access(index),
-                value,
-            } => vec![index, value],
-            Statement::VarAssign { value, .. } => vec![value],
-            Statement::IfElse { condition, .. } => vec![condition],
-            Statement::ForIn { iterable, .. } => vec![iterable],
-            Statement::ForCount { count, .. } => vec![count],
-            Statement::ForRange { start, end, .. } => vec![&**start, &**end],
-            Statement::Return(None) | Statement::Declaration { .. } => vec![],
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -497,92 +445,12 @@ impl HashFn {
     }
 }
 
-/// A key operand in a tapscript `checkSig`/`checkMultisig`.
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub enum KeyExpr {
-    /// A pubkey binding: the reserved `operator` role or any pubkey in scope.
-    Ident(Path),
-    /// A key from a `pubkey` constant or a literal base argument, as `0x`-prefixed hex; a leaf
-    /// takes only a 32-byte x-only one.
-    Literal(String),
-    /// `tweak(base, func)`: `base` tweaked by `func`'s Arkade Script hash.
-    /// `base` is `operator` or a constructor pubkey (a second enclave).
-    Tweak { base: String, func: String },
-}
-
 /// Names the operator supplies; a contract cannot declare them.
 pub(crate) const OPERATOR: &str = "operator";
 pub(crate) const OPERATOR_EXIT_DELAY: &str = "operatorExitDelay";
 pub(crate) const RESERVED_NAMES: [&str; 2] = [OPERATOR, OPERATOR_EXIT_DELAY];
 /// Artifact placeholders the SDK fills; reserved as source identifiers.
 pub(crate) const RESERVED_PLACEHOLDERS: [&str; 2] = ["OPERATOR_KEY", "OPERATOR_EXIT_DELAY"];
-
-impl KeyExpr {
-    /// The operator key, bare or tweaked: the operator supplies its signature.
-    pub fn is_operator(&self) -> bool {
-        match self {
-            KeyExpr::Ident(id) => id == OPERATOR,
-            KeyExpr::Tweak { base, .. } => base == OPERATOR,
-            KeyExpr::Literal(_) => false,
-        }
-    }
-}
-
-/// One ordered component of a tapscript leaf body. Source order must follow the
-/// operator's closure template, `condition? · timelock? · multisig`, which the compiler enforces.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub enum TapItem {
-    /// `hashFn(preimage) == hash` → condition prefix.
-    Hash {
-        hash_fn: HashFn,
-        preimage: Path,
-        hash: TapOperand,
-    },
-    /// `older(n)` → CSV (relative timelock, exit class). `value` is a literal,
-    /// constant, parameter, or `operatorExitDelay`; without a unit it is the raw
-    /// BIP68 sequence.
-    Older {
-        value: TapOperand,
-        unit: Option<TimeUnit>,
-    },
-    /// `after(n)` → CLTV (absolute timelock, forfeit class). Without a unit
-    /// `value` is the raw nLockTime.
-    After {
-        value: TapOperand,
-        unit: Option<TimeUnit>,
-    },
-    /// `checkSig`/`checkMultisig` → N-of-N multisig suffix.
-    Sig { keys: Vec<KeyExpr>, sigs: Vec<Path> },
-}
-
-/// A hash value or timelock operand: a literal, with constants already folded in, or the
-/// binding it reads.
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub enum TapOperand {
-    Literal(String),
-    Name(Path),
-}
-
-impl TapOperand {
-    pub fn path(&self) -> Option<&Path> {
-        match self {
-            TapOperand::Name(path) => Some(path),
-            TapOperand::Literal(_) => None,
-        }
-    }
-}
-
-impl fmt::Display for TapOperand {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            TapOperand::Literal(text) => f.write_str(text),
-            TapOperand::Name(path) => path.fmt(f),
-        }
-    }
-}
 
 /// The unit of a `blocks(n)` or `seconds(n)` timelock operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -651,8 +519,6 @@ pub struct NamedTapscript {
     /// Declared witness inputs (signatures, preimages, …), in source order.
     pub inputs: Vec<Parameter>,
     pub requires: Vec<TapRequire>,
-    /// Ordered closure components, built from `requires` once constants are known.
-    pub items: Vec<TapItem>,
     /// Whether it has a body; an abstract contract declares a tapscript without one.
     pub has_body: bool,
     /// Whether this body replaces one it inherits.
@@ -661,10 +527,6 @@ pub struct NamedTapscript {
     pub override_list: Vec<Base>,
     /// Whether a contract extending this one may replace this body.
     pub is_virtual: bool,
-    /// The file that wrote it, when the contract inherits it from an abstract contract there.
-    // TODO(ir): only `instance::inherit`'s copies set it, so it and the code locating and
-    // source-mapping by it go once emission reads the HIR.
-    pub(crate) origin: Option<String>,
 }
 
 /// Source of an asset lookup (input or output)
@@ -745,8 +607,6 @@ pub struct Expression {
     /// fields, a callee and its owner, an instantiated contract or a struct literal's type.
     /// Empty for nodes the compiler builds.
     pub(crate) name_spans: Names,
-    /// Set by `legacy_ast::annotate`; `Unknown` until then.
-    pub(crate) ty: ArkType,
 }
 
 impl Expression {
@@ -755,22 +615,12 @@ impl Expression {
             kind,
             span,
             name_spans: Names::default(),
-            ty: ArkType::Unknown,
         }
     }
 
     pub(crate) fn named(mut self, names: Vec<Span>) -> Self {
         self.name_spans = names.into();
         self
-    }
-
-    pub(crate) fn with_kind(&self, kind: ExprKind) -> Self {
-        Self::new(kind, self.span)
-    }
-
-    /// The type analysis gave this expression; `Unknown` before analysis.
-    pub fn ty(&self) -> &ArkType {
-        &self.ty
     }
 }
 
@@ -785,12 +635,8 @@ impl From<ExprKind> for Expression {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum ExprKind {
-    /// A private function call; the declared result type is resolved before validation.
-    Call {
-        name: String,
-        args: Vec<Expression>,
-        return_type: Option<Box<TypeName>>,
-    },
+    /// A private function call.
+    Call { name: String, args: Vec<Expression> },
     /// A builtin function call; its arguments are in parameter order.
     Builtin {
         builtin: &'static Builtin,
@@ -986,113 +832,7 @@ pub fn expression_result_struct(expression: &Expression) -> Option<&'static str>
     .filter(|result| builtin_struct_fields(result).is_some())
 }
 
-/// Generates the shared and mutable traversals from one list of each variant's
-/// direct sub-expressions, so the two cannot drift apart. The match has no `_`
-/// arm: a new variant does not compile until its children are declared here.
-macro_rules! expression_children {
-    ($name:ident, $expr:ty, ($($borrow:tt)*), $iter:ident, $as_box:ident) => {
-        pub(crate) fn $name(expr: $expr) -> Vec<$expr> {
-            match $($borrow)* expr.kind {
-                ExprKind::Name(_)
-                | ExprKind::Literal(_)
-                | ExprKind::This(_)
-                | ExprKind::Extracted(_)
-                | ExprKind::TxIntrospection { .. }
-                | ExprKind::AssetGroupsLength => vec![],
-
-                ExprKind::FieldAccess { value, .. } => vec![value],
-                ExprKind::IndexAccess { value, index } => vec![value, index],
-                ExprKind::ArrayIndex { index, .. } => vec![index],
-
-                ExprKind::ArrayLiteral(elements)
-                | ExprKind::Call { args: elements, .. }
-                | ExprKind::Builtin { args: elements, .. } => elements.$iter().collect(),
-                ExprKind::StructLiteral { fields, .. } => {
-                    fields.$iter().map(|(_, value)| value).collect()
-                }
-
-                ExprKind::AssetLookup {
-                    index, asset_id, ..
-                }
-                | ExprKind::AssetHas {
-                    index, asset_id, ..
-                }
-                | ExprKind::AssetTryLookup {
-                    index, asset_id, ..
-                } => vec![index, asset_id],
-                ExprKind::AssetCount { index, .. }
-                | ExprKind::InputIntrospection { index, .. }
-                | ExprKind::OutputIntrospection { index, .. }
-                | ExprKind::AssetGroupAt { index }
-                | ExprKind::GroupProperty { group: index, .. } => vec![index],
-                ExprKind::AssetAt {
-                    io_index,
-                    asset_index,
-                    ..
-                } => vec![io_index, asset_index],
-                ExprKind::BinaryOp { left, right, .. } => {
-                    vec![left, right]
-                }
-                ExprKind::GroupLookup { asset_id } | ExprKind::GroupHas { asset_id } => {
-                    vec![asset_id]
-                }
-                ExprKind::GroupControlIs { group, asset_id } => vec![group, asset_id],
-                ExprKind::GroupIOAccess {
-                    group, io_index, ..
-                } => vec![group, io_index],
-                ExprKind::Unary { value, .. } => vec![value],
-                ExprKind::Tunnel {
-                    output_index,
-                    policy,
-                    exceptions,
-                } => std::iter::once(output_index.$as_box())
-                    .chain(policy.$iter())
-                    .chain(exceptions.$iter())
-                    .collect(),
-                ExprKind::ContractInstance { args, .. } => args.$iter().collect(),
-                ExprKind::Cast { data, .. } => vec![data],
-                ExprKind::PacketInspect { packet_type, .. } => vec![packet_type],
-                ExprKind::IntentInspect { path, .. } => vec![path],
-                ExprKind::InputPacketInspect {
-                    index, packet_type, ..
-                } => vec![index, packet_type],
-            }
-        }
-    };
-}
-
-expression_children!(child_exprs, &Expression, (&), iter, as_ref);
-expression_children!(child_exprs_mut, &mut Expression, (&mut), iter_mut, as_mut);
-
 impl Expression {
-    pub(crate) fn literal_index(&self) -> Option<usize> {
-        match &self.kind {
-            ExprKind::Literal(index) => index.parse().ok(),
-            _ => None,
-        }
-    }
-
-    /// Resolve the layout path, using element zero for runtime indexes.
-    pub(crate) fn binding_path(&self) -> Option<Path> {
-        self.layout_path(&|index| Some(index.literal_index().unwrap_or(0)))
-    }
-
-    fn layout_path(&self, layout_index: &dyn Fn(&Self) -> Option<usize>) -> Option<Path> {
-        match &self.kind {
-            ExprKind::Name(path) => Some(path.clone()),
-            ExprKind::ArrayIndex { array, index } => {
-                Some(array.clone().index(layout_index(index)?))
-            }
-            ExprKind::IndexAccess { value, index } => {
-                Some(value.layout_path(layout_index)?.index(layout_index(index)?))
-            }
-            ExprKind::FieldAccess { value, field } => {
-                Some(value.layout_path(layout_index)?.field(field))
-            }
-            _ => None,
-        }
-    }
-
     /// Spell an operand for diagnostics, using canonical names for aliases.
     pub(crate) fn source_text(&self) -> String {
         match &self.kind {

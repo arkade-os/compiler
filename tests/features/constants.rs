@@ -239,6 +239,11 @@ fn reserved_names_cannot_be_constants() {
         );
         assert!(error(&source).contains(&format!("constant name '{name}' is reserved")));
     }
+    // A read of `operator` still names the operator, not the misnamed constant.
+    let read = error(
+        "contract Vault(pubkey owner) { const int operator = 1; function spend(signature s) { require(checkSig(s, operator)); } }",
+    );
+    assert!(!read.contains("has type 'int'"), "{read}");
 }
 
 #[test]
@@ -287,6 +292,17 @@ contract Vault(pubkey owner) {
 "#
     )
     .contains("constant 'SIG' must be int, bool, bytes, bytes20, bytes32 or pubkey"));
+    let structured = error(
+        r#"
+struct Pol { int a; }
+contract Vault(pubkey owner) {
+    const Pol P = Pol{a: 1};
+    function spend(int amount) { require(amount > 0); }
+}
+"#,
+    );
+    assert!(structured.contains("constant 'P' must be"), "{structured}");
+    assert!(!structured.contains("constant expression"), "{structured}");
 }
 
 #[test]
@@ -532,6 +548,11 @@ fn constant_expressions_reject_runtime_values_type_errors_and_invalid_arithmetic
         let error = error(&source);
         assert!(error.contains(message), "{expression}: {error}");
     }
+    let length = error(&format!(
+        "contract Vault() {{ const bytes32 H = 0x{}; const int K = H.length; function spend() {{ require(K > 0); }} }}",
+        "ab".repeat(32)
+    ));
+    assert!(length.contains("unknown constant 'H.length'"), "{length}");
     for declarations in [
         "const int X = X;",
         "const int X = Vault.X;",
@@ -673,6 +694,73 @@ contract Vault(pubkey owner) {
 "#
     )
     .contains("constant 'spend' collides with function 'spend'"));
+}
+
+#[test]
+fn every_constant_error_of_a_file_is_reported_once_beside_its_other_errors() {
+    let source = r#"abstract contract Base(int limit) {
+    function f() { require(tx.locktime < limit); }
+}"#;
+    let main = r#"import "base.ark";
+contract Vault(int fee) is Base(QUOTIENT) {
+    const int A = QUOTIENT + 1;
+    const int QUOTIENT = 1 / 0;
+    const int fee = 1;
+    const int A = 2;
+    const bytes32 HASH = 0xab;
+    const signature SIG = 0x00;
+    const bytes COPY = SIG;
+    const int true = 1;
+    const signature f2 = 0x00;
+    function f2(int n) { require(n > 1); }
+    const int spend = LOOP;
+    const int LOOP = spend;
+    function spend() {
+        for (i) in 0..QUOTIENT { require(i < 4); }
+        for (QUOTIENT) { require(fee > 0); }
+        require(missing > 0);
+    }
+}"#;
+    let files = [("main.ark", main), ("base.ark", source)];
+    let files = files.map(|(path, source)| (path.to_string(), source.to_string()));
+    let errors: Vec<_> = arkade_compiler::check("main.ark", &files.into())
+        .into_iter()
+        .map(|error| {
+            let span = error.span.unwrap();
+            (error.message, main[span.start..span.end].to_string())
+        })
+        .collect();
+    let errors: Vec<_> = (errors.iter())
+        .map(|(message, at)| (message.as_str(), at.as_str()))
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            (
+                "constant 'fee' collides with constructor parameter 'fee'",
+                "fee"
+            ),
+            ("duplicate constant 'A'", "A"),
+            (
+                "constant 'SIG' must be int, bool, bytes, bytes20, bytes32 or pubkey",
+                "SIG"
+            ),
+            ("constant name 'true' is reserved", "true"),
+            ("constant 'f2' collides with function 'f2'", "f2"),
+            (
+                "constant 'f2' must be int, bool, bytes, bytes20, bytes32 or pubkey",
+                "f2",
+            ),
+            ("constant 'spend' collides with function 'spend'", "spend"),
+            (
+                "constant 'QUOTIENT': division by zero in constant expression",
+                "QUOTIENT"
+            ),
+            ("constant 'HASH' is not a valid 'bytes32' literal", "HASH"),
+            ("constant 'LOOP': cyclic constant reference 'spend'", "LOOP"),
+            ("binding 'missing' is undefined", "missing"),
+        ]
+    );
 }
 
 #[test]
