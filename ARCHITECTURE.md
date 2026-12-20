@@ -14,7 +14,7 @@ This is a map of the compiler for someone about to change it. Each module's `//!
 front:    sources ─ syntax ─ program (HIR) ─ types ─ rules ─ tapscript ─ lints
 middle:   lowering (IR) ─ inlining ─ optimizations
 back:     arkade_script (stack layout ─ peephole ─ translation validation)    tapscript (leaf assembly)
-products: artifact ─ invariants (self-check) ─ codeHash
+products: artifact ─ invariants (self-check) ─ codeHash    editor (what editors ask of a program)
 ```
 
 | Phase | Module | Errors |
@@ -34,11 +34,11 @@ products: artifact ─ invariants (self-check) ─ codeHash
 
 ## Design decisions
 
-- **Types are computed by `front/types/` alone.** `typeck` types each HIR body into a table that the rules, lowering and the editor read; `legacy_ast` stores a type on `Expression::ty` for the steps that still read the syntax tree. No other phase infers a type, so no two can disagree about one. Code that builds a body after typing, such as an inherited function in `front/sources/inheritance.rs`, types it with `typeck` too.
+- **Types are computed by `front/types/` alone.** `typeck` types each HIR body into a table that the rules, lowering and the editor read. No other phase infers a type, so no two can disagree about one. Code that builds a body after typing, such as an inherited function in `front/sources/inheritance.rs`, types it with `typeck` too.
 - **Tables over names.** Each opcode, operator, `tx`/`this` property and builtin is described once (`vm/`, `language/operators.rs`, `language/properties.rs`, `language/builtins.rs`), and code reads that description rather than matching names. Syntax with its own parsing, such as `this.tunnel` and `requireRenewal`, is the exception and is matched in `front/syntax/parser/`.
 - **Arkade Script and tapscript leaves share no emission code.** They run on different VMs with different opcodes, and a leaf must keep a closure shape the operator recognizes.
 - **`codeHash` hashes a positionally renamed copy** (`canonical` in `products/artifact/hash.rs`), because clients recompute it from the [public recipe](docs/artifact.md#verifying-artifacts) and a rename must not change it.
-- **An error two phases report is a type in `front/syntax/ast.rs`**, such as `LoopRangeError` or `OperandDomainError`, so `front/rules/` does not depend on code generation.
+- **An error both the front end and code generation report is defined outside `middle/` and `back/`**, such as `LoopRangeError` or `OperandDomainError`, so `front/rules/` does not depend on code generation.
 
 ## Where the guarantees are checked
 
