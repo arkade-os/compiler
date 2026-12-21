@@ -27,7 +27,7 @@ main = { SOI ~ pragma_stmt? ~ import_stmt* ~ struct_definition* ~ (attribute* ~ 
 attribute = {
     "@" ~ (
         case_keyword ~ "(" ~ constructor_args ~ ")" |
-        identifier ~ "(" ~ attribute_arg ~ ("," ~ attribute_arg)* ~ ","? ~ ")"
+        !case_keyword ~ identifier ~ "(" ~ attribute_arg ~ ("," ~ attribute_arg)* ~ ","? ~ ")"
     )
 }
 case_keyword = @{ "case" ~ !(ASCII_ALPHANUMERIC | "_") }
