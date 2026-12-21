@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use arkade_compiler::artifact::{TestArtifact, TestCase};
-use arkade_compiler::testing::{run_tests, Engine, Outcome, Report, Runner, Verdict};
+use arkade_compiler::testing::{run_tests, Engine, NotRun, Outcome, Report, Runner, Verdict};
 use arkade_compiler::{analyze_file, CompileOptions};
 
 fn artifact(file: &str) -> TestArtifact {
@@ -47,7 +47,7 @@ fn run(
     artifact: &TestArtifact,
     name: &str,
     values: &BTreeMap<String, Vec<u8>>,
-) -> Result<Outcome, String> {
+) -> Result<Outcome, NotRun> {
     Runner::new(&Engine, artifact, test(artifact, name), values)?.named(values)
 }
 
@@ -115,9 +115,10 @@ fn a_missing_value_is_refused_not_failed() {
     let vault = artifact("unit_vault.ark");
     let vault_test = artifact("unit_vault.t.ark");
     let input = run(&vault_test, "ordered", &ints(&[]));
-    assert!(input.unwrap_err().contains("no value for input a"));
+    assert_eq!(input.unwrap_err(), NotRun::Missing("input a".to_string()));
     let placeholder = run(&vault, "bump_reads_offset", &ints(&[]));
-    assert!(placeholder.unwrap_err().contains("no value for <"));
+    let placeholder = placeholder.unwrap_err();
+    assert!(matches!(&placeholder, NotRun::Missing(token) if token.starts_with('<')));
 }
 
 #[test]

@@ -3,7 +3,7 @@
 //! in a test all serve.
 
 use std::collections::BTreeMap;
-use std::str;
+use std::{fmt, str};
 
 use crate::front::syntax::ast::{flatten_value, Path, TypeLeaf};
 use crate::language::types::TypeName;
@@ -62,6 +62,24 @@ pub struct Location {
     pub column: usize,
 }
 
+/// Why a test did not run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotRun {
+    /// No value was given for this input or constructor placeholder, which a caller may give.
+    Missing(String),
+    /// The test cannot run as the artifact writes it, or the VM refused it.
+    Invalid(String),
+}
+
+impl fmt::Display for NotRun {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NotRun::Missing(what) => write!(f, "no value for {what}"),
+            NotRun::Invalid(reason) => f.write_str(reason),
+        }
+    }
+}
+
 /// One test of an artifact, instantiated on a VM.
 pub struct Runner<'a> {
     test: &'a TestCase,
@@ -76,14 +94,23 @@ impl<'a> Runner<'a> {
         artifact: &'a TestArtifact,
         test: &'a TestCase,
         values: &BTreeMap<String, Vec<u8>>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, NotRun> {
         let mut leaves = Vec::new();
         for input in &test.arkade.inputs {
             let ty = TypeName::parse(&input.param_type);
             let flat = flatten_value(&Path::new(&input.name), &ty, &artifact.structs);
-            leaves.extend(flat.map_err(|error| error.to_string())?);
+            leaves.extend(flat.map_err(|error| NotRun::Invalid(error.to_string()))?);
         }
-        let script = vm.load(&test.arkade.asm, values)?;
+        let unfilled = (test.arkade.asm.iter()).find(|token| {
+            let name = token
+                .strip_prefix('<')
+                .and_then(|name| name.strip_suffix('>'));
+            name.is_some_and(|name| !values.contains_key(name))
+        });
+        if let Some(token) = unfilled {
+            return Err(NotRun::Missing(token.clone()));
+        }
+        let script = vm.load(&test.arkade.asm, values).map_err(NotRun::Invalid)?;
         Ok(Runner {
             test,
             leaves,
@@ -127,31 +154,32 @@ impl<'a> Runner<'a> {
     }
 
     /// Runs the test with its `@case` at `index`.
-    pub fn case(&self, index: usize) -> Result<Outcome, String> {
+    pub fn case(&self, index: usize) -> Result<Outcome, NotRun> {
         let name = &self.test.name;
-        let tokens = (self.test.cases.get(index)).ok_or(format!("{name} has no case {index}"))?;
+        let tokens = (self.test.cases.get(index))
+            .ok_or_else(|| NotRun::Invalid(format!("{name} has no case {index}")))?;
         if tokens.len() != self.leaves.len() {
             let (given, wanted) = (tokens.len(), self.leaves.len());
-            return Err(format!(
+            return Err(NotRun::Invalid(format!(
                 "case {index} has {given} values for {wanted} inputs"
-            ));
+            )));
         }
         let item = |token: &String| {
             let item = match token.strip_prefix("0x") {
                 Some(digits) => unhex(digits),
                 None => decimal_scriptnum(token, MAX_ELEMENT_SIZE),
             };
-            item.ok_or(format!("case {index}: unsupported value {token}"))
+            item.ok_or_else(|| NotRun::Invalid(format!("case {index}: unsupported value {token}")))
         };
         let inputs: Vec<_> = tokens.iter().map(item).collect::<Result<_, _>>()?;
         Ok(self.run(&inputs))
     }
 
     /// Runs the test with the stack item `values` has for each leaf, by its name.
-    pub fn named(&self, values: &BTreeMap<String, Vec<u8>>) -> Result<Outcome, String> {
+    pub fn named(&self, values: &BTreeMap<String, Vec<u8>>) -> Result<Outcome, NotRun> {
         let item = |leaf: &TypeLeaf| {
             let name = &leaf.emitted_name;
-            (values.get(name).cloned()).ok_or(format!("no value for input {name}"))
+            (values.get(name).cloned()).ok_or_else(|| NotRun::Missing(format!("input {name}")))
         };
         let inputs: Vec<_> = self.leaves.iter().map(item).collect::<Result<_, _>>()?;
         Ok(self.run(&inputs))
@@ -162,8 +190,8 @@ impl<'a> Runner<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Run {
     pub case: Option<usize>,
-    /// How it ran, or why it could not, for example a missing input value.
-    pub outcome: Result<Outcome, String>,
+    /// How it ran, or why it could not.
+    pub outcome: Result<Outcome, NotRun>,
 }
 
 /// Every run of one test.

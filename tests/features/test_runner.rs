@@ -132,14 +132,18 @@ fn a_case_gives_each_leaf_its_item_first_leaf_on_top() {
 
     let missing = &report(&reports, "property").runs[0];
     assert_eq!(missing.case, None);
-    assert_eq!(missing.outcome, Err("no value for input a".to_string()));
+    let reason = missing.outcome.as_ref().unwrap_err().to_string();
+    assert_eq!(reason, "no value for input a");
     let shaped = artifact
         .tests
         .iter()
         .find(|test| test.name == "shaped")
         .unwrap();
     let runner = Runner::new(&vm, &artifact, shaped, &BTreeMap::new()).unwrap();
-    assert_eq!(runner.case(1).unwrap_err(), "shaped has no case 1");
+    assert_eq!(
+        runner.case(1).unwrap_err().to_string(),
+        "shaped has no case 1"
+    );
     let names: Vec<_> = runner
         .leaves()
         .iter()

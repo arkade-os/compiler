@@ -370,10 +370,11 @@ fn shown(file: &str) -> String {
 }
 
 /// Runs every test, each case of one that has cases, prints one line per run and returns the
-/// exit status. A test left with an input or placeholder to fill is skipped.
+/// exit status. A test left with an input or placeholder to fill is skipped; one that cannot run
+/// fails.
 #[cfg(feature = "engine")]
 fn run_tests(artifact: &TestArtifact) -> i32 {
-    use testing::{Outcome, Verdict};
+    use testing::{NotRun, Outcome, Verdict};
     let (mut passed, mut failed, mut skipped) = (0, 0, 0);
     println!(
         "running {} tests of {}",
@@ -410,9 +411,14 @@ fn run_tests(artifact: &TestArtifact) -> i32 {
                     println!("test {name} ... FAILED");
                     explain(&test.fails, &outcome);
                 }
-                Err(reason) => {
+                Err(NotRun::Missing(what)) => {
                     skipped += 1;
-                    println!("test {name} ... skipped ({reason})");
+                    println!("test {name} ... skipped (no value for {what})");
+                }
+                Err(NotRun::Invalid(reason)) => {
+                    failed += 1;
+                    println!("test {name} ... FAILED");
+                    println!("  could not run: {reason}");
                 }
             }
         }
