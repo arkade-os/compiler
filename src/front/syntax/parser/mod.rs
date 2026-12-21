@@ -1395,6 +1395,8 @@ mod tests {
         for (call, name) in [
             ("g.controlIs(id)", "g.controlIs"),
             ("Lib . check(x)", "Lib.check"),
+            ("super.settle(a, b)", "super.settle"),
+            ("super . settle(a, b)", "super.settle"),
         ] {
             let source = format!("contract C() {{ function spend(AssetGroup g) {{ {call}; }} }}");
             let statement = &parse(&source).unwrap().functions[0].statements[0].statement;
@@ -1403,6 +1405,20 @@ mod tests {
                 "{call}"
             );
         }
+        assert!(
+            matches!(value("super.calc(x)"), Ok(ExprKind::Call { name, .. }) if name == "super.calc")
+        );
+        assert!(
+            matches!(value("super . calc(x)"), Ok(ExprKind::Call { name, .. }) if name == "super.calc")
+        );
+        assert!(
+            matches!(value("super.controlIs(id)"), Ok(ExprKind::Call { name, .. }) if name == "super.controlIs")
+        );
+        assert!(matches!(
+            value("super.make(x).field"),
+            Ok(ExprKind::FieldAccess { value, field })
+                if field == "field" && matches!(&value.kind, ExprKind::Call { name, .. } if name == "super.make")
+        ));
     }
 
     #[test]

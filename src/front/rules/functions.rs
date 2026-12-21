@@ -273,19 +273,25 @@ impl Checker<'_> {
             args,
         } = self.node(expr)
         {
-            // Another file lends only its static helpers, and the members its contract inherits;
-            // a test contract also reaches its bases' helpers and its libraries' functions.
+            // Another file lends only its static helpers, the members its contract inherits, and
+            // the parent body an `override` calls via `super.`; a test contract also reaches its
+            // bases' helpers and its libraries' functions.
             let program = self.program;
             let contract = program.files[self.file].contract;
             let inherited = |def: &DefId| contract.is_some_and(|c| program.inherits(c, *def));
             let tested = |def: &DefId| contract.is_some_and(|c| program.test_reaches(c, *def));
+            let super_call = |def: &DefId| {
+                name.starts_with("super.")
+                    && contract.is_some_and(|c| program.extends(c, program.owner(*def)))
+            };
             let callee = match function {
                 Res::Def(def)
                     if program.defs[*def].kind == DefKind::Function
                         && (program.defs[*def].file == self.file
                             || program.statics.contains(def)
                             || inherited(def)
-                            || tested(def)) =>
+                            || tested(def)
+                            || super_call(def)) =>
                 {
                     Some(*def)
                 }
@@ -361,7 +367,7 @@ impl Checker<'_> {
         if program.tests.contains(&callee) {
             let name = name.to_string();
             issues.push(ValidationError::TestCalled { name }.into());
-        } else if !program.private.contains(&callee) {
+        } else if !program.private.contains(&callee) && !name.starts_with("super.") {
             let name = name.to_string();
             issues.push(ValidationError::EntrypointCalled { name }.into());
         }

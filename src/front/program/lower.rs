@@ -7,7 +7,7 @@ use super::body::{
     ArrayLen, Body, BodySourceMap, Expr, ExprId, Key, Local, LocalId, Operator, Place, Res, Root,
     Stmt, StmtId, TapBody, TapCheck, TapRequire, Target, TypeRef,
 };
-use super::{DefId, DefKind, FileId, Program};
+use super::{DefId, DefKind, FileId, Program, SuperTarget};
 use crate::diagnostics::Span;
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{
@@ -17,14 +17,15 @@ use crate::front::syntax::ast::{
 use crate::language::types::{ArraySize, TypeName};
 use crate::support::arena::Arena;
 
-/// The body of `function`, a member of `owner` in `file`.
+/// The body of `function`, defined as `def` in `owner` of `file`.
 pub(super) fn function(
     program: &Program,
     file: FileId,
     owner: DefId,
+    def: DefId,
     function: &Function,
 ) -> (Body, BodySourceMap) {
-    let mut lowerer = Lowerer::new(program, file, Some(owner), !function.is_static);
+    let mut lowerer = Lowerer::new(program, file, Some(owner), Some(def), !function.is_static);
     let params = lowerer.parameters(&function.parameters);
     let statements = lowerer.statements(&function.statements);
     lowerer.map.declaration = function.declaration;
@@ -40,7 +41,7 @@ pub(super) fn value(
     value: &Expression,
     stateful: bool,
 ) -> (Body, BodySourceMap) {
-    let mut lowerer = Lowerer::new(program, file, Some(owner), stateful);
+    let mut lowerer = Lowerer::new(program, file, Some(owner), None, stateful);
     let value = lowerer.expr(value);
     lowerer.finish(Vec::new(), Root::Value(value))
 }
@@ -52,7 +53,7 @@ pub(super) fn declared_type(
     owner: Option<DefId>,
     ty: &TypeName,
 ) -> TypeRef {
-    Lowerer::new(program, file, owner, false).ty(ty)
+    Lowerer::new(program, file, owner, None, false).ty(ty)
 }
 
 /// The body of `tapscript`, a member of `owner` in `file`.
@@ -62,7 +63,7 @@ pub(super) fn tapscript(
     owner: DefId,
     tapscript: &NamedTapscript,
 ) -> (TapBody, BodySourceMap) {
-    let mut lowerer = Lowerer::new(program, file, Some(owner), true);
+    let mut lowerer = Lowerer::new(program, file, Some(owner), None, true);
     let inputs = lowerer.parameters(&tapscript.inputs);
     let requires = tapscript.requires.iter().map(|require| TapRequire {
         check: lowerer.check(&require.check),
@@ -85,6 +86,8 @@ struct Lowerer<'a> {
     file: FileId,
     /// The contract or library the body belongs to; a file of structs alone has none.
     owner: Option<DefId>,
+    /// The enclosing function, for resolving `super.<fn>(...)`.
+    function: Option<DefId>,
     /// Whether the body reads constructor parameters, which a static helper cannot.
     stateful: bool,
     /// One frame per enclosing block, the parameters' first.
@@ -96,11 +99,18 @@ struct Lowerer<'a> {
 }
 
 impl<'a> Lowerer<'a> {
-    fn new(program: &'a Program, file: FileId, owner: Option<DefId>, stateful: bool) -> Self {
+    fn new(
+        program: &'a Program,
+        file: FileId,
+        owner: Option<DefId>,
+        function: Option<DefId>,
+        stateful: bool,
+    ) -> Self {
         Lowerer {
             program,
             file,
             owner,
+            function,
             stateful,
             scopes: vec![HashMap::new()],
             exprs: Arena::default(),
@@ -602,10 +612,22 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// The function `name`, as `f` or `Owner.f` with identifiers at `names`, recording what
-    /// each names.
+    /// The function `name`, as `f`, `Owner.f` or `super.f` with identifiers at `names`, recording
+    /// what each names.
     fn callee(&mut self, name: &str, names: &[Span]) -> Res {
         let function = match name.split_once('.') {
+            Some(("super", member)) => {
+                let target = self.function.and_then(|caller| {
+                    match self.program.resolve_super(caller, member) {
+                        SuperTarget::Resolved(def) => Some(def),
+                        _ => None,
+                    }
+                });
+                if let Some(def) = target {
+                    self.record(names.first(), Res::Def(self.program.owner(def)));
+                }
+                target
+            }
             Some((owner, member)) => {
                 let res = self.global(owner);
                 self.record(names.first(), res);

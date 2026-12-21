@@ -82,6 +82,21 @@ pub(crate) struct Derived {
     pub(crate) bindings: HashMap<DefId, Binding>,
 }
 
+/// What `super.<member>(...)` inside an enclosing function resolves to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SuperTarget {
+    /// The unique parent function body overridden by the caller.
+    Resolved(DefId),
+    /// The enclosing function is not marked `override`.
+    NotOverride,
+    /// `member` does not name the enclosing function.
+    WrongMember { expected: String },
+    /// None of the overridden bases provides a function body.
+    NoBody { bases: Vec<DefId> },
+    /// More than one overridden base provides a function body.
+    Ambiguous { bases: Vec<DefId> },
+}
+
 impl Program {
     /// Resolve the `is` clause of `source`'s contract in `file` and the names of its `override`
     /// lists, the members it inherits, which its bodies name unqualified after its own, and its
@@ -312,14 +327,15 @@ impl Program {
     }
 
     /// The functions of other files that `contract` compiles: those it inherits, then the helpers
-    /// that stay in their files which those call, directly or through one another, and for a test
-    /// contract which its own functions call, as its tests call its bases' helpers.
+    /// that stay in their files and overridden parent bodies called via `super.` which its
+    /// functions call, directly or through one another.
     pub(crate) fn inherited_functions(&self, contract: DefId) -> Vec<DefId> {
         let mut functions = self.inherited(contract, DefKind::Function);
-        let own: Vec<_> = match self.test_contracts.contains(&contract) {
-            true => self.children(contract, DefKind::Function).collect(),
-            false => Vec::new(),
-        };
+        let derived = self.derived(contract);
+        let test = self.test_contracts.contains(&contract);
+        let own: Vec<_> = (self.children(contract, DefKind::Function))
+            .filter(|f| test || !self.tests.contains(f))
+            .collect();
         let mut next = 0;
         while let Some(&function) = own.iter().chain(&functions).nth(next) {
             next += 1;
@@ -329,16 +345,97 @@ impl Program {
             for (_, expr) in body.exprs.iter() {
                 if let Expr::Call {
                     function: Res::Def(callee),
+                    name,
                     ..
                 } = expr
                 {
-                    if self.stays_in_file(contract, *callee) && !functions.contains(callee) {
-                        functions.push(*callee);
+                    if self.defs[*callee].kind != DefKind::Function {
+                        continue;
+                    }
+                    let callee = self.dispatch(derived, *callee, name);
+                    if self.extends(contract, self.owner(callee))
+                        && (self.stays_in_file(contract, callee) || name.starts_with("super."))
+                        && !functions.contains(&callee)
+                    {
+                        functions.push(callee);
                     }
                 }
             }
         }
         functions
+    }
+
+    /// Resolve `super.<member>(...)` written inside `caller`: only valid inside an `override`
+    /// function calling its own name, targeting the unique parent body along `is` paths.
+    pub(crate) fn resolve_super(&self, caller: DefId, member: &str) -> SuperTarget {
+        if !self.overrides.contains(&caller) {
+            return SuperTarget::NotOverride;
+        }
+        let expected = &self.defs[caller].name;
+        if member != expected {
+            return SuperTarget::WrongMember {
+                expected: expected.clone(),
+            };
+        }
+        let owner = self.owner(caller);
+        let is_private = self.private.contains(&caller);
+        let test = self.test_contracts.contains(&owner);
+        let defining = |ancestor: DefId| {
+            let def = self.member(ancestor, DefKind::Function, expected)?;
+            let inheritable = !self.tests.contains(&def)
+                && !self.stays_in_file(owner, def)
+                && (!test || self.private.contains(&def))
+                && self.private.contains(&def) == is_private;
+            inheritable.then_some(def)
+        };
+        // Stop at each ancestor that defines this member so an intermediate override hides the
+        // definitions it itself overrides, matching `inheritance::members`.
+        let (mut reached, mut walk) = (Vec::new(), vec![owner]);
+        while let Some(contract) = walk.pop() {
+            let bases = self.bases.get(&contract).into_iter().flatten();
+            for base in bases.filter_map(|base| base.def) {
+                if base == owner || reached.contains(&base) || !self.extendable(contract, base) {
+                    continue;
+                }
+                reached.push(base);
+                if defining(base).is_none() {
+                    walk.push(base);
+                }
+            }
+        }
+        let mut bases = Vec::new();
+        let mut bodies = Vec::new();
+        for ancestor in self.ancestry(owner) {
+            if ancestor != owner && reached.contains(&ancestor) {
+                if let Some(def) = defining(ancestor) {
+                    bases.push(ancestor);
+                    if !self.bodiless.contains(&def) {
+                        bodies.push((ancestor, def));
+                    }
+                }
+            }
+        }
+        match bodies.as_slice() {
+            [(_, def)] => SuperTarget::Resolved(*def),
+            [] => SuperTarget::NoBody { bases },
+            _ => SuperTarget::Ambiguous {
+                bases: bodies.into_iter().map(|(base, _)| base).collect(),
+            },
+        }
+    }
+
+    /// `bases` as `file` names them, falling back to their declared names.
+    pub(crate) fn base_names(&self, file: FileId, bases: &[DefId]) -> Vec<String> {
+        let scope = &self.files[file].scope;
+        bases
+            .iter()
+            .map(|&base| {
+                let local = scope.iter().find(|&(_, &def)| def == base);
+                local
+                    .map_or(&self.defs[base].name, |(name, _)| name)
+                    .clone()
+            })
+            .collect()
     }
 
     /// The functions that `contract` compiles to an Arkade Script each: those it inherits, then

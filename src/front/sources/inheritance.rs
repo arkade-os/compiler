@@ -886,15 +886,7 @@ fn members(program: &Program, own: DefId, constants: &[(DefId, Span)]) -> Result
 
 /// `bases` as `file` names them, in an `is` clause or an `override` list.
 fn names(program: &Program, file: FileId, bases: &[DefId]) -> String {
-    let scope = &program.files[file].scope;
-    let name = |base: DefId| {
-        let local = scope.iter().find(|&(_, &def)| def == base);
-        local
-            .map_or(&program.defs[base].name, |(name, _)| name)
-            .as_str()
-    };
-    let names: Vec<_> = bases.iter().map(|&base| name(base)).collect();
-    names.join(", ")
+    program.base_names(file, bases).join(", ")
 }
 
 /// The error in the bases `member`'s `override` names, given `bases`, the contracts it overrides

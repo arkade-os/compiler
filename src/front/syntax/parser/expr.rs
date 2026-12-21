@@ -380,7 +380,11 @@ pub(crate) fn apply_suffixes(
                 let index = Box::new(parse_expression(index.clone())?);
                 (ExprKind::ArrayIndex { array, index }, end, value.name_spans)
             }
-            (Suffix::Call("controlIs", args, end, _), kind) if plain && args.len() == 1 => {
+            (Suffix::Call("controlIs", args, end, _), kind)
+                if plain
+                    && args.len() == 1
+                    && !matches!(&kind, ExprKind::Name(path) if path == "super") =>
+            {
                 let group = Box::new(Expression { kind, ..value });
                 let asset_id = Box::new(parse_expression(args[0].clone())?);
                 let kind = ExprKind::GroupControlIs { group, asset_id };
