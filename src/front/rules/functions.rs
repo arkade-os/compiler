@@ -281,7 +281,7 @@ impl Checker<'_> {
             let inherited = |def: &DefId| contract.is_some_and(|c| program.inherits(c, *def));
             let tested = |def: &DefId| contract.is_some_and(|c| program.test_reaches(c, *def));
             let super_call = |def: &DefId| {
-                name.starts_with("super.")
+                Program::is_super_call(name)
                     && contract.is_some_and(|c| program.extends(c, program.owner(*def)))
             };
             let callee = match function {
@@ -367,7 +367,7 @@ impl Checker<'_> {
         if program.tests.contains(&callee) {
             let name = name.to_string();
             issues.push(ValidationError::TestCalled { name }.into());
-        } else if !program.private.contains(&callee) && !name.starts_with("super.") {
+        } else if !program.private.contains(&callee) && !Program::is_super_call(name) {
             let name = name.to_string();
             issues.push(ValidationError::EntrypointCalled { name }.into());
         }

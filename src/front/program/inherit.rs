@@ -353,8 +353,11 @@ impl Program {
                         continue;
                     }
                     let callee = self.dispatch(derived, *callee, name);
+                    // Own-to-own calls fail `extends`, and file-scoped ancestor helpers are
+                    // unreachable from own bodies in valid programs, so walking `own` only adds
+                    // ancestors reached via `super.` (or via test contracts).
                     if self.extends(contract, self.owner(callee))
-                        && (self.stays_in_file(contract, callee) || name.starts_with("super."))
+                        && (self.stays_in_file(contract, callee) || Self::is_super_call(name))
                         && !functions.contains(&callee)
                     {
                         functions.push(callee);
@@ -363,6 +366,11 @@ impl Program {
             }
         }
         functions
+    }
+
+    /// Whether a call spelling is a `super.<member>` call; `super` is reserved as a contract name.
+    pub(crate) fn is_super_call(name: &str) -> bool {
+        name.starts_with("super.")
     }
 
     /// Resolve `super.<member>(...)` written inside `caller`: only valid inside an `override`

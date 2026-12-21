@@ -3077,3 +3077,146 @@ contract Child(pubkey o, pubkey unusedIfSkipped) is Base(unusedIfSkipped) {
         )
     );
 }
+
+#[test]
+fn witness_choice_lints_follow_super_and_helper_calls() {
+    let base_key = "abstract contract Base() {
+  virtual function spend(signature s, pubkey k) {
+    require(checkSig(s, k));
+  }
+}";
+    let unbound_child = "import \"base.ark\";
+@deny(signer-from-witness)
+contract Child() is Base() {
+  override function spend(signature s, pubkey k) {
+    super.spend(s, k);
+  }
+}";
+    let diagnostics = check(
+        "child.ark",
+        &files(&[("child.ark", unbound_child), ("base.ark", base_key)]),
+    );
+    let denied = diagnostics
+        .iter()
+        .find(|d| d.file == "child.ark" && d.code.as_deref() == Some("signer-from-witness"))
+        .expect("denied signer-from-witness in child.ark");
+    assert_eq!(denied.severity, arkade_compiler::Severity::Error);
+    let span = denied.span.unwrap();
+    assert_eq!(&unbound_child[span.start..span.end], "super.spend(s, k)");
+    assert!(compile(&[("child.ark", unbound_child), ("base.ark", base_key)]).is_err());
+
+    // Constraining `k` in Child or passing a constructor param satisfies `@deny(signer-from-witness)`.
+    let bound_child = "import \"base.ark\";
+@deny(signer-from-witness)
+contract Child(bytes32 hash) is Base() {
+  override function spend(signature s, pubkey k) {
+    require(sha256(k) == hash);
+    super.spend(s, k);
+  }
+}";
+    assert!(compile(&[("child.ark", bound_child), ("base.ark", base_key)]).is_ok());
+
+    let base_helper = "abstract contract Base() {
+  virtual private function verify(signature s, pubkey k) {
+    require(checkSig(s, k));
+  }
+}";
+    let ctor_key_child = "import \"base.ark\";
+@deny(signer-from-witness)
+contract Child(pubkey owner) is Base() {
+  override private function verify(signature s, pubkey k) {
+    super.verify(s, k);
+  }
+  function safe(signature s) {
+    verify(s, owner);
+  }
+}";
+    compile(&[("child.ark", ctor_key_child), ("base.ark", base_helper)]).unwrap();
+
+    let witness_key_helper_child = "import \"base.ark\";
+@deny(signer-from-witness)
+contract Child() is Base() {
+  override private function verify(signature s, pubkey k) {
+    super.verify(s, k);
+  }
+  function spend(signature s, pubkey k) {
+    verify(s, k);
+  }
+}";
+    let error = compile(&[
+        ("child.ark", witness_key_helper_child),
+        ("base.ark", base_helper),
+    ])
+    .unwrap_err();
+    assert!(error.contains("error[signer-from-witness]"), "{error}");
+
+    // Multisig threshold and `checkSigFromStack` message forwarded via `super.` are also caught.
+    let base_threshold = "abstract contract Base(pubkey a, pubkey b) {
+  virtual function spend(signature s1, signature s2, int n) {
+    require(checkMultisig([a, b], [s1, s2], n));
+  }
+}";
+    let child_threshold = "import \"base.ark\";
+@deny(signer-from-witness)
+contract Child(pubkey a, pubkey b) is Base(a, b) {
+  override function spend(signature s1, signature s2, int n) {
+    super.spend(s1, s2, n);
+  }
+}";
+    let error =
+        compile(&[("child.ark", child_threshold), ("base.ark", base_threshold)]).unwrap_err();
+    assert!(error.contains("error[signer-from-witness]"), "{error}");
+
+    let base_oracle = "abstract contract Base(pubkey oracle) {
+  virtual function spend(signature s, bytes32 m) {
+    require(checkSigFromStack(s, oracle, m));
+    require(tx.outputs[this.activeInputIndex].script == tx.input.current.script);
+    require(tx.outputs[this.activeInputIndex].value >= 1);
+  }
+}";
+    let child_oracle = "import \"base.ark\";
+@deny(oracle-message-unbound)
+contract Child(pubkey oracle) is Base(oracle) {
+  override function spend(signature s, bytes32 m) {
+    super.spend(s, m);
+  }
+}";
+    let error = compile(&[("child.ark", child_oracle), ("base.ark", base_oracle)]).unwrap_err();
+    assert!(error.contains("error[oracle-message-unbound]"), "{error}");
+
+    // Inherited intermediate `override` calling `super.` inherits Child's `@deny`.
+    let mid = "import \"base.ark\";
+abstract contract Mid() is Base() {
+  override function spend(signature s, pubkey k) {
+    super.spend(s, k);
+  }
+}";
+    let grand_child = "import \"mid.ark\";
+@deny(signer-from-witness)
+contract Child() is Mid() {}";
+    let error = compile(&[
+        ("child.ark", grand_child),
+        ("mid.ark", mid),
+        ("base.ark", base_key),
+    ])
+    .unwrap_err();
+    assert!(error.contains("error[signer-from-witness]"), "{error}");
+
+    // Same-file private helpers forwarding an unconstrained witness key are also caught.
+    let private_helper_bad = "@deny(signer-from-witness)
+contract C(pubkey owner) {
+  private function verify(signature s, pubkey k) { require(checkSig(s, k)); }
+  function spend(signature s, pubkey k) { verify(s, k); }
+  function safe(signature s) { verify(s, owner); }
+}";
+    let error = compile(&[("c.ark", private_helper_bad)]).unwrap_err();
+    assert!(error.contains("error[signer-from-witness]"), "{error}");
+
+    let private_helper_ok = "@deny(signer-from-witness)
+contract C(pubkey owner, bytes32 hash) {
+  private function verify(signature s, pubkey k) { require(checkSig(s, k)); }
+  function spend(signature s, pubkey k) { require(sha256(k) == hash); verify(s, k); }
+  function safe(signature s) { verify(s, owner); }
+}";
+    assert!(compile(&[("c.ark", private_helper_ok)]).is_ok());
+}

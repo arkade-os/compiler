@@ -144,6 +144,7 @@ impl Program {
             return false;
         }
         if !self.private.contains(&function) {
+            // `inherits` reads `inherited_members`, which excludes overridden ancestors.
             return derived.is_none_or(|d| {
                 self.owner(function) == d.contract || self.inherits(d.contract, function)
             });
