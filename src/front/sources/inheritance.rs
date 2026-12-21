@@ -16,6 +16,8 @@ use crate::front::types::typeck::{self, Types};
 use crate::front::Error;
 use crate::language::constants::ConstantError;
 use crate::language::types::{ArkType, TypeName};
+use crate::vm::assembly::Op;
+use crate::vm::limits::MAX_ELEMENT_SIZE;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum InheritanceError {
@@ -114,6 +116,9 @@ pub(crate) enum InheritanceError {
     CaseValueCount {
         expected: usize,
         actual: usize,
+    },
+    CaseValueSize {
+        parameter: String,
     },
     BaseArgumentCount {
         base: String,
@@ -327,6 +332,11 @@ impl fmt::Display for InheritanceError {
             InheritanceError::CaseValueCount { expected, actual } => {
                 write!(f, "@case gives {actual} values to {expected} parameters")
             }
+            InheritanceError::CaseValueSize { parameter } => write!(
+                f,
+                "@case value '{parameter}' is above the VM element limit of {MAX_ELEMENT_SIZE} \
+                 bytes"
+            ),
             InheritanceError::BaseArgumentNotBindable { binder, parameter } => write!(
                 f,
                 "{binder} '{parameter}' must be a constructor parameter, a constant or a literal"
@@ -1228,10 +1238,20 @@ impl Argument<'_> {
                         },
                     });
                 }
+                let constant = constants::evaluate_expr(program, &self.body.exprs, value);
+                // A case's value is a witness item, which no push in the script bounds.
+                let oversized = constant.as_ref().is_ok_and(|constant| {
+                    !matches!(constant.as_str(), "true" | "false")
+                        && Op::Push(constant.clone()).pushes_more_than(MAX_ELEMENT_SIZE)
+                });
+                if binder == Binder::Case && oversized {
+                    let parameter = path.key();
+                    return error(InheritanceError::CaseValueSize { parameter });
+                }
                 // A part of an array or struct literal binds a scalar, as the whole argument
                 // binds one unless it is a constructor parameter.
                 let whole = path.segments.is_empty();
-                let constant = constants::evaluate_expr(program, &self.body.exprs, value).is_ok();
+                let constant = constant.is_ok();
                 (!whole && !constant).then(|| {
                     let parameter = path.key();
                     let error = InheritanceError::BaseArgumentNotConstant { binder, parameter };
