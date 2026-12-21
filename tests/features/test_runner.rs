@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use arkade_compiler::artifact::TestArtifact;
-use arkade_compiler::testing::{run_tests, Failure, Report, Runner, Script, Verdict, Vm};
+use arkade_compiler::testing::{run_tests, Failure, NotRun, Report, Runner, Script, Verdict, Vm};
 use arkade_compiler::{analyze, CompileOptions};
 
 const SOURCE: &str = r#"struct Pair { int x; bool on; }
@@ -149,4 +149,36 @@ fn a_case_gives_each_leaf_its_item_first_leaf_on_top() {
         names,
         ["pairs.0.x", "pairs.0.on", "pairs.1.x", "pairs.1.on", "tail"]
     );
+}
+
+#[test]
+fn a_test_missing_a_value_is_skipped_and_one_that_cannot_run_is_invalid() {
+    struct Broken;
+    impl Vm for Broken {
+        fn load(
+            &self,
+            _: &[String],
+            _: &BTreeMap<String, Vec<u8>>,
+        ) -> Result<Box<dyn Script>, String> {
+            Err("unsupported token".to_string())
+        }
+    }
+    let artifact = artifact();
+    let outcome = |vm: &dyn Vm, name: &str| {
+        let reports = run_tests(vm, &artifact, &BTreeMap::new());
+        report(&reports, name).runs[0].outcome.clone().map(|_| ())
+    };
+    let missing = NotRun::Missing("input a".to_string());
+    assert_eq!(outcome(&Fake(Rc::new(|_| None)), "property"), Err(missing));
+    let invalid = NotRun::Invalid("unsupported token".to_string());
+    assert_eq!(outcome(&Broken, "plain"), Err(invalid.clone()));
+    assert_eq!(outcome(&Broken, "shaped"), Err(invalid));
+
+    let shaped = (artifact.tests.iter())
+        .find(|test| test.name == "shaped")
+        .unwrap();
+    let vm = Fake(Rc::new(|_| None));
+    let runner = Runner::new(&vm, &artifact, shaped, &BTreeMap::new()).unwrap();
+    let invalid = NotRun::Invalid("shaped has no case 1".to_string());
+    assert_eq!(runner.case(1).unwrap_err(), invalid);
 }
