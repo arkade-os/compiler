@@ -689,3 +689,63 @@ contract Main(int amount, pubkey k) is Mid(k) {
         ]
     );
 }
+
+#[test]
+fn super_call_resolves_to_the_parent_contract_and_function() {
+    let root = "abstract contract Root(pubkey k) {
+  virtual function spend(signature s) { require(checkSig(s, k)); }
+  virtual private function calc(int x) int { return x + 1; }
+}";
+    let mid = "import \"root.ark\";
+abstract contract Mid(pubkey m) is Root(m) {
+  virtual override function spend(signature s) { super.spend(s); require(tx.numInputs == 1); }
+  virtual override private function calc(int x) int { return super.calc(x) * 2; }
+}";
+    let main = "import { Mid as Middle } from \"mid.ark\";
+contract Main(pubkey o) is Middle(o) {
+  override function spend(signature s) { super.spend(s); require(calc(2) == 7); }
+  override private function calc(int x) int { return super.calc(x) + 1; }
+}";
+    let files = BTreeMap::from([
+        ("main.ark".to_string(), main.to_string()),
+        ("mid.ark".to_string(), mid.to_string()),
+        ("root.ark".to_string(), root.to_string()),
+    ]);
+    assert_eq!(arkade_compiler::check("main.ark", &files), vec![]);
+    let analysis = analyze("main.ark", &files);
+    let symbols = analysis.symbols();
+    for (file, source, needle, expected) in [
+        ("main.ark", main, "super.spend", "Contract Mid mid.ark:2:19"),
+        (
+            "main.ark",
+            main,
+            "spend(s); require(calc",
+            "Function spend mid.ark:3:29",
+        ),
+        ("main.ark", main, "super.calc", "Contract Mid mid.ark:2:19"),
+        (
+            "main.ark",
+            main,
+            "calc(x) + 1",
+            "Function calc int mid.ark:4:37",
+        ),
+        ("mid.ark", mid, "super.spend", "Contract Root root.ark:1:19"),
+        (
+            "mid.ark",
+            mid,
+            "spend(s); require(tx",
+            "Function spend root.ark:2:20",
+        ),
+        ("mid.ark", mid, "super.calc", "Contract Root root.ark:1:19"),
+        (
+            "mid.ark",
+            mid,
+            "calc(x) * 2",
+            "Function calc int root.ark:3:28",
+        ),
+    ] {
+        let offset = source.find(needle).expect(needle);
+        let definition = symbols.definition_at(file, offset).expect(needle);
+        assert_eq!(describe(&files, definition), expected, "{file}: {needle}");
+    }
+}

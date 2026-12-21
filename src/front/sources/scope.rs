@@ -9,7 +9,7 @@ use crate::diagnostics::Span;
 use crate::front::program::body::{
     ArrayLen, Body, BodySourceMap, Expr, ExprId, Res, Stmt, StmtId, TypeRef,
 };
-use crate::front::program::{DefId, DefKind, FileId, Program};
+use crate::front::program::{DefId, DefKind, FileId, Program, SuperTarget};
 use crate::front::syntax::ast;
 use crate::front::types::typeck::Types;
 use crate::front::Error;
@@ -89,6 +89,7 @@ pub(super) fn check(
         };
         scope.locals(body, map, statements)?;
         let at = At {
+            function,
             body,
             map,
             types: program.body_types.get(&function),
@@ -100,6 +101,7 @@ pub(super) fn check(
 
 /// A function body being checked, with its spans and types.
 struct At<'a> {
+    function: DefId,
     body: &'a Body,
     map: &'a BodySourceMap,
     types: Option<&'a Types>,
@@ -253,6 +255,28 @@ impl Scope<'_> {
         match &at.body.exprs[expr] {
             Expr::Call { name, .. } if name.contains('.') => {
                 let (owner, member) = name.split_once('.').expect("qualified name");
+                if owner == "super" {
+                    return match program.resolve_super(at.function, member) {
+                        SuperTarget::Resolved(_) => Ok(()),
+                        SuperTarget::NotOverride => {
+                            Err(LoadError::SuperOutsideOverride { name: name.clone() })
+                        }
+                        SuperTarget::WrongMember { expected } => Err(LoadError::SuperWrongMember {
+                            name: name.clone(),
+                            expected,
+                        }),
+                        SuperTarget::NoBody { bases } => Err(LoadError::SuperWithoutBody {
+                            name: name.clone(),
+                            member: member.to_string(),
+                            bases: program.base_names(self.file, &bases),
+                        }),
+                        SuperTarget::Ambiguous { bases } => Err(LoadError::SuperAmbiguous {
+                            name: name.clone(),
+                            member: member.to_string(),
+                            bases: program.base_names(self.file, &bases).join(", "),
+                        }),
+                    };
+                }
                 let target = self
                     .contract(owner)
                     .ok_or_else(|| self.unknown_contract(owner))?;

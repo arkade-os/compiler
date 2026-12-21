@@ -2417,3 +2417,806 @@ abstract contract Base(Pair pair, int[2] limits) {
         "{cancel}"
     );
 }
+
+#[test]
+fn super_calls_the_overridden_parent_body_directly() {
+    let main = r#"import "mutual_exit.ark";
+contract Escrow(pubkey partyAPk, pubkey partyBPk, int amount) is MutualExit(partyAPk, partyBPk) {
+  override function settle(signature aSig, signature bSig) {
+    super.settle(aSig, bSig);
+    require(tx.outputs[0].value >= amount, "party B underpaid");
+  }
+}
+"#;
+    let sources = [("escrow.ark", main), ("mutual_exit.ark", MUTUAL_EXIT)];
+    assert_eq!(check("escrow.ark", &files(&sources)), vec![]);
+    let output = compile(&sources).unwrap();
+    let groups: Vec<_> = output.functions.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(groups, ["settle", "unilateral"]);
+    let settle = arkade_asm(&output, "settle");
+    let flat = r#"contract Escrow(pubkey partyAPk, pubkey partyBPk, int amount) {
+  function unilateral(signature aSig, signature bSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkMultisig([partyAPk, partyBPk], [aSig, bSig]));
+  }
+  function settle(signature aSig, signature bSig) {
+    require(checkSig(aSig, partyAPk));
+    require(checkSig(bSig, partyBPk));
+    require(tx.outputs[0].value >= amount, "party B underpaid");
+  }
+}
+"#;
+    let flat = compile(&[("flat.ark", flat)]).unwrap();
+    assert_eq!(settle, arkade_asm(&flat, "settle"));
+    assert_eq!(output.code_hash, flat.code_hash);
+
+    // Works for value-returning and void private/static helpers, struct returns with postfix
+    // access, `controlIs`, tweaked private functions, and virtual hooks called from the parent.
+    let base = "struct Pair { int a; int b; }
+abstract contract Base(pubkey k) {
+  private function local(int x) int { return x + 10; }
+  virtual private function hook(int x) bool { return x > 0; }
+  virtual private function check(int x) { require(hook(x)); }
+  virtual private function make(int x) Pair { return Pair { a: local(x), b: x }; }
+  virtual private function controlIs(AssetId id) bool { return tx.assetGroups.has(id); }
+  virtual static function step(int x) int { return x + 1; }
+  virtual private function gated(signature s) { require(checkSig(s, k)); }
+  function gate(signature s) tapscript { require(checkSig(s, tweak(operator, gated))); }
+}";
+    let child = "import \"base.ark\";
+contract Child(pubkey o, AssetId aid) is Base(o) {
+  private function local(int x) int { return x + 99; }
+  override private function hook(int x) bool { return super.hook(x) && x < 50; }
+  override private function check(int x) { super.check(x); require(x != 7); }
+  override private function make(int x) Pair {
+    let baseA = super.make(x).a;
+    return Pair { a: baseA, b: local(x) };
+  }
+  override private function controlIs(AssetId id) bool { return super.controlIs(id); }
+  override static function step(int x) int { return super.step(x) * 2; }
+  override private function gated(signature s) { super.gated(s); }
+  function spend(signature s, int x) {
+    require(checkSig(s, o));
+    check(x);
+    let p = make(x);
+    require(p.a + p.b == step(x));
+    require(controlIs(aid));
+  }
+}";
+    let user = "import \"child.ark\";
+contract User(pubkey u) {
+  function spend(signature s, int x) {
+    require(checkSig(s, u));
+    require(Child.step(x) == 10);
+  }
+}";
+    let child_sources = [("child.ark", child), ("base.ark", base)];
+    assert_eq!(check("child.ark", &files(&child_sources)), vec![]);
+    let out = compile(&child_sources).unwrap();
+    let spend = arkade_asm(&out, "spend");
+    // `super.check` runs Base::check -> Child::hook -> Base::hook (x > 0 && x < 50) -> x != 7;
+    // `super.make` reads Base's file-scoped `local` (+10), Child's `make` reads Child's (+99).
+    assert!(
+        spend.contains("OP_0 OP_GREATERTHAN")
+            && spend.contains("50 OP_LESSTHAN")
+            && spend.contains("OP_7 OP_NUMNOTEQUAL")
+            && spend.contains("OP_10 OP_ADD")
+            && spend.contains("99 OP_ADD"),
+        "{spend}"
+    );
+    assert_eq!(arkade_asm(&out, "gated"), "<o> OP_CHECKSIG");
+    let user_out =
+        compile(&[("user.ark", user), ("child.ark", child), ("base.ark", base)]).unwrap();
+    let user_asm = arkade_asm(&user_out, "spend");
+    assert!(user_asm.contains("OP_1ADD OP_2 OP_MUL"), "{user_asm}");
+}
+
+#[test]
+fn super_follows_virtual_override_chains_one_step_at_a_time() {
+    let root = "abstract contract Root(pubkey k) {
+  virtual function spend(signature s, int x) {
+    require(checkSig(s, k));
+    require(x > 1);
+  }
+  virtual static function calc(int x) int { return x + 1; }
+}";
+    let mid = "import \"root.ark\";
+abstract contract Mid(pubkey m) is Root(m) {
+  virtual override function spend(signature s, int x) {
+    super.spend(s, x);
+    require(x < 100);
+  }
+  virtual override static function calc(int x) int { return super.calc(x) * 2; }
+}";
+    let child = "import \"mid.ark\";
+contract Child(pubkey o) is Mid(o) {
+  override function spend(signature s, int x) {
+    super.spend(s, x);
+    require(calc(x) > 10);
+  }
+  override static function calc(int x) int { return super.calc(x) + 3; }
+}";
+    let sources = [("child.ark", child), ("mid.ark", mid), ("root.ark", root)];
+    assert_eq!(check("mid.ark", &files(&sources)), vec![]);
+    assert_eq!(check("child.ark", &files(&sources)), vec![]);
+    let out = compile(&sources).unwrap();
+    let flat = "contract Child(pubkey o) {
+  function spend(signature s, int x) {
+    require(checkSig(s, o));
+    require(x > 1);
+    require(x < 100);
+    require(((x + 1) * 2) + 3 > 10);
+  }
+}";
+    let flat = compile(&[("flat.ark", flat)]).unwrap();
+    assert_eq!(arkade_asm(&out, "spend"), arkade_asm(&flat, "spend"));
+    assert_eq!(out.code_hash, flat.code_hash);
+
+    // Skipping an intermediate contract without an override still resolves to Root even when
+    // Child does not import Root directly.
+    let pass = "import \"root.ark\"; abstract contract Mid(pubkey m) is Root(m) {}";
+    let skip_child = "import \"mid.ark\";
+contract Child(pubkey o) is Mid(o) {
+  override function spend(signature s, int x) { super.spend(s, x); require(x < 50); }
+}";
+    let skip_out = compile(&[
+        ("child.ark", skip_child),
+        ("mid.ark", pass),
+        ("root.ark", root),
+    ])
+    .unwrap();
+    let skip_asm = arkade_asm(&skip_out, "spend");
+    assert!(
+        skip_asm.contains("<o> OP_CHECKSIGVERIFY") && skip_asm.contains("50 OP_LESSTHAN"),
+        "{skip_asm}"
+    );
+
+    // A bodyless Root implemented by a `virtual override` Mid lets Child call `super`.
+    let decl_root = "abstract contract Root() { virtual function spend(signature s); }";
+    let impl_mid = "import \"root.ark\";
+abstract contract Mid(pubkey k) is Root {
+  virtual override function spend(signature s) { require(checkSig(s, k)); }
+}";
+    let leaf_child = "import \"mid.ark\";
+contract Child(pubkey o) is Mid(o) {
+  override function spend(signature s) { super.spend(s); require(tx.numInputs == 1); }
+}";
+    let impl_out = compile(&[
+        ("child.ark", leaf_child),
+        ("mid.ark", impl_mid),
+        ("root.ark", decl_root),
+    ])
+    .unwrap();
+    let asm = arkade_asm(&impl_out, "spend");
+    assert!(
+        asm.contains("<o> OP_CHECKSIGVERIFY") && asm.contains("OP_INSPECTNUMINPUTS"),
+        "{asm}"
+    );
+}
+
+#[test]
+fn super_handles_diamonds_and_multiple_inheritance() {
+    let a = "abstract contract A(pubkey ka) { virtual function f(signature s) { require(checkSig(s, ka)); } }";
+    let b = "abstract contract B(pubkey kb) { virtual function f(signature s) { require(checkSig(s, kb)); } }";
+    let decl_a = "abstract contract A() { virtual function f(signature s); }";
+
+    // Diamond with a single ancestor body resolves unambiguously.
+    let left = "import \"a.ark\"; abstract contract Left() is A {}";
+    let right = "import \"a.ark\"; abstract contract Right() is A {}";
+    let diamond = "import \"a.ark\"; import \"left.ark\"; import \"right.ark\";
+contract Main(pubkey o) is Left, Right, A(o) {
+  override function f(signature s) { super.f(s); require(tx.numInputs == 1); }
+}";
+    let out = compile(&[
+        ("main.ark", diamond),
+        ("left.ark", left),
+        ("right.ark", right),
+        ("a.ark", a),
+    ])
+    .unwrap();
+    let asm = arkade_asm(&out, "f");
+    assert!(
+        asm.contains("<o> OP_CHECKSIGVERIFY") && asm.contains("OP_INSPECTNUMINPUTS"),
+        "{asm}"
+    );
+
+    // `override(A, B)` where only one base provides a body resolves to that body.
+    let one_body = "import \"a.ark\"; import \"b.ark\";
+contract Main(pubkey o) is A, B(o) {
+  override(A, B) function f(signature s) { super.f(s); require(tx.numInputs == 1); }
+}";
+    let out = compile(&[("main.ark", one_body), ("a.ark", decl_a), ("b.ark", b)]).unwrap();
+    assert!(arkade_asm(&out, "f").contains("<o> OP_CHECKSIGVERIFY"));
+
+    // `override(A, B)` where both bases provide bodies is ambiguous (respecting import aliases).
+    let both = "import { A as Alpha } from \"a.ark\"; import { B as Beta } from \"b.ark\";
+contract Main(pubkey o) is Alpha(o), Beta(o) {
+  override(Alpha, Beta) function f(signature s) { super.f(s); }
+}";
+    let sources = files(&[("main.ark", both), ("a.ark", a), ("b.ark", b)]);
+    let [error]: [_; 1] = check("main.ark", &sources).try_into().unwrap();
+    assert_eq!(
+        (error.file.as_str(), error.message.as_str()),
+        (
+            "main.ark",
+            "cannot call 'super.f': 'f' has a body in more than one overridden base (Alpha, Beta)"
+        )
+    );
+    let span = error.span.unwrap();
+    assert_eq!(&both[span.start..span.end], "super.f(s)");
+
+    // Diamond where B overrides A with a body and C bypasses B to A's body is also ambiguous.
+    let mid_b = "import \"a.ark\"; abstract contract B(pubkey k) is A(k) { virtual override function f(signature s) { super.f(s); require(tx.numInputs == 1); } }";
+    let mid_c = "import \"a.ark\"; abstract contract C() is A {}";
+    let join = "import \"a.ark\"; import \"b.ark\"; import \"c.ark\";
+contract D(pubkey o) is B(o), C {
+  override(A, B) function f(signature s) { super.f(s); }
+}";
+    let error = compile(&[
+        ("main.ark", join),
+        ("b.ark", mid_b),
+        ("c.ark", mid_c),
+        ("a.ark", a),
+    ])
+    .unwrap_err();
+    assert!(
+        error.contains(
+            "cannot call 'super.f': 'f' has a body in more than one overridden base (A, B)"
+        ),
+        "{error}"
+    );
+
+    // A file-scoped helper in a sibling base does not collide with `super` of a virtual helper.
+    let x = "abstract contract X(pubkey ka) {
+  private function valid(int v) bool { return v > 0; }
+  function fx(signature s, int v) { require(checkSig(s, ka)); require(valid(v)); }
+}";
+    let y = "abstract contract Y(pubkey kb) {
+  virtual private function valid(int v) bool { return v < 10; }
+  function fy(signature s, int v) { require(checkSig(s, kb)); require(valid(v)); }
+}";
+    let main = "import \"x.ark\"; import \"y.ark\";
+contract Main(pubkey o, pubkey p) is X(o), Y(p) {
+  override private function valid(int v) bool { return super.valid(v) && v != 5; }
+}";
+    let out = compile(&[("main.ark", main), ("x.ark", x), ("y.ark", y)]).unwrap();
+    let fy = arkade_asm(&out, "fy");
+    assert!(
+        fy.contains("10 OP_LESSTHAN") && fy.contains("OP_5 OP_NUMNOTEQUAL"),
+        "{fy}"
+    );
+}
+
+#[test]
+fn super_is_rejected_where_there_is_no_single_parent_body() {
+    let base = "abstract contract Base(pubkey k) {
+  virtual function f(signature s) { require(checkSig(s, k)); }
+  virtual function g(signature s);
+  virtual function exit(signature s) tapscript { require(older(operatorExitDelay)); require(checkSig(s, k)); }
+}";
+    let base2 = "abstract contract Base2() { virtual function g(signature s); }";
+    for (main, needle, expected) in [
+        (
+            "contract M() { function f() { super.f(); } }",
+            "super.f()",
+            "cannot call 'super.f' outside an `override` function",
+        ),
+        (
+            "abstract contract M() { virtual function f() { super.f(); } }",
+            "super.f()",
+            "cannot call 'super.f' outside an `override` function",
+        ),
+        (
+            "library L { function f() { super.f(); } }",
+            "super.f()",
+            "cannot call 'super.f' outside an `override` function",
+        ),
+        (
+            "import \"base.ark\"; contract M(pubkey o) is Base(o) {
+  override function g(signature s) { require(checkSig(s, o)); }
+  function h(signature s) { super.f(s); }
+}",
+            "super.f(s)",
+            "cannot call 'super.f' outside an `override` function",
+        ),
+        (
+            "import \"base.ark\"; contract M(pubkey o) is Base(o) {
+  override function g(signature s) { require(checkSig(s, o)); }
+  test function t(signature s) { super.f(s); }
+}",
+            "super.f(s)",
+            "cannot call 'super.f' outside an `override` function",
+        ),
+        (
+            "import \"base.ark\"; contract M(pubkey o) is Base(o) {
+  override function f(signature s) { super.g(s); }
+  override function g(signature s) { require(checkSig(s, o)); }
+}",
+            "super.g(s)",
+            "cannot call 'super.g' inside 'f'; `super` can only call 'f'",
+        ),
+        (
+            "import \"base.ark\"; contract M(pubkey o) is Base(o) {
+  override function g(signature s) { super.g(s); }
+}",
+            "super.g(s)",
+            "cannot call 'super.g': 'g' in 'Base' has no body",
+        ),
+        (
+            "import \"base.ark\"; abstract contract Mid() is Base {
+  virtual override function g(signature s) { super.g(s); }
+}",
+            "super.g(s)",
+            "cannot call 'super.g': 'g' in 'Base' has no body",
+        ),
+        (
+            "import \"base.ark\"; import \"base2.ark\"; contract M(pubkey o) is Base(o), Base2 {
+  override(Base, Base2) function g(signature s) { super.g(s); }
+}",
+            "super.g(s)",
+            "cannot call 'super.g': none of the overridden bases (Base, Base2) has a body for 'g'",
+        ),
+        (
+            "import \"base.ark\"; contract M(pubkey o) is Base(o) {
+  override function g(signature s) { require(checkSig(s, o)); }
+  override function exit(signature s) { super.exit(s); }
+}",
+            "super.exit(s)",
+            "cannot call 'super.exit': 'exit' overrides no parent function body",
+        ),
+        (
+            "contract M() { function f() { let x = super; require(x == 1); } }",
+            "super",
+            "'super' is not a value on its own",
+        ),
+        (
+            "contract M() { function f() { let x = super.f; require(x == 1); } }",
+            "super.f",
+            "'super.f' is not a value on its own",
+        ),
+        (
+            "contract super() { function f() { require(true); } }",
+            "super",
+            "contract name 'super' is reserved",
+        ),
+    ] {
+        let sources = files(&[("main.ark", main), ("base.ark", base), ("base2.ark", base2)]);
+        let errors: Vec<_> = check("main.ark", &sources)
+            .into_iter()
+            .filter(|d| d.severity == Severity::Error)
+            .collect();
+        let [error]: [_; 1] = errors
+            .try_into()
+            .unwrap_or_else(|e| panic!("{main}: {e:?}"));
+        assert_eq!(
+            (error.file.as_str(), error.message.as_str()),
+            ("main.ark", expected),
+            "{main}"
+        );
+        let span = error.span.unwrap();
+        assert_eq!(&main[span.start..span.end], needle, "{main}");
+    }
+
+    // Argument count, return value use, and derived bindings are still checked on `super` calls.
+    let renewal = "abstract contract B(int window) {
+  virtual function renew() { requireRenewal(window); }
+  virtual private function num(int x) int { return x + window; }
+}";
+    let wrong_arity =
+        "import \"b.ark\"; contract M() is B(1) { override function renew() { super.renew(1); } }";
+    assert!(compile(&[("main.ark", wrong_arity), ("b.ark", renewal)])
+        .unwrap_err()
+        .contains("function 'super.renew' expects 0 arguments, got 1"));
+    let unused_ret = "import \"b.ark\"; contract M() is B(1) { override private function num(int x) int { super.num(x); return x; } }";
+    assert!(compile(&[("main.ark", unused_ret), ("b.ark", renewal)])
+        .unwrap_err()
+        .contains("return value of 'super.num' must be used"));
+    let void_val = "import \"b.ark\"; contract M() is B(1) { override function renew() { let x = super.renew(); require(x == 1); } }";
+    assert!(compile(&[("main.ark", void_val), ("b.ark", renewal)])
+        .unwrap_err()
+        .contains("function 'super.renew' does not return a value"));
+    // Binding `window` to 0 fails in `b.ark` when `super.renew()` runs, and passes when it does not.
+    let bad_bind =
+        "import \"b.ark\"; contract M() is B(0) { override function renew() { super.renew(); } }";
+    let error = compile(&[("main.ark", bad_bind), ("b.ark", renewal)]).unwrap_err();
+    assert!(
+        error.starts_with("b.ark: ")
+            && error.contains("requireRenewal window must be at least 1, got 0"),
+        "{error}"
+    );
+    let dead_parent =
+        "import \"b.ark\"; contract M() is B(0) { override function renew() { requireRenewal(10); } }";
+    compile(&[("main.ark", dead_parent), ("b.ark", renewal)]).unwrap();
+    // Tapscripts still refuse statements and arbitrary calls like `super.exit(...)`.
+    let tap = "import \"base.ark\"; contract M(pubkey o) is Base(o) {
+  override function g(signature s) { require(checkSig(s, o)); }
+  override function exit(signature s) tapscript { super.exit(s); require(checkSig(s, o)); }
+}";
+    assert!(compile(&[("main.ark", tap), ("base.ark", base)])
+        .unwrap_err()
+        .contains("a tapscript function can hold only"));
+}
+
+#[test]
+fn test_contract_runs_super_and_matches_parent_fails_message() {
+    let base = "abstract contract Base(int min) {
+  virtual private function check(int x) int {
+    require(x >= min, \"below min\");
+    return x + min;
+  }
+  function spend(int x) { require(check(x) > 0); }
+}";
+    let child = "import \"base.ark\";
+contract Child(int k) is Base(k) {
+  override private function check(int x) int { return super.check(x) * 2; }
+}";
+    let tests = "import \"child.ark\";
+test contract ChildTest() is Child(5) {
+  test function doubles() { require(check(6) == 22); }
+  @fails(\"below min\")
+  test function rejectsLow() { require(check(4) > 0); }
+}";
+    let sources = files(&[
+        ("child.t.ark", tests),
+        ("child.ark", child),
+        ("base.ark", base),
+    ]);
+    let artifact = analyze("child.t.ark", &sources)
+        .compile_tests(Default::default())
+        .unwrap();
+    assert_eq!(artifact.tests.len(), 2);
+    assert_eq!(artifact.tests[1].fails.as_deref(), Some("below min"));
+    assert!(artifact.tests[0]
+        .arkade
+        .asm
+        .join(" ")
+        .contains("OP_5 OP_ADD OP_2 OP_MUL 22 OP_NUMEQUAL"));
+}
+
+#[test]
+fn super_regression_unrelated_static_inherited_override_spend_group_recursion_and_lints() {
+    // 1. Calling a non-virtual static helper on an unrelated abstract contract does not leak it
+    // into the derived contract's inherited functions or apply the derived contract's `@deny`.
+    let other = "abstract contract Other() {
+  static function helper(int x) int { int unused = 1; return x + 2; }
+}";
+    let base = "abstract contract Base(pubkey k) {
+  virtual function spend(signature s, int x) { require(checkSig(s, k)); require(x > 0); }
+}";
+    let child = "import \"base.ark\"; import \"other.ark\";
+@deny(unused-variable)
+contract Child(pubkey o) is Base(o) {
+  override function spend(signature s, int x) {
+    super.spend(s, x);
+    require(Other.helper(x) > 0);
+  }
+}";
+    let sources = [
+        ("child.ark", child),
+        ("base.ark", base),
+        ("other.ark", other),
+    ];
+    let out = compile(&sources).unwrap();
+    assert!(arkade_asm(&out, "spend").contains("OP_2 OP_ADD"));
+    let diagnostics = check("child.ark", &files(&sources));
+    assert!(
+        diagnostics.iter().all(|d| d.severity == Severity::Warning),
+        "{diagnostics:?}"
+    );
+
+    // 2. Concrete Child inheriting an intermediate override that calls `super` (without Child
+    // itself overriding the function) runs both Mid and Root with Child's derived bindings.
+    let root = "abstract contract Root(pubkey k, int window) {
+  virtual function spend(signature s) { require(checkSig(s, k)); requireRenewal(window); }
+}";
+    let mid = "import \"root.ark\";
+abstract contract Mid(pubkey m, int w) is Root(m, w) {
+  override function spend(signature s) { super.spend(s); require(tx.numInputs == 1); }
+}";
+    let inherit_child = "import \"mid.ark\";\ncontract Child(pubkey o) is Mid(o, 10) {}";
+    let sources = [
+        ("child.ark", inherit_child),
+        ("mid.ark", mid),
+        ("root.ark", root),
+    ];
+    assert_eq!(check("child.ark", &files(&sources)), vec![]);
+    let out = compile(&sources).unwrap();
+    let groups: Vec<_> = out.functions.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(groups, ["spend"]);
+    let spend = arkade_asm(&out, "spend");
+    assert!(
+        spend.contains("<o> OP_CHECKSIGVERIFY")
+            && spend.contains("OP_10")
+            && spend.contains("OP_INSPECTNUMINPUTS"),
+        "{spend}"
+    );
+    let bad_child = inherit_child.replace("Mid(o, 10)", "Mid(o, 0)");
+    let error = compile(&[
+        ("child.ark", &bad_child),
+        ("mid.ark", mid),
+        ("root.ark", root),
+    ])
+    .unwrap_err();
+    assert!(
+        error.starts_with("root.ark: ")
+            && error.contains("requireRenewal window must be at least 1, got 0"),
+        "{error}"
+    );
+
+    // 3. Same-name tapscript leaf beside an overridden Arkade Script function calling `super`:
+    // check spend group, Arkade Script, leaves, and witness shapes.
+    let grouped_base = "abstract contract Base(pubkey keyA) {
+  virtual function settle(signature aSig, int minOut) {
+    require(checkSig(aSig, keyA));
+    require(tx.outputs[0].value >= minOut);
+  }
+  function settle(signature aSig, signature opSig) tapscript {
+    require(checkMultisig([keyA, tweak(operator, settle)], [aSig, opSig]));
+  }
+}";
+    let grouped_child = "import \"base.ark\";
+contract Child(pubkey owner, int cap) is Base(owner) {
+  override function settle(signature sig, int amount) {
+    super.settle(sig, amount);
+    require(amount <= cap);
+  }
+}";
+    let grouped_sources = [("child.ark", grouped_child), ("base.ark", grouped_base)];
+    assert_eq!(check("child.ark", &files(&grouped_sources)), vec![]);
+    let out = compile(&grouped_sources).unwrap();
+    assert_eq!(out.functions.len(), 1);
+    let group = &out.functions[0];
+    assert_eq!(group.name, "settle");
+    let arkade = group
+        .arkade
+        .as_ref()
+        .expect("spend group has Arkade Script");
+    let arkade_inputs: Vec<_> = arkade.inputs.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(arkade_inputs, ["sig", "amount"]);
+    let settle_asm = arkade_asm(&out, "settle");
+    assert!(
+        settle_asm.contains("<owner> OP_CHECKSIGVERIFY") && settle_asm.contains("<cap>"),
+        "{settle_asm}"
+    );
+    let leaves: Vec<_> = group.leaves.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(leaves, ["settle"]);
+    assert_eq!(
+        leaf_asm(&out, "settle", "settle"),
+        "<owner> OP_CHECKSIGVERIFY <OPERATOR_KEY:settle> OP_CHECKSIG"
+    );
+    assert_eq!(witness_names(&out, "settle", "settle"), ["aSig", "opSig"]);
+
+    // 4. Mutual recursion through `super` + virtual dispatch is rejected.
+    let rec_base = "abstract contract Base() {
+  virtual private function a(int x) bool { return b(x); }
+  virtual private function b(int x) bool { return x > 0; }
+  function spend(int x) { require(a(x)); }
+}";
+    let rec_child = "import \"base.ark\";
+contract Child() is Base {
+  override private function a(int x) bool { return super.a(x); }
+  override private function b(int x) bool { return a(x); }
+}";
+    let error = compile(&[("child.ark", rec_child), ("base.ark", rec_base)]).unwrap_err();
+    assert!(error.contains("recursive function call:"), "{error}");
+    assert!(
+        error.contains("a -> Base.a -> b -> a") || error.contains("b -> a -> Base.a -> b"),
+        "{error}"
+    );
+
+    // 5. Nested and branched `super` calls compile and execute in order.
+    let multi_base = "abstract contract Base(pubkey k) {
+  virtual private function calc(int x) int { return x + 3; }
+  virtual function spend(signature s, int x) { require(checkSig(s, k)); require(x > 0); }
+}";
+    let multi_child = "import \"base.ark\";
+contract Child(pubkey o) is Base(o) {
+  override private function calc(int x) int { return super.calc(super.calc(x)); }
+  override function spend(signature s, int x) {
+    if (x > 0) {
+      super.spend(s, calc(x));
+    } else {
+      super.spend(s, calc(-x));
+    }
+  }
+}";
+    let multi_out = compile(&[("child.ark", multi_child), ("base.ark", multi_base)]).unwrap();
+    let multi_asm = arkade_asm(&multi_out, "spend");
+    assert!(
+        multi_asm.contains("<o>")
+            && multi_asm.contains("OP_IF OP_CHECKSIGVERIFY OP_3 OP_ADD OP_3 OP_ADD")
+            && multi_asm.contains("OP_ELSE OP_CHECKSIGVERIFY OP_NEGATE OP_3 OP_ADD OP_3 OP_ADD"),
+        "{multi_asm}"
+    );
+
+    // 6. Wrong argument type on `super.fn(...)` is rejected.
+    let wrong_type = "import \"base.ark\";
+contract Child(pubkey o) is Base(o) {
+  override private function calc(int x) int { return super.calc(true) + x; }
+}";
+    let error = compile(&[("child.ark", wrong_type), ("base.ark", multi_base)]).unwrap_err();
+    assert!(
+        error.contains("argument 'x' to 'super.calc': expected 'int', got 'bool'"),
+        "{error}"
+    );
+
+    // 7. `unused-parameter` lint: bound constructor param used only in `super.spend` is not
+    // flagged, whereas overriding without calling `super.spend` flags it as unused.
+    let uses_super = "import \"base.ark\";
+contract Child(pubkey o, pubkey unusedIfSkipped) is Base(unusedIfSkipped) {
+  override function spend(signature s, int x) {
+    require(checkSig(s, o));
+    super.spend(s, x);
+  }
+}";
+    assert_eq!(
+        check(
+            "child.ark",
+            &files(&[("child.ark", uses_super), ("base.ark", base)])
+        ),
+        vec![]
+    );
+    let skips_super = "import \"base.ark\";
+contract Child(pubkey o, pubkey unusedIfSkipped) is Base(unusedIfSkipped) {
+  override function spend(signature s, int x) {
+    require(checkSig(s, o));
+    require(x > 0);
+  }
+}";
+    let [warning]: [_; 1] = check(
+        "child.ark",
+        &files(&[("child.ark", skips_super), ("base.ark", base)]),
+    )
+    .try_into()
+    .unwrap();
+    assert_eq!(
+        (warning.file.as_str(), warning.message.as_str()),
+        (
+            "child.ark",
+            "constructor parameter 'unusedIfSkipped' is never used"
+        )
+    );
+}
+
+#[test]
+fn witness_choice_lints_follow_super_and_helper_calls() {
+    let base_key = "abstract contract Base() {
+  virtual function spend(signature s, pubkey k) {
+    require(checkSig(s, k));
+  }
+}";
+    let unbound_child = "import \"base.ark\";
+@deny(signer-from-witness)
+contract Child() is Base() {
+  override function spend(signature s, pubkey k) {
+    super.spend(s, k);
+  }
+}";
+    let diagnostics = check(
+        "child.ark",
+        &files(&[("child.ark", unbound_child), ("base.ark", base_key)]),
+    );
+    let denied = diagnostics
+        .iter()
+        .find(|d| d.file == "child.ark" && d.code.as_deref() == Some("signer-from-witness"))
+        .expect("denied signer-from-witness in child.ark");
+    assert_eq!(denied.severity, arkade_compiler::Severity::Error);
+    let span = denied.span.unwrap();
+    assert_eq!(&unbound_child[span.start..span.end], "super.spend(s, k)");
+    assert!(compile(&[("child.ark", unbound_child), ("base.ark", base_key)]).is_err());
+
+    // Constraining `k` in Child or passing a constructor param satisfies `@deny(signer-from-witness)`.
+    let bound_child = "import \"base.ark\";
+@deny(signer-from-witness)
+contract Child(bytes32 hash) is Base() {
+  override function spend(signature s, pubkey k) {
+    require(sha256(k) == hash);
+    super.spend(s, k);
+  }
+}";
+    assert!(compile(&[("child.ark", bound_child), ("base.ark", base_key)]).is_ok());
+
+    let base_helper = "abstract contract Base() {
+  virtual private function verify(signature s, pubkey k) {
+    require(checkSig(s, k));
+  }
+}";
+    let ctor_key_child = "import \"base.ark\";
+@deny(signer-from-witness)
+contract Child(pubkey owner) is Base() {
+  override private function verify(signature s, pubkey k) {
+    super.verify(s, k);
+  }
+  function safe(signature s) {
+    verify(s, owner);
+  }
+}";
+    compile(&[("child.ark", ctor_key_child), ("base.ark", base_helper)]).unwrap();
+
+    let witness_key_helper_child = "import \"base.ark\";
+@deny(signer-from-witness)
+contract Child() is Base() {
+  override private function verify(signature s, pubkey k) {
+    super.verify(s, k);
+  }
+  function spend(signature s, pubkey k) {
+    verify(s, k);
+  }
+}";
+    let error = compile(&[
+        ("child.ark", witness_key_helper_child),
+        ("base.ark", base_helper),
+    ])
+    .unwrap_err();
+    assert!(error.contains("error[signer-from-witness]"), "{error}");
+
+    // Multisig threshold and `checkSigFromStack` message forwarded via `super.` are also caught.
+    let base_threshold = "abstract contract Base(pubkey a, pubkey b) {
+  virtual function spend(signature s1, signature s2, int n) {
+    require(checkMultisig([a, b], [s1, s2], n));
+  }
+}";
+    let child_threshold = "import \"base.ark\";
+@deny(signer-from-witness)
+contract Child(pubkey a, pubkey b) is Base(a, b) {
+  override function spend(signature s1, signature s2, int n) {
+    super.spend(s1, s2, n);
+  }
+}";
+    let error =
+        compile(&[("child.ark", child_threshold), ("base.ark", base_threshold)]).unwrap_err();
+    assert!(error.contains("error[signer-from-witness]"), "{error}");
+
+    let base_oracle = "abstract contract Base(pubkey oracle) {
+  virtual function spend(signature s, bytes32 m) {
+    require(checkSigFromStack(s, oracle, m));
+    require(tx.outputs[this.activeInputIndex].script == tx.input.current.script);
+    require(tx.outputs[this.activeInputIndex].value >= 1);
+  }
+}";
+    let child_oracle = "import \"base.ark\";
+@deny(oracle-message-unbound)
+contract Child(pubkey oracle) is Base(oracle) {
+  override function spend(signature s, bytes32 m) {
+    super.spend(s, m);
+  }
+}";
+    let error = compile(&[("child.ark", child_oracle), ("base.ark", base_oracle)]).unwrap_err();
+    assert!(error.contains("error[oracle-message-unbound]"), "{error}");
+
+    // Inherited intermediate `override` calling `super.` inherits Child's `@deny`.
+    let mid = "import \"base.ark\";
+abstract contract Mid() is Base() {
+  override function spend(signature s, pubkey k) {
+    super.spend(s, k);
+  }
+}";
+    let grand_child = "import \"mid.ark\";
+@deny(signer-from-witness)
+contract Child() is Mid() {}";
+    let error = compile(&[
+        ("child.ark", grand_child),
+        ("mid.ark", mid),
+        ("base.ark", base_key),
+    ])
+    .unwrap_err();
+    assert!(error.contains("error[signer-from-witness]"), "{error}");
+
+    // Same-file private helpers forwarding an unconstrained witness key are also caught.
+    let private_helper_bad = "@deny(signer-from-witness)
+contract C(pubkey owner) {
+  private function verify(signature s, pubkey k) { require(checkSig(s, k)); }
+  function spend(signature s, pubkey k) { verify(s, k); }
+  function safe(signature s) { verify(s, owner); }
+}";
+    let error = compile(&[("c.ark", private_helper_bad)]).unwrap_err();
+    assert!(error.contains("error[signer-from-witness]"), "{error}");
+
+    let private_helper_ok = "@deny(signer-from-witness)
+contract C(pubkey owner, bytes32 hash) {
+  private function verify(signature s, pubkey k) { require(checkSig(s, k)); }
+  function spend(signature s, pubkey k) { require(sha256(k) == hash); verify(s, k); }
+  function safe(signature s) { verify(s, owner); }
+}";
+    assert!(compile(&[("c.ark", private_helper_ok)]).is_ok());
+}

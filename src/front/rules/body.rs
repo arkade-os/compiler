@@ -1229,6 +1229,12 @@ impl<'a> Checker<'a> {
             {
                 issues.push(unknown_member(&place.written).into());
             }
+            Expr::Path(place) | Expr::ArrayIndex { array: place, .. }
+                if place.written.root == "super" =>
+            {
+                let text = place.written.key();
+                issues.push(ValidationError::NotAValue { text }.into());
+            }
             Expr::Path(place) if place.segments.is_empty() => {
                 self.named(place, &place.written.root, "binding", issues);
             }

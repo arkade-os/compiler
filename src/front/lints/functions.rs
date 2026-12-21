@@ -7,7 +7,7 @@ use std::{fmt, mem};
 use super::walk::{Visitor, Walk};
 use super::{Finding, FindingKind};
 use crate::diagnostics::Span;
-use crate::front::program::body::{Expr, ExprId, Stmt, StmtId};
+use crate::front::program::body::{Expr, ExprId, LocalId, Res, Stmt, StmtId};
 use crate::front::program::{FileId, Program};
 use crate::front::rules::body::{checkers, Checker};
 use crate::front::syntax::ast::AssetLookupSource;
@@ -107,13 +107,7 @@ pub(super) fn check(
             continue;
         }
         let mut facts = Facts::default();
-        let witness: HashSet<&str> = at
-            .body
-            .params
-            .iter()
-            .map(|&p| at.body.locals[p].name.as_str())
-            .collect();
-        find_witness_choices(&at, statements, &witness, &mut facts);
+        find_witness_choices(&at, statements, &mut facts);
         Walk::into_helpers().statements(&at, statements, &mut facts);
         let (name, span) = (at.function_name(), program.defs[at.function].span);
         // A private function has no default leaf, so with only CSV leaves it has no offchain path.
@@ -295,73 +289,157 @@ enum Choice {
 }
 
 /// Records each signature check whose key, threshold or `checkSigFromStack` message is a
-/// witness parameter the function names only as such operands; any other mention of it, even
-/// `k != owner`, counts as binding it.
-fn find_witness_choices(
-    at: &Checker,
-    statements: &[StmtId],
-    witness: &HashSet<&str>,
-    facts: &mut Facts,
-) {
+/// witness parameter the function names only as such operands, including when forwarded into
+/// `super.` or helper calls; any other mention of it, even `k != owner`, counts as binding it.
+fn find_witness_choices(at: &Checker, statements: &[StmtId], facts: &mut Facts) {
     #[derive(Default)]
-    struct Choices {
-        found: Vec<(Choice, String, Span)>,
-        uses: HashMap<String, usize>,
-        chosen: HashMap<String, usize>,
+    struct Choices<'a> {
+        found: Vec<(Choice, &'a str, Span)>,
+        uses: HashMap<&'a str, usize>,
+        chosen: HashMap<&'a str, usize>,
     }
-    impl Visitor for Choices {
-        fn expression(&mut self, at: &Checker, expr: ExprId) {
-            if let Expr::Builtin { builtin, args } = at.node(expr) {
-                let mut operands: Vec<(Choice, ExprId)> = Vec::new();
-                match builtin.id {
-                    BuiltinId::CheckSig => {
-                        operands.extend(args.get(1).map(|&key| (Choice::Key, key)))
-                    }
-                    BuiltinId::CheckMultisig => {
-                        if let Some(Expr::ArrayLiteral(keys)) = args.first().map(|&a| at.node(a)) {
-                            operands.extend(keys.iter().map(|&key| (Choice::Key, key)));
-                        }
-                        operands.extend(args.get(2).map(|&n| (Choice::Threshold, n)));
-                    }
-                    BuiltinId::CheckSigFromStack | BuiltinId::CheckSigFromStackVerify => {
-                        operands.extend(args.get(1).map(|&key| (Choice::Key, key)));
-                        operands.extend(args.get(2).map(|&message| (Choice::Message, message)));
-                    }
-                    _ => {}
+    impl<'a> Choices<'a> {
+        fn stmts(
+            &mut self,
+            at: &Checker,
+            statements: &[StmtId],
+            env: &HashMap<LocalId, &'a str>,
+            call_span: Option<Span>,
+        ) {
+            for &statement in statements {
+                for expr in at.body.statement_exprs(statement) {
+                    self.expr(at, expr, env, call_span);
                 }
-                for (choice, operand) in operands {
-                    if let Expr::Path(place) = at.node(operand) {
-                        if place.written.segments.is_empty() && !at.is_rewritten(operand) {
-                            let root = place.written.root.clone();
-                            *self.chosen.entry(root.clone()).or_default() += 1;
-                            self.found.push((choice, root, at.span(expr)));
-                        }
-                    }
+                for block in at.body.blocks(statement) {
+                    self.stmts(at, block, env, call_span);
                 }
             }
-            if let Expr::Path(place) = at.node(expr) {
-                *self.uses.entry(place.written.root.clone()).or_default() += 1;
+        }
+
+        fn expr(
+            &mut self,
+            at: &Checker,
+            expr: ExprId,
+            env: &HashMap<LocalId, &'a str>,
+            call_span: Option<Span>,
+        ) {
+            match at.node(expr) {
+                Expr::Builtin { builtin, args } => {
+                    let mut operands: Vec<(Choice, ExprId)> = Vec::new();
+                    match builtin.id {
+                        BuiltinId::CheckSig => {
+                            operands.extend(args.get(1).map(|&key| (Choice::Key, key)))
+                        }
+                        BuiltinId::CheckMultisig => {
+                            if let Some(Expr::ArrayLiteral(keys)) =
+                                args.first().map(|&a| at.node(a))
+                            {
+                                operands.extend(keys.iter().map(|&key| (Choice::Key, key)));
+                            }
+                            operands.extend(args.get(2).map(|&n| (Choice::Threshold, n)));
+                        }
+                        BuiltinId::CheckSigFromStack | BuiltinId::CheckSigFromStackVerify => {
+                            operands.extend(args.get(1).map(|&key| (Choice::Key, key)));
+                            operands.extend(args.get(2).map(|&message| (Choice::Message, message)));
+                        }
+                        _ => {}
+                    }
+                    let span = call_span.unwrap_or_else(|| at.span(expr));
+                    for (choice, operand) in operands {
+                        if let Some(root) = bare_witness(at, operand, env) {
+                            *self.chosen.entry(root).or_default() += 1;
+                            self.found.push((choice, root, span));
+                        }
+                    }
+                }
+                Expr::Path(place) => {
+                    if let Res::Local(local) = place.res {
+                        if let Some(&root) = env.get(&local) {
+                            *self.uses.entry(root).or_default() += 1;
+                        }
+                    }
+                }
+                Expr::Call {
+                    function: Res::Def(callee),
+                    name,
+                    args,
+                } => {
+                    let callee = at.program.dispatch(at.derived, *callee, name);
+                    if !at.program.declared_only(at.contract(), callee, name) {
+                        if let Some((helper, helper_stmts)) =
+                            Checker::of(at.program, at.derived, callee)
+                        {
+                            let mut helper_env = HashMap::new();
+                            for (i, &arg) in args.iter().enumerate() {
+                                let forwarded = helper.body.params.get(i).and_then(|&param| {
+                                    bare_witness(at, arg, env).map(|root| (param, root))
+                                });
+                                if let Some((param, root)) = forwarded {
+                                    helper_env.insert(param, root);
+                                } else {
+                                    self.expr(at, arg, env, call_span);
+                                }
+                            }
+                            if !helper_env.is_empty() {
+                                let next_span = call_span.or_else(|| Some(at.span(expr)));
+                                self.stmts(&helper, helper_stmts, &helper_env, next_span);
+                            }
+                            return;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            for child in at.node(expr).children() {
+                self.expr(at, child, env, call_span);
             }
         }
     }
+
+    let env: HashMap<LocalId, &str> = at
+        .body
+        .params
+        .iter()
+        .map(|&p| (p, at.body.locals[p].name.as_str()))
+        .collect();
+    if env.is_empty() {
+        return;
+    }
     let mut walked = Choices::default();
-    Walk::default().statements(at, statements, &mut walked);
+    walked.stmts(at, statements, &env, None);
     let Choices {
         found,
         uses,
         chosen,
     } = walked;
     for (choice, name, span) in found {
-        let count = |counts: &HashMap<String, usize>| counts.get(&name).copied().unwrap_or(0);
-        if witness.contains(name.as_str()) && count(&uses) == count(&chosen) {
+        let count = |counts: &HashMap<&str, usize>| counts.get(name).copied().unwrap_or(0);
+        if count(&uses) == count(&chosen) {
             let found = match choice {
                 Choice::Key => &mut facts.witness_signers,
                 Choice::Threshold => &mut facts.witness_thresholds,
                 Choice::Message => &mut facts.unbound_messages,
             };
-            found.push((name, span));
+            found.push((name.to_string(), span));
         }
     }
+}
+
+fn bare_witness<'a>(
+    at: &Checker,
+    expr: ExprId,
+    env: &HashMap<LocalId, &'a str>,
+) -> Option<&'a str> {
+    let Expr::Path(place) = at.node(expr) else {
+        return None;
+    };
+    if !place.segments.is_empty() || at.is_rewritten(expr) {
+        return None;
+    }
+    let Res::Local(local) = place.res else {
+        return None;
+    };
+    env.get(&local).copied()
 }
 
 /// A requirement that evaluates to false, as in a disabled function.
