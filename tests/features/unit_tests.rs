@@ -1071,3 +1071,23 @@ fn a_case_gives_each_parameter_a_constant_of_its_type() {
         assert_eq!(error(members), expected, "{members}");
     }
 }
+
+#[test]
+fn a_case_value_above_the_element_limit_is_an_error() {
+    let library = |case: String| {
+        format!(
+            "library L {{ @case({case}) test function t(bytes a) {{ require(a.length > 0); }} }}"
+        )
+    };
+    let error = |case| tests_with("l.ark", &[("l.ark", &library(case))], true).err();
+    assert_eq!(error(format!("0x{}", "ab".repeat(520))), None);
+    let expected = "@case value 'a' is above the VM element limit of 520 bytes";
+    assert_eq!(
+        error(format!("0x{}", "ab".repeat(521))).as_deref(),
+        Some(expected)
+    );
+    let int = "library L { @case(N) test function t(int a) { require(a > 0); } }";
+    let int = int.replace('N', &format!("1{}", "0".repeat(1300)));
+    let int = tests_with("l.ark", &[("l.ark", &int)], true).err();
+    assert_eq!(int.as_deref(), Some(expected));
+}
