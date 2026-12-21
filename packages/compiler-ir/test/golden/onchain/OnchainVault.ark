@@ -1,0 +1,39 @@
+// Graph actor: vault
+contract OnchainVault(pubkey owner) {
+  // Graph transition: pay (input 0)
+  // Onchain: the amounts this path pins leave a miner fee of 500 sats.
+  function pay(signature ownerSig) {
+    require(tx.numInputs == 1);
+    require(this.activeInputIndex == 0);
+    require(tx.numOutputs == 3);
+    require(checkSig(ownerSig, owner));
+    require(tx.inputs[0].value == 10000);
+    require(tx.inputs[0].assets.length == 1);
+    require(tx.inputs[0].assets.lookup(AssetId { txid: 0x1032547698badcfe1032547698badcfe1032547698badcfe1032547698badcfe, gidx: 3 }) == 1000);
+    require(tx.outputs[0].script == tx.input.current.script);
+    require(tx.outputs[0].value == 9170);
+    require(tx.outputs[0].assets.length == 1);
+    require(tx.outputs[0].assets.lookup(AssetId { txid: 0x1032547698badcfe1032547698badcfe1032547698badcfe1032547698badcfe, gidx: 3 }) == 600);
+    require(tx.outputs[1].script == ScriptPubKey { program: 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798, version: 1 });
+    require(tx.outputs[1].value == 330);
+    require(tx.outputs[1].assets.length == 1);
+    require(tx.outputs[1].assets.lookup(AssetId { txid: 0x1032547698badcfe1032547698badcfe1032547698badcfe1032547698badcfe, gidx: 3 }) == 400);
+    require(tx.outputs[2].witnessVersion == -1);
+    require(tx.outputs[2].value == 0);
+    require(tx.outputs[2].assets.length == 0);
+    require(tx.assetGroups.length == 1);
+    let studioGroup0 = tx.assetGroups.lookup(AssetId { txid: 0x1032547698badcfe1032547698badcfe1032547698badcfe1032547698badcfe, gidx: 3 });
+    require(!studioGroup0.isFresh);
+    require(studioGroup0.inputs.length == 1);
+    require(studioGroup0.outputs.length == 2);
+    require(studioGroup0.sumInputs == 1000);
+    require(studioGroup0.sumOutputs == 1000);
+    require(studioGroup0.inputs[0].type == 1);
+  }
+
+  // Graph exit: vault-exit
+  function unilateralExit(signature exitSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(exitSig, owner));
+  }
+}

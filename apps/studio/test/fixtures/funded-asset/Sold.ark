@@ -1,0 +1,8 @@
+// Graph actor: sold
+contract Sold(pubkey seller) {
+  // Graph exit: sold-exit
+  function unilateralExit(signature exitSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(exitSig, seller));
+  }
+}
