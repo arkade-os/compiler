@@ -159,16 +159,19 @@ jobs:
           toolchain: stable
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
-      - name: Publish crate
+      - name: Publish crates
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          if curl -sfA "arkade-os/compiler release" "https://crates.io/api/v1/crates/arkade-compiler/$version" > /dev/null; then
-            echo "arkade-compiler $version is already published"
-          else
-            cargo publish --locked -p arkade-compiler
-          fi
+          # arkade-compiler depends on arkade-engine, so the engine goes first.
+          for crate in arkade-engine arkade-compiler; do
+            if curl -sfA "arkade-os/compiler release" "https://crates.io/api/v1/crates/$crate/$version" > /dev/null; then
+              echo "$crate $version is already published"
+            else
+              cargo publish --locked -p "$crate"
+            fi
+          done
 
   # Authenticates through the npm trusted publisher configured for this workflow and environment.
   publish-npm:

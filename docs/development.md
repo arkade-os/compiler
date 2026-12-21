@@ -40,12 +40,12 @@ Each case is a subtest such as `TestDifferentialFuzz/seed7_case42`. Pass `-run '
 
 ## Releasing
 
-`arkade-compiler` and the npm package `@arkade-os/compiler` share one version: `[workspace.package]` in the root `Cargo.toml` and `version` in `npm/package.json`.
+`arkade-compiler`, `arkade-engine` and the npm package `@arkade-os/compiler` share one version: `[workspace.package]` in the root `Cargo.toml` and `version` in `npm/package.json`.
 
 To release:
 
 1. In a PR, bump both versions:
-   - set `version` in `[workspace.package]` in the root `Cargo.toml`;
+   - set `version` in `[workspace.package]` in the root `Cargo.toml`, and the version of its `arkade-engine` dependency;
    - set `version` in `npm/package.json`, then run `npm install --package-lock-only` in `npm/` to update its lockfile;
    - run `cargo check --workspace` and commit the updated `Cargo.lock`, since the release builds with `--locked`.
 2. Merge the PR.
@@ -56,7 +56,7 @@ To release:
 - checks the tag against both versions;
 - builds binaries for five targets and the tested npm tarball;
 - creates a GitHub release with them and `SHA256SUMS`;
-- publishes the crate to crates.io and the package to npm as the tag allows (see [Tags](#tags)), through [trusted publishing](#trusted-publishing).
+- publishes `arkade-engine`, then `arkade-compiler`, which depends on it, to crates.io and the package to npm as the tag allows (see [Tags](#tags)), through [trusted publishing](#trusted-publishing).
 
 ### Tags
 
@@ -70,4 +70,4 @@ Release candidates use `-rc.N` versions. Install one with `npm install @arkade-o
 
 ### Trusted publishing
 
-The crate and the npm package trust `release.yml` in `arkade-os/compiler` as their publisher, so the workflow publishes without a stored token. For a final tag, the `publish` job publishes the crate from the `crates-io` environment. For a final or pre-release version tag, the `publish-npm` job publishes the tarball from the `npm` environment. Each job skips a version that is already published, so a failed job can be re-run.
+The crates and the npm package trust `release.yml` in `arkade-os/compiler` as their publisher, so the workflow publishes without a stored token. crates.io takes a trusted publisher only for a crate that exists, so an owner publishes a new crate's first version with a token and then adds the publisher. For a final tag, the `publish` job publishes the crates from the `crates-io` environment. For a final or pre-release version tag, the `publish-npm` job publishes the tarball from the `npm` environment. Each job skips a version that is already published, so a failed job can be re-run.
