@@ -1675,6 +1675,11 @@ mod tests {
     }
 
     #[test]
+    fn a_case_of_anything_but_values_does_not_parse_as_another_attribute() {
+        assert!(parse("library L { @case(true-) test function t() { require(true); } }").is_err());
+    }
+
+    #[test]
     fn attributes_attach_to_the_node_after_them() {
         let source = r#"
 @allow(unused-parameter, "kept")
