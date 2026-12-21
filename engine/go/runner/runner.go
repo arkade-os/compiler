@@ -118,10 +118,7 @@ func assemble(tokens []string, values map[string][]byte) ([]byte, error) {
 				builder.AddInt64(number.Int64())
 				continue
 			}
-			var err error
-			if data, err = bigInt(number); err != nil {
-				return nil, err
-			}
+			data = bigInt(number)
 		}
 		// AddData would turn a single zero byte into the empty ScriptNum zero.
 		if len(data) == 1 && data[0] == 0 {
@@ -133,7 +130,7 @@ func assemble(tokens []string, values map[string][]byte) ([]byte, error) {
 	return builder.Script()
 }
 
-func bigInt(value *big.Int) ([]byte, error) { // little-endian sign-magnitude
+func bigInt(value *big.Int) []byte { // little-endian sign-magnitude
 	encoded := slices.Clone(bytes.TrimLeft(new(big.Int).Abs(value).Bytes(), "\x00"))
 	slices.Reverse(encoded)
 	if len(encoded) > 0 && encoded[len(encoded)-1]&0x80 != 0 {
@@ -142,7 +139,7 @@ func bigInt(value *big.Int) ([]byte, error) { // little-endian sign-magnitude
 	if value.Sign() < 0 {
 		encoded[len(encoded)-1] |= 0x80
 	}
-	return encoded, nil
+	return encoded
 }
 
 func (s *Script) spendingPSBT(witness wire.TxWitness) (*psbt.Packet, error) {
@@ -241,6 +238,7 @@ func execute(ptx *psbt.Packet, emulatorKey *btcec.PublicKey) error {
 	return nil
 }
 
+// fixedKey is a known key, so a test's spend is the same on every run; never sign anything real with it.
 func fixedKey(value byte) *btcec.PrivateKey {
 	key, _ := btcec.PrivKeyFromBytes(bytes.Repeat([]byte{value}, 32))
 	return key
