@@ -362,6 +362,21 @@ impl Terms {
         terms.iter().all(|&term| self.boolean(term))
     }
 
+    /// Records `IF` on `condition` as an operation unless it is a minimal 0 or 1 (MINIMALIF).
+    fn record_if(
+        &mut self,
+        condition: TermId,
+        path: &Path,
+        applied: &mut Vec<(Path, TermId)>,
+    ) -> TermId {
+        let stripped = self.strip_bool_phi(condition);
+        if !self.boolean(condition) && !self.boolean(stripped) {
+            let check = self.apply(Opcode::If, vec![stripped]);
+            applied.push((path.clone(), check));
+        }
+        stripped
+    }
+
     /// Whether `term` is certain to be a minimal 0 or 1.
     fn boolean(&self, term: TermId) -> bool {
         self.booleans.contains(&term)
@@ -782,7 +797,8 @@ impl ScriptTracer<'_> {
                 }
                 Item::If { then, otherwise } => {
                     let condition = self.pop()?;
-                    let condition = self.terms.strip_bool_phi(condition);
+                    let condition =
+                        (self.terms).record_if(condition, &self.path, &mut self.applied);
                     let known = self.terms.literal(condition).and_then(|c| as_bool(&c));
                     if let Some(taken) = known {
                         return self.block(if taken { then } else { otherwise });
@@ -1124,7 +1140,7 @@ impl IrTracer<'_> {
                         .collect()
                 }
                 InstKind::If { then, otherwise } => {
-                    let condition = self.terms.strip_bool_phi(args[0]);
+                    let condition = (self.terms).record_if(args[0], &self.path, &mut self.applied);
                     let known = self.terms.literal(condition).and_then(|c| as_bool(&c));
                     if let Some(taken) = known {
                         self.region(if taken { *then } else { *otherwise })?
