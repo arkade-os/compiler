@@ -25,5 +25,7 @@ mod htlc;
 mod layerzero;
 #[path = "examples/option.rs"]
 mod option;
+#[path = "examples/signer_migration.rs"]
+mod signer_migration;
 #[path = "examples/threshold_oracle.rs"]
 mod threshold_oracle;

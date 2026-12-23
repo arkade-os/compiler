@@ -1,0 +1,27 @@
+pragma arkade ^0.3.0;
+
+// A contract that others find by the one unit of `identity` it holds, not by
+// its address. Anyone renews it in place; `admin` can move it to a replacement
+// script, such as the same contract under a new operator signer, but cannot
+// take anything out on the way.
+contract MigratableIdentity(AssetId identity, pubkey admin) {
+  // Anyone: within a day of expiry, the same script, value and assets.
+  function renew() {
+    requireRenewal();
+  }
+
+  // Admin, with the operator: output 0 may have any script, but it carries
+  // this input's exact value and exact assets, so the identity unit moves
+  // with it and nothing is skimmed.
+  function migrate(signature adminSig) {
+    require(tx.numInputs == 1, "single input");
+    require(checkSig(adminSig, admin), "admin");
+    require(tx.inputs[0].assets.lookup(identity) == 1, "identity");
+    require(this.tunnel(0, {script: false, value: true, assets: true}), "carried");
+  }
+
+  function unilateral(signature adminSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(adminSig, admin));
+  }
+}
