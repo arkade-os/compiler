@@ -5,8 +5,8 @@ use crate::front::constants;
 use crate::front::program::body::{Expr, ExprId, Res};
 use crate::front::program::ty::Ty as HirTy;
 use crate::front::program::{Binding, DefKind};
-use crate::front::syntax::ast::{AssetLookupSource, GroupIOSource};
 use crate::language::builtins::{Builtin, BuiltinId, Lowering};
+use crate::language::properties::{AssetLookupSource, GroupIOSource};
 use crate::language::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
     TxProperty,

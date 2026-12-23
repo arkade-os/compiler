@@ -3,110 +3,22 @@ use std::fmt;
 use std::ops::Deref;
 use std::vec;
 
-pub use super::declarations::*;
 use crate::diagnostics::Span;
 use crate::language::builtins::Builtin;
+pub use crate::language::builtins::TimeUnit;
+pub use crate::language::declarations::*;
 use crate::language::operators::{BinaryOperator, UnaryOperator};
+pub use crate::language::properties::{AssetLookupSource, GroupIOSource};
 use crate::language::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
     TxProperty,
 };
 use crate::language::types::ArkType;
+pub use crate::language::types::{
+    builtin_struct_fields, is_builtin_struct, is_builtin_type, ArraySize, TypeName,
+};
+pub use crate::language::types::{Path, Segment};
 use crate::vm::Opcode;
-
-/// A binding and the struct fields and constant array elements read through it,
-/// as in `s.inner.x` or `ps[0].x`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub struct Path {
-    pub root: String,
-    pub segments: Vec<Segment>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Segment {
-    Field(String),
-    Index(usize),
-}
-
-impl Path {
-    pub fn new(root: impl Into<String>) -> Self {
-        Self {
-            root: root.into(),
-            segments: Vec::new(),
-        }
-    }
-
-    /// The path a dotted name spells, field by field.
-    pub fn from_key(key: &str) -> Self {
-        let mut parts = key.split('.');
-        Self {
-            root: parts.next().unwrap_or_default().to_string(),
-            segments: parts
-                .map(|field| Segment::Field(field.to_string()))
-                .collect(),
-        }
-    }
-
-    /// The scope key and source spelling, such as `ps[0].x`.
-    pub fn key(&self) -> String {
-        let mut key = self.root.clone();
-        for segment in &self.segments {
-            match segment {
-                Segment::Field(field) => {
-                    key.push('.');
-                    key.push_str(field);
-                }
-                Segment::Index(index) => key.push_str(&format!("[{index}]")),
-            }
-        }
-        key
-    }
-
-    pub fn field(mut self, field: impl Into<String>) -> Self {
-        self.segments.push(Segment::Field(field.into()));
-        self
-    }
-
-    pub fn index(mut self, index: usize) -> Self {
-        self.segments.push(Segment::Index(index));
-        self
-    }
-
-    /// The path without its last field, and that field.
-    pub fn split_last(&self) -> Option<(Path, &str)> {
-        let (Segment::Field(last), segments) = self.segments.split_last()? else {
-            return None;
-        };
-        Some((
-            Path {
-                root: self.root.clone(),
-                segments: segments.to_vec(),
-            },
-            last,
-        ))
-    }
-}
-
-impl fmt::Display for Path {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.key())
-    }
-}
-
-impl From<&str> for Path {
-    fn from(name: &str) -> Self {
-        Self::new(name)
-    }
-}
-
-/// A path equals a name when it is that bare binding.
-impl PartialEq<str> for Path {
-    fn eq(&self, name: &str) -> bool {
-        self.segments.is_empty() && self.root == name
-    }
-}
 
 /// Contract AST
 #[derive(Debug, Clone)]
@@ -355,45 +267,6 @@ impl fmt::Display for OperandDomainError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum LoopRangeError {
-    NotConstant,
-    Reversed { start: usize, end: usize },
-}
-
-impl fmt::Display for LoopRangeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            LoopRangeError::NotConstant => {
-                f.write_str("loop range bounds must be non-negative integer compile-time constants")
-            }
-            LoopRangeError::Reversed { start, end } => {
-                write!(f, "loop range start {start} exceeds its end {end}")
-            }
-        }
-    }
-}
-
-/// Why a type has no stack layout.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum LayoutError {
-    UnknownType { declared_type: TypeName },
-    RecursiveStruct { declared_type: TypeName },
-}
-
-impl fmt::Display for LayoutError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            LayoutError::UnknownType { declared_type } => {
-                write!(f, "unknown type '{declared_type}'")
-            }
-            LayoutError::RecursiveStruct { declared_type } => {
-                write!(f, "recursive struct layout: {declared_type}")
-            }
-        }
-    }
-}
-
 /// Hash function used in a tapscript condition prefix (`hashFn(x) == h`).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -443,21 +316,6 @@ impl HashFn {
             _ => None,
         }
     }
-}
-
-/// Names the operator supplies; a contract cannot declare them.
-pub(crate) const OPERATOR: &str = "operator";
-pub(crate) const OPERATOR_EXIT_DELAY: &str = "operatorExitDelay";
-pub(crate) const RESERVED_NAMES: [&str; 2] = [OPERATOR, OPERATOR_EXIT_DELAY];
-/// Artifact placeholders the SDK fills; reserved as source identifiers.
-pub(crate) const RESERVED_PLACEHOLDERS: [&str; 2] = ["OPERATOR_KEY", "OPERATOR_EXIT_DELAY"];
-
-/// The unit of a `blocks(n)` or `seconds(n)` timelock operand.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum TimeUnit {
-    Blocks,
-    Seconds,
 }
 
 /// A tapscript `require` as written: its check, its message, and the check's byte range.
@@ -527,36 +385,6 @@ pub struct NamedTapscript {
     pub override_list: Vec<Base>,
     /// Whether a contract extending this one may replace this body.
     pub is_virtual: bool,
-}
-
-/// Source of an asset lookup (input or output)
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub enum AssetLookupSource {
-    /// tx.inputs[i]
-    Input,
-    /// tx.outputs[o]
-    Output,
-}
-
-/// Source for per-group input/output access
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub enum GroupIOSource {
-    /// inputs (source=0)
-    Inputs,
-    /// outputs (source=1)
-    Outputs,
-}
-
-impl GroupIOSource {
-    /// The native struct of a record read without a property.
-    pub fn record_type(&self) -> &'static str {
-        match self {
-            GroupIOSource::Inputs => "AssetGroupInput",
-            GroupIOSource::Outputs => "AssetGroupOutput",
-        }
-    }
 }
 
 /// The byte ranges of the identifiers a node spells. Most nodes spell none, so the list is behind
@@ -883,14 +711,6 @@ impl Expression {
             }
             _ => None,
         }
-    }
-}
-
-pub(crate) fn group_io_source(name: &str) -> Option<GroupIOSource> {
-    match name {
-        "inputs" => Some(GroupIOSource::Inputs),
-        "outputs" => Some(GroupIOSource::Outputs),
-        _ => None,
     }
 }
 

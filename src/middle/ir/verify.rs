@@ -208,18 +208,14 @@ impl Verifier<'_> {
     }
 }
 
-/// Whether values of types `given` can stand where `expected` are: Script has no types, so a
-/// narrower bytes type widens to `Bytes`, and an int literal is its encoding.
+/// Whether values of types `given` can stand where `expected` are: Script has no types, and the
+/// front end lets any bytes into a narrower bytes local unchecked, so bytes types fit each other;
+/// only parameters have their width pinned.
 fn fits(given: &[Ty], expected: &[Ty]) -> bool {
+    let bytes = |ty: Ty| !matches!(ty, Ty::Int | Ty::Bool);
     given.len() == expected.len()
-        && given.iter().zip(expected).all(|(&given, &expected)| {
-            given == expected
-                || expected == Ty::Bytes
-                    && matches!(
-                        given,
-                        Ty::Bytes20 | Ty::Bytes32 | Ty::Pubkey | Ty::Signature
-                    )
-        })
+        && (given.iter().zip(expected))
+            .all(|(&given, &expected)| given == expected || bytes(given) && bytes(expected))
 }
 
 fn callee_params(callee: &Function) -> Vec<Ty> {

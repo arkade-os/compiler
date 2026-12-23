@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use super::body::{ArrayLen, LocalId, Operator, Place, Res, TypeRef};
 use super::{DefId, DefKind, FileId, Program};
 use crate::front::syntax::ast;
-use crate::front::syntax::ast::{group_io_source, Parameter, Segment, StructDefinition};
-use crate::language::properties::GroupProperty;
+use crate::front::syntax::ast::{Parameter, Segment, StructDefinition};
+use crate::language::properties::{group_io_source, GroupProperty};
 use crate::language::types::ArkType;
 use crate::language::types::{ArraySize, TypeName};
 

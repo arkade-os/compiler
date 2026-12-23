@@ -9,24 +9,10 @@ impl Module {
     /// The module's entry functions, each with every call inlined. Lowering adds a callee before
     /// its callers, so each callee is already free of calls when it is copied.
     pub(crate) fn inline(&self) -> Module {
-        self.inline_from(true)
-    }
-
-    /// [`Module::inline`], each inlined instruction keeping its own statement, in whatever file,
-    /// as a test's source map reports it.
-    pub(crate) fn inline_keeping_origins(&self) -> Module {
-        self.inline_from(false)
-    }
-
-    /// With `at_site`, code inlined from another file takes the statement of its call.
-    fn inline_from(&self, at_site: bool) -> Module {
         let mut inlined: Vec<Function> = Vec::new();
         let mut called = HashSet::new();
         for (_, function) in self.functions.iter() {
-            let copy = function.rebuild(&mut Inliner {
-                callees: &inlined,
-                at_site,
-            });
+            let copy = function.rebuild(&mut Inliner { callees: &inlined });
             for (_, inst) in function.insts.iter() {
                 if let InstKind::Call(callee) = inst.kind {
                     called.insert(callee.index());
@@ -42,11 +28,25 @@ impl Module {
         }
         module
     }
+
+    /// This module with each instruction inlined from another file at its call's statement, as a
+    /// script's source map, which covers its own file only, reports it.
+    pub(crate) fn at_call_sites(mut self) -> Module {
+        let functions: Vec<_> = self.functions.iter().map(|(id, _)| id).collect();
+        for function in functions {
+            let function = &mut self.functions[function];
+            let insts: Vec<_> = function.insts.iter().map(|(id, _)| id).collect();
+            for inst in insts {
+                let inst = &mut function.insts[inst];
+                inst.origin = inst.site.or(inst.origin);
+            }
+        }
+        self
+    }
 }
 
 struct Inliner<'a> {
     callees: &'a [Function],
-    at_site: bool,
 }
 
 impl Rewrite for Inliner<'_> {
@@ -60,10 +60,7 @@ impl Rewrite for Inliner<'_> {
             from: callee,
             to: &mut *ir.to,
             values,
-            site: ir
-                .site
-                .or(ir.from.insts[id].origin)
-                .filter(|_| self.at_site),
+            site: (ir.site).or(ir.from.insts[id].site.or(ir.from.insts[id].origin)),
         };
         body.region(self, callee.body, into)
     }

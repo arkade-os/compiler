@@ -52,6 +52,7 @@ path = "src/lib.rs"
 crate-type = ["cdylib", "rlib"]
 
 [dev-dependencies]
+syn = { version = "3", features = ["full", "visit"] }
 tempfile = "3.10.1"
 
 [[bin]]

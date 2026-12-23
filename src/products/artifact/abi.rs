@@ -1,8 +1,8 @@
 //! The artifact ABI: each function's inputs and the placeholders its scripts read.
 
 use crate::front::program::{DefId, FileId, Program};
-use crate::front::syntax::ast;
-use crate::front::syntax::ast::{Parameter, Path, StructDefinition};
+use crate::language::declarations::{flatten_value, Parameter, StructDefinition};
+use crate::language::types::Path;
 use crate::language::types::TypeName;
 use crate::products::artifact::Error;
 use crate::products::artifact::FunctionInput;
@@ -51,7 +51,7 @@ pub(crate) fn for_each_expanded_param(
     structs: &[StructDefinition],
     mut f: impl FnMut(String, Path, TypeName),
 ) -> Result<()> {
-    for leaf in ast::flatten_value(&Path::new(&param.name), &param.param_type, structs)? {
+    for leaf in flatten_value(&Path::new(&param.name), &param.param_type, structs)? {
         f(leaf.emitted_name, leaf.access, leaf.leaf_type);
     }
     Ok(())

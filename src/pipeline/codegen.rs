@@ -10,10 +10,10 @@ use crate::back;
 use crate::diagnostics::{self};
 use crate::error::{CompileError, CompileErrorKind, InternalError};
 use crate::front::program::{self, DefId, DefKind};
-use crate::front::syntax::ast;
-use crate::front::syntax::ast::{Parameter, Path, StructDefinition};
 use crate::front::tapscript::CheckedLeaf;
+use crate::language::declarations::{flatten_value, Parameter, StructDefinition};
 use crate::language::types::ArkType;
+use crate::language::types::Path;
 use crate::middle::{ir, lowering};
 use crate::products::artifact::abi::function_inputs;
 use crate::products::artifact::cost::most_executions;
@@ -86,6 +86,7 @@ pub(crate) fn build_artifact(
         })?
         .checked("lowering", false)
         .inline()
+        .at_call_sites()
         .checked("inlining", true);
     if let Some((error, at, origin)) = failed_check(&module) {
         // Spans of an imported helper index another file: its call's statement stands in.
@@ -99,23 +100,19 @@ pub(crate) fn build_artifact(
         });
     }
     // Before folding, which could turn a push the VM rejects into a constant result.
-    oversized_literal(&module, |error, name| {
-        match functions.iter().find(|&&f| program.defs[f].name == name) {
-            Some(&function) => locate(error, function),
-            None => error,
-        }
+    oversized_literal(&module, |error, ir| match ir.def {
+        Some(function) => locate(error, function),
+        None => error,
     })?;
     let module = module.optimize(options);
-    let irs: HashMap<&str, &ir::Function> = module
-        .functions
-        .iter()
-        .map(|(_, ir)| (ir.name.as_str(), ir))
+    let irs: HashMap<DefId, &ir::Function> = (module.functions.iter())
+        .filter_map(|(_, ir)| Some((ir.def?, ir)))
         .collect();
     let widths = widths(&parameters, &structs)?;
-    let mut scripts: HashMap<String, ArkadeScript> = HashMap::new();
+    let mut scripts: HashMap<DefId, ArkadeScript> = HashMap::new();
     for &function in &functions {
-        let name = &program.defs[function].name;
-        let Some(&ir) = irs.get(name.as_str()) else {
+        let Some(&ir) = irs.get(&function) else {
+            let name = &program.defs[function].name;
             return Err(InternalError::Codegen {
                 message: format!("no IR for '{name}'"),
             }
@@ -141,7 +138,7 @@ pub(crate) fn build_artifact(
             },
             costs,
         };
-        scripts.insert(name.clone(), script);
+        scripts.insert(function, script);
     }
 
     json.functions =
@@ -176,8 +173,7 @@ fn widths(
 ) -> Result<HashMap<String, usize>> {
     let mut widths = HashMap::new();
     for parameter in parameters {
-        for leaf in ast::flatten_value(&Path::new(&parameter.name), &parameter.param_type, structs)?
-        {
+        for leaf in flatten_value(&Path::new(&parameter.name), &parameter.param_type, structs)? {
             let width = match leaf.leaf_type.ark_type() {
                 ArkType::Signature => 64,
                 ArkType::Bytes32 => 32,
@@ -191,8 +187,9 @@ fn widths(
 }
 
 /// The test artifact of `entry`'s contract or library: each of its tests, inlined with every
-/// statement keeping its own file and compiled unoptimized, each `require` with its own
-/// `OP_VERIFY`. `paths` gives a file's path in `source` where it is not the path it is read by.
+/// instruction at its own statement in whatever file, compiled unoptimized, and each `require`
+/// with its own `OP_VERIFY`. `paths` gives a file's path in `source` where it is not the path it
+/// is read by.
 pub(crate) fn build_tests(
     program: &program::Program,
     entry: program::FileId,
@@ -207,15 +204,7 @@ pub(crate) fn build_tests(
     };
     let parameters = program.constructor(entry, contract);
     let structs = program.struct_table(entry);
-    let tests_of = program.children(contract, DefKind::Function);
-    let tests_of: Vec<DefId> = tests_of.filter(|f| program.tests.contains(f)).collect();
-    let test = |name: &str| {
-        tests_of
-            .iter()
-            .copied()
-            .find(|&f| program.defs[f].name == name)
-    };
-    let at_test = |error: CompileError, name: &str| match test(name) {
+    let at_test = |error: CompileError, test: Option<DefId>| match test {
         Some(function) => error.at(program.defs[function].span),
         None => error,
     };
@@ -224,7 +213,7 @@ pub(crate) fn build_tests(
             message: unsupported.0,
         })?
         .checked("lowering", false)
-        .inline_keeping_origins()
+        .inline()
         .checked("inlining", true);
     let path = |file: program::FileId| program.files[file].path.clone();
     if let Some((error, at, origin)) = failed_check(&module) {
@@ -236,7 +225,7 @@ pub(crate) fn build_tests(
             None => error,
         });
     }
-    oversized_literal(&module, at_test)?;
+    oversized_literal(&module, |error, ir| at_test(error, ir.def))?;
     let bundled = |file| {
         let path = path(file);
         paths.get(&path).cloned().unwrap_or(path)
@@ -262,8 +251,9 @@ pub(crate) fn build_tests(
     }
     let widths = widths(&parameters, &structs)?;
     let mut tests = Vec::new();
+    let mut test_defs = Vec::new();
     for (_, ir) in module.functions.iter() {
-        let Some(function) = test(&ir.name) else {
+        let Some(function) = ir.def.filter(|def| program.tests.contains(def)) else {
             return Err(InternalError::Codegen {
                 message: format!("no test '{}'", ir.name),
             }
@@ -273,23 +263,21 @@ pub(crate) fn build_tests(
             .map_err(|error| error.at(program.defs[function].span))?;
         let (asm, runs) = back::stack_machine::assembly::tokens_and_runs(&block);
         let asserts = back::stack_machine::assembly::asserts(&block);
-        let attribute = program.fails.get(&function).map(|f| &f[0]);
-        let fails = match attribute.map(|attribute| &attribute.args[..]) {
-            Some([ast::AttributeArg::Text(message, _)]) => Some(message.clone()),
-            _ => None,
-        };
+        let fails = program.fails_message(function);
         // The statements of the script's checks with this message: lowering drops one that
         // never runs, such as one after a `return`, and a repeated call or an unrolled loop
         // checks one statement more than once.
-        if let (Some(message), Some(attribute)) = (&fails, attribute) {
+        if let Some((message, span)) = fails {
             let targets: HashSet<_> = (asserts.iter())
-                .filter(|(_, statement)| messages.get(statement) == Some(message))
+                .filter(|(_, statement)| {
+                    messages.get(statement).map(String::as_str) == Some(message)
+                })
                 .map(|(_, statement)| statement)
                 .collect();
             if targets.len() != 1 {
-                let (message, found) = (message.clone(), targets.len());
+                let (message, found) = (message.to_string(), targets.len());
                 let error = CompileErrorKind::FailsTarget { message, found };
-                return Err(CompileError::from(error).at(attribute.span));
+                return Err(CompileError::from(error).at(span));
             }
         }
         let checks: Vec<_> = (asserts.into_iter())
@@ -298,9 +286,10 @@ pub(crate) fn build_tests(
                 Some(TestCheck { at, message })
             })
             .collect();
+        test_defs.push(function);
         tests.push(TestCase {
             name: ir.name.clone(),
-            fails,
+            fails: fails.map(|(message, _)| message.to_string()),
             arkade: ArkadeScript {
                 inputs: function_inputs(program, entry, function),
                 asm,
@@ -325,11 +314,8 @@ pub(crate) fn build_tests(
             // A test reaches `new` through a helper of another file, so locate the test.
             None => {
                 let test = (tests.iter())
-                    .find(|test| children([&test.arkade].into_iter()).contains(&name));
-                match test {
-                    Some(test) => at_test(error, &test.name),
-                    None => error,
-                }
+                    .position(|test| children([&test.arkade].into_iter()).contains(&name));
+                at_test(error, test.map(|at| test_defs[at]))
             }
         })?;
         contracts.insert(name, hash);
@@ -386,7 +372,7 @@ fn failed_check(module: &ir::Module) -> Option<(CompileError, ir::Origin, ir::Or
 /// the error of the function it names.
 fn oversized_literal(
     module: &ir::Module,
-    locate: impl Fn(CompileError, &str) -> CompileError,
+    locate: impl Fn(CompileError, &ir::Function) -> CompileError,
 ) -> Result<()> {
     for (_, ir) in module.functions.iter() {
         let oversized = ir.insts.iter().any(|(_, inst)| match &inst.kind {
@@ -397,7 +383,7 @@ fn oversized_literal(
             let error = CompileError::from(CompileErrorKind::ElementSizeLimit {
                 function: ir.name.clone(),
             });
-            return Err(locate(error, &ir.name));
+            return Err(locate(error, ir));
         }
     }
     Ok(())
@@ -410,7 +396,9 @@ fn oversized_literal(
 fn arkade_script_for(
     ir: &ir::Function,
     widths: &HashMap<String, usize>,
-    compile: impl FnOnce(&ir::Function) -> result::Result<back::arkade_script::Script, String>,
+    compile: impl FnOnce(
+        &ir::Function,
+    ) -> result::Result<back::arkade_script::Script, back::stack_machine::Error>,
 ) -> Result<(back::stack_machine::Block, Vec<Cost>)> {
     // An instruction's operands are on the stack at once, a row select's one column at a time:
     // a bound found before scheduling, which takes time quadratic in the stack.
@@ -423,11 +411,13 @@ fn arkade_script_for(
         let function = ir.name.clone();
         return Err(CompileErrorKind::StackLimit { function, peak }.into());
     }
-    let script = compile(ir).map_err(|message| match message.as_str() {
-        back::stack_machine::OVERFLOW => CompileErrorKind::StackOverflow {
+    let script = compile(ir).map_err(|error| match error {
+        back::stack_machine::Error::Overflow => CompileErrorKind::StackOverflow {
             function: ir.name.clone(),
         },
-        _ => CompileErrorKind::Internal(InternalError::Codegen { message }),
+        back::stack_machine::Error::Internal(message) => {
+            CompileErrorKind::Internal(InternalError::Codegen { message })
+        }
     })?;
     let ops: Vec<SpannedOp> = back::stack_machine::assembly::ops(&script.block)
         .into_iter()

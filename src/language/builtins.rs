@@ -802,6 +802,21 @@ fn docs_json() -> Value {
     json!({ "functions": functions, "members": members })
 }
 
+/// Names the operator supplies; a contract cannot declare them.
+pub(crate) const OPERATOR: &str = "operator";
+pub(crate) const OPERATOR_EXIT_DELAY: &str = "operatorExitDelay";
+pub(crate) const RESERVED_NAMES: [&str; 2] = [OPERATOR, OPERATOR_EXIT_DELAY];
+/// Artifact placeholders the SDK fills; reserved as source identifiers.
+pub(crate) const RESERVED_PLACEHOLDERS: [&str; 2] = ["OPERATOR_KEY", "OPERATOR_EXIT_DELAY"];
+
+/// The unit of a `blocks(n)` or `seconds(n)` timelock operand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TimeUnit {
+    Blocks,
+    Seconds,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

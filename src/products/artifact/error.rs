@@ -1,6 +1,6 @@
 //! What can go wrong while building the artifact; the pipeline tells which are compiler bugs.
 
-use crate::front::syntax::ast::LayoutError;
+use crate::language::declarations::LayoutError;
 
 #[derive(Debug)]
 pub(crate) enum Error {
