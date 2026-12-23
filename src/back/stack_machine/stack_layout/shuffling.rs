@@ -300,6 +300,14 @@ impl Scheduler<'_> {
     /// Puts `args` on top in order. A large constant used again later is pushed first, so its
     /// copies come from below the operands.
     pub(super) fn operands(&mut self, args: &[ValueId], out: &mut Block) -> Result {
+        if self.protected == 0 {
+            let mut kept = Vec::new();
+            self.nested_constructors(args, false, &mut kept);
+            for value in kept {
+                out.extend(self.push_of(value).map(Item::Push));
+                self.stack.push(Slot::Value(value));
+            }
+        }
         for (at, &arg) in args.iter().enumerate() {
             // Kept past these operands, cheapest check first: each use here is not.
             let kept = |taken: usize| self.left(arg) > taken;
@@ -337,6 +345,25 @@ impl Scheduler<'_> {
             return Err(format!("the operands {args:?} are not on top"));
         }
         Ok(())
+    }
+
+    /// The constructor values read again later that the operands nested under `args` read: among
+    /// operands already taken no copy of one can be kept, so each is pushed before them.
+    fn nested_constructors(&self, args: &[ValueId], nested: bool, kept: &mut Vec<ValueId>) {
+        for &arg in args {
+            match self.function.values[arg].def {
+                _ if matches!(self.push_of(arg), Some(Push::Constructor(_))) => {
+                    let absent = self.depth(arg, self.stack.len()).is_none();
+                    if nested && self.left(arg) > 1 && absent && !kept.contains(&arg) {
+                        kept.push(arg);
+                    }
+                }
+                Def::Result(def, _) if self.nested(def) => {
+                    self.nested_constructors(&self.function.insts[def].args, true, kept)
+                }
+                _ => {}
+            }
+        }
     }
 
     /// `args`, or for a commutative `opcode` the reverse if bringing it to the top is cheaper.

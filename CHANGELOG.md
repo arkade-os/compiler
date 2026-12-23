@@ -2,6 +2,10 @@
 
 All notable changes to the Arkade Compiler are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `arkade-compiler` and `@arkade-os/compiler` share one version.
 
+## [Unreleased]
+
+- A contract whose every optimized order pushed a constructor value twice, reading it in an operand computed among others already taken, failed with `Arkade Script has an invalid constructor placeholder`. Such a value is now pushed once, before those operands, which also shortens the Arkade Script of some functions that compiled and so changes their `codeHash`.
+
 ## [0.3.0] - 2026-12-18
 
 **Upgrading from 0.2.0**

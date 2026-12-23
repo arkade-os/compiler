@@ -1048,6 +1048,22 @@ fn an_opcode_maps_to_its_statement_after_an_operand_computed_for_it() {
 }
 
 #[test]
+fn a_constructor_value_read_twice_in_nested_operands_is_pushed_once() {
+    let module = module(
+        "contract C(int factor) { function spend(int median) {
+            require(median * (1000 - factor) < median * (1000 + factor));
+        } }",
+    );
+    for strategy in strategies(false) {
+        let block = schedule(spend(&module), strategy, &size_after_peephole).unwrap();
+        let (tokens, _) = tokens_and_runs(&peephole(block, rules::TABLES));
+        let pushes = tokens.iter().filter(|token| *token == "<factor>").count();
+        let nested = strategy.nested;
+        assert_eq!(pushes, 1, "nested {nested}: {tokens:?}");
+    }
+}
+
+#[test]
 fn the_size_of_a_value_computed_once_schedules_in_every_order() {
     let module = module(
         "contract C() { function spend(bytes d, int n) {
