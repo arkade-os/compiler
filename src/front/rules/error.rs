@@ -4,8 +4,9 @@ use std::{error, fmt};
 
 use crate::diagnostics::codes::ErrorCode;
 use crate::diagnostics::Span;
-use crate::front::syntax::ast::{LayoutError, LoopRangeError, OperandDomainError, Path};
+use crate::front::syntax::ast::{LayoutError, LoopRangeError, Path};
 use crate::language::constants::ConstantError;
+use crate::language::domains::OperandError;
 use crate::language::limits::{
     BRACKET_COST, MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS, MAX_NESTING_COST,
 };
@@ -265,20 +266,9 @@ pub(crate) enum ValidationError {
         actual: TypeName,
         expected: TypeName,
     },
-    OperandDomain(OperandDomainError),
-    ModExpOperandSize {
-        operand: &'static str,
-    },
+    Operand(OperandError),
     MultisigThreshold {
         value: String,
-    },
-    MessageWidth {
-        builtin: &'static str,
-        width: usize,
-    },
-    ProofWidth {
-        builtin: &'static str,
-        width: usize,
     },
     TooManyPairs {
         pairs: usize,
@@ -877,21 +867,11 @@ impl fmt::Display for ValidationError {
                 f,
                 "{builtin} operand has type '{actual}', expected '{expected}'"
             ),
-            ValidationError::OperandDomain(error) => error.fmt(f),
-            ValidationError::ModExpOperandSize { operand } => {
-                write!(f, "modExp {operand} must fit in 64 Script-number bytes")
-            }
+            ValidationError::Operand(error) => error.fmt(f),
             ValidationError::MultisigThreshold { value } => write!(
                 f,
                 "checkMultisig threshold must be between 1 and the number of public keys, got \
                  {value}"
-            ),
-            ValidationError::MessageWidth { builtin, width } => {
-                write!(f, "{builtin} message must be 32 bytes, got {width}")
-            }
-            ValidationError::ProofWidth { builtin, width } => write!(
-                f,
-                "{builtin} proof must be a multiple of 32 bytes, got {width}"
             ),
             ValidationError::TooManyPairs { pairs } => {
                 write!(f, "ecPairing supports at most 16 pairs, got {pairs}")
