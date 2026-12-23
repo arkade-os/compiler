@@ -2,6 +2,12 @@
 
 All notable changes to the Arkade Compiler are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `arkade-compiler` and `@arkade-os/compiler` share one version.
 
+## [0.3.1] - 2026-12-23
+
+- An `override` function, `virtual override` included, can call the body it overrides with `super.name(args...)`, where `name` is its own name, as a statement or, when that body returns a value, in an expression. The call runs that body even where a contract extending this one overrides the function again, bypassing virtual dispatch. `super` is an error outside an `override` function, with another function's name, when the overridden base provides no body, such as a bodyless `virtual` declaration, and when `override(A, B)` overrides bodies from more than one base. `symbolAt` resolves `super` to that base and `name` to the body it calls. A contract that calls `super` needs `pragma arkade ^0.3.1;`, since 0.3.0 rejects the call. See [docs/language/modules.md](docs/language/modules.md#declaring-and-overriding).
+- `signer-from-witness` and `oracle-message-unbound` follow a witness parameter passed as is to a helper, library function or `super` call, and report the check it reaches at that call. Passing one to a call counted as binding it.
+- The check of each Arkade Script against its IR fails an `OP_IF` on a condition other than 0 or 1, as the VM does, so it no longer accepts a script that drops such an `IF` where both branches leave the same value. No optimization produces one, so no compiled script changes.
+
 ## [0.3.0] - 2026-12-18
 
 **Upgrading from 0.2.0**
@@ -125,6 +131,7 @@ The first stable release of Arkade Language and its toolchain.
 - Diagnostics report tapscript-only and Arkade Script-only calls by context (#258) and unknown `tx` and `this` members in validation (#268), and validator errors on parameters, tapscript inputs, structs and empty contracts carry source locations (#280).
 - The script size check and `--report` count wide integer literals and one-byte data pushes at their assembled size (#296), and `--report` aligns its counts to the longest cost name (#300).
 
+[0.3.1]: https://github.com/arkade-os/compiler/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/arkade-os/compiler/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/arkade-os/compiler/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/arkade-os/compiler/compare/v0.1.0...v0.1.1
