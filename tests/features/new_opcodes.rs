@@ -202,7 +202,7 @@ fn proof_fields_assert_presence_and_has_keeps_the_flag() {
         r#"
         contract Proof() {
             private function kind() bytes { return tx.proof.field("type"); }
-            function spend() {
+            batchable function spend() {
                 require(kind() == "register");
                 int expiry = bytes2int(tx . proof . field("expire_at"));
                 require(expiry >= 0);
@@ -239,7 +239,7 @@ fn proof_fields_assert_presence_and_has_keeps_the_flag() {
 fn proof_paths_match_the_emulator_restrictions() {
     for path in ["type", "_key.a1", "items.0", "items.1048575", "0"] {
         let source =
-            format!("contract C() {{ function spend() {{ require(tx.proof.has(\"{path}\")); }} }}");
+            format!("contract C() {{ batchable function spend() {{ require(tx.proof.has(\"{path}\")); }} }}");
         compile(&source).unwrap();
     }
     for path in [
@@ -260,17 +260,18 @@ fn proof_paths_match_the_emulator_restrictions() {
         "é",
     ] {
         let source =
-            format!("contract C() {{ function spend() {{ require(tx.proof.has(\"{path}\")); }} }}");
+            format!("contract C() {{ batchable function spend() {{ require(tx.proof.has(\"{path}\")); }} }}");
         assert!(compile(&source).is_err(), "{path}");
     }
     let long_path = "a".repeat(521);
     assert!(compile(&format!(
-        "contract C() {{ function spend() {{ require(tx.proof.has(\"{long_path}\")); }} }}"
+        "contract C() {{ batchable function spend() {{ require(tx.proof.has(\"{long_path}\")); }} }}"
     ))
     .is_err());
-    let escaped =
-        compile(r#"contract C() { function spend() { require(tx.proof.has("typ\u0065")); } }"#)
-            .unwrap();
+    let escaped = compile(
+        r#"contract C() { batchable function spend() { require(tx.proof.has("typ\u0065")); } }"#,
+    )
+    .unwrap();
     assert!(arkade_asm(&escaped, "spend").contains("0x74797065 OP_INSPECTINTENTMESSAGE OP_NIP"));
 }
 
@@ -285,7 +286,7 @@ fn intent_is_not_a_tx_member() {
 #[test]
 fn proof_paths_can_be_runtime_bytes() {
     let output = compile(
-        "contract C(bytes path) { function spend(bytes key) { require(tx.proof.has(path)); require(tx.proof.field(key) == path); } }",
+        "contract C(bytes path) { batchable function spend(bytes key) { require(tx.proof.has(path)); require(tx.proof.field(key) == path); } }",
     )
     .expect("runtime paths compile");
     let asm = arkade_asm(&output, "spend");
@@ -294,7 +295,7 @@ fn proof_paths_can_be_runtime_bytes() {
     assert!(!asm.contains("0x"), "paths come from the stack: {asm}");
 
     let output = compile(
-        "contract C() { function spend(bytes i) { require(tx.proof.has(\"cosigners.\" + i)); } }",
+        "contract C() { batchable function spend(bytes i) { require(tx.proof.has(\"cosigners.\" + i)); } }",
     )
     .expect("a quoted prefix starts a runtime path");
     let asm = arkade_asm(&output, "spend");
@@ -303,9 +304,10 @@ fn proof_paths_can_be_runtime_bytes() {
         "{asm}"
     );
 
-    let error = compile("contract C() { function spend(int n) { require(tx.proof.has(n)); } }")
-        .expect_err("a path is bytes")
-        .to_string();
+    let error =
+        compile("contract C() { batchable function spend(int n) { require(tx.proof.has(n)); } }")
+            .expect_err("a path is bytes")
+            .to_string();
     assert!(
         error.contains("tx.proof operand has type 'int', expected 'bytes'"),
         "{error}"
@@ -321,7 +323,8 @@ fn proof_accessors_validate_arity_types_and_context() {
         "int value = tx.proof.field(\"expire_at\");",
         "bytes value = tx.proof.has(\"type\");",
     ] {
-        let source = format!("contract C(bytes path) {{ function spend() {{ {body} }} }}");
+        let source =
+            format!("contract C(bytes path) {{ batchable function spend() {{ {body} }} }}");
         assert!(compile(&source).is_err(), "{source}");
     }
     for call in ["tx.proof.field(\"type\")", "tx.proof.has(\"type\")"] {
@@ -428,7 +431,7 @@ const RENEWAL_POLICY: &str = "{ script: true, value: false, assets: true }";
 fn renew_compiles_as_its_four_requirements() {
     let scripts = |body: &str| {
         let source = format!(
-            "contract Vault(int window, int maxFee, AssetId feeAsset) {{ private function twice(int x) int {{ return x * 2; }} function renew() {{ require(twice(maxFee) >= 0); {body} }} }}"
+            "contract Vault(int window, int maxFee, AssetId feeAsset) {{ private function twice(int x) int {{ return x * 2; }} batchable function renew() {{ require(twice(maxFee) >= 0); {body} }} }}"
         );
         [compile(&source), compile_unoptimized(&source)].map(|output| {
             let output = output.unwrap_or_else(|e| panic!("{body}: {e}"));
@@ -500,7 +503,8 @@ fn renew_compiles_as_its_four_requirements() {
 
 #[test]
 fn renew_defaults_to_a_day_and_keeps_its_checks_out_of_the_leaf() {
-    let output = compile("contract Vault() { function renew() { requireRenewal(); } }").unwrap();
+    let output =
+        compile("contract Vault() { batchable function renew() { requireRenewal(); } }").unwrap();
     assert_eq!(
         arkade_asm_tokens(&output, "renew"),
         [
@@ -541,7 +545,7 @@ fn renew_defaults_to_a_day_and_keeps_its_checks_out_of_the_leaf() {
 fn renew_maps_its_checks_to_the_one_statement() {
     let statement = "requireRenewal(window);";
     let source = format!(
-        "contract Vault(int window) {{\n    function renew() {{\n        {statement}\n        require(tx.outputs[this.activeInputIndex - 1].value > 0, \"fee\");\n    }}\n}}"
+        "contract Vault(int window) {{\n    batchable function renew() {{\n        {statement}\n        require(tx.outputs[this.activeInputIndex - 1].value > 0, \"fee\");\n    }}\n}}"
     );
     let output = compile(&source).unwrap();
     let script = output.functions[0].arkade.as_ref().unwrap();
@@ -561,7 +565,7 @@ fn renew_maps_its_checks_to_the_one_statement() {
 fn renew_takes_the_lint_attributes_of_its_statement() {
     let warnings = |attribute: &str| {
         let source = format!(
-            "contract Vault(int window) {{ function renew() {{\n{attribute}\nrequireRenewal(window, {RENEWAL_POLICY}, [tx.inputs[0].assets[0].assetId, tx.inputs[0].assets[0].assetId]); }} }}"
+            "contract Vault(int window) {{ batchable function renew() {{\n{attribute}\nrequireRenewal(window, {RENEWAL_POLICY}, [tx.inputs[0].assets[0].assetId, tx.inputs[0].assets[0].assetId]); }} }}"
         );
         compile(&source).unwrap().warnings.join("\n")
     };
@@ -587,7 +591,7 @@ fn renew_takes_the_lint_attributes_of_its_statement() {
 fn renew_works_in_private_helpers_and_imported_libraries() {
     let helper = |body: &str| {
         let source = format!(
-            "contract Vault(int window, AssetId feeAsset) {{ private function renewal(int opens) {{ {body} }} function renew() {{ renewal(window); require(window > 0); }} }}"
+            "contract Vault(int window, AssetId feeAsset) {{ private function renewal(int opens) {{ {body} }} batchable function renew() {{ renewal(window); require(window > 0); }} }}"
         );
         arkade_asm_tokens(&compile(&source).unwrap(), "renew")
     };
@@ -599,7 +603,7 @@ fn renew_works_in_private_helpers_and_imported_libraries() {
     assert!(sugared.contains(&"OP_TUNNEL".to_string()), "{sugared:?}");
 
     let library = |body: &str| {
-        let main = "import \"renewal.ark\"; contract Vault(int window) { function renew() { Renewal.check(window); require(window > 0); } }";
+        let main = "import \"renewal.ark\"; contract Vault(int window) { batchable function renew() { Renewal.check(window); require(window > 0); } }";
         let library = format!(
             "library Renewal {{ const int MARGIN = 60; function check(int opens) {{ {body} }} }}"
         );
@@ -615,7 +619,7 @@ fn renew_works_in_private_helpers_and_imported_libraries() {
 fn renew_validates_its_arguments_and_window() {
     let error = |statement: &str| {
         let source = format!(
-            "contract Bad(AssetId assetId, bool runtime, int window, bytes data) {{ const int ZERO = 0; const int DAY = 86400; function spend() {{ {statement} }} }}"
+            "contract Bad(AssetId assetId, bool runtime, int window, bytes data) {{ const int ZERO = 0; const int DAY = 86400; batchable function spend() {{ {statement} }} }}"
         );
         match compile(&source) {
             Ok(_) => panic!("{statement} compiles"),
@@ -666,14 +670,14 @@ fn renew_validates_its_arguments_and_window() {
     }
     for arguments in ["1", "DAY", "DAY - 86399", "window", "window - window"] {
         let source = format!(
-            "contract C(int window) {{ const int DAY = 86400; function spend() {{ requireRenewal({arguments}); }} }}"
+            "contract C(int window) {{ const int DAY = 86400; batchable function spend() {{ requireRenewal({arguments}); }} }}"
         );
         compile(&source).unwrap_or_else(|error| panic!("{arguments}: {error}"));
     }
     // An imported constant is in range or not as the contract's own are.
     let imported = |window: &str| {
         let main = format!(
-            "import \"lib.ark\"; contract C() {{ function spend() {{ requireRenewal({window}); }} }}"
+            "import \"lib.ark\"; contract C() {{ batchable function spend() {{ requireRenewal({window}); }} }}"
         );
         let library = "library Lib { const int DAY = 86400; }";
         project("main.ark", &[("main.ark", &main), ("lib.ark", library)])
@@ -749,7 +753,7 @@ fn renew_is_a_statement_not_a_value() {
         "require(this.tunnel(0, { script: requireRenewal(), value: true, assets: true }));",
     ] {
         let source = format!(
-            "contract Bad(int window) {{ private function checked(bool ok) bool {{ return ok; }} function spend() {{\n{body} }} }}"
+            "contract Bad(int window) {{ private function checked(bool ok) bool {{ return ok; }} batchable function spend() {{\n{body} }} }}"
         );
         let error = compile(&source).expect_err(body).to_string();
         assert!(
@@ -907,7 +911,7 @@ fn a_renewal_window_evaluates_each_constant_once() {
         .map(|i| format!("const int Z{i} = Z{} + Z{};", i - 1, i - 1))
         .collect();
     let source = format!(
-        "contract C() {{ const int Z0 = 0; {doubled} const int W = 86400 + Z40; function renew() {{ requireRenewal(W); }} }}"
+        "contract C() {{ const int Z0 = 0; {doubled} const int W = 86400 + Z40; batchable function renew() {{ requireRenewal(W); }} }}"
     );
     let done = mpsc::channel();
     thread::spawn(move || done.0.send(compile(&source).is_ok()));

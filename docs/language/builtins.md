@@ -223,7 +223,7 @@ Both forms still fail the spend for a type outside `0..255`, an input index out 
 
 ## Proof messages
 
-While the operator checks a proof, such as one that registers for a batch, an Arkade Script function can read the fields of the message the proof signs:
+While the operator checks a proof, such as one that registers for a batch, a [`batchable`](functions.md#proofs-and-batchable) function, and what it calls, can read the fields of the message the proof signs:
 
 - `tx.proof.field("type")` returns the encoded field bytes and fails the spend when it is absent.
 - `tx.proof.has("type")` returns presence without keeping the value.
@@ -264,10 +264,10 @@ this.tunnel(outputIndex, {script: true, value: true, assets: true}, [feeAsset])
 
 ## Renewal
 
-A long-lived contract needs a renewal path: an Arkade Script function without the owner's signature, by which anyone can move its virtual output into a new batch before it expires. The `requireRenewal()` statement makes the checks every such path shares:
+A long-lived contract needs a renewal path: a [`batchable`](functions.md#proofs-and-batchable) function without the owner's signature, by which anyone can move its virtual output into a new batch before it expires. The `requireRenewal()` statement makes the checks every such path shares:
 
 ```solidity
-function renew() {
+batchable function renew() {
     requireRenewal(renewalWindow, {script: true, value: false, assets: true});
     require(tx.outputs[this.activeInputIndex - 1].value + maxFee >= tx.input.current.value, "fee");
 }
@@ -295,7 +295,7 @@ So the spend fails unless the operator's clock is within `window` seconds of `th
 - `requireRenewal(...);` is a statement, like a call to a void helper, not a value: it cannot be a `require` condition or part of an expression.
 - Its four checks share the statement's source location and carry no message, so a debug file maps a failure to the `requireRenewal(...);` statement without naming the check.
 - A constant `window` below 1 is a compile error, since such a path never opens before expiry.
-- Renewal is only available in Arkade Script functions and the helpers and library functions they call.
+- Renewal is only available in `batchable` functions and the helpers and library functions they call.
 - The no-onchain-output check covers the whole proof, so a proof that also exits an unrelated output onchain is rejected. A proof whose `onchain_output_indexes` is `null` fails it too, since the VM treats null as a missing field: a Go client must send an empty slice, not nil, as arkd's client library already does.
 - It does not bound the fee: a policy that leaves out `value` needs a check of its own, such as the fee check above.
 

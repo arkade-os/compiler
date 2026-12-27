@@ -6,9 +6,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::process::Command;
 
+/// The diagnostics of `source`, except `no-batchable-path`, which most toy contracts would get.
 fn diagnostics_with(source: &str, levels: &Levels) -> Vec<Diagnostic> {
     let files = BTreeMap::from([("main.ark".to_string(), source.to_string())]);
-    analyze("main.ark", &files).diagnostics_with(levels)
+    let mut diagnostics = analyze("main.ark", &files).diagnostics_with(levels);
+    diagnostics.retain(|diagnostic| diagnostic.lint != Some(Lint::NoBatchablePath));
+    diagnostics
 }
 
 /// The lint ids `function` reports, in order.
@@ -377,7 +380,7 @@ fn the_cli_applies_lint_levels() {
     let source = dir.path().join("c.ark");
     fs::write(
         &source,
-        "contract C(bytes32 h) { function f(bytes a, bytes b) { require(sha256(a + b) == h); } }",
+        "contract C(bytes32 h) { batchable function f(bytes a, bytes b) { require(sha256(a + b) == h); } }",
     )
     .unwrap();
     let run = |args: &[&str]| {
@@ -534,7 +537,10 @@ fn a_helper_call_counts_as_a_use_and_an_empty_branch_does_not() {
         "{error}"
     );
     let output = arkade_compiler::compile(&checked(r#"@allow(unused-variable, "r")"#)).unwrap();
-    assert_eq!(common::arkade_asm(&output, "spend"), "<owner> OP_CHECKSIG");
+    assert_eq!(
+        common::arkade_asm(&output, "spend"),
+        format!("{} <owner> OP_CHECKSIG", common::PROOF_GUARD)
+    );
 
     for (parameter, body, unread) in [
         (
@@ -578,7 +584,7 @@ fn an_allowed_unused_local_is_dropped_from_the_arkade_script_stack() {
     let output = arkade_compiler::compile(source).unwrap();
     assert_eq!(
         common::arkade_asm(&output, "spend"),
-        "OP_OVER OP_2 OP_MUL OP_DROP OP_SWAP OP_0 OP_GREATERTHAN OP_VERIFY <owner> OP_CHECKSIG"
+        format!("{} OP_OVER OP_2 OP_MUL OP_DROP OP_SWAP OP_0 OP_GREATERTHAN OP_VERIFY <owner> OP_CHECKSIG", common::PROOF_GUARD)
     );
 }
 
@@ -753,4 +759,89 @@ fn a_negated_constant_compared_with_itself_is_a_literal() {
     };
     assert!(!compared("K").contains(&"self-comparison".to_string()));
     assert!(compared("a").contains(&"self-comparison".to_string()));
+}
+
+#[test]
+fn a_contract_with_no_offchain_path_that_accepts_a_proof_is_reported_once() {
+    let base = "abstract contract Base(pubkey k) {
+  batchable function renewed(signature s) { require(checkSig(s, k)); }
+}";
+    let found = |source: &str| {
+        let files = BTreeMap::from([
+            (
+                "main.ark".to_string(),
+                format!("import \"base.ark\";\n{source}"),
+            ),
+            ("base.ark".to_string(), base.to_string()),
+        ]);
+        let diagnostics = arkade_compiler::check("main.ark", &files);
+        assert!(
+            diagnostics.iter().all(|d| d.severity == Severity::Warning),
+            "{source}: {diagnostics:?}"
+        );
+        (diagnostics.into_iter())
+            .filter(|d| d.lint == Some(Lint::NoBatchablePath))
+            .map(|d| {
+                let span = d.span.unwrap();
+                (
+                    files["main.ark"][span.start..span.end].to_string(),
+                    d.message,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let check = "{ require(checkSig(s, k)); }";
+    let contract = |members: &str| format!("contract C(pubkey k) {{ {members} }}");
+    let exit = "function exit(signature s) tapscript { require(older(operatorExitDelay)); require(checkSig(s, k)); }";
+    let leaf = "function leaf(signature s) tapscript { require(checkSig(s, tweak(operator, p))); }";
+    let late = "function late(signature s) tapscript { require(older(blocks(144))); require(checkSig(s, tweak(operator, p))); }";
+
+    let f = format!("function f(signature s) {check}");
+    let g = format!("function g(signature s) {check}");
+    let p = format!("private function p(signature s) {check}");
+    for members in [
+        f.clone(),
+        format!("{f} {g} {exit}"),
+        format!("{p} {leaf}"),
+        // The marked function runs behind a CSV delay only.
+        format!("{f} batchable {p} {late}"),
+        // The attribute is on a function, and the finding on the contract.
+        format!("@allow(no-batchable-path, \"r\") {f}"),
+    ] {
+        let source = contract(&members);
+        assert_eq!(
+            found(&source),
+            [(
+                "C".to_string(),
+                "no offchain path of 'C' accepts a proof, so its virtual output cannot join a \
+                 batch to renew before it expires; mark a function that is safe in a proof \
+                 `batchable`"
+                    .to_string()
+            )],
+            "{source}"
+        );
+    }
+    let allowed = |attribute: &str| {
+        let contract = contract(&f);
+        format!("{attribute}(no-batchable-path, \"moved before it expires\") {contract}")
+    };
+    for source in [
+        contract(&format!("batchable {f} {g}")),
+        contract(&format!("{f} batchable {p} {leaf}")),
+        contract(&format!(
+            "{f} {}",
+            leaf.replace("tweak(operator, p)", "operator")
+        )),
+        contract(exit),
+        contract(&format!("{p} {late}")),
+        format!("contract C(pubkey k) is Base(k) {{ {f} }}"),
+        format!("abstract contract C(pubkey k) {{ {f} }}"),
+        "test contract C(pubkey k) is Base(k) { test function t() { require(1 > 0); } }"
+            .to_string(),
+        "library C { function f(int n) { require(n > 0); } }".to_string(),
+        allowed("@allow"),
+        allowed("@expect"),
+    ] {
+        assert_eq!(found(&source), [], "{source}");
+    }
 }

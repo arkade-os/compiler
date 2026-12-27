@@ -427,9 +427,9 @@ impl Kind {
     }
 }
 
-/// `member`'s parameter types and, for a function, whether it is static and its result type: as
-/// they resolve, which two members of one signature share, and as written.
-fn signature(program: &Program, member: DefId) -> ((Vec<Ty>, bool, Ty), String) {
+/// `member`'s parameter types and, for a function, whether it is static, whether it is batchable
+/// and its result type: as they resolve, which two members of one signature share, and as written.
+fn signature(program: &Program, member: DefId) -> ((Vec<Ty>, [bool; 2], Ty), String) {
     let (locals, map, inputs) = match program.tapscripts.get(&member) {
         Some((body, map)) => (&body.locals, map, &body.inputs),
         None => {
@@ -447,10 +447,13 @@ fn signature(program: &Program, member: DefId) -> ((Vec<Ty>, bool, Ty), String) 
         .collect();
     let types = format!("({})", types.join(", "));
     let is_static = program.statics.contains(&member);
-    let resolved = (resolved.collect(), is_static, program.def_ty(member));
+    let is_batchable = program.batchable.contains(&member);
+    let modifiers = [is_static, is_batchable];
+    let resolved = (resolved.collect(), modifiers, program.def_ty(member));
     if program.defs[member].kind == DefKind::Tapscript {
         return (resolved, types);
     }
+    let batchable = if is_batchable { "batchable " } else { "" };
     let modifier = if is_static { "static " } else { "" };
     let result = program
         .written_types
@@ -458,7 +461,7 @@ fn signature(program: &Program, member: DefId) -> ((Vec<Ty>, bool, Ty), String) 
         .map(|ty| format!(" {ty}"));
     (
         resolved,
-        format!("{modifier}{types}{}", result.unwrap_or_default()),
+        format!("{batchable}{modifier}{types}{}", result.unwrap_or_default()),
     )
 }
 

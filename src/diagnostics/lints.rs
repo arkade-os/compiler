@@ -65,6 +65,7 @@ lints! {
     OffchainLocktime: "offchain-locktime", Correctness, Deny, "tx.locktime in an Arkade Script function, which the operator sets to 0 offchain";
     DivideBeforeMultiply: "divide-before-multiply", Correctness, Warn, "(a / b) * c, which truncates before it scales";
     SelfComparison: "self-comparison", Correctness, Warn, "a comparison or logical operator with the same operand on both sides";
+    NoBatchablePath: "no-batchable-path", Correctness, Warn, "a contract none of whose offchain paths accepts a proof, so its virtual output cannot join a batch before it expires";
     UnusedParameter: "unused-parameter", Correctness, Warn, "a constructor parameter no function reads";
     UnusedVariable: "unused-variable", Correctness, Deny, "a local variable nothing reads";
     TimelockWithoutUnit: "timelock-without-unit", Style, Warn, "older(n) or after(n) with a raw number instead of blocks(n) or seconds(n)";

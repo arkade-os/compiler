@@ -1,4 +1,4 @@
-pragma arkade ^0.3.0;
+pragma arkade ^0.4.0;
 
 // NFT Mint Contract
 // Demonstrates fresh-issuance enforcement and collection control via asset
@@ -37,8 +37,8 @@ contract NFTMint(
         require(checkSig(issuerSig, issuerPk), "bad issuer sig");
     }
 
-    // Transfer existing NFT (not fresh)
-    function transfer(AssetId nftAssetId, ScriptPubKey newOwnerScriptPubKey, signature issuerSig) {
+    // Transfer existing NFT (not fresh), in a transaction or a batch
+    batchable function transfer(AssetId nftAssetId, ScriptPubKey newOwnerScriptPubKey, signature issuerSig) {
         let nftGroup = tx.assetGroups.lookup(nftAssetId);
 
         // Must NOT be fresh (existing asset)
@@ -57,8 +57,8 @@ contract NFTMint(
         require(checkSig(issuerSig, issuerPk), "bad issuer sig");
     }
 
-    // Burn an NFT (delta = -1)
-    function burn(AssetId nftAssetId, signature issuerSig) {
+    // Burn an NFT (delta = -1), in a transaction or a batch
+    batchable function burn(AssetId nftAssetId, signature issuerSig) {
         let nftGroup = tx.assetGroups.lookup(nftAssetId);
 
         // Must be existing asset

@@ -90,7 +90,8 @@ fn check_json_lists_diagnostics_and_only_errors_fail() {
     assert_eq!(first["end"], serde_json::json!({ "line": 3, "column": 18 }));
     assert_eq!(first["file"], "main.ark");
 
-    let clean = "contract C(pubkey k) { function f(signature s) { require(checkSig(s, k)); } }";
+    let clean =
+        "contract C(pubkey k) { batchable function f(signature s) { require(checkSig(s, k)); } }";
     let (status, stdout) = check(&["main.ark", "--check", "--json"], &[("main.ark", clean)]);
     assert_eq!((status, stdout.trim()), (0, "[]"));
 

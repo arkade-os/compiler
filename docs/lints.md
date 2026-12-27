@@ -22,6 +22,7 @@ Lints report code that compiles but is likely unsafe or wrong. Each lint has:
 | `outputs-shared-across-inputs` | security | warn | An unsigned function whose outputs are constrained at fixed indexes without bounding `tx.numInputs`, comparing `this.activeInputIndex`, or reading an outpoint, so two inputs locked by the contract can be satisfied by the same outputs |
 | `divide-before-multiply` | correctness | warn | `(a / b) * c`, which drops the remainder before it scales |
 | `self-comparison` | correctness | warn | A comparison, `&&` or `\|\|` with the same operand on both sides |
+| `no-batchable-path` | correctness | warn | A contract with offchain paths, none of which accepts a proof, so its virtual output cannot join a batch to renew before it expires: no function is [`batchable`](language/functions.md#proofs-and-batchable), and every leaf without a CSV delay runs an Arkade Script |
 | `unused-parameter` | correctness | warn | A constructor parameter no function reads |
 | `unused-variable` | correctness | deny | A local variable nothing reads; an unread function parameter or tapscript input is an error, since anyone relaying the spend could replace it |
 | `timelock-without-unit` | style | warn | `older(n)` or `after(n)` with a raw number |

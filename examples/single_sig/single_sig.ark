@@ -1,10 +1,10 @@
-pragma arkade ^0.3.0;
+pragma arkade ^0.4.0;
 
 contract SingleSig(
   pubkey user
 ) {
-  // Single signature spend path
-  function spend(signature userSig) {
+  // Single signature spend path, in a transaction or to renew in a batch
+  batchable function spend(signature userSig) {
     require(checkSig(userSig, user));
   }
 

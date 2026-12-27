@@ -3,13 +3,13 @@
 Each section shows a short contract and explains what it compiles to. The [language reference](../README.md#language-reference) covers every rule in full.
 
 > [!NOTE]
-> The snippets are trimmed to one feature each. `Splitter` and `StructVault` compile with security [lint](lints.md) warnings that a real contract must address. The [`examples/`](#more-in-examples) directory holds complete contracts.
+> The snippets are trimmed to one feature each. `Splitter` and `StructVault` compile with security [lint](lints.md) warnings that a real contract must address, and every contract without a `batchable` function compiles with `no-batchable-path`. The [`examples/`](#more-in-examples) directory holds complete contracts.
 
 ## One key, one exit
 
 ```solidity
 contract SingleSig(pubkey user) {
-  function spend(signature userSig) {
+  batchable function spend(signature userSig) {
     require(checkSig(userSig, user));
   }
 
@@ -20,7 +20,8 @@ contract SingleSig(pubkey user) {
 }
 ```
 
-- `spend` has no modifier, so it is an Arkade Script function. Its body compiles to Arkade Script that the operator runs before it cosigns.
+- `spend` is not marked `tapscript`, so it is an Arkade Script function. Its body compiles to Arkade Script that the operator runs before it cosigns.
+- `spend` is `batchable`, so the user can also spend through it to join a batch and renew the virtual output before it expires. A function without the marker [rejects every proof](language/functions.md#proofs-and-batchable), as those below do.
 - `spend` declares no tapscript of its own, so the compiler synthesizes the collaborative L1 leaf `<OPERATOR_KEY:spend> OP_CHECKSIG` for it: the operator key tweaked by `spend`'s Arkade Script hash.
 - `unilateral` is marked `tapscript`, so it is a pure L1 leaf: a CSV delay followed by the user's key.
 - `operatorExitDelay` is the operator's unilateral exit delay. It lowers to `<OPERATOR_EXIT_DELAY>`, which the SDK fills from the operator's config, so it is not a constructor input.

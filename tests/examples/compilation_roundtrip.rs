@@ -145,7 +145,7 @@ fn fingerprint_identifies_artifact_content() {
     assert_eq!(digest(&pinned), fingerprint);
     // `codeHash` hashes the name-free canonical copy, pinned here exactly.
     let single_sig = arkade_compiler::compile("contract SingleSig(pubkey user) {\n  function spend(signature userSig) { require(checkSig(userSig, user)); }\n}\n").unwrap();
-    let canonical = r#"{"formatVersion":1,"contractName":"","constructorInputs":[{"name":"$0","type":"pubkey"}],"functions":[{"name":"$0","arkade":{"inputs":[{"name":"$0","type":"signature"}],"asm":["<$0>","OP_CHECKSIG"]},"leaves":[{"name":"$0","witness":[{"name":"$0","type":"signature","encoding":"schnorr-64","injected":true}],"asm":["<OPERATOR_KEY:$0>","OP_CHECKSIG"]}]}]}"#;
+    let canonical = r#"{"formatVersion":1,"contractName":"","constructorInputs":[{"name":"$0","type":"pubkey"}],"functions":[{"name":"$0","arkade":{"inputs":[{"name":"$0","type":"signature"}],"asm":["0x74797065","OP_INSPECTINTENTMESSAGE","OP_NOT","OP_VERIFY","OP_DROP","<$0>","OP_CHECKSIG"]},"leaves":[{"name":"$0","witness":[{"name":"$0","type":"signature","encoding":"schnorr-64","injected":true}],"asm":["<OPERATOR_KEY:$0>","OP_CHECKSIG"]}]}]}"#;
     assert_eq!(
         single_sig.code_hash.as_deref(),
         Some(sha256_of(canonical.as_bytes()).as_str())
@@ -155,7 +155,7 @@ fn fingerprint_identifies_artifact_content() {
     pinned.compiler.as_mut().unwrap().version = "0.0.0".into();
     assert_eq!(
         digest(&pinned),
-        "sha256:ea4dbb4ba8761429938b10e1ddd34a1dbe4fc65d1baa2436287699bea8246e2f"
+        "sha256:814103ffdff1fd9ac5507e0f9cad646a2c3283cacd6e61fdffe47c525caa2bc2"
     );
     assert_eq!(first.fingerprint, second.fingerprint);
     let commented = arkade_compiler::compile(&format!("{source}\n// comment\n")).unwrap();

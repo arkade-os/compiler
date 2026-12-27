@@ -51,6 +51,19 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
             let ty = program.declared_types.get(&function);
             declarations.declared_type(Some(result), ty, Declared::ReturnType, issues);
         }
+        // A contract extending this one, or one it extends, may tweak a key to a virtual function
+        // or an override, but none to a static function or one that returns a value.
+        let shared = (program.virtuals.contains(&function)
+            || program.overrides.contains(&function))
+            && !program.statics.contains(&function)
+            && !program.declared_types.contains_key(&function);
+        if program.batchable.contains(&function)
+            && !shared
+            && !program.has_own_script(derived, function)
+        {
+            let function = name.clone();
+            issues.push(ValidationError::BatchableWithoutScript { function }.into());
+        }
         if let Some((checker, statements)) = Checker::of(program, derived, function) {
             if program.statics.contains(&function) {
                 let read = checker.read_names();
@@ -86,6 +99,7 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
         file,
         derived,
         guarantees: HashMap::new(),
+        proofs: HashMap::new(),
         depths: HashMap::new(),
         nesting: HashMap::new(),
         unrolled: HashMap::new(),
@@ -139,7 +153,15 @@ pub(super) fn check(program: &Program, file: FileId, issues: &mut Vec<Validation
             }));
         }
         if program.is_entry(derived, function) && flow.has_unenforced() {
-            issues.push(at(ValidationError::UnenforcedPath { function: name }));
+            issues.push(at(ValidationError::UnenforcedPath {
+                function: name.clone(),
+            }));
+        }
+        if let Some(&read) = flows.proofs.get(&function) {
+            if program.has_own_script(derived, function) && !program.batchable.contains(&function) {
+                let error = ValidationError::ProofReadNotBatchable { function: name };
+                issues.push(checker.issue(error, checker.span(read)));
+            }
         }
     }
 }
@@ -452,6 +474,8 @@ struct Flows<'a> {
     derived: Option<&'a Derived>,
     /// Whether each function enforces a requirement on every path.
     guarantees: HashMap<DefId, bool>,
+    /// The first expression of each function that reads `tx.proof`, itself or in what it calls.
+    proofs: HashMap<DefId, ExprId>,
     /// The longest chain of nested calls from each function, itself counted.
     depths: HashMap<DefId, usize>,
     /// How deep each function nests once its helpers are inlined, in `MAX_NESTING_COST`'s units.
@@ -513,18 +537,27 @@ impl<'a> Flows<'a> {
         };
         visiting.push(function);
         let mut depth = 1;
-        for (_, expr) in body.exprs.iter() {
-            if let Expr::Call {
-                function: Res::Def(callee),
-                name,
-                ..
-            } = expr
-            {
-                if self.program.defs[*callee].kind == DefKind::Function {
+        for (id, expr) in body.exprs.iter() {
+            let reads_proof = match expr {
+                Expr::Call {
+                    function: Res::Def(callee),
+                    name,
+                    ..
+                } if self.program.defs[*callee].kind == DefKind::Function => {
                     let callee = self.program.dispatch(self.derived, *callee, name);
                     self.analyze(callee, visiting)?;
                     depth = depth.max(1 + self.depths.get(&callee).copied().unwrap_or(1));
+                    // A body this file sees only declared is checked in each contract that keeps
+                    // or replaces it.
+                    let contract = self.program.files[self.file].contract;
+                    self.proofs.contains_key(&callee)
+                        && !contract.is_some_and(|c| self.program.declared_only(c, callee, name))
                 }
+                Expr::IntentInspect { .. } => true,
+                _ => false,
+            };
+            if reads_proof {
+                self.proofs.entry(function).or_insert(id);
             }
         }
         if too_deep(depth - 1) {

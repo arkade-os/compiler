@@ -19,12 +19,15 @@ fn module(source: &str) -> Module {
     inlined(source).optimize(CompileOptions::default())
 }
 
-/// The IR of `source` before any pass that verifies it, for sources the type checker rejects.
+/// The IR of `source` before any pass that verifies it, for sources the type checker rejects. Its
+/// functions lower as `batchable`, so a script here is its body's alone.
 fn inlined(source: &str) -> Module {
+    let mut ast = parser::parse(source).expect("source parses");
+    ast.functions.iter_mut().for_each(|f| f.is_batchable = true);
     let mut program = Program::default();
     let file = program.add(&SourceFile {
         path: "main.ark".to_string(),
-        ast: parser::parse(source).expect("source parses"),
+        ast,
         imports: Vec::new(),
     });
     lowering::lower(&program, file).expect("lowers").inline()

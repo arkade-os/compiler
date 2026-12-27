@@ -35,7 +35,8 @@ contract Vault(pubkey owner) {{
     ))
     .expect("constants");
     let literal = compile(&source("", "144", "true")).expect("literal");
-    assert!(output.warnings.is_empty(), "{:?}", output.warnings);
+    let warnings = feature_warnings(&output);
+    assert!(warnings.is_empty(), "{warnings:?}");
 
     assert_eq!(
         leaf_asm(&output, "exit", "exit"),
@@ -991,7 +992,7 @@ fn a_constant_read_with_an_index_or_a_field_is_not_a_binding() {
 #[test]
 fn an_invalid_constant_is_reported_before_its_use() {
     let found = error(
-        "contract C(pubkey owner) { const bool W = 0; function renew(signature s) { requireRenewal(W); require(checkSig(s, owner)); } }",
+        "contract C(pubkey owner) { const bool W = 0; batchable function renew(signature s) { requireRenewal(W); require(checkSig(s, owner)); } }",
     );
     assert!(
         found.contains("constant 'W' is not a valid 'bool' literal"),

@@ -1,4 +1,4 @@
-pragma arkade ^0.3.0;
+pragma arkade ^0.4.0;
 
 // VHTLC: a hash time-locked lockup that works as a virtual output and as an L1 output.
 //
@@ -49,11 +49,11 @@ contract VHTLC(
     }
   }
 
-  private function payReceiver() {
+  batchable private function payReceiver() {
     pay(receiverScript, minClaimValue, minAssetAmount);
   }
 
-  private function paySender() {
+  batchable private function paySender() {
     pay(senderScript, 0, 0);
   }
 

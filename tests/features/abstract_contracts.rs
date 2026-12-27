@@ -2,11 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::common::{arkade_asm, leaf_asm, project, witness_names};
+use crate::common::{arkade_asm, check, leaf_asm, project, witness_names, PROOF_GUARD};
 use arkade_compiler::ast::Statement;
 use arkade_compiler::diagnostics::{Diagnostic, Severity};
 use arkade_compiler::lints::{Level, Levels};
-use arkade_compiler::{analyze, check, compile_sources, ContractJson, Span};
+use arkade_compiler::{analyze, compile_sources, ContractJson, Span};
 
 const MUTUAL_EXIT: &str = r#"abstract contract MutualExit(pubkey keyA, pubkey keyB) {
   virtual function settle(signature aSig, signature bSig) {
@@ -466,7 +466,7 @@ fn no_diagnostic_shows_how_inherited_names_are_kept_apart() {
 #[test]
 fn a_base_argument_meets_the_checks_of_the_builtins_it_reaches() {
     let renewal = "abstract contract B(int window) {
-  function renew() { requireRenewal(window); }
+  batchable function renew() { requireRenewal(window); }
 }";
     let main = "import \"b.ark\"; contract M() is B(0) {}";
     let sources = files(&[("main.ark", main), ("b.ark", renewal)]);
@@ -1430,7 +1430,10 @@ fn an_abstract_contract_tweaks_a_key_to_a_function_it_inherits() {
     let groups: Vec<_> = output.functions.iter().map(|g| g.name.as_str()).collect();
     assert_eq!(groups, ["g", "b"]);
     assert_eq!(leaf_asm(&output, "g", "t"), "<OPERATOR_KEY:g> OP_CHECKSIG");
-    assert_eq!(arkade_asm(&output, "g"), "<o> OP_CHECKSIG");
+    assert_eq!(
+        arkade_asm(&output, "g"),
+        format!("{PROOF_GUARD} <o> OP_CHECKSIG")
+    );
     // Checked on its own, the abstract contract rejects what an instance would.
     for (target, message) in [
         ("g", None),
@@ -1672,7 +1675,7 @@ fn a_tapscript_override_stays_in_the_group_of_the_tapscript_it_replaces() {
 #[test]
 fn a_virtual_default_is_kept_or_overridden_once_unless_the_override_is_virtual() {
     let renewable = "abstract contract Renewable(pubkey owner) {
-  virtual function renew() { requireRenewal(); }
+  batchable virtual function renew() { requireRenewal(); }
   function spend(signature s) { require(checkSig(s, owner)); }
 }";
     let keep = "import \"renewable.ark\"; contract Keep(pubkey o) is Renewable(o) {}";
@@ -1680,7 +1683,7 @@ fn a_virtual_default_is_kept_or_overridden_once_unless_the_override_is_virtual()
     let renew = arkade_asm(&output, "renew");
     assert!(renew.contains("86400"), "{renew}");
     let custom = "import \"renewable.ark\"; contract Custom(pubkey o, int window) is Renewable(o) {
-  override function renew() { requireRenewal(window); }
+  batchable override function renew() { requireRenewal(window); }
 }";
     let output = compile(&[("main.ark", custom), ("renewable.ark", renewable)]).unwrap();
     let renew = arkade_asm(&output, "renew");
@@ -1690,12 +1693,12 @@ fn a_virtual_default_is_kept_or_overridden_once_unless_the_override_is_virtual()
     );
 
     let third = "import \"middle.ark\"; contract Third(pubkey o, int window) is Middle(o) {
-  override function renew() { requireRenewal(window); }
+  batchable override function renew() { requireRenewal(window); }
 }";
     let through = |modifiers: &str| {
         let middle = format!(
             "import \"renewable.ark\"; abstract contract Middle(pubkey k) is Renewable(k) {{
-  {modifiers} function renew() {{ requireRenewal(3600); }}
+  batchable {modifiers} function renew() {{ requireRenewal(3600); }}
 }}"
         );
         let sources = [
@@ -2232,8 +2235,8 @@ contract Flat() {{
 fn a_bound_element_or_field_meets_the_checks_of_the_builtins_it_reaches() {
     let base = "struct W { int window; bytes msg; }
 abstract contract B(int[2] windows, W w, pubkey k, AssetId id) {
-  function renew() { requireRenewal(windows[1]); }
-  function renew2() { requireRenewal(w.window); }
+  batchable function renew() { requireRenewal(windows[1]); }
+  batchable function renew2() { requireRenewal(w.window); }
   function sign(signature s) { require(checkSigFromStack(s, k, w.msg)); }
   function has() { require(tx.outputs[0].assets.has(id)); }
 }";
@@ -2251,11 +2254,11 @@ abstract contract B(int[2] windows, W w, pubkey k, AssetId id) {
     for (main, expected) in [
         (
             main("1, 0", "3", &message, "1"),
-            "b.ark: validation error: line 3, column 37: requireRenewal window must be at least 1, got 0",
+            "b.ark: validation error: line 3, column 47: requireRenewal window must be at least 1, got 0",
         ),
         (
             main("1, 2", "0", &message, "1"),
-            "b.ark: validation error: line 4, column 38: requireRenewal window must be at least 1, got 0",
+            "b.ark: validation error: line 4, column 48: requireRenewal window must be at least 1, got 0",
         ),
         (
             main("1, 2", "3", "0x01", "1"),
@@ -2504,7 +2507,10 @@ contract User(pubkey u) {
             && spend.contains("99 OP_ADD"),
         "{spend}"
     );
-    assert_eq!(arkade_asm(&out, "gated"), "<o> OP_CHECKSIG");
+    assert_eq!(
+        arkade_asm(&out, "gated"),
+        format!("{PROOF_GUARD} <o> OP_CHECKSIG")
+    );
     let user_out =
         compile(&[("user.ark", user), ("child.ark", child), ("base.ark", base)]).unwrap();
     let user_asm = arkade_asm(&user_out, "spend");
@@ -2799,11 +2805,11 @@ fn super_is_rejected_where_there_is_no_single_parent_body() {
 
     // Argument count, return value use, and derived bindings are still checked on `super` calls.
     let renewal = "abstract contract B(int window) {
-  virtual function renew() { requireRenewal(window); }
+  batchable virtual function renew() { requireRenewal(window); }
   virtual private function num(int x) int { return x + window; }
 }";
     let wrong_arity =
-        "import \"b.ark\"; contract M() is B(1) { override function renew() { super.renew(1); } }";
+        "import \"b.ark\"; contract M() is B(1) { batchable override function renew() { super.renew(1); } }";
     assert!(compile(&[("main.ark", wrong_arity), ("b.ark", renewal)])
         .unwrap_err()
         .contains("function 'super.renew' expects 0 arguments, got 1"));
@@ -2811,13 +2817,13 @@ fn super_is_rejected_where_there_is_no_single_parent_body() {
     assert!(compile(&[("main.ark", unused_ret), ("b.ark", renewal)])
         .unwrap_err()
         .contains("return value of 'super.num' must be used"));
-    let void_val = "import \"b.ark\"; contract M() is B(1) { override function renew() { let x = super.renew(); require(x == 1); } }";
+    let void_val = "import \"b.ark\"; contract M() is B(1) { batchable override function renew() { let x = super.renew(); require(x == 1); } }";
     assert!(compile(&[("main.ark", void_val), ("b.ark", renewal)])
         .unwrap_err()
         .contains("function 'super.renew' does not return a value"));
     // Binding `window` to 0 fails in `b.ark` when `super.renew()` runs, and passes when it does not.
     let bad_bind =
-        "import \"b.ark\"; contract M() is B(0) { override function renew() { super.renew(); } }";
+        "import \"b.ark\"; contract M() is B(0) { batchable override function renew() { super.renew(); } }";
     let error = compile(&[("main.ark", bad_bind), ("b.ark", renewal)]).unwrap_err();
     assert!(
         error.starts_with("b.ark: ")
@@ -2825,7 +2831,7 @@ fn super_is_rejected_where_there_is_no_single_parent_body() {
         "{error}"
     );
     let dead_parent =
-        "import \"b.ark\"; contract M() is B(0) { override function renew() { requireRenewal(10); } }";
+        "import \"b.ark\"; contract M() is B(0) { batchable override function renew() { requireRenewal(10); } }";
     compile(&[("main.ark", dead_parent), ("b.ark", renewal)]).unwrap();
     // Tapscripts still refuse statements and arbitrary calls like `super.exit(...)`.
     let tap = "import \"base.ark\"; contract M(pubkey o) is Base(o) {
@@ -2907,11 +2913,11 @@ contract Child(pubkey o) is Base(o) {
     // 2. Concrete Child inheriting an intermediate override that calls `super` (without Child
     // itself overriding the function) runs both Mid and Root with Child's derived bindings.
     let root = "abstract contract Root(pubkey k, int window) {
-  virtual function spend(signature s) { require(checkSig(s, k)); requireRenewal(window); }
+  batchable virtual function spend(signature s) { require(checkSig(s, k)); requireRenewal(window); }
 }";
     let mid = "import \"root.ark\";
 abstract contract Mid(pubkey m, int w) is Root(m, w) {
-  override function spend(signature s) { super.spend(s); require(tx.numInputs == 1); }
+  batchable override function spend(signature s) { super.spend(s); require(tx.numInputs == 1); }
 }";
     let inherit_child = "import \"mid.ark\";\ncontract Child(pubkey o) is Mid(o, 10) {}";
     let sources = [

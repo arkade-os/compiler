@@ -43,6 +43,9 @@ pub(crate) enum FindingKind {
     },
     DivideBeforeMultiply,
     SelfComparison,
+    NoBatchablePath {
+        contract: String,
+    },
     UnusedParameter {
         name: String,
     },
@@ -89,6 +92,7 @@ impl FindingKind {
             FindingKind::OffchainLocktime { .. } => Lint::OffchainLocktime,
             FindingKind::DivideBeforeMultiply => Lint::DivideBeforeMultiply,
             FindingKind::SelfComparison => Lint::SelfComparison,
+            FindingKind::NoBatchablePath { .. } => Lint::NoBatchablePath,
             FindingKind::UnusedParameter { .. } => Lint::UnusedParameter,
             FindingKind::UnusedVariable { .. } => Lint::UnusedVariable,
             FindingKind::RawSequence { .. } | FindingKind::RawLockTime { .. } => {
@@ -164,6 +168,12 @@ impl fmt::Display for FindingKind {
             ),
             FindingKind::SelfComparison => f.write_str(
                 "both sides of this comparison are the same, so its result never depends on them",
+            ),
+            FindingKind::NoBatchablePath { contract } => write!(
+                f,
+                "no offchain path of '{contract}' accepts a proof, so its virtual output cannot \
+                 join a batch to renew before it expires; mark a function that is safe in a \
+                 proof `batchable`"
             ),
             FindingKind::UnusedParameter { name } => {
                 write!(f, "constructor parameter '{name}' is never used")

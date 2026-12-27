@@ -62,6 +62,7 @@ const arkadeCompletions = [
     // Keywords
     S('contract', 'Keyword', 'contract ${1:Name}(${2:params}) {\n\t$0\n}'),
     S('abstract', 'Keyword', 'abstract contract ${1:Name}(${2:params}) {\n\t$0\n}', 'A contract that other contracts extend with `is`'),
+    S('batchable', 'Keyword', 'batchable function ${1:name}(${2:params}) {\n\t$0\n}', 'A function that also accepts a proof, such as one that registers for a batch'),
     S('virtual', 'Keyword', 'virtual function ${1:name}(${2:params}) {\n\t$0\n}', 'A body a contract extending this abstract one may replace'),
     S('override', 'Keyword', 'override function ${1:name}(${2:params}) {\n\t$0\n}', 'Implement an inherited declaration or replace an inherited virtual body'),
     S('super', 'Keyword', 'super.${1:name}(${2:args})', 'Call the parent implementation in an overridden function'),
@@ -80,7 +81,7 @@ const arkadeCompletions = [
     S('return', 'Keyword', 'return ${1:value};'),
     S('new', 'Keyword', 'new ${1:Contract}(${2:args})'),
     S('import', 'Keyword', 'import "${1:./contract.ark}";', 'Import structs, a contract, or a library from another file'),
-    S('pragma', 'Keyword', 'pragma arkade ^${1:0.3.0};', 'Compiler version constraint'),
+    S('pragma', 'Keyword', 'pragma arkade ^${1:0.4.0};', 'Compiler version constraint'),
     S('true', 'Keyword', 'true'),
     S('false', 'Keyword', 'false'),
 
@@ -98,7 +99,7 @@ const arkadeCompletions = [
 const completionLabels = kind => arkadeCompletions.filter(item => item.kind === kind).map(item => item.label);
 const arkadeMonarch = {
     defaultToken: 'invalid',
-    keywords: [...completionLabels('Keyword'), 'in', 'is'],
+    keywords: [...completionLabels('Keyword').filter(label => label !== 'batchable'), 'in', 'is'],
     typeKeywords: completionLabels('TypeParameter'),
     builtinFunctions: [],
     implicitBindings: completionLabels('Variable'),
@@ -112,6 +113,8 @@ const arkadeMonarch = {
             [/from(?=\s*")/, 'keyword'],
             // `as` is a keyword only before an alias in an import list, so a binding named `as` stays a name.
             [/as(?=\s+[a-zA-Z]\w*\s*[,}])/, 'keyword'],
+            // `batchable` is a keyword only at the start of a function, so a binding named `batchable` stays a name.
+            [/batchable(?=\s+(?:virtual|override|private|static|function)\b)/, 'keyword'],
             [/\d+\.\d+\.\d+/, 'number'],
             [/0x[0-9a-fA-F]*/, 'number.hex'],
             [/\d+(?:_\d+)*/, 'number'],

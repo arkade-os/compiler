@@ -100,6 +100,8 @@ pub(crate) struct Program {
     pub(crate) exported: HashSet<DefId>,
     /// The test functions, which compile only into a test artifact.
     pub(crate) tests: HashSet<DefId>,
+    /// The functions marked `batchable`, whose Arkade Script accepts a proof.
+    pub(crate) batchable: HashSet<DefId>,
     /// The test contracts, which hold tests and are never deployed, instantiated or extended.
     pub(crate) test_contracts: HashSet<DefId>,
     /// Each test's `@fails` attributes, which name the `require` it expects to fail.
@@ -424,6 +426,9 @@ impl Program {
                 }
                 if function.is_exported {
                     self.exported.insert(def);
+                }
+                if function.is_batchable {
+                    self.batchable.insert(def);
                 }
                 if function.is_test {
                     self.tests.insert(def);

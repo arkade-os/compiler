@@ -49,8 +49,13 @@ func TestSignatureChecksFitTheDefaultComputeLimits(t *testing.T) {
 }
 
 // The compiler's stack bound matches the VM's: 999 witness items peak at exactly
-// 1000 stack items and run, 1000 would exceed it and do not compile.
+// 1000 stack items and run, 1000 would exceed it and do not compile. An unoptimized script checks
+// for a proof before it drops an item, so 998 peak at 1000.
 func TestStackLimitMatchesTheVM(t *testing.T) {
+	most := 999
+	if os.Getenv("ARKADEC_NO_OPTIMIZE") != "" {
+		most = 998
+	}
 	write := func(items int) string {
 		source := filepath.Join(t.TempDir(), "stack.ark")
 		contract := fmt.Sprintf("contract Stack() { function spend(int[%d] xs) { require(xs[0] == 1); } }", items)
@@ -60,21 +65,21 @@ func TestStackLimitMatchesTheVM(t *testing.T) {
 		return source
 	}
 
-	contract := compileArtifact(t, write(999))
+	contract := compileArtifact(t, write(most))
 	serverKey, emulatorKey := fixedPrivateKey(1), fixedPrivateKey(2)
 	group := arkadeScriptGroup(t, contract, "spend")
 	instance := instantiateGroup(t, contract, "spend", nil, serverKey.PubKey(), emulatorKey.PubKey())
 	values := map[string][]byte{}
-	for i := 0; i < 999; i++ {
+	for i := 0; i < most; i++ {
 		values[fmt.Sprintf("xs.%d", i)] = scriptInt(t, 1)
 	}
 	spend := spendingPSBTWithWitness(t, fundingTx(instance.pkScript, 10_000), instance, 10_000,
 		instance.pkScript, arkadeScriptWitness(t, contract, group, values))
 	requireVMResult(t, spend, emulatorKey.PubKey(), "")
 
-	output, err := compile(t, write(1000), filepath.Join(t.TempDir(), "a.json"))
-	if err == nil || !strings.Contains(string(output), "above the VM limit of 1000") {
-		t.Fatalf("1000 items compiled or failed differently: %v\n%s", err, output)
+	output, err := compile(t, write(most+1), filepath.Join(t.TempDir(), "a.json"))
+	if err == nil || !strings.Contains(string(output), "the VM limit") {
+		t.Fatalf("one more item compiled or failed differently: %v\n%s", err, output)
 	}
 }
 

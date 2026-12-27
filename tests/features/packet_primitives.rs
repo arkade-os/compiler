@@ -11,11 +11,12 @@
 // test file pins the language-to-opcode mapping the LayerZero contracts
 // depend on.
 
+use crate::common;
 use arkade_compiler::compile;
 use arkade_compiler::vm::{
     OP_0, OP_BIN2NUM, OP_CAT, OP_EQUALVERIFY, OP_GREATERTHAN, OP_IF,
     OP_INSPECTINPUTARKADESCRIPTHASH, OP_INSPECTINPUTARKADEWITNESSHASH, OP_INSPECTINPUTPACKET,
-    OP_INSPECTINPUTSCRIPTPUBKEY, OP_INSPECTPACKET, OP_NIP, OP_NOT, OP_NUM2BIN, OP_NUMEQUAL,
+    OP_INSPECTINPUTSCRIPTPUBKEY, OP_INSPECTPACKET, OP_NIP, OP_NOT, OP_NUM2BIN, OP_NUMEQUALVERIFY,
     OP_PUSHCURRENTINPUTINDEX, OP_REVERSEBYTES, OP_SHA256, OP_SIZE, OP_SUBSTR, OP_TXID,
 };
 
@@ -230,7 +231,7 @@ contract SizeDemo(int exit) {{
 
     let asm = compile_first_function_asm(&src);
     assert_eq!(
-        asm,
+        common::after_guard(&asm),
         [OP_SIZE, OP_0, OP_GREATERTHAN, OP_NIP],
         "OP_NIP must drop the data so only the comparison is left on the stack"
     );
@@ -304,8 +305,8 @@ contract Sha256Substr(bytes32 expected, int exit) {{
 
 #[test]
 fn test_active_input_index_eq_literal_has_correct_operand_order() {
-    // Regression: `this.activeInputIndex == N` must emit left, right, OP_NUMEQUAL
-    // (OP_PUSHCURRENTINPUTINDEX, then the literal, then OP_NUMEQUAL).
+    // Regression: `this.activeInputIndex == N` must emit left, right, OP_NUMEQUALVERIFY
+    // (OP_PUSHCURRENTINPUTINDEX, then the literal, then OP_NUMEQUALVERIFY).
     let src = format!(
         r#"{PROLOGUE}
 contract IndexCheck(int exit) {{
@@ -323,12 +324,12 @@ contract IndexCheck(int exit) {{
     assert_eq!(
         asm[idx + 1],
         OP_0,
-        "literal must be pushed before OP_NUMEQUAL: {asm:?}"
+        "literal must be pushed before OP_NUMEQUALVERIFY: {asm:?}"
     );
     assert_eq!(
         asm[idx + 2],
-        OP_NUMEQUAL,
-        "OP_NUMEQUAL must follow operands: {asm:?}"
+        OP_NUMEQUALVERIFY,
+        "OP_NUMEQUALVERIFY must follow operands: {asm:?}"
     );
 }
 

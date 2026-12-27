@@ -1,4 +1,4 @@
-pragma arkade ^0.3.0;
+pragma arkade ^0.4.0;
 
 // Cash-settled covered call (kind 0) and limited put (kind 1).
 //
@@ -158,7 +158,7 @@ contract OptionVault(
     }
   }
 
-  function close(signature writerSig, signature holderSig) {
+  batchable function close(signature writerSig, signature holderSig) {
     require(checkSig(writerSig, writerPk), "writer");
     require(checkSig(holderSig, holderPk), "holder");
   }

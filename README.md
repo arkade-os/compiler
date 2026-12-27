@@ -25,12 +25,12 @@ The two kinds of function map onto them, and the artifact carries both kinds of 
 
 | Function | Compiles to | Defines |
 |---|---|---|
-| Arkade Script function: a `function` without a modifier | Arkade Script | An operator-enforced path |
+| Arkade Script function: a `function` without a modifier, or marked [`batchable`](docs/language/functions.md#proofs-and-batchable) to also run in a proof | Arkade Script | An operator-enforced path |
 | Tapscript function: a `function` marked `tapscript` | An L1 tapscript leaf | A Bitcoin-enforced path, unless it is bound to an Arkade Script or private function |
 
 ```solidity
 contract SingleSig(pubkey user) {
-  function spend(signature userSig) {
+  batchable function spend(signature userSig) {
     require(checkSig(userSig, user));
   }
 
@@ -76,7 +76,7 @@ arkadec contract.ark                     # writes contract.json
 | [Syntax, literals and constants](docs/language/syntax.md) | File layout, lexical rules, the version pragma, byte literals, constants |
 | [Imports, libraries and abstract contracts](docs/language/modules.md) | Import scope and loading, libraries, abstract contracts and `override` |
 | [Types](docs/language/types.md) | Scalar and native types, structs, arrays, casts |
-| [Functions and statements](docs/language/functions.md) | Spend groups, helpers, statements, initialization |
+| [Functions and statements](docs/language/functions.md) | Spend groups, `batchable`, helpers, statements, initialization |
 | [Expressions](docs/language/expressions.md) | Operators, precedence, and when evaluation fails |
 | [Built-ins](docs/language/builtins.md) | Signatures, hashes, time, introspection, assets, bytes, curves |
 | [Tapscript functions](docs/language/tapscript.md) | Leaf shape, keys, and binding leaves to Arkade Script functions |

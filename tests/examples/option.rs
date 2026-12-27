@@ -7,7 +7,9 @@ use arkade_compiler::vm::{
 };
 use std::path::Path;
 
-use crate::common::{arkade_asm_tokens, arkade_inputs, group, leaf_asm, opcode_count_in_arkade};
+use crate::common::{
+    arkade_asm_tokens, arkade_inputs, group, leaf_asm, opcode_count_in_arkade, PROOF_GUARD,
+};
 
 fn compile(path: &str) -> ContractJson {
     let full = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
@@ -74,7 +76,9 @@ fn intent_finalize_and_cancel_are_opposite_clock_checks() {
     assert_eq!(names, ["finalize", "cancel", "unilateral"]);
 
     let finalize = arkade_asm_tokens(&out, "finalize").join(" ");
-    let cancel = arkade_asm_tokens(&out, "cancel").join(" ");
+    let cancel = arkade_asm_tokens(&out, "cancel")
+        .join(" ")
+        .replace(PROOF_GUARD, "");
     assert!(
         finalize.contains(&format!("{OP_CHECKTIME} {OP_NOT} OP_VERIFY")),
         "{finalize}"

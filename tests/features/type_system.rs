@@ -343,7 +343,7 @@ fn cashscript_parity_acceptances() {
         "contract Strict(pubkey owner, bytes key, int unused) { function spend(signature sig) { require(owner == key); require(checkSig(sig, owner)); } }",
     );
     assert_eq!(
-        output.warnings,
+        common::feature_warnings(&output),
         ["warning[unused-parameter]: line 1, column 46: constructor parameter 'unused' is never used (main.ark)"]
     );
 }
@@ -406,7 +406,8 @@ contract HexCasts(pubkey owner) {
     }
 }"#,
     );
-    let asm = common::arkade_asm(&output, "spend");
+    let asm =
+        common::arkade_asm(&output, "spend").replace("0x74797065 OP_INSPECTINTENTMESSAGE", "");
     for expected in [
         "9223372036854775807 OP_LESSTHANOREQUAL",
         "4722366482869645213695 OP_LESSTHAN",
@@ -543,7 +544,7 @@ fn sized_witness_inputs_check_width_at_entry() {
     let asm = common::arkade_asm(&common::compile_unoptimized(source).unwrap(), "spend");
     // First input on top.
     assert!(
-        asm.starts_with("OP_SIZE 20 OP_EQUALVERIFY OP_2 OP_ROLL OP_SIZE 32 OP_EQUALVERIFY OP_3 OP_ROLL OP_SIZE 32 OP_EQUALVERIFY "),
+        asm.starts_with(&format!("{} OP_SIZE 20 OP_EQUALVERIFY OP_2 OP_ROLL OP_SIZE 32 OP_EQUALVERIFY OP_3 OP_ROLL OP_SIZE 32 OP_EQUALVERIFY ", common::PROOF_GUARD)),
         "{asm}"
     );
     assert_eq!(asm.matches("OP_SIZE").count(), 3, "{asm}");
@@ -556,12 +557,13 @@ fn bool_witness_inputs_must_be_canonical_at_entry() {
     let source = "struct Flag { bool value; } contract C() { function spend(bool flag, Flag f, bool[2] fs) { require(flag); require(f.value != true); require(fs[0] != fs[1]); } }";
     let asm = common::arkade_asm(&common::compile_unoptimized(source).unwrap(), "spend");
     assert!(
-        asm.starts_with(
-            "OP_0 OP_PICK OP_0NOTEQUAL OP_1 OP_PICK OP_EQUALVERIFY \
+        asm.starts_with(&format!(
+            "{} OP_0 OP_PICK OP_0NOTEQUAL OP_1 OP_PICK OP_EQUALVERIFY \
              OP_1 OP_PICK OP_0NOTEQUAL OP_2 OP_PICK OP_EQUALVERIFY \
              OP_2 OP_PICK OP_0NOTEQUAL OP_3 OP_PICK OP_EQUALVERIFY \
-             OP_3 OP_PICK OP_0NOTEQUAL OP_4 OP_PICK OP_EQUALVERIFY "
-        ),
+             OP_3 OP_PICK OP_0NOTEQUAL OP_4 OP_PICK OP_EQUALVERIFY ",
+            common::PROOF_GUARD
+        )),
         "{asm}"
     );
     let optimized = common::arkade_asm(&compile_ok(source), "spend");

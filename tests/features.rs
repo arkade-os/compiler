@@ -15,6 +15,8 @@ mod asset_id_explicit;
 mod asset_introspection;
 #[path = "features/bare_vtxo.rs"]
 mod bare_vtxo;
+#[path = "features/batchable.rs"]
+mod batchable;
 #[path = "features/beacon.rs"]
 mod beacon;
 #[path = "features/bytes_literals.rs"]

@@ -117,7 +117,16 @@ mod tests {
         let output = crate::compile("contract C(int unused, int[2] values, int limit) { function spend() { require(values[0] > limit); } }").unwrap();
         assert_eq!(
             output.functions[0].arkade.as_ref().unwrap().asm,
-            ["<values.0>", "<limit>", "OP_GREATERTHAN"]
+            [
+                "0x74797065",
+                "OP_INSPECTINTENTMESSAGE",
+                "OP_NOT",
+                "OP_VERIFY",
+                "OP_DROP",
+                "<values.0>",
+                "<limit>",
+                "OP_GREATERTHAN"
+            ]
         );
         for (placeholders, optimize, valid) in [
             (["<values.0>", "<limit>"], true, true),
@@ -129,7 +138,7 @@ mod tests {
             let compiler = output.compiler.as_mut().unwrap();
             compiler.options.as_mut().unwrap().optimize = optimize;
             let asm = &mut output.functions[0].arkade.as_mut().unwrap().asm;
-            asm.splice(..2, placeholders.into_iter().map(String::from));
+            asm.splice(5..7, placeholders.into_iter().map(String::from));
             let result = violations(&output).is_empty();
             assert_eq!(result, valid, "{placeholders:?} optimize: {optimize}");
         }

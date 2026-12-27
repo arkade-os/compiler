@@ -1,5 +1,6 @@
 use crate::common;
 use arkade_compiler::artifact::ContractJson;
+use arkade_compiler::lints::Lint;
 use arkade_compiler::{analyze_file, compile_file};
 
 fn source(name: &str) -> String {
@@ -23,7 +24,9 @@ fn script_bytes(output: &ContractJson, function: &str) -> usize {
 
 fn compiles_clean(name: &str) -> ContractJson {
     let path = source(name);
-    let diagnostics = analyze_file(&path).diagnostics();
+    let mut diagnostics = analyze_file(&path).diagnostics();
+    // No function of these contracts is safe in a proof.
+    diagnostics.retain(|diagnostic| diagnostic.lint != Some(Lint::NoBatchablePath));
     assert!(
         diagnostics.is_empty(),
         "{name} diagnostics: {diagnostics:?}"

@@ -15,11 +15,11 @@ func TestScriptSizeLimitMatchesTheVM(t *testing.T) {
 		t.Skip("the byte counts below are for the optimized Arkade Script")
 	}
 	// `require(x != n)` assembles to 6 bytes for a two-byte n, 7 for a three-byte one and 36
-	// for 2^253, less the last requirement's DUP and VERIFY.
+	// for 2^253, less the last requirement's DUP and VERIFY. The proof check takes 9 bytes.
 	write := func(wide int) string {
 		var requires strings.Builder
 		requires.WriteString("require(x != 14474011154664524427946373126085988481658748083205070504932198000989141204992);")
-		for i := 0; i < 1661; i++ {
+		for i := 0; i < 1659; i++ {
 			n := 1000 + i
 			if i < wide {
 				n = 100000 + i
@@ -34,7 +34,7 @@ func TestScriptSizeLimitMatchesTheVM(t *testing.T) {
 		return source
 	}
 
-	contract := compileArtifact(t, write(0))
+	contract := compileArtifact(t, write(3))
 	serverKey, emulatorKey := fixedPrivateKey(1), fixedPrivateKey(2)
 	group := arkadeScriptGroup(t, contract, "spend")
 	instance := instantiateGroup(t, contract, "spend", nil, serverKey.PubKey(), emulatorKey.PubKey())
@@ -46,7 +46,7 @@ func TestScriptSizeLimitMatchesTheVM(t *testing.T) {
 		instance.pkScript, arkadeScriptWitness(t, contract, group, values))
 	requireVMResult(t, spend, emulatorKey.PubKey(), "")
 
-	output, err := compile(t, write(1), filepath.Join(t.TempDir(), "a.json"))
+	output, err := compile(t, write(4), filepath.Join(t.TempDir(), "a.json"))
 	if err == nil || !strings.Contains(string(output), "at least 10001 bytes, above the VM limit of 10000") {
 		t.Fatalf("10001 bytes compiled or failed differently: %v\n%s", err, output)
 	}

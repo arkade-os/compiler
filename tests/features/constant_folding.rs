@@ -90,7 +90,8 @@ fn literal_arithmetic_and_comparisons_fold() {
         "false || true",
     ] {
         let source = format!("contract C() {{ function spend() {{ require({condition}); }} }}");
-        assert_eq!(asm(&source), ["OP_1"], "{condition}");
+        let guard = ["0x74797065", "OP_INSPECTINTENTMESSAGE", "OP_NOT", "OP_NIP"];
+        assert_eq!(asm(&source), guard, "{condition}");
     }
 }
 
@@ -130,7 +131,7 @@ fn literal_locals_and_helper_arguments_fold_like_inline_code() {
         "require(cell(b, r + 1, 2) == expected);",
         "int row = r + 1; bool wide = row > 9; if (wide) { require(false); } require(cell(b, row, 2) == expected);",
     ] {
-        assert_eq!(asm(&source(body)), expected, "{body}");
+        assert_eq!(after_guard(&asm(&source(body))), expected, "{body}");
     }
     // A wide literal is pushed once and read from its binding.
     let tokens = asm("contract C() { function spend(int input) { let q = 2147483648; require(input * q > q); } }");
@@ -174,7 +175,7 @@ fn repeated_wide_literals_are_pushed_once_when_optimizing() {
     let mut expected = vec!["OP_DUP", "OP_MUL", Q, "OP_SWAP", "OP_OVER", "OP_MOD"];
     expected.extend(["OP_DUP", "OP_MUL", "OP_OVER", "OP_MOD"].repeat(6));
     expected.extend(["OP_DUP", "OP_MUL", "OP_SWAP", "OP_MOD", "OP_NUMEQUAL"]);
-    assert_eq!(asm(&source), expected);
+    assert_eq!(after_guard(&asm(&source)), expected);
     let unoptimized = arkade_asm_tokens(&compile_unoptimized(&source).unwrap(), "spend");
     assert_eq!(unoptimized.iter().filter(|token| *token == Q).count(), 8);
     // Static helpers, which include library functions, read the binding too.
@@ -237,7 +238,10 @@ fn int2bytes_preserves_sign_padding_and_boundaries() {
         tokens.iter().any(|token| token == "OP_NUM2BIN"),
         "{tokens:?}"
     );
-    assert_eq!(tokens, ["OP_1NEGATE", "520", "OP_NUM2BIN", "OP_EQUAL"]);
+    assert_eq!(
+        tokens[..4],
+        ["OP_1NEGATE", "520", "OP_NUM2BIN", "OP_EQUALVERIFY"]
+    );
 }
 
 #[test]
@@ -277,7 +281,11 @@ fn invalid_or_unrepresentable_arithmetic_and_encoding_stays_at_runtime() {
     }
     for condition in ["1 + 1 == 3", "int2bytes(1, 1) == 0x02"] {
         let source = format!("contract C() {{ function spend() {{ require({condition}); }} }}");
-        assert_eq!(asm(&source), ["OP_0"], "false requirement must still fail");
+        assert_eq!(
+            after_guard(&asm(&source)),
+            ["OP_0"],
+            "false requirement must still fail"
+        );
     }
 }
 
@@ -734,8 +742,9 @@ fn optimization_preserves_numeric_execution_across_scopes_and_returns() {
                 if (choose) {{ require(input > 0); }} else {{ require(input <= 0); }}
             }}
         }}"#);
-        let optimized = asm(&source);
+        let optimized = outside_a_proof(&asm(&source));
         let raw = arkade_asm_tokens(&compile_unoptimized(&source).unwrap(), "spend");
+        let raw = outside_a_proof(&raw);
         for input in -3..=3 {
             for choose in [0, 1] {
                 let witness = vec![choose, input];
@@ -773,7 +782,7 @@ fn an_arkade_script_that_only_checks_its_witness_is_not_empty() {
     for body in ["require(b);", "require(1 < 2); require((0 < 1 || b) && b);"] {
         let source = format!("contract C() {{ function spend(bool b) {{ {body} }} }}");
         assert_eq!(
-            asm(&source),
+            after_guard(&asm(&source)),
             ["OP_DUP", "OP_0NOTEQUAL", "OP_OVER", "OP_EQUALVERIFY"],
             "{body}"
         );

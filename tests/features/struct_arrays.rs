@@ -1,7 +1,7 @@
 use crate::common;
 use crate::common::{
-    arkade_asm, arkade_asm_tokens, arkade_inputs, compile_unoptimized as compile, group, leaf_asm,
-    witness_names,
+    after_guard, arkade_asm, arkade_asm_tokens, arkade_inputs, compile_unoptimized as compile,
+    group, leaf_asm, witness_names,
 };
 
 #[test]
@@ -29,7 +29,7 @@ contract C() {
     );
     // Leaves are point-major: `points[i].y` sits at depth `2 * i + 1`.
     assert_eq!(
-        arkade_asm(&output, "spend"),
+        after_guard(&arkade_asm_tokens(&output, "spend")).join(" "),
         "OP_4 OP_ROLL OP_0 OP_ADD OP_0 OP_PICK OP_0 OP_2 OP_WITHIN OP_VERIFY \
          OP_2 OP_MUL OP_1 OP_ADD OP_PICK OP_5 OP_ROLL OP_NUMEQUAL OP_NIP OP_NIP OP_NIP OP_NIP"
     );
@@ -372,7 +372,7 @@ contract C() {
     .unwrap();
     // The helper reads each element in place instead of copying it into an argument slot.
     assert_eq!(
-        arkade_asm(&output, "spend"),
+        after_guard(&arkade_asm_tokens(&output, "spend")).join(" "),
         "OP_0 OP_GREATERTHAN OP_VERIFY OP_0 OP_GREATERTHAN"
     );
 }

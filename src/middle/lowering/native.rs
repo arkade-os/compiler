@@ -212,6 +212,18 @@ impl Lowerer<'_, '_> {
         })
     }
 
+    /// Fails the spend while the operator checks a proof, as `require(!tx.proof.has("type"));` does.
+    /// The opcode reports the same miss outside a proof as for a field its message lacks, so this
+    /// relies on every proof message carrying `type`, which the operator's parser ensures.
+    pub(super) fn reject_proof(&mut self, region: RegionId) {
+        let path = InstKind::Const(Literal::Bytes(b"type".to_vec()));
+        let path = self.push_value(region, path, Vec::new(), Ty::Bytes);
+        let opcode = Opcode::InspectIntentMessage;
+        let [_, found] = self.op_results(region, opcode, vec![path], [Ty::Bytes, Ty::Bool]);
+        let missing = self.op(region, Opcode::Not, &[found], Ty::Bool);
+        self.check(region, Opcode::Verify, &[missing]);
+    }
+
     /// A child contract's argument as its placeholder spells it, a struct as its leaves.
     fn child_arg(&self, arg: ExprId) -> Result<Vec<String>> {
         match &self.body.exprs[arg] {

@@ -109,8 +109,8 @@ pub(crate) enum ParseError {
     CallStatement {
         name: String,
     },
-    TapscriptVisibility {
-        visibility: String,
+    TapscriptModifier {
+        modifier: String,
     },
     TapscriptStatement,
     TapscriptStatementAttribute,
@@ -286,8 +286,8 @@ impl fmt::Display for ParseError {
                     "`{name}(...)` cannot be a statement; use it inside require()"
                 )
             }
-            ParseError::TapscriptVisibility { visibility } => {
-                write!(f, "tapscript functions cannot be {visibility}")
+            ParseError::TapscriptModifier { modifier } => {
+                write!(f, "tapscript functions cannot be {modifier}")
             }
             ParseError::TapscriptStatement => f.write_str(
                 "a tapscript function can hold only `require(condition)` or \

@@ -16,17 +16,17 @@ use arkade_compiler::{
 #[test]
 fn pragmas_preserve_scripts_and_sources_across_compilation_entry_points() {
     let contract = "contract C(pubkey owner, int delay) { function spend(signature sig) { require(checkSig(sig, owner)); } function exit(signature sig) tapscript { require(older(delay)); require(checkSig(sig, owner)); } }";
-    let source = format!("pragma arkade ^0.3.0;\n{contract}");
+    let source = format!("pragma arkade ^0.4.0;\n{contract}");
     let standalone = compile(&source).unwrap();
     assert_eq!(
         standalone.source.as_ref().unwrap().files["main.ark"],
         source
     );
 
-    let entry = format!("pragma arkade >=0.3.0 <0.4.0;\nimport \"helper.ark\";\n{contract}");
+    let entry = format!("pragma arkade >=0.4.0 <0.5.0;\nimport \"helper.ark\";\n{contract}");
     let helper =
-        "pragma arkade ^0.3.0 || ^1.0.0; import \"types.ark\"; library Helper { const int VALUE = 1; }";
-    let types = "pragma arkade ~0.3.0; struct Policy { int maximum; }";
+        "pragma arkade ^0.4.0 || ^1.0.0; import \"types.ark\"; library Helper { const int VALUE = 1; }";
+    let types = "pragma arkade ~0.4.0; struct Policy { int maximum; }";
     let output = project(
         "main.ark",
         &[
@@ -880,7 +880,7 @@ fn the_artifact_names_what_the_entry_does_not_see_by_its_declared_name() {
         ];
         let files = files.map(|(path, source)| (path.to_string(), source.to_string()));
         let files: BTreeMap<_, _> = files.into();
-        let diagnostics = arkade_compiler::check("main.ark", &files);
+        let diagnostics = common::check("main.ark", &files);
         (compile_sources("main.ark", &files), diagnostics)
     };
     let spend = |checks: &str| {
@@ -1468,7 +1468,7 @@ fn non_relative_imports_fall_back_to_the_root_of_files() {
     .into();
     let output = compile_sources("contracts/main.ark", &files).unwrap();
     assert_eq!(output.source.unwrap().files, files);
-    assert_eq!(arkade_compiler::check("contracts/main.ark", &files), vec![]);
+    assert_eq!(common::check("contracts/main.ark", &files), vec![]);
     let analysis = arkade_compiler::analyze("contracts/main.ark", &files);
     let value = PACKAGE_ENTRY.find("value()").unwrap();
     let definition = analysis

@@ -132,6 +132,12 @@ pub(crate) enum ValidationError {
     UnenforcedPath {
         function: String,
     },
+    ProofReadNotBatchable {
+        function: String,
+    },
+    BatchableWithoutScript {
+        function: String,
+    },
     ReturnInEntrypoint {
         function: String,
     },
@@ -681,6 +687,17 @@ impl fmt::Display for ValidationError {
                 f,
                 "function '{function}' has a spending path with no require(); every branch must \
                  enforce at least one condition"
+            ),
+            ValidationError::ProofReadNotBatchable { function } => write!(
+                f,
+                "function '{function}' reads `tx.proof` (`requireRenewal()` does too), itself or in \
+                 a function it calls: mark it `batchable`, or remove the read, since an unmarked \
+                 function already rejects every proof"
+            ),
+            ValidationError::BatchableWithoutScript { function } => write!(
+                f,
+                "`batchable` has no effect on '{function}', which has no Arkade Script of its \
+                 own; mark the function that calls it instead"
             ),
             ValidationError::ReturnInEntrypoint { function } => write!(
                 f,

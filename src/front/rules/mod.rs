@@ -514,6 +514,7 @@ contract Demo() {
                 is_static: false,
                 is_exported: false,
                 is_test: false,
+                is_batchable: false,
                 return_type: None,
                 attributes: vec![],
                 has_body: true,

@@ -224,6 +224,9 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         }
         let body_region = lowerer.function.body;
         if entry {
+            if !lowerer.context.test && !program.batchable.contains(&def) {
+                lowerer.reject_proof(body_region);
+            }
             lowerer.pin_witness(body_region);
         }
         let Root::Statements(statements) = &body.root else {
