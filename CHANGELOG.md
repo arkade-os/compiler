@@ -11,14 +11,13 @@ An Arkade Script now rejects a proof, such as one that registers for a batch, un
 Keep the original artifacts for deployed contracts. Recompiling adds 9 bytes to the Arkade Script of every function not marked `batchable`, which changes the operator-key tweak, Taproot address, `codeHash` and any parent contract's pin. For new deployments, update version pragmas to `pragma arkade ^0.4.0;` and mark `batchable`:
 
 - each function that reads `tx.proof` or calls `requireRenewal()`, which is an error without the marker;
-- each function a user spends through to join a batch and that is safe in a proof, such as one that checks the owner's signature. The compiler reports only a contract that has no such function, so check each one.
+- each function a user spends through to join a batch and that is safe in a proof, such as one that checks the owner's signature. The compiler does not report a function you leave unmarked, and a contract with none that accepts a proof may have no way to renew its virtual output before it expires, so check each contract.
 
 Delete a hand-written `require(!tx.proof.has("type"))` from a function you do not mark: it reads `tx.proof`, and the compiler makes that check now.
 
 **What's new**
 
 - `batchable function name(...)` marks a function whose Arkade Script accepts a proof as well as a transaction. An `override` has the marker exactly when what it overrides does. `batchable` is an error where it has no effect, such as on a tapscript or library function, and remains a valid name. See [docs/language/functions.md](docs/language/functions.md#proofs-and-batchable).
-- The `no-batchable-path` lint warns about a contract with offchain paths, none of which accepts a proof, since its virtual output cannot be renewed before it expires.
 
 **Breaking**
 

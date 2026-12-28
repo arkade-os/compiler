@@ -1,4 +1,3 @@
-use crate::common;
 use arkade_compiler::analyze;
 use arkade_compiler::symbols::{Definition, SymbolKind, Symbols};
 use std::collections::BTreeMap;
@@ -78,7 +77,11 @@ fn references(files: &BTreeMap<String, String>, symbols: &Symbols) -> Vec<String
 fn symbols_resolve_bindings_calls_and_constants_across_files() {
     let files = project(MAIN);
     let analysis = analyze("main.ark", &files);
-    assert_eq!(common::check("main.ark", &files), vec![]);
+    assert!(
+        analysis.diagnostics().is_empty(),
+        "{:?}",
+        analysis.diagnostics()
+    );
     let symbols = analysis.symbols();
     let definitions: Vec<_> = symbols
         .definitions()
@@ -626,7 +629,7 @@ fn an_override_list_references_its_bases() {
         ("a.ark".to_string(), base("A")),
         ("b.ark".to_string(), base("B")),
     ]);
-    assert_eq!(common::check("main.ark", &files), vec![]);
+    assert_eq!(arkade_compiler::check("main.ark", &files), vec![]);
     let analysis = analyze("main.ark", &files);
     let references = references(&files, analysis.symbols());
     let list: Vec<_> = (references.iter())
@@ -665,7 +668,11 @@ contract Main(int amount, pubkey k) is Mid(k) {
         ),
     ]);
     let analysis = analyze("main.ark", &files);
-    assert_eq!(common::check("main.ark", &files), vec![]);
+    assert!(
+        analysis.diagnostics().is_empty(),
+        "{:?}",
+        analysis.diagnostics()
+    );
     let found: Vec<_> = references(&files, analysis.symbols())
         .into_iter()
         .filter(|r| r.starts_with("main.ark"))
@@ -704,7 +711,7 @@ contract Main(pubkey o) is Middle(o) {
         ("mid.ark".to_string(), mid.to_string()),
         ("root.ark".to_string(), root.to_string()),
     ]);
-    assert_eq!(common::check("main.ark", &files), vec![]);
+    assert_eq!(arkade_compiler::check("main.ark", &files), vec![]);
     let analysis = analyze("main.ark", &files);
     let symbols = analysis.symbols();
     for (file, source, needle, expected) in [

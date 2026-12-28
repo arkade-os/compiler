@@ -114,7 +114,7 @@ try {
     assert.deepEqual(aliased.contractsDebug.map(debug => debug.artifactFingerprint), aliased.contracts.map(child => child.fingerprint));
     // A package's files are keys of `files`, imported by their path from any folder.
     const packaged = { entry: 'contracts/main.ark', files: {
-        'contracts/main.ark': 'import "@scope/pkg/fees.ark";\ncontract Main(pubkey k) { batchable function spend(signature s) { require(checkSig(s, k)); require(Fees.VALUE == 1); } }',
+        'contracts/main.ark': 'import "@scope/pkg/fees.ark";\ncontract Main(pubkey k) { function spend(signature s) { require(checkSig(s, k)); require(Fees.VALUE == 1); } }',
         '@scope/pkg/fees.ark': 'library Fees { const int VALUE = 1; }',
     } };
     assert.deepEqual((await esm.compile(packaged)).artifact.source.files, packaged.files);

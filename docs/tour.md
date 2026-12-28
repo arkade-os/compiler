@@ -3,7 +3,7 @@
 Each section shows a short contract and explains what it compiles to. The [language reference](../README.md#language-reference) covers every rule in full.
 
 > [!NOTE]
-> The snippets are trimmed to one feature each. `Splitter` and `StructVault` compile with security [lint](lints.md) warnings that a real contract must address, and every contract without a `batchable` function compiles with `no-batchable-path`. The [`examples/`](#more-in-examples) directory holds complete contracts.
+> The snippets are trimmed to one feature each. `Splitter` and `StructVault` compile with security [lint](lints.md) warnings that a real contract must address. The [`examples/`](#more-in-examples) directory holds complete contracts.
 
 ## One key, one exit
 

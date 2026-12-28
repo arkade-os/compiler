@@ -124,7 +124,7 @@ pub fn compile_sources_with_options(
 /// ```
 /// let files = std::collections::BTreeMap::from([(
 ///     "main.ark".to_string(),
-///     "contract C(pubkey owner) { batchable function spend(signature s) { require(checkSig(s, owner)); } }"
+///     "contract C(pubkey owner) { function spend(signature s) { require(checkSig(s, owner)); } }"
 ///         .to_string(),
 /// )]);
 /// let analysis = arkade_compiler::analyze("main.ark", &files);

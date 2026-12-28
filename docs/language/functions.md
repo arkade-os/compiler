@@ -72,7 +72,7 @@ batchable function spend(signature userSig) {
 }
 ```
 
-- **When to mark one.** Mark a function that is safe in a proof: one that checks a transaction signature of whoever may move the output, or one that checks the proof itself, as [`requireRenewal()`](builtins.md#renewal) does. A contract with offchain paths, none of which accepts a proof, gets the `no-batchable-path` [lint](../lints.md), since its output cannot be renewed before it expires.
+- **When to mark one.** Mark a function that is safe in a proof: one that checks a transaction signature of whoever may move the output, or one that checks the proof itself, as [`requireRenewal()`](builtins.md#renewal) does. A contract with no path that accepts a proof cannot renew its virtual output before it expires, and the compiler does not report that.
 - **Every proof type.** A `batchable` function accepts every type of proof, not only `register`. One that checks no signature must require `tx.proof.field("type") == "register"`, as `requireRenewal()` does.
 - **Reading the proof.** A function with its own Arkade Script that reads `tx.proof` or calls `requireRenewal()`, itself or in a helper, library function or `super` call it reaches, must be `batchable`. The helper needs no marker.
 - **Private functions.** A private function that a tapscript tweaks a key to has the check too, unless it is `batchable`. Calls inline a body without it.

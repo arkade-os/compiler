@@ -1,5 +1,5 @@
 contract Vault(pubkey owner, int exit, int unused) {
-  batchable function spend(signature sig) {
+  function spend(signature sig) {
     require(checkSig(sig, owner));
     require(tx.outputs[0].value >= 1000);
   }

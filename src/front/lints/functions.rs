@@ -8,7 +8,7 @@ use super::walk::{Visitor, Walk};
 use super::{Finding, FindingKind};
 use crate::diagnostics::Span;
 use crate::front::program::body::{Expr, ExprId, LocalId, Res, Stmt, StmtId};
-use crate::front::program::{DefId, FileId, Program};
+use crate::front::program::{FileId, Program};
 use crate::front::rules::body::{checkers, Checker};
 use crate::front::syntax::ast::AssetLookupSource;
 use crate::front::tapscript::CheckedLeaf;
@@ -117,37 +117,6 @@ pub(super) fn check(
         let first = findings.len();
         report(&name, span, &facts, findings);
         super::assign_file(&mut findings[first..], &at);
-    }
-    no_batchable_path((program, file), leaves, &offchain, findings);
-}
-
-/// Reports a contract with offchain paths to unmarked functions and none that accepts a proof: one
-/// to a `batchable` function, or a leaf that runs no Arkade Script. `offchain` names the group of
-/// each leaf without a CSV delay.
-fn no_batchable_path(
-    (program, file): (&Program, FileId),
-    leaves: &[CheckedLeaf],
-    offchain: &HashSet<&str>,
-    findings: &mut Vec<Finding>,
-) {
-    let contract = program.files[file].contract;
-    let Some(contract) = contract.filter(|c| !program.abstracts.contains(c)) else {
-        return;
-    };
-    let functions = program.script_functions(contract);
-    let name = |function: DefId| program.defs[function].name.as_str();
-    let scripts: HashSet<&str> = functions.iter().map(|&function| name(function)).collect();
-    // A function that is not private keeps an offchain leaf, its default one if no other.
-    let (marked, unmarked): (Vec<DefId>, Vec<DefId>) = (functions.into_iter())
-        .filter(|&f| !program.private.contains(&f) || offchain.contains(name(f)))
-        .partition(|function| program.batchable.contains(function));
-    let scriptless = (leaves.iter()).any(|l| l.forfeit && !scripts.contains(l.group.as_str()));
-    if marked.is_empty() && !scriptless && !unmarked.is_empty() {
-        let def = &program.defs[contract];
-        let kind = FindingKind::NoBatchablePath {
-            contract: def.name.clone(),
-        };
-        findings.push(Finding::new(def.span, kind));
     }
 }
 

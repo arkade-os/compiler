@@ -9,10 +9,7 @@
     reason = "each test binary compiles its own copy and uses only some helpers"
 )]
 
-use std::collections::BTreeMap;
-
 use arkade_compiler::artifact::{AbiFunctionGroup, AbiLeaf, ContractJson};
-use arkade_compiler::diagnostics::Diagnostic;
 use arkade_compiler::lints::Category;
 use arkade_compiler::lints::Lint;
 
@@ -159,20 +156,13 @@ pub fn outside_a_proof(asm: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Whether `lint` judges how a contract is spent; the toy contracts of tests for language features
-/// are not meant to be spent, so those tests leave such lints out.
-pub fn is_spending_lint(lint: Lint) -> bool {
-    lint.category() == Category::Security || lint == Lint::NoBatchablePath
+/// Whether `lint` judges a function's authorization or outputs; the toy contracts of tests for
+/// other features have neither, so those tests leave such lints out.
+pub fn is_security_lint(lint: Lint) -> bool {
+    lint.category() == Category::Security
 }
 
-/// `arkade_compiler::check` without `no-batchable-path`, which most toy contracts would get.
-pub fn check(entry: &str, sources: &BTreeMap<String, String>) -> Vec<Diagnostic> {
-    let mut diagnostics = arkade_compiler::check(entry, sources);
-    diagnostics.retain(|diagnostic| diagnostic.lint != Some(Lint::NoBatchablePath));
-    diagnostics
-}
-
-/// `out`'s warnings except spending lints.
+/// `out`'s warnings except security lints.
 pub fn feature_warnings(out: &ContractJson) -> Vec<&String> {
     out.warnings
         .iter()
@@ -181,7 +171,7 @@ pub fn feature_warnings(out: &ContractJson) -> Vec<&String> {
                 .strip_prefix("warning[")
                 .and_then(|rest| rest.split_once(']'));
             !id.and_then(|(id, _)| id.parse().ok())
-                .is_some_and(is_spending_lint)
+                .is_some_and(is_security_lint)
         })
         .collect()
 }

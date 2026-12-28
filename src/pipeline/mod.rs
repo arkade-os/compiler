@@ -54,7 +54,7 @@ mod tests {
 
     #[test]
     fn valid_contract_has_no_diagnostics() {
-        let source = "contract Vault(pubkey owner) {\n  batchable function spend(signature sig) {\n    require(checkSig(sig, owner));\n  }\n}\n";
+        let source = "contract Vault(pubkey owner) {\n  function spend(signature sig) {\n    require(checkSig(sig, owner));\n  }\n}\n";
         assert_eq!(check_one(source), vec![]);
     }
 
@@ -149,8 +149,8 @@ mod tests {
 
     #[test]
     fn dependency_warnings_are_reported_in_the_dependency() {
-        let main = "import \"other.ark\";\ncontract V(pubkey owner) {\n  batchable function spend(signature sig) {\n    require(checkSig(sig, owner));\n  }\n}\n";
-        let other = "contract Other(pubkey owner, int unused) {\n  batchable function spend(signature sig) {\n    require(checkSig(sig, owner));\n  }\n}\n";
+        let main = "import \"other.ark\";\ncontract V(pubkey owner) {\n  function spend(signature sig) {\n    require(checkSig(sig, owner));\n  }\n}\n";
+        let other = "contract Other(pubkey owner, int unused) {\n  function spend(signature sig) {\n    require(checkSig(sig, owner));\n  }\n}\n";
         let files: BTreeMap<_, _> = [
             ("main.ark".to_string(), main.to_string()),
             ("other.ark".to_string(), other.to_string()),

@@ -2,11 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::common::{arkade_asm, check, leaf_asm, project, witness_names, PROOF_GUARD};
+use crate::common::{arkade_asm, leaf_asm, project, witness_names, PROOF_GUARD};
 use arkade_compiler::ast::Statement;
 use arkade_compiler::diagnostics::{Diagnostic, Severity};
 use arkade_compiler::lints::{Level, Levels};
-use arkade_compiler::{analyze, compile_sources, ContractJson, Span};
+use arkade_compiler::{analyze, check, compile_sources, ContractJson, Span};
 
 const MUTUAL_EXIT: &str = r#"abstract contract MutualExit(pubkey keyA, pubkey keyB) {
   virtual function settle(signature aSig, signature bSig) {

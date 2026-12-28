@@ -880,7 +880,7 @@ fn the_artifact_names_what_the_entry_does_not_see_by_its_declared_name() {
         ];
         let files = files.map(|(path, source)| (path.to_string(), source.to_string()));
         let files: BTreeMap<_, _> = files.into();
-        let diagnostics = common::check("main.ark", &files);
+        let diagnostics = arkade_compiler::check("main.ark", &files);
         (compile_sources("main.ark", &files), diagnostics)
     };
     let spend = |checks: &str| {
@@ -1468,7 +1468,7 @@ fn non_relative_imports_fall_back_to_the_root_of_files() {
     .into();
     let output = compile_sources("contracts/main.ark", &files).unwrap();
     assert_eq!(output.source.unwrap().files, files);
-    assert_eq!(common::check("contracts/main.ark", &files), vec![]);
+    assert_eq!(arkade_compiler::check("contracts/main.ark", &files), vec![]);
     let analysis = arkade_compiler::analyze("contracts/main.ark", &files);
     let value = PACKAGE_ENTRY.find("value()").unwrap();
     let definition = analysis

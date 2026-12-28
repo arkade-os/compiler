@@ -12,7 +12,7 @@ fn files(source: &str) -> BTreeMap<String, String> {
 
 #[test]
 fn one_analysis_gives_diagnostics_the_ast_and_the_artifact() {
-    let source = "contract C(pubkey owner) { batchable function spend(signature s, int n) { require(checkSig(s, owner)); require(n + 1 > 2); } }";
+    let source = "contract C(pubkey owner) { function spend(signature s, int n) { require(checkSig(s, owner)); require(n + 1 > 2); } }";
     let analysis = analyze("main.ark", &files(source));
     assert!(analysis.diagnostics().is_empty());
     let contract = analysis.contract().expect("analyzed");
@@ -50,7 +50,7 @@ fn analysis_errors_stop_compilation_and_code_generation_errors_wait_for_it() {
         errors
     );
 
-    let source = "contract C() {\n    batchable function spend(int[2] xs) {\n        for (i, x) in xs {\n            require(xs[i + 1] == x);\n        }\n    }\n}";
+    let source = "contract C() {\n    function spend(int[2] xs) {\n        for (i, x) in xs {\n            require(xs[i + 1] == x);\n        }\n    }\n}";
     let analysis = analyze("main.ark", &files(source));
     assert_eq!(analysis.diagnostics(), []);
     let [error] = analysis
