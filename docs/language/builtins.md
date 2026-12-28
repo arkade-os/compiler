@@ -223,12 +223,32 @@ Both forms still fail the spend for a type outside `0..255`, an input index out 
 
 ## Proof messages
 
-While the operator checks a proof, such as one that registers for a batch, an Arkade Script function can read the fields of the message the proof signs:
+While the operator checks a proof, such as one that registers for a batch, an Arkade Script function can read the message the proof signs:
 
-- `tx.proof.field("type")` returns the encoded field bytes and fails the spend when it is absent.
-- `tx.proof.has("type")` returns presence without keeping the value.
+| Member | Type | Value |
+|---|---|---|
+| `tx.proof.present` | `bool` | Whether the operator is checking a proof (`tx.proof.has("type")`); false outside a proof |
+| `tx.proof.type` | `bytes` | Message type (`tx.proof.field("type")`); fails the spend outside a proof |
+| `tx.proof.hasOnchainOutputs` | `bool` | Whether the message lists any onchain output (`tx.proof.has("onchain_output_indexes.0")`); false outside a proof, on messages without `onchain_output_indexes`, or when the list is empty or `null` |
+| `tx.proof.expireAt` | `int` | Expiry Unix timestamp in seconds (`bytes2int(tx.proof.field("expire_at"))`); `0` means no expiry; fails the spend outside a proof |
+| `tx.proof.validAt` | `int` | Start Unix timestamp in seconds (`bytes2int(tx.proof.field("valid_at"))`); `0` means no lower bound; present on `register` and `estimate-intent-fee` messages; fails the spend outside a proof or when absent |
+| `tx.proof.field(path)` | `bytes` | Encoded field bytes at `path`; fails the spend on a miss |
+| `tx.proof.has(path)` | `bool` | Whether `tx.proof.field(path)` has a value; false on a miss |
 
-**Paths** use dot-separated lowercase keys or canonical decimal indexes, such as `"cosigners.0"`. Queries, wildcards, leading-zero indexes, and indexes at or above 1048576 are invalid:
+Message type constants, each of type `bytes`, are fixed values that also work outside a proof and in `const` declarations:
+
+| Constant | Value |
+|---|---|
+| `tx.proof.REGISTER` | `"register"` |
+| `tx.proof.DELETE` | `"delete"` |
+| `tx.proof.GET_PENDING_TX` | `"get-pending-tx"` |
+| `tx.proof.ESTIMATE_INTENT_FEE` | `"estimate-intent-fee"` |
+| `tx.proof.GET_INTENT` | `"get-intent"` |
+| `tx.proof.GET_DATA` | `"get-data"` |
+
+Each named member and constant compiles to the same script as its long form.
+
+**Paths** for `tx.proof.field(path)` and `tx.proof.has(path)` use dot-separated lowercase keys or canonical decimal indexes, such as `"cosigners_public_keys.0"`. Queries, wildcards, leading-zero indexes, and indexes at or above 1048576 are invalid:
 
 - for a quoted literal path, they are rejected at compile time;
 - for a path from any other `bytes` expression, such as a witness `path`, `field` and `has` fail the spend inside a proof.
@@ -236,10 +256,11 @@ While the operator checks a proof, such as one that registers for a batch, an Ar
 **Values.**
 
 - Present false, zero, and empty strings still count as present.
-- Integer fields use Script-number encoding: `bytes2int(tx.proof.field("expire_at"))`.
-- Require `tx.proof.field("type") == "register"` before relying on register-specific fields.
-- Missing context, null, missing fields, and non-integer numbers are misses: `field` fails the spend on a miss and `has` returns false.
-- Both use the emulator's result-size and compute limits.
+- An unset integer field in a proof message reads as a present `0`. On `tx.proof.expireAt`, `0` means no expiry, so `tx.proof.expireAt <= limit` accepts a proof that never expires. On `tx.proof.validAt`, `0` means no lower bound.
+- Integer fields read through `tx.proof.field(path)` use Script-number encoding, such as `bytes2int(tx.proof.field("onchain_output_indexes.0"))`.
+- Require `tx.proof.type == tx.proof.REGISTER` before relying on register-specific fields such as `tx.proof.validAt` or `tx.proof.hasOnchainOutputs`, since `hasOnchainOutputs` is false outside a proof and on other message types.
+- Missing context (outside a proof), `null`, missing fields, and non-integer numbers are misses: `field`, `type`, `expireAt`, and `validAt` fail the spend on a miss, while `has`, `present`, and `hasOnchainOutputs` return false. Because `null` reads as absent, an unset `onchain_output_indexes` or `cosigners_public_keys` array is a miss.
+- Reads through `tx.proof` are only available in Arkade Script functions and use the VM's result-size and compute limits.
 
 ## Continuation
 
@@ -285,7 +306,7 @@ function renew() {
 
 ```solidity
 require(checkTime(this.expiry - window));
-require(tx.proof.field("type") == "register");
+require(tx.proof.type == tx.proof.REGISTER);
 require(tx.proof.field("onchain_output_indexes") == "[]");
 require(this.tunnel(this.activeInputIndex - 1, policy, exceptions));
 ```

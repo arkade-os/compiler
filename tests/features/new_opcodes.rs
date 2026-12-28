@@ -34,6 +34,29 @@ fn arkade_script_opcodes_report_their_context_in_tapscript() {
         ),
         ("tx.proof.has(\"type\")", "tx.proof.has(...)"),
         ("!tx.proof.has(\"type\")", "tx.proof.has(...)"),
+        ("tx.proof.present", "tx.proof.present"),
+        ("!tx . proof . present", "tx.proof.present"),
+        ("tx.proof.type == \"register\"", "tx.proof.type"),
+        ("sha256(0x00) == tx.proof.type", "tx.proof.type"),
+        ("tx.proof.hasOnchainOutputs", "tx.proof.hasOnchainOutputs"),
+        ("tx.proof.expireAt > 0", "tx.proof.expireAt"),
+        ("after(tx.proof.validAt)", "tx.proof.validAt"),
+        ("tx.proof.REGISTER == \"register\"", "tx.proof.REGISTER"),
+        ("sha256(0x00) == tx.proof.REGISTER", "tx.proof.REGISTER"),
+        ("tx.proof.DELETE == \"delete\"", "tx.proof.DELETE"),
+        (
+            "tx.proof.GET_PENDING_TX == \"get-pending-tx\"",
+            "tx.proof.GET_PENDING_TX",
+        ),
+        (
+            "tx.proof.ESTIMATE_INTENT_FEE == \"estimate-intent-fee\"",
+            "tx.proof.ESTIMATE_INTENT_FEE",
+        ),
+        (
+            "tx.proof.GET_INTENT == \"get-intent\"",
+            "tx.proof.GET_INTENT",
+        ),
+        ("tx.proof.GET_DATA == \"get-data\"", "tx.proof.GET_DATA"),
     ] {
         let source =
             format!("contract C() {{ function spend() tapscript {{ require({expression}); }} }}");
@@ -329,6 +352,151 @@ fn proof_accessors_validate_arity_types_and_context() {
             "contract C() {{ function spend() tapscript {{ require({call}); }} }}"
         ))
         .is_err());
+    }
+}
+
+#[test]
+fn named_proof_members_and_constants_match_their_long_forms() {
+    let scripts = |body: &str| {
+        let source = format!("contract Proof() {{ function spend() {{ {body} }} }}");
+        [compile(&source), compile_unoptimized(&source)].map(|output| {
+            let output = output.unwrap_or_else(|e| panic!("{body}: {e}"));
+            arkade_asm_tokens(&output, "spend")
+        })
+    };
+
+    for (named, long) in [
+        (
+            "require(tx.proof.present);",
+            r#"require(tx.proof.has("type"));"#,
+        ),
+        (
+            "require(tx.proof.type == \"register\");",
+            r#"require(tx.proof.field("type") == "register");"#,
+        ),
+        (
+            "require(tx.proof.type.length > 0);",
+            r#"require(tx.proof.field("type").length > 0);"#,
+        ),
+        (
+            "require(!tx.proof.hasOnchainOutputs);",
+            r#"require(!tx.proof.has("onchain_output_indexes.0"));"#,
+        ),
+        (
+            "require(tx.proof.expireAt > 0);",
+            r#"require(bytes2int(tx.proof.field("expire_at")) > 0);"#,
+        ),
+        (
+            "require(tx . proof . validAt <= tx . proof . expireAt);",
+            r#"require(bytes2int(tx.proof.field("valid_at")) <= bytes2int(tx.proof.field("expire_at")));"#,
+        ),
+        (
+            "require(tx.proof.type == tx.proof.REGISTER);",
+            r#"require(tx.proof.field("type") == "register");"#,
+        ),
+        (
+            "require(tx.proof.type != tx.proof.DELETE);",
+            r#"require(tx.proof.field("type") != "delete");"#,
+        ),
+        (
+            "require(tx.proof.type == tx.proof.GET_PENDING_TX);",
+            r#"require(tx.proof.field("type") == "get-pending-tx");"#,
+        ),
+        (
+            "require(tx.proof.type == tx.proof.ESTIMATE_INTENT_FEE);",
+            r#"require(tx.proof.field("type") == "estimate-intent-fee");"#,
+        ),
+        (
+            "require(tx.proof.type == tx.proof.GET_INTENT);",
+            r#"require(tx.proof.field("type") == "get-intent");"#,
+        ),
+        (
+            "require(tx.proof.type == tx.proof.GET_DATA);",
+            r#"require(tx.proof.field("type") == "get-data");"#,
+        ),
+        (
+            "require(tx.proof.REGISTER.length == 8);",
+            r#"require("register".length == 8);"#,
+        ),
+    ] {
+        assert_eq!(scripts(named), scripts(long), "{named} vs {long}");
+    }
+
+    // `expireAt` and `validAt` keep `bytes2int`'s `OP_BIN2NUM`.
+    let times = scripts("require(tx.proof.expireAt >= tx.proof.validAt);");
+    assert_eq!(
+        times[0].iter().filter(|op| *op == "OP_BIN2NUM").count(),
+        2,
+        "{:?}",
+        times[0]
+    );
+
+    // Constants parse as byte literals, so they work in `const` declarations and comparisons.
+    let with_consts = compile(
+        r#"
+        contract Proof() {
+            const bytes REG = tx.proof.REGISTER;
+            const bytes DEL = tx.proof.DELETE;
+            const bytes PENDING = tx.proof.GET_PENDING_TX;
+            const bytes FEE = tx.proof.ESTIMATE_INTENT_FEE;
+            const bytes INTENT = tx.proof.GET_INTENT;
+            const bytes DATA = tx.proof.GET_DATA;
+            function spend() {
+                require(tx.proof.type == REG);
+                require(DEL != PENDING && FEE != INTENT && DATA != REG);
+            }
+        }
+    "#,
+    )
+    .unwrap();
+    let with_literals = compile(
+        r#"
+        contract Proof() {
+            const bytes REG = "register";
+            const bytes DEL = "delete";
+            const bytes PENDING = "get-pending-tx";
+            const bytes FEE = "estimate-intent-fee";
+            const bytes INTENT = "get-intent";
+            const bytes DATA = "get-data";
+            function spend() {
+                require(tx.proof.field("type") == REG);
+                require(DEL != PENDING && FEE != INTENT && DATA != REG);
+            }
+        }
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        arkade_asm_tokens(&with_consts, "spend"),
+        arkade_asm_tokens(&with_literals, "spend")
+    );
+
+    // Unknown `tx.proof` members fail at compile time.
+    for member in ["onchain_output_index", "register", "foo"] {
+        let source =
+            format!("contract C() {{ function spend() {{ require(tx.proof.{member}); }} }}");
+        let error = compile(&source).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("unknown member '{member}' of 'tx.proof'")),
+            "{member}: {error}"
+        );
+    }
+
+    // Calling a named property or constant as a method fails cleanly.
+    for call in [
+        "tx.proof.present()",
+        "tx.proof.type()",
+        "tx.proof.hasOnchainOutputs()",
+        "tx.proof.expireAt()",
+        "tx.proof.validAt()",
+        "tx.proof.REGISTER()",
+    ] {
+        let source = format!("contract C() {{ function spend() {{ require({call}); }} }}");
+        let error = compile(&source).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("'{call}' is not a value on its own")),
+            "{call}: {error}"
+        );
     }
 }
 

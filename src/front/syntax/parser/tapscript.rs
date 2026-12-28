@@ -6,7 +6,7 @@ use std::iter;
 use pest::iterators::Pair;
 
 use super::error::{ParseError, Result};
-use super::{expr, Rule};
+use super::{expr, introspection, Rule};
 use crate::diagnostics::Span;
 use crate::front::syntax::ast::{
     ExprKind, Expression, HashFn, NamedTapscript, TapCheck, TapKey, TapRequire, TimeUnit,
@@ -141,7 +141,7 @@ fn reject_misplaced_calls(expr: &Pair<Rule>) -> Result<(), Error> {
                 }
                 format!("{callee}(...)")
             }
-            Rule::primary_expr => match arkade_script_member(&part) {
+            Rule::primary_expr | Rule::named_binding => match arkade_script_member(&part) {
                 Some(name) => name,
                 None => continue,
             },
@@ -153,8 +153,8 @@ fn reject_misplaced_calls(expr: &Pair<Rule>) -> Result<(), Error> {
     Ok(())
 }
 
-/// The Arkade-Script-only member a `primary_expr` starts with: `this.expiry`, `this.tunnel(...)`,
-/// `tx.proof.field(...)` or `tx.proof.has(...)`.
+/// The Arkade-Script-only member a `primary_expr` or `named_binding` starts with: `this.expiry`,
+/// `this.tunnel(...)`, or a `tx.proof` member or constant.
 fn arkade_script_member(pair: &Pair<Rule>) -> Option<String> {
     let mut inner = pair.clone().into_inner();
     let mut name = inner
@@ -169,6 +169,13 @@ fn arkade_script_member(pair: &Pair<Rule>) -> Option<String> {
         match (name.as_str(), parts.next().is_some()) {
             ("tx.proof", false) => continue,
             ("this.expiry", false) => return Some(name),
+            (path, false)
+                if path
+                    .strip_prefix("tx.proof.")
+                    .is_some_and(introspection::is_proof_member) =>
+            {
+                return Some(name)
+            }
             ("this.tunnel" | "tx.proof.field" | "tx.proof.has", true) => {
                 return Some(format!("{name}(...)"))
             }

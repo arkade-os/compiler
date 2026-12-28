@@ -108,8 +108,12 @@ assert(as.test('as B }') && as.test('as B, C') && !as.test('assets') && !as.test
 assert.equal('Unused_lint-2)'.match(tokenizer.lints[1][0])[0], 'Unused_lint-2');
 assert.equal(complete('', null).find(item => item.label === 'checkMultisig').insertText, 'checkMultisig([${1:pubkeys}], [${2:sigs}])');
 assert.deepEqual(labels('tx.input.current.'), ['arkadeScriptHash', 'arkadeWitnessHash', 'outpoint', 'script', 'sequence', 'value', 'witnessVersion']);
+assert.deepEqual(labels('tx.proof.'), ['DELETE', 'ESTIMATE_INTENT_FEE', 'GET_DATA', 'GET_INTENT', 'GET_PENDING_TX', 'REGISTER', 'expireAt', 'field', 'has', 'hasOnchainOutputs', 'present', 'type', 'validAt']);
+assert.deepEqual(labels('tx.proof.type.'), ['length']);
+assert.deepEqual(labels('tx.proof.REGISTER.'), ['length']);
 
 const describe = context.window.arkadeDescribe;
+assert.equal(describe('tx.proof.', 'expireAt', null).declaration, 'int tx.proof.expireAt');
 assert.equal(describe('require(', 'sha256', null).declaration, 'function sha256(bytes data) bytes32');
 assert.equal(describe('tx.outputs[o].assets.', 'lookup', null).key, 'tx.inputs[].assets.lookup');
 assert.equal(describe('tx.assetGroups.', 'lookup', null).declaration, 'function tx.assetGroups.lookup(AssetId assetId) AssetGroup');

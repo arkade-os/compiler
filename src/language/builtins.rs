@@ -545,8 +545,9 @@ const SPECIAL_FORMS: &[SpecialForm] = &[
         ty: None,
         index: None,
         tapscript: false,
-        doc: "Fields of the message a proof signs, set only while the operator checks a proof, \
-              such as one that registers for a batch.",
+        doc: "Fields and message type constants of the message a proof signs; the field reads \
+              are set only while the operator checks a proof, such as one that registers for a \
+              batch.",
     },
     method(
         "tx.packet",
@@ -562,22 +563,86 @@ const SPECIAL_FORMS: &[SpecialForm] = &[
         "Whether this transaction carries an extension packet of packetType. A packetType outside \
          0 to 255 or a packet over 520 bytes fails the spend.",
     ),
+    property(
+        "tx.proof.present",
+        "bool",
+        "Whether the operator is checking a proof, the same as tx.proof.has(\"type\"). False \
+         outside a proof.",
+    ),
+    property(
+        "tx.proof.type",
+        "bytes",
+        "The proof message type, the same as tx.proof.field(\"type\"). Fails the spend outside a \
+         proof.",
+    ),
+    property(
+        "tx.proof.hasOnchainOutputs",
+        "bool",
+        "Whether the proof message lists any onchain output, the same as \
+         tx.proof.has(\"onchain_output_indexes.0\"). False outside a proof, on message types \
+         without onchain_output_indexes, or when the list is empty or null.",
+    ),
+    property(
+        "tx.proof.expireAt",
+        "int",
+        "Expiry timestamp of the proof message in seconds, the same as \
+         bytes2int(tx.proof.field(\"expire_at\")). 0 means no expiry, so expireAt <= limit \
+         accepts a proof that never expires. Fails the spend outside a proof.",
+    ),
+    property(
+        "tx.proof.validAt",
+        "int",
+        "Start timestamp of the proof message in seconds, the same as \
+         bytes2int(tx.proof.field(\"valid_at\")). 0 means no lower bound. Present on register and \
+         estimate-intent-fee messages; fails the spend outside a proof or when absent.",
+    ),
+    property(
+        "tx.proof.REGISTER",
+        "bytes",
+        "Proof message type \"register\"; a constant bytes value.",
+    ),
+    property(
+        "tx.proof.DELETE",
+        "bytes",
+        "Proof message type \"delete\"; a constant bytes value.",
+    ),
+    property(
+        "tx.proof.GET_PENDING_TX",
+        "bytes",
+        "Proof message type \"get-pending-tx\"; a constant bytes value.",
+    ),
+    property(
+        "tx.proof.ESTIMATE_INTENT_FEE",
+        "bytes",
+        "Proof message type \"estimate-intent-fee\"; a constant bytes value.",
+    ),
+    property(
+        "tx.proof.GET_INTENT",
+        "bytes",
+        "Proof message type \"get-intent\"; a constant bytes value.",
+    ),
+    property(
+        "tx.proof.GET_DATA",
+        "bytes",
+        "Proof message type \"get-data\"; a constant bytes value.",
+    ),
     method(
         "tx.proof.field",
         &["bytes path"],
         "bytes",
         "The proof message field at a dot-separated path of lowercase keys and indexes such as \
-         \"cosigners.0\": a string's bytes, an integer as a Script number, true as 0x01, false as \
-         empty, an object or array as JSON. Fails the spend outside a proof, and inside \
-         one when the path is malformed or the field is missing, null, fractional or over 520 \
-         bytes.",
+         \"cosigners_public_keys.0\": a string's bytes, an integer as a Script number, true as \
+         0x01, false as empty, an object or array as JSON. Fails the spend outside a proof, and \
+         inside one when the path is malformed or the field is missing, null, fractional or over \
+         520 bytes.",
     ),
     method(
         "tx.proof.has",
         &["bytes path"],
         "bool",
-        "Whether tx.proof.field(path) has a value; false outside a proof. Inside one, a \
-         malformed path or a value over 520 bytes fails the spend.",
+        "Whether tx.proof.field(path) has a value; false outside a proof or when the field is \
+         missing or null. Inside a proof, a malformed path or a value over 520 bytes fails the \
+         spend.",
     ),
     property(
         "tx.inputs[].assets",

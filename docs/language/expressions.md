@@ -83,7 +83,9 @@ Each value read fails the spend when the value is absent. Its presence test repo
 | `controlAssetId` | `hasControl` |
 | `tx.packet(type)` | `tx.packet.has(type)` |
 | `tx.inputs[i].packet(type)` | `tx.inputs[i].packet.has(type)` |
-| `tx.proof.field(path)` | `tx.proof.has(path)` |
+| `tx.proof.type`, `tx.proof.expireAt` | `tx.proof.present` |
+| `tx.proof.validAt` | `tx.proof.has("valid_at")` |
+| `tx.proof.field(path)` | `tx.proof.has(path)` (and `tx.proof.hasOnchainOutputs` for `"onchain_output_indexes.0"`) |
 
 ### Outside the builtins
 
