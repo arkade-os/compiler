@@ -459,7 +459,7 @@ require(checkMultisig([operator, tweak(insurer, claim)], [operatorSig, insurerSi
     let claim = |leaves: &str| {
         let src = format!(
             r#"
-pragma arkade ^0.3.0;
+pragma arkade ^0.4.0;
 contract Demo(pubkey insurer) {{
   function claim() {{ require(tx.input.current.value >= 1, "funded"); }}{leaves}
 }}
@@ -525,7 +525,7 @@ contract Demo(pubkey insurer) {{
 #[test]
 fn an_author_leaf_replaces_the_default_and_a_csv_tweak_joins_it() {
     let src = r#"
-pragma arkade ^0.3.0;
+pragma arkade ^0.4.0;
 contract Demo(pubkey insurer) {
   function claim() {
 require(tx.input.current.value >= 1, "funded");
@@ -565,7 +565,7 @@ require(checkSig(insurerSig, tweak(insurer, claim)));
 #[test]
 fn constructor_tweak_rejects_an_unknown_base_or_function() {
     let unknown_base = r#"
-pragma arkade ^0.3.0;
+pragma arkade ^0.4.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function race(signature ownerSig, signature insurerSig) tapscript {
@@ -574,7 +574,7 @@ require(checkMultisig([operator, tweak(owner, claim)], [ownerSig, insurerSig]));
 }
 "#;
     let no_emulator_role = r#"
-pragma arkade ^0.3.0;
+pragma arkade ^0.4.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function race(signature operatorSig, signature emulatorSig) tapscript {
@@ -583,7 +583,7 @@ require(checkMultisig([operator, tweak(emulator, claim)], [operatorSig, emulator
 }
 "#;
     let missing_fn = r#"
-pragma arkade ^0.3.0;
+pragma arkade ^0.4.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function race(signature operatorSig, signature insurerSig) tapscript {
@@ -592,7 +592,7 @@ require(checkMultisig([operator, tweak(insurer, missing)], [operatorSig, insurer
 }
 "#;
     let tapscript_fn = r#"
-pragma arkade ^0.3.0;
+pragma arkade ^0.4.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function late(signature insurerSig) tapscript {
@@ -602,7 +602,7 @@ require(checkSig(insurerSig, tweak(insurer, late)));
 }
 "#;
     let two_funcs = r#"
-pragma arkade ^0.3.0;
+pragma arkade ^0.4.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function refund() { require(tx.input.current.value >= 1, "funded"); }
@@ -630,7 +630,7 @@ require(checkMultisig([tweak(insurer, claim), tweak(insurer, refund)], [aSig, bS
 #[test]
 fn a_tapscript_may_tweak_keys_to_only_one_function() {
     let two_keys = r#"
-pragma arkade ^0.3.0;
+pragma arkade ^0.4.0;
 contract Demo(pubkey insurer, pubkey backup) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function refund() { require(tx.input.current.value >= 1, "funded"); }
@@ -641,7 +641,7 @@ require(checkMultisig([tweak(insurer, claim), tweak(backup, refund)], [aSig, bSi
 }
 "#;
     let operator_and_constructor = r#"
-pragma arkade ^0.3.0;
+pragma arkade ^0.4.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function refund() { require(tx.input.current.value >= 1, "funded"); }
@@ -652,7 +652,7 @@ require(checkMultisig([tweak(operator, claim), tweak(insurer, refund)], [operato
 }
 "#;
     let name_matched = r#"
-pragma arkade ^0.3.0;
+pragma arkade ^0.4.0;
 contract Demo(pubkey insurer) {
   function claim() { require(tx.input.current.value >= 1, "funded"); }
   function refund() { require(tx.input.current.value >= 1, "funded"); }

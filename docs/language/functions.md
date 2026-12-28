@@ -4,6 +4,7 @@
 
 ```solidity
 function name(<params>) { ... }                // Arkade Script function: an Arkade transaction entrypoint
+batchable function name(<params>) { ... }      // Arkade Script function that also runs in a proof
 private function name(<params>) { ... }        // Void helper
 private function name(<params>) bool { ... }   // Helper with a typed result
 static function name(<params>) int { ... }     // Helper without access to constructor state
@@ -19,7 +20,7 @@ test function name(<params>) { ... }           // Unit test, compiled only with 
 
 Public functions define entrypoints:
 
-- **Arkade Script functions** have no modifier and define transaction entrypoints.
+- **Arkade Script functions** have no modifier, or only `batchable`, `virtual` or `override`, and define transaction entrypoints.
 - **Tapscript functions** define L1 leaves; see [Tapscript functions](tapscript.md).
 
 Private and static functions are [helpers](#helpers); a private function is also spent through any [tapscript that tweaks a key to it](#private-functions-with-a-spend-group). Functions can be declared in any order; call graphs must be acyclic.
@@ -54,6 +55,30 @@ function claim(bytes32 preimage, signature operatorSig) tapscript {
 - It cannot declare a return type or use `return`.
 - It can still be called, and the calls inline as usual.
 - Static functions cannot be tweaked to.
+
+## Proofs and `batchable`
+
+The operator runs an Arkade Script to cosign an Arkade transaction, and also to check a proof: a signed message about virtual outputs, such as one that registers them for a batch. A script written for a transaction can be unsafe in a proof, so by default every Arkade Script rejects one. The compiler starts the script of each spend group with the check that this statement makes, so do not write it yourself:
+
+```solidity
+require(!tx.proof.has("type"));
+```
+
+Mark a function `batchable` to leave the check out. It then runs in a proof as well as for a transaction:
+
+```solidity
+batchable function spend(signature userSig) {
+    require(checkSig(userSig, user));
+}
+```
+
+- **When to mark one.** Mark a function that is safe in a proof: one that checks a transaction signature of whoever may move the output, or one that checks the proof itself, as [`requireRenewal()`](builtins.md#renewal) does. A contract with no path that accepts a proof cannot renew its virtual output before it expires, and the compiler does not report that.
+- **Every proof type.** A `batchable` function accepts every type of proof, not only `register`. One that checks no signature must require `tx.proof.field("type") == "register"`, as `requireRenewal()` does.
+- **Reading the proof.** A function with its own Arkade Script that reads `tx.proof` or calls `requireRenewal()`, itself or in a helper, library function or `super` call it reaches, must be `batchable`. The helper needs no marker.
+- **Private functions.** A private function that a tapscript tweaks a key to has the check too, unless it is `batchable`. Calls inline a body without it.
+- **Syntax.** `batchable` comes first in a declaration, as in `batchable virtual private function f()`. It is an error where it can have no effect: on a tapscript, library, static or `test` function, on a function that returns a value, and on a private function that no tapscript of its contract tweaks a key to, unless that function is `virtual` or an `override`.
+
+The check takes 9 bytes and does not count as the `require` every path needs. It comes first under `--no-optimize`; the optimizer may move it among the function's own checks. It relies on every proof message having a `type`, which the operator's parser ensures, because a script sees a field missing from a proof the same way as no proof at all.
 
 ## Every path must `require`
 

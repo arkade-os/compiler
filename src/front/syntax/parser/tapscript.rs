@@ -23,6 +23,10 @@ pub(crate) fn function_pair_is_tapscript(pair: &Pair<Rule>) -> bool {
 pub(crate) fn parse_named_tapscript(pair: Pair<Rule>) -> Result<NamedTapscript, Error> {
     let declaration = pair.as_span().into();
     let mut inner = pair.into_inner().peekable();
+    if let Some(keyword) = inner.next_if(|p| p.as_rule() == Rule::batchable_keyword) {
+        let modifier = keyword.as_str().to_string();
+        return Err(ParseError::TapscriptModifier { modifier }.into());
+    }
     let is_virtual = inner
         .next_if(|p| p.as_rule() == Rule::virtual_keyword)
         .is_some();
@@ -31,8 +35,8 @@ pub(crate) fn parse_named_tapscript(pair: Pair<Rule>) -> Result<NamedTapscript, 
         .is_some();
     let override_list = super::parse_override_list(&mut inner);
     if let Some(visibility) = inner.next_if(|p| p.as_rule() == Rule::function_visibility) {
-        let visibility = visibility.as_str().to_string();
-        return Err(ParseError::TapscriptVisibility { visibility }.into());
+        let modifier = visibility.as_str().to_string();
+        return Err(ParseError::TapscriptModifier { modifier }.into());
     }
     let name = inner.next().ok_or(ParseError::Missing {
         part: "tapscript name",

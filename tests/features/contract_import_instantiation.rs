@@ -232,7 +232,7 @@ contract RecursiveVtxo(pubkey ownerPk, int exit) {
         "OP_VERIFY",
     ];
     assert_eq!(
-        arkade_asm_tokens(&result, "send"),
+        common::after_guard(&arkade_asm_tokens(&result, "send")),
         expected_arkade,
         "Unexpected Arkade Script ASM"
     );
@@ -355,7 +355,7 @@ contract ZeroArgUser(pubkey ownerPk) {
         "Expected <CONTRACT:RandomNum()> placeholder in {spend_asm:?}"
     );
     // The canonical copy `codeHash` hashes keeps them too, naming the child by its `codeHash`.
-    let canonical = r#"{"formatVersion":1,"contractName":"","constructorInputs":[{"name":"$0","type":"pubkey"}],"functions":[{"name":"$0","arkade":{"inputs":[],"asm":["OP_0","OP_INSPECTOUTPUTSCRIPTPUBKEY","OP_1","OP_ROLL","<CONTRACT:CHILD()>","OP_EQUAL","OP_1","OP_ROLL","OP_1","OP_NUMEQUAL","OP_1","OP_ROLL","OP_VERIFY"]},"leaves":[{"name":"$0","witness":[{"name":"$0","type":"signature","encoding":"schnorr-64","injected":true}],"asm":["<OPERATOR_KEY:$0>","OP_CHECKSIG"]}]}]}"#
+    let canonical = r#"{"formatVersion":1,"contractName":"","constructorInputs":[{"name":"$0","type":"pubkey"}],"functions":[{"name":"$0","arkade":{"inputs":[],"asm":["0x74797065","OP_INSPECTINTENTMESSAGE","OP_NOT","OP_VERIFY","OP_DROP","OP_0","OP_INSPECTOUTPUTSCRIPTPUBKEY","OP_1","OP_ROLL","<CONTRACT:CHILD()>","OP_EQUAL","OP_1","OP_ROLL","OP_1","OP_NUMEQUAL","OP_1","OP_ROLL","OP_VERIFY"]},"leaves":[{"name":"$0","witness":[{"name":"$0","type":"signature","encoding":"schnorr-64","injected":true}],"asm":["<OPERATOR_KEY:$0>","OP_CHECKSIG"]}]}]}"#
         .replace("CHILD", &result.contracts["RandomNum"]);
     use sha2::Digest;
     let digest = sha2::Sha256::digest(canonical);
@@ -716,7 +716,7 @@ fn test_instantiation_loops_are_rejected() {
 
 const GRAND: &str = "contract {Grand}(pubkey {k}) {\n  function {go}(signature {s}) { require(checkSig({s}, {k})); }\n}\n";
 const CHILD: &str = "import \"grand.ark\";\ncontract {Child}(pubkey {owner}) {\n  function {go}(signature {s}) {\n    require(tx.outputs[0].script == new {Grand}({owner}));\n    require(checkSig({s}, {owner}));\n  }\n}\n";
-const MAIN: &str = "pragma arkade ^0.3.0;\nimport \"child.ark\";\nstruct {Policy} { int {maximum}; }\ncontract {Main}(pubkey {user}, pubkey {insurer}, {Policy} {p}, pubkey[2] {keys}) {\n  function {claim}(signature {sig}, {Policy} {q}) {\n    require(tx.input.current.value >= {p}.{maximum});\n    require(tx.input.current.value >= {q}.{maximum});\n    require(tx.outputs[0].script == new {Child}({user}));\n    require(checkSig({sig}, {keys}[1]));\n  }\n  function {late}(signature {insurerSig}) tapscript {\n    require(older(blocks(10)));\n    require(checkSig({insurerSig}, tweak({insurer}, {claim})));\n  }\n}\n";
+const MAIN: &str = "pragma arkade ^0.4.0;\nimport \"child.ark\";\nstruct {Policy} { int {maximum}; }\ncontract {Main}(pubkey {user}, pubkey {insurer}, {Policy} {p}, pubkey[2] {keys}) {\n  function {claim}(signature {sig}, {Policy} {q}) {\n    require(tx.input.current.value >= {p}.{maximum});\n    require(tx.input.current.value >= {q}.{maximum});\n    require(tx.outputs[0].script == new {Child}({user}));\n    require(checkSig({sig}, {keys}[1]));\n  }\n  function {late}(signature {insurerSig}) tapscript {\n    require(older(blocks(10)));\n    require(checkSig({insurerSig}, tweak({insurer}, {claim})));\n  }\n}\n";
 
 const ORIGINAL: &[(&str, &str)] = &[
     ("Grand", "Grand"),

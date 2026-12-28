@@ -14,7 +14,7 @@ This artifact is `examples/htlc` compiled, with `"..."` marking omitted values:
       "name": "claim",
       "arkade": {
         "inputs": [],
-        "asm": ["OP_PUSHCURRENTINPUTINDEX", "OP_INSPECTOUTPUTSCRIPTPUBKEY", "OP_SWAP", "<CONTRACT:SingleSig(<receiver>)>", "..."]
+        "asm": ["0x74797065", "OP_INSPECTINTENTMESSAGE", "OP_NOT", "OP_VERIFY", "OP_DROP", "OP_PUSHCURRENTINPUTINDEX", "..."]
       },
       "leaves": [
         {
@@ -87,7 +87,7 @@ A contract compiled on its own has the `codeHash` that an artifact instantiating
 
   Reject the artifact instead when this renaming is not one-to-one, since an artifact that names two constructor inputs alike could otherwise share the `codeHash` of one that binds its arguments differently. The names of constructor inputs, structs, struct fields and spend groups must be identifiers (a letter, then letters, digits or underscores), no two alike among the constructor inputs, the structs, one struct's fields or the spend groups, no constructor input may be named `OPERATOR_KEY` or `OPERATOR_EXIT_DELAY`, and no struct may be named like a builtin type. Every name a placeholder uses, other than in `<OPERATOR_KEY>` and `<OPERATOR_EXIT_DELAY>`, must resolve to a constructor input path, a spend group or a `contracts` entry.
 
-  Then take the SHA-256 of the compact JSON, without whitespace, of the copy's fields from `formatVersion` through `contracts` in serialized order, prefixed with `sha256:`, and compare that with `contracts.Name`. For `contract SingleSig(pubkey user) { function spend(signature userSig) { require(checkSig(userSig, user)); } }`, the hashed JSON is the following, and its `codeHash` is `sha256:b7c92bb98913e4a6fb8a57a76cfca211bd23581b383fa0b175b22bd8d4b9b485`:
+  Then take the SHA-256 of the compact JSON, without whitespace, of the copy's fields from `formatVersion` through `contracts` in serialized order, prefixed with `sha256:`, and compare that with `contracts.Name`. For `contract SingleSig(pubkey user) { batchable function spend(signature userSig) { require(checkSig(userSig, user)); } }`, the hashed JSON is the following, and its `codeHash` is `sha256:b7c92bb98913e4a6fb8a57a76cfca211bd23581b383fa0b175b22bd8d4b9b485`:
 
   ```json
   {"formatVersion":1,"contractName":"","constructorInputs":[{"name":"$0","type":"pubkey"}],"functions":[{"name":"$0","arkade":{"inputs":[{"name":"$0","type":"signature"}],"asm":["<$0>","OP_CHECKSIG"]},"leaves":[{"name":"$0","witness":[{"name":"$0","type":"signature","encoding":"schnorr-64","injected":true}],"asm":["<OPERATOR_KEY:$0>","OP_CHECKSIG"]}]}]}
@@ -144,7 +144,7 @@ Warnings are not serialized into artifacts. They remain available on the Rust co
   "artifactFingerprint": "sha256:...",
   "formatVersion": 1,
   "functions": {
-    "claim": { "sourceMap": [{ "asm": [0, 5], "start": [11, 5], "end": [11, 56] }] }
+    "claim": { "sourceMap": [{ "asm": [5, 12], "start": [13, 5], "end": [13, 82] }] }
   }
 }
 ```
@@ -152,7 +152,7 @@ Warnings are not serialized into artifacts. They remain available on the Rust co
 - `artifactFingerprint` links the file to its artifact.
 - `functions` is keyed by spend group name and lists only groups with an Arkade Script.
 - Each `sourceMap` entry gives a run of `arkade.asm` tokens and the entry-file statement it comes from, as `{ asm: [from, to), start: [line, column], end: [line, column], message? }`. Positions are 1-based with columns in UTF-16 code units, and `message` is a `require`'s message.
-- Code inlined from an imported or inherited helper maps to its call. A function or tapscript a contract inherits from an abstract contract is in another file and is not mapped. The prologue's input checks and the final stack cleanup are not mapped.
+- Code inlined from an imported or inherited helper maps to its call. A function or tapscript a contract inherits from an abstract contract is in another file and is not mapped. The [proof check](language/functions.md#proofs-and-batchable), the prologue's input checks and the final stack cleanup are not mapped.
 - Positions point into the artifact's `source` bundle; the debug file holds no copy of the source.
 
 ## Arkade Script stack ABI

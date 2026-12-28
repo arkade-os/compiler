@@ -185,7 +185,7 @@ contract Streaming() {
 		wantErr       string
 	}{
 		{"resumed digest", ctx.Bytes(), digest[:], ""},
-		{"wrong digest", ctx.Bytes(), make([]byte, 32), "false stack entry"},
+		{"wrong digest", ctx.Bytes(), make([]byte, 32), "OP_EQUALVERIFY failed"},
 		{"short digest", ctx.Bytes(), digest[:31], "OP_EQUALVERIFY failed"},
 		{"malformed context", []byte("garbage"), digest[:], "invalid hash state"},
 		{"corrupted state", corrupted, digest[:], "failed to load hash state"},

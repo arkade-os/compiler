@@ -3,7 +3,7 @@
 //! opcode ABI handling, and fatal operand validation.
 
 use crate::common;
-use crate::common::compile_unoptimized as compile;
+use crate::common::{compile_unoptimized as compile, PROOF_GUARD};
 
 /// Return the Arkade Script ASM for `func` in the compiled output of `src`.
 fn arkade_asm(src: &str, func: &str) -> String {
@@ -65,11 +65,11 @@ fn a_required_group_lookup_checks_only_that_the_group_exists() {
     for (body, expected) in [
         (
             "require(tx.assetGroups.lookup(fooId)); require(checkSig(sig, pk));",
-            format!("{lookup} OP_VERIFY OP_DROP <pk> OP_CHECKSIG"),
+            format!("{PROOF_GUARD} {lookup} OP_VERIFY OP_DROP <pk> OP_CHECKSIG"),
         ),
         (
             "require(checkSig(sig, pk)); require(tx.assetGroups.lookup(fooId));",
-            format!("<pk> OP_CHECKSIG OP_VERIFY {lookup} OP_NIP"),
+            format!("{PROOF_GUARD} <pk> OP_CHECKSIG OP_VERIFY {lookup} OP_NIP"),
         ),
     ] {
         let src = format!(

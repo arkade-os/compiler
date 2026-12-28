@@ -57,9 +57,10 @@ test contract VaultTest() is Vault(5, 3) {
 }
 ```
 
-- `test function name(<params>) { ... }` declares a test. It has no return type, is not `tapscript`, `private`, `static`, `virtual` or `override`, and cannot be called. A tapscript cannot tweak a key to it, and it cannot take the name of a member its contract inherits, which it would replace.
+- `test function name(<params>) { ... }` declares a test. It has no return type, is not `tapscript`, `batchable`, `private`, `static`, `virtual` or `override`, and cannot be called. A tapscript cannot tweak a key to it, and it cannot take the name of a member its contract inherits, which it would replace.
 - A contract that is not abstract, a library and a test contract may hold tests. A test in an abstract contract is an error: test it from a test contract that extends it.
 - A test follows the rules of an Arkade Script function: types, a `require` on every path, no `return`, the 10,000-iteration unroll limit, and the [lints](../lints.md).
+- A test may read `tx.proof`, since its script has no [proof check](functions.md#proofs-and-batchable). The contract's spend groups in the test artifact have it.
 - `test` is a keyword only before `function` or `contract` at the start of a declaration, so an existing name such as `function test()` stays valid.
 - By convention, a test contract's file is named `<name>.t.ark`.
 

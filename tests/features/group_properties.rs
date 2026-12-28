@@ -564,7 +564,11 @@ fn inline_group_properties_emit_their_opcode() {
                 "OP_0 OP_INSPECTASSETGROUPSUM OP_SUB",
             ],
         ),
-        ("hasControl", &["OP_INSPECTASSETGROUPCTRL", "OP_NIP OP_NIP"]),
+        // The presence flag is on top of the control id's txid and gidx.
+        (
+            "hasControl",
+            &["OP_INSPECTASSETGROUPCTRL OP_DUP OP_NUMEQUAL"],
+        ),
         ("controlAssetId", &["OP_INSPECTASSETGROUPCTRL OP_VERIFY"]),
         ("metadataHash", &["OP_INSPECTASSETGROUPMETADATAHASH"]),
         ("assetId", &["OP_INSPECTASSETGROUPASSETID"]),

@@ -1,3 +1,4 @@
+use crate::common::after_guard;
 use arkade_compiler::artifact::Cost;
 use arkade_compiler::compile;
 use std::fs;
@@ -152,8 +153,7 @@ fn early_return_leaves_no_guard_and_counts_what_follows() {
     let script = output.functions[0].arkade.as_ref().unwrap();
     // What follows an `if` whose arm returns lowers into its other arm, so no flag guards it.
     assert!(
-        !script
-            .asm
+        !after_guard(&script.asm)
             .iter()
             .any(|token| token == "OP_NOT" || token == "OP_NOTIF"),
         "{:?}",

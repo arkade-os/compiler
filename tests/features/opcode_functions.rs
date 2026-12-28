@@ -231,7 +231,7 @@ fn test_digest() {
     let output = compile(code).expect("compile digest");
     let asm = common::arkade_asm_tokens(&output, "hash");
     assert!(
-        asm.starts_with(&["<hashType>".to_string(), OP_DIGEST.to_string()]),
+        common::after_guard(&asm).starts_with(&["<hashType>".to_string(), OP_DIGEST.to_string()]),
         "Expected ordered {OP_DIGEST} operand reads in ASM: {asm:?}"
     );
 }
@@ -976,17 +976,16 @@ fn unary_negation_in_loops_and_conditions() {
         "{:?}",
         output.warnings
     );
-    let asm = common::arkade_asm(&output, "spend");
+    let tokens = common::arkade_asm_tokens(&output, "spend");
+    let tokens = common::after_guard(&tokens);
+    let asm = tokens.join(" ");
     for index in 0..2 {
         assert!(
             asm.contains(&format!("OP_{index} OP_1 OP_ADD OP_NEGATE OP_4 OP_NUM2BIN")),
             "{asm}"
         );
     }
-    assert_eq!(
-        common::opcode_count_in_arkade(&output, "spend", "OP_NOT"),
-        6
-    );
+    assert_eq!(tokens.iter().filter(|op| *op == "OP_NOT").count(), 6);
     assert!(!asm.contains("<flag>") && !asm.contains("<i>"), "{asm}");
 }
 
@@ -1155,8 +1154,9 @@ fn logical_negation_preserves_nested_expressions() {
     "#,
     )
     .expect("nested logical operands compile");
-    let [warning] = output.warnings.as_slice() else {
-        panic!("{:?}", output.warnings);
+    let warnings = common::feature_warnings(&output);
+    let [warning] = warnings.as_slice() else {
+        panic!("{warnings:?}");
     };
     assert!(warning.contains("checkSig fails the spend on an invalid non-empty signature"));
     let asm = common::arkade_asm_tokens(&output, "spend");
@@ -1491,7 +1491,7 @@ contract C(pubkey first, pubkey second) {
     // This models this contract's stack operations; extend it if its emitted opcodes change.
     let mut stack = vec!["b".to_string(), "a".to_string()];
     let mut checks = 0;
-    for token in arkade_asm_tokens(&output, "spend") {
+    for token in common::after_guard(&arkade_asm_tokens(&output, "spend")) {
         match token.as_str() {
             "OP_PICK" | "OP_ROLL" => {
                 let depth = stack.pop().unwrap().parse::<usize>().unwrap();
@@ -1559,7 +1559,7 @@ fn merkle_root_pushes_operands_in_vm_order() {
     .expect("merkleRoot compiles");
     let asm = common::arkade_asm_tokens(&output, "spend");
     assert_eq!(
-        asm,
+        common::after_guard(&asm),
         "0x6c656166 0x6272616e6368 OP_3 OP_ROLL OP_3 OP_ROLL OP_MERKLEBRANCHROOT <root> OP_EQUAL"
             .split_whitespace()
             .collect::<Vec<_>>()

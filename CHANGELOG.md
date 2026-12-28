@@ -2,6 +2,29 @@
 
 All notable changes to the Arkade Compiler are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `arkade-compiler` and `@arkade-os/compiler` share one version.
 
+## [0.4.0] - Unreleased
+
+An Arkade Script now rejects a proof, such as one that registers for a batch, unless its function is marked `batchable` (#404).
+
+**Upgrading from 0.3.x**
+
+Keep the original artifacts for deployed contracts. Recompiling adds 9 bytes to the Arkade Script of every function not marked `batchable`, which changes the operator-key tweak, Taproot address, `codeHash` and any parent contract's pin. For new deployments, update version pragmas to `pragma arkade ^0.4.0;` and mark `batchable`:
+
+- each function that reads `tx.proof` or calls `requireRenewal()`, which is an error without the marker;
+- each function a user spends through to join a batch and that is safe in a proof, such as one that checks the owner's signature. The compiler does not report a function you leave unmarked, and a contract with none that accepts a proof may have no way to renew its virtual output before it expires, so check each contract.
+
+Delete a hand-written `require(!tx.proof.has("type"))` from a function you do not mark: it reads `tx.proof`, and the compiler makes that check now.
+
+**What's new**
+
+- `batchable function name(...)` marks a function whose Arkade Script accepts a proof as well as a transaction. An `override` has the marker exactly when what it overrides does. `batchable` is an error where it has no effect, such as on a tapscript or library function, and remains a valid name. See [docs/language/functions.md](docs/language/functions.md#proofs-and-batchable).
+
+**Breaking**
+
+- The Arkade Script of each function not marked `batchable`, and of each such private function a tapscript tweaks a key to, makes the check of `require(!tx.proof.has("type"));`. A renewal or other spend that relied on an unmarked function accepting a proof fails.
+- Reading `tx.proof` or calling `requireRenewal()` in a function with its own Arkade Script, itself or in what it calls, is an error unless the function is `batchable`.
+- The Rust AST's `ast::Function` has an `is_batchable` field.
+
 ## [0.3.1] - 2026-12-23
 
 - An `override` function, `virtual override` included, can call the body it overrides with `super.name(args...)`, where `name` is its own name, as a statement or, when that body returns a value, in an expression. The call runs that body even where a contract extending this one overrides the function again, bypassing virtual dispatch. `super` is an error outside an `override` function, with another function's name, when the overridden base provides no body, such as a bodyless `virtual` declaration, and when `override(A, B)` overrides bodies from more than one base. `symbolAt` resolves `super` to that base and `name` to the body it calls. A contract that calls `super` needs `pragma arkade ^0.3.1;`, since 0.3.0 rejects the call. See [docs/language/modules.md](docs/language/modules.md#declaring-and-overriding).
@@ -131,6 +154,7 @@ The first stable release of Arkade Language and its toolchain.
 - Diagnostics report tapscript-only and Arkade Script-only calls by context (#258) and unknown `tx` and `this` members in validation (#268), and validator errors on parameters, tapscript inputs, structs and empty contracts carry source locations (#280).
 - The script size check and `--report` count wide integer literals and one-byte data pushes at their assembled size (#296), and `--report` aligns its counts to the longest cost name (#300).
 
+[0.4.0]: https://github.com/arkade-os/compiler/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/arkade-os/compiler/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/arkade-os/compiler/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/arkade-os/compiler/compare/v0.1.1...v0.2.0

@@ -1,4 +1,4 @@
-pragma arkade ^0.3.0;
+pragma arkade ^0.4.0;
 
 // Controlled Mint Contract
 // Demonstrates asset group introspection primitives
@@ -30,8 +30,9 @@ contract ControlledMint(
     require(checkSig(issuerSig, issuerPk), "bad sig");
   }
 
-  // Burn: delta < 0, no control asset needed
-  function burn(int amount, signature issuerSig) {
+  // Burn: delta < 0, no control asset needed. Burning 0 renews the output, in a batch
+  // that moves some of the token.
+  batchable function burn(int amount, signature issuerSig) {
     let tokenGroup = tx.assetGroups.lookup(tokenAssetId);
     require(tokenGroup.sumInputs >= tokenGroup.sumOutputs + amount, "burn short");
     require(checkSig(issuerSig, issuerPk), "bad sig");

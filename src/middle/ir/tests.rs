@@ -4,6 +4,7 @@ use std::path::Path;
 use super::*;
 use crate::back::arkade_script;
 use crate::front::program::{Program, SourceFile};
+use crate::front::syntax::ast::Contract;
 use crate::front::syntax::parser;
 use crate::middle::lowering;
 use crate::pipeline;
@@ -284,16 +285,51 @@ fn lowered(source: &str) -> String {
     parse(source).print()
 }
 
+/// The IR of `source`, whose functions lower as `batchable`, so the IR here is their bodies' alone.
 fn parse(source: &str) -> Module {
+    let mut ast = parser::parse(source).expect("source parses");
+    ast.functions.iter_mut().for_each(|f| f.is_batchable = true);
+    parse_ast(ast)
+}
+
+fn parse_ast(ast: Contract) -> Module {
     let mut program = Program::default();
     let file = program.add(&SourceFile {
         path: "main.ark".to_string(),
-        ast: parser::parse(source).expect("source parses"),
+        ast,
         imports: Vec::new(),
     });
     let module = lowering::lower(&program, file).expect("lowers");
     module.verify(false).expect("verifies");
     module
+}
+
+#[test]
+fn a_function_with_its_own_script_rejects_a_proof_first_unless_batchable() {
+    let source = "contract C() {
+        batchable function both(int a) { pay(a); }
+        function spend(int a) { pay(a); }
+        private function pay(int a) { require(a < 5); }
+        function leaf(signature operatorSig) tapscript {
+            require(checkSig(operatorSig, tweak(operator, pay)));
+        }
+    }";
+    let body = |a: &str, five: &str, ok: &str| {
+        format!("  {five}: int = const 5\n  {ok}: bool = OP_LESSTHAN {a}, {five}\n  OP_VERIFY {ok}\n  yield\n}}\n")
+    };
+    let guarded = |name: &str| {
+        format!(
+            "fn {name}(v0: int) -> () {{\n  v1: bytes = const 0x74797065\n  v2: bytes, v3: bool = \
+             OP_INSPECTINTENTMESSAGE v1\n  v4: bool = OP_NOT v3\n  OP_VERIFY v4\n{}",
+            body("v0", "v5", "v6")
+        )
+    };
+    let batchable = format!("fn both(v0: int) -> () {{\n{}", body("v0", "v1", "v2"));
+    let module = parse_ast(parser::parse(source).expect("source parses"));
+    assert_eq!(
+        module.inline().print(),
+        [batchable, guarded("spend"), guarded("pay")].join("\n")
+    );
 }
 
 #[test]

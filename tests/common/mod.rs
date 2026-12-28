@@ -136,6 +136,26 @@ pub fn user_signatures(out: &ContractJson, group_name: &str) -> Vec<String> {
         .collect()
 }
 
+/// The check that starts the Arkade Script of a function not marked `batchable`.
+pub const PROOF_GUARD: &str = "0x74797065 OP_INSPECTINTENTMESSAGE OP_NOT OP_VERIFY OP_DROP";
+
+/// What follows the guard `asm` must start with.
+pub fn after_guard(asm: &[String]) -> &[String] {
+    let (guard, rest) = asm.split_at(5);
+    assert_eq!(guard.join(" "), PROOF_GUARD, "{asm:?}");
+    rest
+}
+
+/// `asm` with the guard's lookup replaced by what it leaves outside a proof, for tests that run a
+/// script.
+pub fn outside_a_proof(asm: &[String]) -> Vec<String> {
+    asm.join(" ")
+        .replace("0x74797065 OP_INSPECTINTENTMESSAGE", "OP_0 OP_0")
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
+}
+
 /// Whether `lint` judges a function's authorization or outputs; the toy contracts of tests for
 /// other features have neither, so those tests leave such lints out.
 pub fn is_security_lint(lint: Lint) -> bool {

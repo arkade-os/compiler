@@ -784,6 +784,8 @@ fn parse_function(pair: Pair<Rule>, is_library: bool) -> Result<Function, Error>
     let is_test = inner
         .next_if(|p| p.as_rule() == Rule::test_keyword)
         .is_some();
+    let batchable_keyword = inner.next_if(|p| p.as_rule() == Rule::batchable_keyword);
+    let is_batchable = batchable_keyword.is_some();
     let virtual_keyword = inner.next_if(|p| p.as_rule() == Rule::virtual_keyword);
     let is_virtual = virtual_keyword.is_some();
     let override_keyword = inner.next_if(|p| p.as_rule() == Rule::override_keyword);
@@ -791,7 +793,12 @@ fn parse_function(pair: Pair<Rule>, is_library: bool) -> Result<Function, Error>
     let override_list = parse_override_list(&mut inner);
     let modifier = inner.next_if(|p| p.as_rule() == Rule::function_visibility);
     let visibility = modifier.as_ref().map_or("", |p| p.as_str());
-    let refused = [&virtual_keyword, &override_keyword, &modifier];
+    let refused = [
+        &batchable_keyword,
+        &virtual_keyword,
+        &override_keyword,
+        &modifier,
+    ];
     if let Some(keyword) = refused.into_iter().flatten().next().filter(|_| is_test) {
         let modifier = keyword.as_str().to_string();
         let error = ParseError::TestModifier { modifier };
@@ -841,6 +848,7 @@ fn parse_function(pair: Pair<Rule>, is_library: bool) -> Result<Function, Error>
         is_static,
         is_exported,
         is_test,
+        is_batchable,
         return_type,
         attributes: Vec::new(),
         has_body,
@@ -2639,6 +2647,53 @@ contract Demo(pubkey first, pubkey second) {{
     }
 
     #[test]
+    fn batchable_comes_first_in_a_function_declaration() {
+        let contract = parse(
+            "abstract contract A() {
+                batchable function a() { require(true); }
+                batchable virtual function b(int x);
+                batchable override function c() { require(true); }
+                batchable virtual override(B, C) private function d() { require(true); }
+                batchable private function e() { require(true); }
+                batchable static function f() { require(true); }
+                function batchable(int batchable) { let y = batchable; require(y > 0); }
+            }",
+        )
+        .unwrap();
+        let functions: Vec<_> = (contract.functions.iter())
+            .map(|f| (f.name.as_str(), f.is_batchable, f.is_virtual, f.is_override))
+            .collect();
+        assert_eq!(
+            functions,
+            [
+                ("a", true, false, false),
+                ("b", true, true, false),
+                ("c", true, false, true),
+                ("d", true, true, true),
+                ("e", true, false, false),
+                ("f", true, false, false),
+                ("batchable", false, false, false),
+            ]
+        );
+        assert_eq!(contract.functions[3].override_list.len(), 2);
+        assert!(contract.functions[4].is_private && contract.functions[5].is_static);
+        parse("struct batchable { int batchable; } contract C(int batchable) { const int N = 1; function f(batchable s) { require(s.batchable == batchable); } }").unwrap();
+
+        for source in [
+            "abstract contract A() { virtual batchable function f() { require(true); } }",
+            "contract A() { override batchable function f() { require(true); } }",
+            "contract A() { private batchable function f() { require(true); } }",
+            "contract A() { batchable batchable function f() { require(true); } }",
+            "contract A() { batchablefunction f() { require(true); } }",
+            "batchable contract A() { function f() { require(true); } }",
+        ] {
+            assert!(parse(source).is_err(), "{source}");
+        }
+        let error = parse("contract C(pubkey k) { batchable function t(signature s) tapscript { require(checkSig(s, k)); } }").unwrap_err();
+        assert_eq!(error.to_string(), "tapscript functions cannot be batchable");
+    }
+
+    #[test]
     fn test_marks_functions_and_contracts_only_before_their_keyword() {
         let contract = parse(
             r#"library Fees {
@@ -2689,6 +2744,10 @@ contract Demo(pubkey first, pubkey second) {{
     #[test]
     fn test_functions_and_contracts_refuse_other_members_and_modifiers() {
         for (source, message) in [
+            (
+                "contract C() { test batchable function t() { require(true); } }",
+                "a test function cannot be `batchable`",
+            ),
             (
                 "contract C() { test private function t() { require(true); } }",
                 "a test function cannot be `private`",

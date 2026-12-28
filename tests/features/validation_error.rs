@@ -769,7 +769,7 @@ fn witness_length_checks_count_toward_the_stack_limit() {
         .expect_err("999 items and a length check peak above 1000")
         .to_string();
     assert!(
-        error.contains("can hold 1001 stack items, above the VM limit of 1000"),
+        error.contains("holds more than 1000 stack items at once"),
         "{error}"
     );
 }
@@ -777,7 +777,7 @@ fn witness_length_checks_count_toward_the_stack_limit() {
 #[test]
 fn arkade_scripts_over_the_vm_script_size_do_not_compile() {
     let source = |wide: usize| {
-        let requires: String = (0..1667)
+        let requires: String = (0..1665)
             .map(|i| {
                 format!(
                     "require(x != {});",
@@ -787,8 +787,8 @@ fn arkade_scripts_over_the_vm_script_size_do_not_compile() {
             .collect();
         format!("contract C() {{ function spend(int x) {{ {requires} }} }}")
     };
-    assert!(compile(&source(0)).is_ok());
-    let error = compile(&source(1)).expect_err("10001 bytes").to_string();
+    assert!(compile(&source(3)).is_ok());
+    let error = compile(&source(4)).expect_err("10001 bytes").to_string();
     assert!(
         error.contains("at least 10001 bytes, above the VM limit of 10000"),
         "{error}"

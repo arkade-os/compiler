@@ -1,6 +1,6 @@
 use crate::common;
 use crate::common::compile_unoptimized as compile;
-use arkade_compiler::artifact::ArkadeScript;
+use arkade_compiler::artifact::{ArkadeScript, ContractJson};
 use arkade_compiler::vm::{
     OP_ADD, OP_ELSE, OP_ENDIF, OP_GREATERTHAN, OP_GREATERTHANOREQUAL, OP_IF, OP_MUL, OP_PICK,
     OP_PUT, OP_ROLL, OP_VERIFY, OP_WITHIN,
@@ -14,13 +14,13 @@ fn arkade_script(source: &str, function: &str) -> ArkadeScript {
         .expect("function must have an Arkade Script")
 }
 
-/// Runs an integer-only Arkade Script with `inputs` in declaration order, the first on top.
+/// Runs what follows the guard of an integer-only Arkade Script with `inputs` in declaration order, the first on top.
 /// Returns `None` when a verify fails.
 fn run(asm: &[String], inputs: &[i64]) -> Option<Vec<i64>> {
     let mut stack: Vec<i64> = inputs.iter().rev().copied().collect();
     let mut branches: Vec<(bool, bool)> = Vec::new();
     let mut active = true;
-    for token in asm {
+    for token in common::after_guard(asm) {
         match token.as_str() {
             "OP_IF" => {
                 let taken = active && stack.pop()? != 0;
@@ -106,34 +106,25 @@ contract Shape(int limit) {
     }
 }
 "#;
+    let body = |output: &ContractJson, function: &str| {
+        common::after_guard(&common::arkade_asm_tokens(output, function)).join(" ")
+    };
     let raw = compile(source).unwrap();
     assert_eq!(raw.format_version, 1);
     assert_eq!(
         serde_json::to_value(&raw).unwrap()["compiler"]["options"]["optimize"],
         false
     );
-    assert_eq!(
-        common::arkade_asm(&raw, "read"),
-        "<limit> <limit> OP_NUMEQUAL"
-    );
-    assert_eq!(
-        common::arkade_asm(&raw, "write"),
-        "OP_4 OP_GREATERTHANOREQUAL"
-    );
+    assert_eq!(body(&raw, "read"), "<limit> <limit> OP_NUMEQUAL");
+    assert_eq!(body(&raw, "write"), "OP_4 OP_GREATERTHANOREQUAL");
 
     let optimized = arkade_compiler::compile(source).unwrap();
     assert_eq!(
         serde_json::to_value(&optimized).unwrap()["compiler"]["options"]["optimize"],
         true
     );
-    assert_eq!(
-        common::arkade_asm(&optimized, "read"),
-        "<limit> OP_DUP OP_NUMEQUAL"
-    );
-    assert_eq!(
-        common::arkade_asm(&optimized, "write"),
-        "OP_4 OP_GREATERTHANOREQUAL"
-    );
+    assert_eq!(body(&optimized, "read"), "<limit> OP_DUP OP_NUMEQUAL");
+    assert_eq!(body(&optimized, "write"), "OP_4 OP_GREATERTHANOREQUAL");
 }
 
 #[test]
@@ -159,7 +150,7 @@ contract Frame(int left, int right) {
         ["x", "y"]
     );
     assert_eq!(
-        script.asm.join(" "),
+        common::after_guard(&script.asm).join(" "),
         "<left> OP_ADD <right> OP_2 OP_ROLL OP_ADD OP_1 OP_ROLL OP_1 OP_ROLL OP_NUMEQUAL \
          OP_VERIFY <left> <right> OP_NUMNOTEQUAL",
         "x is read from the top and y by depth; constructor leaves are pushed at their reads"
@@ -476,7 +467,8 @@ fn single_read_constructor_leaves_are_pushed_at_their_read() {
             "<s.length> OP_3 OP_NUMEQUAL OP_VERIFY OP_2 OP_2 OP_NUMEQUAL",
         ),
     ] {
-        assert_eq!(arkade_script(source, "spend").asm.join(" "), expected, "{source}");
+        let script = arkade_script(source, "spend");
+        assert_eq!(common::after_guard(&script.asm).join(" "), expected, "{source}");
     }
 }
 
@@ -502,7 +494,7 @@ contract Paths(int unused, int left, int right, pubkey exitKey, int delay) {
         let group = common::group(&output, name);
         let script = group.arkade.as_ref().unwrap();
         assert_eq!(
-            script.asm,
+            common::after_guard(&script.asm),
             format!("<{parameter}> OP_NUMEQUAL")
                 .split_whitespace()
                 .map(String::from)
@@ -516,7 +508,10 @@ contract Paths(int unused, int left, int right, pubkey exitKey, int delay) {
             format!("<OPERATOR_KEY:{name}> OP_CHECKSIG")
         );
     }
-    assert_eq!(common::arkade_asm_tokens(&output, "neither"), ["OP_1"]);
+    assert_eq!(
+        common::after_guard(&common::arkade_asm_tokens(&output, "neither")),
+        ["OP_1"]
+    );
     assert!(common::group(&output, "exit").arkade.is_none());
     assert_eq!(common::witness_names(&output, "exit", "exit"), ["ownerSig"]);
     assert_eq!(
@@ -607,8 +602,9 @@ fn final_use_liveness_keeps_repeated_reads_and_assignment_targets() {
         ),
     ] {
         let source = format!("contract FinalUse() {{ function spend(int x, int y) {{ {body} }} }}");
+        let script = arkade_script(&source, "spend");
         assert_eq!(
-            arkade_script(&source, "spend").asm.join(" "),
+            common::after_guard(&script.asm).join(" "),
             expected,
             "{body}"
         );
@@ -629,7 +625,8 @@ fn short_circuit_operands_are_read_inside_their_branch() {
     ] {
         let source =
             format!("contract ShortCircuit() {{ function spend(int x, int y, int z) {{ {body} }} }}");
-        assert_eq!(arkade_script(&source, "spend").asm.join(" "), expected, "{body}");
+        let script = arkade_script(&source, "spend");
+        assert_eq!(common::after_guard(&script.asm).join(" "), expected, "{body}");
     }
 }
 
@@ -738,7 +735,10 @@ contract C() {
         "spend",
     );
 
-    assert_eq!(&script.asm[..4], ["OP_0", OP_PICK, "OP_1", OP_ADD]);
+    assert_eq!(
+        common::after_guard(&script.asm)[..4],
+        ["OP_0", OP_PICK, "OP_1", OP_ADD]
+    );
     assert!(contains_tokens(
         &script.asm,
         &["OP_1", OP_PICK, "OP_2", OP_MUL]
@@ -783,7 +783,7 @@ contract C(int base) {
     );
 
     assert_eq!(
-        &script.asm[..6],
+        common::after_guard(&script.asm)[..6],
         ["<base>", "<base>", OP_ADD, "<base>", "OP_2", OP_MUL]
     );
 }
@@ -819,7 +819,7 @@ contract C(AssetId id) {{
 
     assert_eq!(whole.asm, fields.asm);
     assert_eq!(
-        &whole.asm[..4],
+        common::after_guard(&whole.asm)[..4],
         ["OP_0", "<id.txid>", "<id.gidx>", "OP_INSPECTINASSETLOOKUP"]
     );
 }
@@ -844,7 +844,7 @@ contract C() {
 
     // The write lands on a copy, so the second require compares the original gidx.
     assert_eq!(
-        script.asm.join(" "),
+        common::after_guard(&script.asm).join(" "),
         "OP_SIZE 32 OP_EQUALVERIFY OP_DROP OP_0 OP_PICK OP_1 OP_ADD OP_2 OP_PICK OP_NUMEQUAL \
          OP_VERIFY OP_1 OP_ROLL OP_1 OP_SUB OP_1 OP_ROLL OP_1 OP_ROLL OP_NUMEQUAL"
     );

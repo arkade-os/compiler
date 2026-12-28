@@ -2,7 +2,7 @@ use crate::common;
 use arkade_compiler::compile;
 use arkade_compiler::vm::{
     OP_CHECKSIG, OP_FINDASSETGROUPBYASSETID, OP_INSPECTASSETGROUPCTRL, OP_INSPECTASSETGROUPSUM,
-    OP_INSPECTOUTASSETLOOKUP, OP_SUB,
+    OP_INSPECTINTENTMESSAGE, OP_INSPECTOUTASSETLOOKUP, OP_SUB,
 };
 use std::process::Command;
 
@@ -92,6 +92,11 @@ fn test_controlled_mint_contract() {
     assert!(
         burn_asm.contains(OP_CHECKSIG),
         "missing checksig in burn: {burn_asm}"
+    );
+    // Burning 0 is the contract's only renewal, so burn accepts a proof.
+    assert!(
+        !burn_asm.contains(OP_INSPECTINTENTMESSAGE),
+        "burn rejects a proof: {burn_asm}"
     );
 
     // Verify lockSupply function

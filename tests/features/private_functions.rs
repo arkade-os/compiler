@@ -24,7 +24,8 @@ contract Vault(Policy policy, pubkey owner) {
     function exit(signature sig) tapscript { require(older(blocks(10))); require(checkSig(sig, owner)); }
 }
 "#).expect("nested calls");
-    assert!(output.warnings.is_empty(), "{:?}", output.warnings);
+    let warnings = feature_warnings(&output);
+    assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(
         output
             .functions
@@ -37,7 +38,7 @@ contract Vault(Policy policy, pubkey owner) {
     assert_eq!(witness_names(&output, "spend", "spend"), ["operatorSig"]);
     let asm = arkade_asm_tokens(&output, "spend");
     assert_eq!(
-        asm.join(" "),
+        after_guard(&asm).join(" "),
         "<owner> OP_CHECKSIG OP_VERIFY OP_1 OP_ADD \
          <policy.minimum> <policy.limits.0> OP_GREATERTHAN \
          OP_IF <policy.minimum> OP_ELSE <policy.limits.0> OP_ENDIF \
@@ -67,7 +68,7 @@ contract C(int retained, int unused) {
     .expect("constructor references in nested helpers");
     assert_eq!(output.parameters.len(), 2);
     let spend = arkade_asm_tokens(&output, "spend");
-    assert_eq!(spend[0], "<retained>");
+    assert_eq!(after_guard(&spend)[0], "<retained>");
     assert!(!spend.iter().any(|token| token == "<unused>"));
     let independent = arkade_asm_tokens(&output, "independent");
     assert!(!independent.iter().any(|token| token.starts_with('<')));
@@ -151,7 +152,7 @@ contract C() {
     .expect("branched composite return");
     // `a` lies above `b`, so the taken branch moves it down over `b`'s slots.
     assert_eq!(
-        arkade_asm_tokens(&output, "spend").join(" "),
+        after_guard(&arkade_asm_tokens(&output, "spend")).join(" "),
         "OP_0 OP_PICK OP_0NOTEQUAL OP_1 OP_PICK OP_EQUALVERIFY \
          OP_IF OP_1 OP_PUT OP_1 OP_PUT OP_ELSE OP_DROP OP_DROP OP_ENDIF \
          OP_NIP OP_0 OP_GREATERTHANOREQUAL"
@@ -423,5 +424,6 @@ contract Early(int minimum) {
 "#,
     )
     .expect("early returns");
-    assert!(output.warnings.is_empty(), "{:?}", output.warnings);
+    let warnings = feature_warnings(&output);
+    assert!(warnings.is_empty(), "{warnings:?}");
 }

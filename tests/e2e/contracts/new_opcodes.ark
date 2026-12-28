@@ -15,7 +15,7 @@ contract Continuation() {
         require(!checkTime(9223372036854775807));
     }
 
-    function proof() {
+    batchable function proof() {
         require(tx.proof.field("type") == "register");
         require(bytes2int(tx.proof.field("expire_at")) == 0);
         require(tx.proof.has("enabled"));
@@ -26,7 +26,7 @@ contract Continuation() {
         require(bytes2int(tx.proof.field("items.0")) == 7);
     }
 
-    function noProof() {
+    batchable function noProof() {
         require(!tx.proof.has("type"));
     }
 
@@ -47,11 +47,11 @@ contract Continuation() {
         }, [tx.inputs[0].assets[0].assetId]));
     }
 
-    function renew() {
+    batchable function renew() {
         requireRenewal();
     }
 
-    function renewForFee() {
+    batchable function renewForFee() {
         requireRenewal(7200, {script: true, value: false, assets: true});
         require(tx.outputs[this.activeInputIndex - 1].value + 100 >= tx.input.current.value);
     }

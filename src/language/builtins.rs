@@ -546,7 +546,8 @@ const SPECIAL_FORMS: &[SpecialForm] = &[
         index: None,
         tapscript: false,
         doc: "Fields of the message a proof signs, set only while the operator checks a proof, \
-              such as one that registers for a batch.",
+              such as one that registers for a batch. A function with its own Arkade Script that \
+              reads them, itself or in what it calls, must be `batchable`.",
     },
     method(
         "tx.packet",
@@ -701,7 +702,7 @@ const SPECIAL_FORMS: &[SpecialForm] = &[
               none is given; the proof registers for a batch with no onchain output; and \
               tx.outputs[this.activeInputIndex - 1], the output the proof pairs with this input, \
               keeps it as this.tunnel requires under the policy and excepted assets. Only in \
-              Arkade Script functions.",
+              `batchable` functions and what they call.",
     },
 ];
 

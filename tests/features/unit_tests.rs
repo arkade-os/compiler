@@ -251,6 +251,7 @@ fn inline_tests_leave_the_production_artifact_unchanged() {
     test function bumps() { require(bump(1) == offset + 1, "bumped"); }
     @fails("too small")
     test function rejects() { require(bump(0) > 10, "too small"); }
+    test function reads_the_proof() { require(!tx.proof.has("type")); }
 }"#;
     let without: String = with_tests
         .lines()
@@ -284,6 +285,14 @@ fn inline_tests_leave_the_production_artifact_unchanged() {
         assert_eq!(json["compiler"]["options"]["optimize"], optimize);
         assert!(json.get("codeHash").is_none() && json.get("fingerprint").is_none());
         assert!(asm(case(&artifact, "bumps")).contains(&"OP_VERIFY"));
+        // Only the contract's own scripts reject a proof on their own.
+        let looks = |asm: Vec<&str>| {
+            let mut opcodes = asm.into_iter();
+            opcodes.any(|token| token == "OP_INSPECTINTENTMESSAGE")
+        };
+        assert!(!looks(asm(case(&artifact, "bumps"))));
+        assert!(looks(asm(case(&artifact, "reads_the_proof"))));
+        assert!(arkade_asm(&a, "spend").contains(PROOF_GUARD));
         assert_eq!(a.debug_info()["functions"], b.debug_info()["functions"]);
         assert_eq!(
             a.functions.iter().map(|g| &g.name).collect::<Vec<_>>(),
@@ -942,11 +951,11 @@ test contract T(pubkey k) is Vault(k) {
 fn a_base_helper_a_test_calls_meets_the_checks_of_its_bindings() {
     let renewing = r#"abstract contract A(int window) {
     private function renew() { requireRenewal(window); }
-    function spend() { renew(); }
+    batchable function spend() { renew(); }
 }"#;
     let vault = r#"contract V(int window) {
     private function renew() { requireRenewal(window); }
-    function spend() { renew(); }
+    batchable function spend() { renew(); }
 }"#;
     for (base, path) in [("A", renewing), ("V", vault)] {
         let tested = format!(

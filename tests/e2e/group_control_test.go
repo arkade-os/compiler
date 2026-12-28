@@ -102,12 +102,6 @@ contract ComputedTxid() {
 
 	preimage := []byte("computed asset id")
 	txid := chainhash.Hash(sha256.Sum256(preimage))
-	transferId := asset.AssetId{Txid: txid, Index: 3}
-	transfer := asset.AssetGroup{
-		AssetId: &transferId,
-		Inputs:  []asset.AssetInput{{Type: asset.AssetInputTypeLocal, Vin: 0, Amount: 7}},
-		Outputs: []asset.AssetOutput{{Type: asset.AssetOutputTypeLocal, Vout: 0, Amount: 7}},
-	}
 	control := asset.AssetId{Txid: txid, Index: 2}
 	other := []byte("other")
 	// A wrong control id fails both controlIs checks, unless the helper's id is the control's.
@@ -117,16 +111,19 @@ contract ComputedTxid() {
 		helper   []byte
 		gidx     int64
 		control  asset.AssetId
+		moved    chainhash.Hash
 		wantErr  string
 	}{
-		{"computed ids", preimage, preimage, 2, control, ""},
-		{"wrong preimage", other, preimage, 2, control, "OP_VERIFY failed"},
-		{"wrong control txid", preimage, preimage, 2, asset.AssetId{Txid: chainhash.Hash{9}, Index: 2}, "OP_EQUALVERIFY failed"},
-		{"wrong control gidx", preimage, preimage, 2, asset.AssetId{Txid: txid, Index: 1}, "OP_NUMEQUALVERIFY failed"},
-		{"only the literal misses the control txid", preimage, other, 2, asset.AssetId{Txid: sha256.Sum256(other), Index: 2}, "OP_EQUALVERIFY failed"},
-		{"only the literal misses the control gidx", preimage, preimage, 1, asset.AssetId{Txid: txid, Index: 1}, "OP_NUMEQUALVERIFY failed"},
-		{"wrong helper txid", preimage, other, 2, control, "false stack entry"},
-		{"wrong helper gidx", preimage, preimage, 1, control, "OP_NUMEQUALVERIFY failed"},
+		{"computed ids", preimage, preimage, 2, control, txid, ""},
+		{"wrong preimage", other, preimage, 2, control, txid, "OP_EQUALVERIFY failed"},
+		// Only `has` compares the moved asset's id.
+		{"wrong moved asset", preimage, preimage, 2, control, sha256.Sum256(other), "OP_VERIFY failed"},
+		{"wrong control txid", preimage, preimage, 2, asset.AssetId{Txid: chainhash.Hash{9}, Index: 2}, txid, "OP_EQUALVERIFY failed"},
+		{"wrong control gidx", preimage, preimage, 2, asset.AssetId{Txid: txid, Index: 1}, txid, "OP_NUMEQUALVERIFY failed"},
+		{"only the literal misses the control txid", preimage, other, 2, asset.AssetId{Txid: sha256.Sum256(other), Index: 2}, txid, "OP_EQUALVERIFY failed"},
+		{"only the literal misses the control gidx", preimage, preimage, 1, asset.AssetId{Txid: txid, Index: 1}, txid, "OP_NUMEQUALVERIFY failed"},
+		{"wrong helper txid", preimage, other, 2, control, txid, "OP_EQUALVERIFY failed"},
+		{"wrong helper gidx", preimage, preimage, 1, control, txid, "OP_NUMEQUALVERIFY failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			control, err := asset.NewAssetRefFromId(tc.control)
@@ -136,6 +133,11 @@ contract ComputedTxid() {
 			issuance := asset.AssetGroup{
 				ControlAsset: control,
 				Outputs:      []asset.AssetOutput{{Type: asset.AssetOutputTypeLocal, Vout: 0, Amount: 5}},
+			}
+			transfer := asset.AssetGroup{
+				AssetId: &asset.AssetId{Txid: tc.moved, Index: 3},
+				Inputs:  []asset.AssetInput{{Type: asset.AssetInputTypeLocal, Vin: 0, Amount: 7}},
+				Outputs: []asset.AssetOutput{{Type: asset.AssetOutputTypeLocal, Vout: 0, Amount: 7}},
 			}
 			spend := spendingPSBTWithWitness(t, deployment, instance, 10_000, instance.pkScript,
 				arkadeScriptWitness(t, contract, group, map[string][]byte{

@@ -239,6 +239,8 @@ pub struct Function {
     pub is_exported: bool,
     /// Whether this is a `test function`, which compiles only into a test artifact.
     pub is_test: bool,
+    /// Whether its Arkade Script also runs while the operator checks a proof, as `batchable` marks.
+    pub is_batchable: bool,
     /// Explicit result type; None means the function returns no value.
     pub return_type: Option<TypeName>,
     pub attributes: Vec<Attribute>,

@@ -243,7 +243,7 @@ fn boolean_literals_emit_canonical_script_values() {
     );
 
     assert_eq!(
-        asm,
+        common::after_guard(&asm),
         [OP_1, OP_VERIFY, OP_0],
         "boolean literals must be canonical: {asm:?}"
     );
@@ -434,9 +434,10 @@ fn array_equality_compares_every_element() {
             }
         }",
     );
+    let asm = common::after_guard(&asm);
     // The last pair's result is the script's final value.
     assert_eq!(
-        (count(&asm, OP_NUMEQUAL), count(&asm, OP_VERIFY)),
+        (count(asm, OP_NUMEQUAL), count(asm, OP_VERIFY)),
         (3, 2),
         "every element pair must be verified: {asm:?}"
     );
@@ -627,6 +628,7 @@ fn logical_expressions_short_circuit_and_match_truth_tables() {
                     stack.push(i64::from(value == 0));
                 }
                 "OP_VERIFY" => assert_ne!(stack.pop().unwrap(), 0, "{asm:?}"),
+                "OP_DROP" => drop(stack.pop().unwrap()),
                 "OP_NIP" => {
                     stack.remove(stack.len() - 2);
                 }
@@ -662,7 +664,11 @@ fn logical_expressions_short_circuit_and_match_truth_tables() {
                     (format!("!({a} && {b}) || {c}"), !(a && b) || c),
                 ] {
                     let asm = compile_asm(&format!("contract C() {{ function compare() {{ require(({expression}) == {expected}); }} }}"));
-                    assert_eq!(execute(&asm), [1], "{expression}: {asm:?}");
+                    assert_eq!(
+                        execute(&common::outside_a_proof(&asm)),
+                        [1],
+                        "{expression}: {asm:?}"
+                    );
                 }
             }
         }
@@ -679,7 +685,11 @@ fn logical_expressions_short_circuit_and_match_truth_tables() {
         let asm = compile_asm(&format!(
             "contract C() {{ function compare() {{ require({expression}); }} private function guarded() bool {{ require(false); return true; }} }}"
         ));
-        assert_eq!(execute(&asm), [1], "{expression}: {asm:?}");
+        assert_eq!(
+            execute(&common::outside_a_proof(&asm)),
+            [1],
+            "{expression}: {asm:?}"
+        );
     }
 }
 

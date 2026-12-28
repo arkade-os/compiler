@@ -26,11 +26,8 @@ contract Vault(pubkey owner) {{
     };
     let with_static = compile(&body("static")).expect("static");
     let with_private = compile(&body("private")).expect("private");
-    assert!(
-        with_static.warnings.is_empty(),
-        "{:?}",
-        with_static.warnings
-    );
+    let warnings = feature_warnings(&with_static);
+    assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(
         arkade_asm_tokens(&with_static, "spend"),
         arkade_asm_tokens(&with_private, "spend")

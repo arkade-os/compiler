@@ -152,19 +152,19 @@ contract Vault(Policy policy) {
     assert_eq!(arkade.inputs[0].name, "candidate");
     assert_eq!(arkade.inputs[0].param_type, "Policy");
     // `limits` is only measured, so its constructor leaves are never pushed.
-    let asm = arkade.asm.join(" ");
+    let asm = common::after_guard(&arkade.asm).join(" ");
     assert!(
-        asm.starts_with("OP_5 OP_ROLL OP_SIZE 32 OP_EQUALVERIFY"),
+        asm.starts_with("OP_DROP OP_DROP OP_DROP OP_2 OP_ROLL OP_SIZE 32 OP_EQUALVERIFY"),
         "{asm}"
     );
     assert!(
         asm.contains(&format!(
-            "OP_5 OP_ROLL OP_1 OP_ROLL <policy.primary.key> {OP_CHECKSIGFROMSTACK} OP_VERIFY"
+            "OP_2 OP_ROLL OP_1 OP_ROLL <policy.primary.key> {OP_CHECKSIGFROMSTACK} OP_VERIFY"
         )),
         "{asm}"
     );
     assert!(
-        asm.contains("OP_DROP OP_DROP OP_DROP <policy.primary.weight> OP_GREATERTHANOREQUAL"),
+        asm.contains("OP_VERIFY <policy.primary.weight> OP_GREATERTHANOREQUAL"),
         "{asm}"
     );
     assert!(!asm.contains("policy.limits"), "{asm}");
@@ -285,6 +285,7 @@ contract C(Pair left) {
     )
     .expect("struct equality compares leaf by leaf");
     let asm = common::arkade_asm_tokens(&output, "spend");
+    let asm = common::after_guard(&asm);
     for leaf in ["<left.a.x>", "<left.a.y>", "<left.b.x>", "<left.b.y>"] {
         assert!(asm.contains(&leaf.to_string()), "{leaf}: {asm:?}");
     }
@@ -538,11 +539,7 @@ contract C(Ambiguous value) {
     .expect("dotted field paths are unambiguous");
 
     assert_eq!(
-        &output.functions[0]
-            .arkade
-            .as_ref()
-            .expect("Arkade Script")
-            .asm[..2],
+        common::after_guard(&common::arkade_asm_tokens(&output, "spend"))[..2],
         ["<value.a_b>", "<value.a.b>"]
     );
 }
@@ -565,7 +562,7 @@ contract C(Token token) {
         .expect("Arkade Script")
         .asm;
     assert!(asm.iter().all(|token| token != OP_INSPECTASSETGROUPASSETID));
-    assert_eq!(asm[0], "<token.assetId>");
+    assert_eq!(common::after_guard(asm)[0], "<token.assetId>");
 }
 
 #[test]
@@ -595,7 +592,7 @@ contract C() {
         .expect("Arkade Script")
         .asm;
     assert!(asm.iter().all(|token| !token.contains("policy.")));
-    assert!(asm.windows(2).any(|tokens| tokens == ["OP_1", OP_PICK]));
+    assert!(asm.windows(2).any(|tokens| tokens == ["OP_0", OP_PICK]));
     assert!(asm.iter().any(|token| token == OP_NUMEQUAL));
 }
 
@@ -754,7 +751,7 @@ contract C(Point origin, bytes32 t) {{
     let body = "require(this.tunnel(0, {script: true, value: true, assets: true}, [AssetId { txid: t, gidx: a }]));";
     let tunnel = compile(&contract(body)).expect(body);
     assert_eq!(
-        common::arkade_asm_tokens(&tunnel, "spend"),
+        common::after_guard(&common::arkade_asm_tokens(&tunnel, "spend")),
         [
             "OP_0",
             "OP_7",

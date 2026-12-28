@@ -40,7 +40,7 @@ abstract_keyword = @{ "abstract" ~ !(ASCII_ALPHANUMERIC | "_") }
 contract_keyword = @{ "contract" ~ !(ASCII_ALPHANUMERIC | "_") }
 is_keyword = @{ "is" ~ !(ASCII_ALPHANUMERIC | "_") }
 // `test` is a keyword only where it starts a contract or function declaration, so a function or
-// binding may still be named `test`.
+// binding may still be named `test`; `batchable` likewise before a function.
 test_keyword = @{ "test" ~ !(ASCII_ALPHANUMERIC | "_") }
 contract = {
     (abstract_keyword | test_keyword)? ~ &contract_keyword ~ "contract" ~ identifier ~
@@ -70,16 +70,17 @@ array_size = @{ !"0" ~ number_literal | qualified_name }
 data_type = { identifier ~ ("[" ~ array_size ~ "]")* }
 
 // A function without a modifier is public. `test` marks a test, which the parser refuses with any
-// other modifier. `virtual` and `override` come next, in that order; `override(A, B)` names the
-// bases it overrides from. Tapscript declarations have no return type. A function declared
+// other modifier. `batchable`, `virtual` and `override` come next, in that order; `override(A, B)`
+// names the bases it overrides from. Tapscript declarations have no return type. A function declared
 // without a body ends in `;`.
 function = {
-    test_keyword? ~ virtual_keyword? ~ (override_keyword ~ override_list?)? ~ function_visibility? ~
+    test_keyword? ~ batchable_keyword? ~ virtual_keyword? ~ (override_keyword ~ override_list?)? ~ function_visibility? ~
     &function_keyword ~ "function" ~ identifier ~
     "(" ~ param_list ~ ")" ~
     ( &tapscript_keyword ~ "tapscript" ~ tapscript_block
     | data_type? ~ ("{" ~ statement* ~ "}" | no_body) )
 }
+batchable_keyword = @{ "batchable" ~ !(ASCII_ALPHANUMERIC | "_") }
 virtual_keyword = @{ "virtual" ~ !(ASCII_ALPHANUMERIC | "_") }
 override_keyword = @{ "override" ~ !(ASCII_ALPHANUMERIC | "_") }
 override_list = { "(" ~ identifier ~ ("," ~ identifier)* ~ ","? ~ ")" }

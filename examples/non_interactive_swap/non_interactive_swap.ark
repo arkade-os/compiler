@@ -1,4 +1,4 @@
-pragma arkade ^0.3.0;
+pragma arkade ^0.4.0;
 
 // Non-Interactive Swap Contract
 // Allows users to exchange assets without requiring both parties to be online simultaneously.
@@ -51,7 +51,7 @@ contract NonInteractiveSwap(
   }
 
   // Cancel: Maker reclaims after expiration if no taker
-  function cancel(signature makerSig) {
+  batchable function cancel(signature makerSig) {
     require(checkTime(expirationTime), "swap not expired");
     require(checkSig(makerSig, makerPk), "invalid maker signature");
   }

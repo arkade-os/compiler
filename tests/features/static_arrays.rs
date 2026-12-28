@@ -276,7 +276,8 @@ contract Sum(pubkey owner) {{
     expected.push("OP_SWAP");
     expected.extend(read("OP_7"));
     expected.extend(["OP_ADD", "OP_NUMEQUAL"]);
-    assert_eq!(common::arkade_asm_tokens(&range, "spend"), expected);
+    let asm = common::arkade_asm_tokens(&range, "spend");
+    assert_eq!(common::after_guard(&asm), expected);
     let bytes = |output: &ContractJson| {
         let script = output.functions[0].arkade.as_ref().unwrap();
         script.costs[0].used
@@ -591,7 +592,7 @@ contract Local() {
 
     let asm = common::arkade_asm_tokens(&output, "spend");
     assert_eq!(
-        asm,
+        common::after_guard(&asm),
         ["OP_4", "OP_GREATERTHANOREQUAL"],
         "assignment overwrites the element in place"
     );
@@ -880,8 +881,8 @@ fn a_loop_value_over_a_local_reads_its_element_at_each_use() {
     } }";
     let output = arkade_compiler::compile(source).unwrap();
     assert_eq!(
-        common::arkade_asm_tokens(&output, "spend"),
-        ["6107715", "OP_NUMEQUAL"]
+        common::arkade_asm_tokens(&output, "spend")[..2],
+        ["6107715", "OP_NUMEQUALVERIFY"]
     );
 }
 

@@ -89,7 +89,10 @@ contract LoopHash(bytes32 tag) {
         3,
         "Expected each iteration to hash its own array element; asm:\n{asm}"
     );
-    assert!(asm.starts_with("OP_8 OP_NUM2BIN"), "{asm}");
+    assert!(
+        asm.starts_with(&format!("{} OP_8 OP_NUM2BIN", common::PROOF_GUARD)),
+        "{asm}"
+    );
     assert!(!asm.contains("OP_PICK"), "{asm}");
     assert!(
         !asm.contains("<p>"),
