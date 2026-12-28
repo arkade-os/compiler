@@ -258,9 +258,9 @@ Each named member and constant compiles to the same script as its long form.
 - Present false, zero, and empty strings still count as present.
 - An unset integer field in a proof message reads as a present `0`. On `tx.proof.expireAt`, `0` means no expiry, so `tx.proof.expireAt <= limit` accepts a proof that never expires. On `tx.proof.validAt`, `0` means no lower bound.
 - Integer fields read through `tx.proof.field(path)` use Script-number encoding, such as `bytes2int(tx.proof.field("onchain_output_indexes.0"))`.
-- Require `tx.proof.type == tx.proof.REGISTER` before relying on register-specific fields such as `tx.proof.validAt` or `tx.proof.hasOnchainOutputs`, since `hasOnchainOutputs` is false outside a proof and on other message types.
+- Require `tx.proof.type == tx.proof.REGISTER` when a path requires a batch registration: `tx.proof.validAt` and `onchain_output_indexes` are also present on `estimate-intent-fee` messages, and `tx.proof.hasOnchainOutputs` is false outside a proof and on message types without `onchain_output_indexes`.
 - Missing context (outside a proof), `null`, missing fields, and non-integer numbers are misses: `field`, `type`, `expireAt`, and `validAt` fail the spend on a miss, while `has`, `present`, and `hasOnchainOutputs` return false. Because `null` reads as absent, an unset `onchain_output_indexes` or `cosigners_public_keys` array is a miss.
-- Reads through `tx.proof` are only available in Arkade Script functions and use the VM's result-size and compute limits.
+- Direct uses of `tx.proof` (members and constants) are rejected in tapscript functions; proof reads are only available in Arkade Script functions and use the VM's result-size and compute limits.
 
 ## Continuation
 

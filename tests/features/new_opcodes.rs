@@ -38,6 +38,7 @@ fn arkade_script_opcodes_report_their_context_in_tapscript() {
         ("!tx . proof . present", "tx.proof.present"),
         ("tx.proof.type == \"register\"", "tx.proof.type"),
         ("sha256(0x00) == tx.proof.type", "tx.proof.type"),
+        ("checkSig(sig, tx.proof.type)", "tx.proof.type"),
         ("tx.proof.hasOnchainOutputs", "tx.proof.hasOnchainOutputs"),
         ("tx.proof.expireAt > 0", "tx.proof.expireAt"),
         ("after(tx.proof.validAt)", "tx.proof.validAt"),
@@ -58,8 +59,9 @@ fn arkade_script_opcodes_report_their_context_in_tapscript() {
         ),
         ("tx.proof.GET_DATA == \"get-data\"", "tx.proof.GET_DATA"),
     ] {
-        let source =
-            format!("contract C() {{ function spend() tapscript {{ require({expression}); }} }}");
+        let source = format!(
+            "contract C() {{ function spend(signature sig) tapscript {{ require({expression}); }} }}"
+        );
         let error = compile(&source).unwrap_err().to_string();
         assert!(
             error.contains(&format!(
@@ -470,6 +472,16 @@ fn named_proof_members_and_constants_match_their_long_forms() {
         arkade_asm_tokens(&with_consts, "spend"),
         arkade_asm_tokens(&with_literals, "spend")
     );
+
+    // Runtime proof members cannot initialize `const` declarations.
+    for decl in [
+        "const int X = tx.proof.expireAt;",
+        "const bool P = tx.proof.present;",
+    ] {
+        let source = format!("contract C() {{ {decl} function spend() {{ require(true); }} }}");
+        let error = compile(&source).unwrap_err().to_string();
+        assert!(error.contains("constant"), "{decl}: {error}");
+    }
 
     // Unknown `tx.proof` members fail at compile time.
     for member in ["onchain_output_index", "register", "foo"] {

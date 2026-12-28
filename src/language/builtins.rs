@@ -545,9 +545,8 @@ const SPECIAL_FORMS: &[SpecialForm] = &[
         ty: None,
         index: None,
         tapscript: false,
-        doc: "Fields and message type constants of the message a proof signs; the field reads \
-              are set only while the operator checks a proof, such as one that registers for a \
-              batch.",
+        doc: "Fields and message type constants of the proof message; the fields are set only \
+              while the operator checks a proof, such as one that registers for a batch.",
     },
     method(
         "tx.packet",
