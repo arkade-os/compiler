@@ -586,7 +586,8 @@ const SPECIAL_FORMS: &[SpecialForm] = &[
         "int",
         "Expiry timestamp of the proof message in seconds, the same as \
          bytes2int(tx.proof.field(\"expire_at\")). 0 means no expiry, so expireAt <= limit \
-         accepts a proof that never expires. Fails the spend outside a proof.",
+         accepts a proof that never expires. Present on all six message types; fails the spend \
+         outside a proof or when absent.",
     ),
     property(
         "tx.proof.validAt",

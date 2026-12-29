@@ -230,7 +230,7 @@ While the operator checks a proof, such as one that registers for a batch, an Ar
 | `tx.proof.present` | `bool` | Whether the operator is checking a proof (`tx.proof.has("type")`); false outside a proof |
 | `tx.proof.type` | `bytes` | Message type (`tx.proof.field("type")`); fails the spend outside a proof |
 | `tx.proof.hasOnchainOutputs` | `bool` | Whether the message lists any onchain output (`tx.proof.has("onchain_output_indexes.0")`); false outside a proof, on messages without `onchain_output_indexes`, or when the list is empty or `null` |
-| `tx.proof.expireAt` | `int` | Expiry Unix timestamp in seconds (`bytes2int(tx.proof.field("expire_at"))`); `0` means no expiry; fails the spend outside a proof |
+| `tx.proof.expireAt` | `int` | Expiry Unix timestamp in seconds (`bytes2int(tx.proof.field("expire_at"))`); `0` means no expiry; present on all six message types; fails the spend outside a proof or when absent |
 | `tx.proof.validAt` | `int` | Start Unix timestamp in seconds (`bytes2int(tx.proof.field("valid_at"))`); `0` means no lower bound; present on `register` and `estimate-intent-fee` messages; fails the spend outside a proof or when absent |
 | `tx.proof.field(path)` | `bytes` | Encoded field bytes at `path`; fails the spend on a miss |
 | `tx.proof.has(path)` | `bool` | Whether `tx.proof.field(path)` has a value; false on a miss |
