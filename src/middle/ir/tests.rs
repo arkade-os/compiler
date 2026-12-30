@@ -999,3 +999,17 @@ fn dce_keeps_a_check_on_constants_and_drops_an_unused_opcode_on_them() {
     assert_eq!(optimized.matches("OP_VERIFY").count(), 1, "{optimized}");
     assert_eq!(optimized.matches("OP_CAT").count(), 0, "{optimized}");
 }
+
+#[test]
+fn dce_drops_unused_logic_on_booleans_and_keeps_it_on_other_numbers() {
+    let mut f = Function::new("f", &[Ty::Bool, Ty::Bool, Ty::Int], Vec::new());
+    let (body, [p, q, n]) = (f.body, [f.params()[0], f.params()[1], f.params()[2]]);
+    op(&mut f, body, Opcode::BoolAnd, &[p, q]);
+    op(&mut f, body, Opcode::BoolOr, &[p, q]);
+    op(&mut f, body, Opcode::BoolOr, &[p, n]);
+    let mut module = Module::default();
+    module.functions.alloc(f);
+    let live = module.dce().print();
+    assert!(!live.contains("OP_BOOLAND"), "{live}");
+    assert_eq!(live.matches("OP_BOOLOR").count(), 1, "{live}");
+}

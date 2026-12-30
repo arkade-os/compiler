@@ -137,7 +137,7 @@ fn cannot_fail(known: &Known, kind: &InstKind, args: &[ValueId]) -> bool {
         kind,
         InstKind::Op(Opcode::Not | Opcode::NotEqual0 | Opcode::BoolAnd | Opcode::BoolOr)
     );
-    logic && args.iter().all(|&arg| known.booleans.holds(arg))
+    (logic && args.iter().all(|&arg| known.booleans.holds(arg)))
         || matches!(
             kind,
             InstKind::Const(_)
