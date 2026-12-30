@@ -37,10 +37,20 @@ struct Folder {
     produce_bytes: HashMap<ValueId, usize>,
     /// The constants pushed so far; another push of one is about a one-byte copy.
     pushed: HashSet<Literal>,
+    /// The values some instruction takes, which another takes as a copy.
+    used: HashSet<ValueId>,
 }
 
 impl Rewrite for Folder {
     fn inst(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId) -> Vec<ValueId> {
+        let results = self.fold(ir, id, into);
+        self.used.extend(ir.args(id));
+        results
+    }
+}
+
+impl Folder {
+    fn fold(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId) -> Vec<ValueId> {
         let inst = &ir.from.insts[id];
         let args = ir.args(id);
         if let Some(element) = self.fold_index(&inst.kind, &args, inst.results.len()) {
@@ -67,11 +77,17 @@ impl Rewrite for Folder {
                             let failed = (check.clone(), literals[0].clone(), inst.origin);
                             self.failed.get_or_insert(failed);
                         }
-                        let cost = |(value, literal)| match self.produce_bytes.get(value) {
-                            Some(&cost) => cost,
-                            None => push_size(literal),
-                        };
-                        let computed = 1 + args.iter().zip(&literals).map(cost).sum::<usize>();
+                        let cost =
+                            |(at, (value, literal)): (usize, (&ValueId, &Literal))| match self
+                                .produce_bytes
+                                .get(value)
+                            {
+                                _ if self.used.contains(value) || args[..at].contains(value) => 1,
+                                Some(&cost) => cost,
+                                None => push_size(literal),
+                            };
+                        let operands = args.iter().zip(&literals).enumerate();
+                        let computed = 1 + operands.map(cost).sum::<usize>();
                         let results = match self.push_cost(&literal) <= computed {
                             true => {
                                 let constant = InstKind::Const(literal.clone());
@@ -109,9 +125,7 @@ impl Rewrite for Folder {
             _ => ir.copy(self, id, into),
         }
     }
-}
 
-impl Folder {
     fn push_cost(&self, literal: &Literal) -> usize {
         match self.pushed.contains(literal) {
             true => 1,
@@ -174,24 +188,32 @@ impl Folder {
             Def::Param(..) => false,
         };
         let (&a, &b) = (args.first()?, args.get(1)?);
+        let same = a == b && computed(a);
         let left = match (opcode, int(&a), int(&b)) {
+            (Opcode::Equal, _, _) if a == b => return Some(self.constant(ir, id, into, 1)),
+            (Opcode::NumEqual, _, _) if same => return Some(self.constant(ir, id, into, 1)),
+            (Opcode::NumNotEqual, _, _) if same => return Some(self.constant(ir, id, into, 0)),
             (Opcode::Add, _, Some(0)) | (Opcode::Sub, _, Some(0)) => Some(a),
             (Opcode::Mul | Opcode::Div, _, Some(1)) => Some(a),
             (Opcode::Add, Some(0), _) => Some(b),
             (Opcode::Mul, Some(1), _) => Some(b),
             (Opcode::Mul, _, Some(0)) if computed(a) => None,
             (Opcode::Mul, Some(0), _) if computed(b) => None,
-            (Opcode::Sub, _, _) if a == b && computed(a) => None,
+            (Opcode::Sub, _, _) if same => None,
             _ => return None,
         };
-        if let Some(value) = left {
-            return computed(value).then(|| vec![value]);
+        match left {
+            Some(value) => computed(value).then(|| vec![value]),
+            None => Some(self.constant(ir, id, into, 0)),
         }
-        let zero = Literal::Int("0".to_string());
-        let results = ir.push(id, InstKind::Const(zero.clone()), Vec::new(), into);
-        self.record_push(results[0], &zero);
-        self.constants.insert(results[0], zero);
-        Some(results)
+    }
+
+    fn constant(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId, n: u8) -> Vec<ValueId> {
+        let literal = Literal::Int(n.to_string());
+        let results = ir.push(id, InstKind::Const(literal.clone()), Vec::new(), into);
+        self.record_push(results[0], &literal);
+        self.constants.insert(results[0], literal);
+        results
     }
 
     /// What a select or insert at a constant index gives.

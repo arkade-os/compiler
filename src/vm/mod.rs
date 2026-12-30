@@ -274,13 +274,13 @@ opcodes! {
     Tunnel = OP_TUNNEL => Operand,
     InspectInputOutpoint = OP_INSPECTINPUTOUTPOINT => fixed(1, 2),
     InspectInputScriptPubKey = OP_INSPECTINPUTSCRIPTPUBKEY => fixed(1, 2),
-    InspectInputValue = OP_INSPECTINPUTVALUE => fixed(1, 1),
+    InspectInputValue = OP_INSPECTINPUTVALUE [number] => fixed(1, 1),
     InspectInputSequence = OP_INSPECTINPUTSEQUENCE => fixed(1, 1),
     InspectInputArkadeScriptHash = OP_INSPECTINPUTARKADESCRIPTHASH => fixed(1, 1),
     InspectInputArkadeWitnessHash = OP_INSPECTINPUTARKADEWITNESSHASH => fixed(1, 1),
 
     // Introspection (output metadata)
-    InspectOutputValue = OP_INSPECTOUTPUTVALUE => fixed(1, 1),
+    InspectOutputValue = OP_INSPECTOUTPUTVALUE [number] => fixed(1, 1),
     InspectOutputScriptPubKey = OP_INSPECTOUTPUTSCRIPTPUBKEY => fixed(1, 2),
 
     // Introspection (packet)
