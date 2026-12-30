@@ -914,3 +914,25 @@ fn a_comparison_of_a_value_with_itself_folds_once_numbering_shows_it() {
     // A witness number is checked by the comparison that takes it.
     assert_ne!(asm(&source("require(x == x);")), asm(&source("")));
 }
+
+#[test]
+fn a_branch_on_a_condition_an_enclosing_branch_decided_takes_its_arm() {
+    let asm = |body: &str| {
+        let source = format!(
+            "contract C() {{ function spend(int x, int y) {{ require(x != y); {body} }} }}"
+        );
+        arkade_asm_tokens(&compile(&source).unwrap(), "spend")
+    };
+    for (nested, flat) in [
+        (
+            "if (x > 5) { if (x > 5) { require(y > 9); } }",
+            "if (x > 5) { require(y > 9); }",
+        ),
+        (
+            "if (x > 5) { require(y > 1); } else { if (x > 5) { require(y > 9); } else { require(y > 2); } }",
+            "if (x > 5) { require(y > 1); } else { require(y > 2); }",
+        ),
+    ] {
+        assert_eq!(asm(nested), asm(flat), "{nested}");
+    }
+}
