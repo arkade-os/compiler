@@ -2,8 +2,8 @@ use crate::common;
 use crate::common::compile_unoptimized as compile;
 use arkade_compiler::artifact::ArkadeScript;
 use arkade_compiler::vm::{
-    OP_ADD, OP_ELSE, OP_ENDIF, OP_GREATERTHAN, OP_GREATERTHANOREQUAL, OP_IF, OP_MUL, OP_PICK,
-    OP_PUT, OP_ROLL, OP_VERIFY, OP_WITHIN,
+    OP_ADD, OP_ELSE, OP_ENDIF, OP_GREATERTHAN, OP_GREATERTHANOREQUAL, OP_IF, OP_MUL, OP_NOTIF,
+    OP_PICK, OP_PUT, OP_ROLL, OP_VERIFY, OP_WITHIN,
 };
 
 fn arkade_script(source: &str, function: &str) -> ArkadeScript {
@@ -909,7 +909,7 @@ fn an_if_that_only_runs_its_else_arm_is_a_notif() {
         "spend",
     );
     assert!(
-        script.asm.iter().any(|token| token == "OP_NOTIF"),
+        script.asm.iter().any(|token| token == OP_NOTIF),
         "{:?}",
         script.asm
     );
