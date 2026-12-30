@@ -303,8 +303,8 @@ impl Scheduler<'_> {
         if self.protected == 0 {
             let mut kept = Vec::new();
             self.nested_constructors(args, false, &mut kept);
-            for value in kept {
-                out.extend(self.push_of(value).map(Item::Push));
+            for (value, name) in kept {
+                out.push(Item::Push(Push::Constructor(name)));
                 self.stack.push(Slot::Value(value));
             }
         }
@@ -348,17 +348,27 @@ impl Scheduler<'_> {
     }
 
     /// The constructor values read again later that the operands nested under `args` read: among
-    /// operands already taken no copy of one can be kept, so each is pushed before them.
-    fn nested_constructors(&self, args: &[ValueId], nested: bool, kept: &mut Vec<ValueId>) {
+    /// operands already taken no copy of one can be kept, so each is pushed before the operands
+    /// are taken.
+    fn nested_constructors(
+        &self,
+        args: &[ValueId],
+        nested: bool,
+        kept: &mut Vec<(ValueId, String)>,
+    ) {
         for &arg in args {
-            match self.function.values[arg].def {
-                _ if matches!(self.push_of(arg), Some(Push::Constructor(_))) => {
+            let Def::Result(def, _) = self.function.values[arg].def else {
+                continue;
+            };
+            match &self.function.insts[def].kind {
+                InstKind::Constructor(name) => {
                     let absent = self.depth(arg, self.stack.len()).is_none();
-                    if nested && self.left(arg) > 1 && absent && !kept.contains(&arg) {
-                        kept.push(arg);
+                    let new = !kept.iter().any(|&(value, _)| value == arg);
+                    if nested && self.left(arg) > 1 && absent && new {
+                        kept.push((arg, name.clone()));
                     }
                 }
-                Def::Result(def, _) if self.nested(def) => {
+                _ if self.nested(def) => {
                     self.nested_constructors(&self.function.insts[def].args, true, kept)
                 }
                 _ => {}
