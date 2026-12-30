@@ -432,11 +432,12 @@ pub(crate) fn size(block: &[Item]) -> usize {
             Item::Loc(_) | Item::Assert(_) => 0,
             Item::GroupInput { field } => size(&super::expand_group_input(*field)),
             Item::If { then, otherwise } => {
+                let then = size(then);
                 let otherwise = match otherwise.is_empty() {
                     true => 0,
-                    false => 1 + size(otherwise),
+                    false => usize::from(then > 0) + size(otherwise),
                 };
-                2 + size(then) + otherwise
+                2 + then + otherwise
             }
         })
         .sum()

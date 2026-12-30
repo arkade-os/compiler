@@ -169,9 +169,9 @@ opcodes! {
     BoolAnd = OP_BOOLAND [bool, commutative] => fixed(2, 1),
     Not = OP_NOT [bool] => fixed(1, 1),
     False = OP_FALSE => fixed(0, 1),
-    // The only opcode that opens a branch: an `OP_NOTIF` added here must also open one in the
-    // generator's stack model and in `most_executions`.
+    // The opcodes that open a branch; assembly writes an `if` with an empty `then` as `OP_NOTIF`.
     If = OP_IF => Control,
+    NotIf = OP_NOTIF => Control,
     EndIf = OP_ENDIF => Control,
     Else = OP_ELSE => Control,
 

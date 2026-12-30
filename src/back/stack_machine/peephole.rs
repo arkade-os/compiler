@@ -145,14 +145,18 @@ fn rewritten(block: &[Item], rules: &Index) -> Vec<Token> {
         let opcode = opcode_of(item);
         let bytes = match item {
             Item::Loc(_) | Item::Assert(_) => continue,
-            // `size` counts `OP_ELSE` only for an arm that keeps an item.
+            // `size` counts `OP_ELSE` only for an arm that keeps an item after a `then` with bytes.
             Item::If { then, otherwise } => {
+                let then = size_after(then, rules);
                 let otherwise = rewritten(otherwise, rules);
                 let otherwise = match otherwise.is_empty() {
                     true => 0,
-                    false => 1 + otherwise.iter().map(|token| token.bytes).sum::<usize>(),
+                    false => {
+                        usize::from(then > 0)
+                            + otherwise.iter().map(|token| token.bytes).sum::<usize>()
+                    }
                 };
-                2 + size_after(then, rules) + otherwise
+                2 + then + otherwise
             }
             _ if opcode.is_some() => 1,
             item => size(slice::from_ref(item)),
