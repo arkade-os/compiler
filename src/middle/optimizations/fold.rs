@@ -6,29 +6,31 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::middle::analysis::conditions::Conditions;
 use crate::middle::ir::rebuild::{Rebuild, Rewrite};
-use crate::middle::ir::{Check, Def, InstId, InstKind, Module, Origin, RegionId, ValueId};
+use crate::middle::ir::{
+    Check, Def, Function, InstId, InstKind, Module, Origin, RegionId, ValueId,
+};
 use crate::vm::eval::{as_bool, eval, push_size};
 use crate::vm::Literal;
 use crate::vm::Opcode;
 
 impl Module {
     pub(crate) fn fold(&self) -> Module {
-        self.map(|function| function.rebuild(&mut Folder::default()))
+        self.map(|function| function.rebuild(&mut Folder::new(function)))
     }
 
     /// The first source check that fails on constants in code that runs, with its value and the
     /// statement it is in.
     pub(crate) fn failed_check(&self) -> Option<(Check, Literal, Origin)> {
         self.functions.iter().find_map(|(_, function)| {
-            let mut folder = Folder::default();
+            let mut folder = Folder::new(function);
             function.rebuild(&mut folder);
             folder.failed
         })
     }
 }
 
-#[derive(Default)]
 struct Folder {
     /// The copy's values known to be constants.
     constants: HashMap<ValueId, Literal>,
@@ -39,10 +41,7 @@ struct Folder {
     pushed: HashSet<Literal>,
     /// The values some instruction takes, which another takes as a copy.
     used: HashSet<ValueId>,
-    /// The condition each arm being copied runs under, and whether it holds there.
-    arms: HashMap<RegionId, (ValueId, bool)>,
-    /// The conditions decided by the arms being copied.
-    decided: HashMap<ValueId, bool>,
+    conditions: Conditions,
 }
 
 impl Rewrite for Folder {
@@ -51,21 +50,20 @@ impl Rewrite for Folder {
         self.used.extend(ir.args(id));
         results
     }
-
-    fn enter(&mut self, region: RegionId) {
-        if let Some(&(condition, holds)) = self.arms.get(&region) {
-            self.decided.insert(condition, holds);
-        }
-    }
-
-    fn leave(&mut self, region: RegionId) {
-        if let Some((condition, _)) = self.arms.remove(&region) {
-            self.decided.remove(&condition);
-        }
-    }
 }
 
 impl Folder {
+    fn new(function: &Function) -> Folder {
+        Folder {
+            constants: HashMap::new(),
+            failed: None,
+            produce_bytes: HashMap::new(),
+            pushed: HashSet::new(),
+            used: HashSet::new(),
+            conditions: Conditions::new(function),
+        }
+    }
+
     fn fold(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId) -> Vec<ValueId> {
         let inst = &ir.from.insts[id];
         let args = ir.args(id);
@@ -150,9 +148,8 @@ impl Folder {
         self.pushed.insert(literal.clone());
     }
 
-    /// The arm an `if` on a constant or decided condition takes, or the `if` copied with its arms,
-    /// each knowing which way the condition went, and a result both arms yield as one constant
-    /// being that constant.
+    /// The arm an `if` on a constant or decided condition takes, or the `if` copied with its arms
+    /// and a result both arms yield as one constant being that constant.
     fn fold_if(
         &mut self,
         ir: &mut Rebuild,
@@ -163,13 +160,12 @@ impl Folder {
         let InstKind::If { then, otherwise } = ir.from.insts[id].kind else {
             unreachable!("only an if is folded as one");
         };
-        let condition = ir.args(id)[0];
+        let inst = &ir.from.insts[id];
+        let decided = || self.conditions.holds(inst.region, inst.args[0]);
         let constant = known.and_then(|literals| as_bool(&literals[0]));
-        if let Some(taken) = constant.or_else(|| self.decided.get(&condition).copied()) {
+        if let Some(taken) = constant.or_else(decided) {
             return ir.region(self, if taken { then } else { otherwise }, into);
         }
-        self.arms.insert(then, (condition, true));
-        self.arms.insert(otherwise, (condition, false));
         let mut results = ir.copy(self, id, into);
         let Some(Def::Result(copy, _)) = results.first().map(|&v| ir.to.values[v].def) else {
             return results;
