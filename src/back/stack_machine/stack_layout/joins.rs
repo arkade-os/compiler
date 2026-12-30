@@ -103,6 +103,51 @@ impl Scheduler<'_> {
         otherwise: RegionId,
         out: &mut Block,
     ) -> Result {
+        if !self.keeping_may_pay(then, otherwise) {
+            return self.schedule_if_keeping(id, then, otherwise, out, false);
+        }
+        let mut keeping = self.clone();
+        let mut kept = Block::new();
+        let tried = keeping.schedule_if_keeping(id, then, otherwise, &mut kept, true);
+        let mut plain = Block::new();
+        let scheduled = self.schedule_if_keeping(id, then, otherwise, &mut plain, false);
+        match (tried, scheduled) {
+            (Ok(()), Err(_)) => {}
+            (Ok(()), Ok(())) if (self.cost)(&kept) < (self.cost)(&plain) => {}
+            (_, scheduled) => {
+                scheduled?;
+                out.extend(plain);
+                return Ok(());
+            }
+        }
+        *self = keeping;
+        out.extend(kept);
+        Ok(())
+    }
+
+    /// Whether keeping, opposite an arm that only yields, what that arm yields from the stack may
+    /// save bytes: not when the only such value is on top, where it costs a copy and a `NIP`.
+    fn keeping_may_pay(&self, then: RegionId, otherwise: RegionId) -> bool {
+        let regions = &self.function.regions;
+        let empty = |arm: RegionId| regions[arm].insts.is_empty();
+        if empty(then) == empty(otherwise) {
+            return false;
+        }
+        let only_yields = if empty(then) { then } else { otherwise };
+        let top = self.stack.last().copied();
+        (regions[only_yields].yields.iter()).any(|&value| {
+            self.stack.contains(&Slot::Value(value)) && top != Some(Slot::Value(value))
+        })
+    }
+
+    fn schedule_if_keeping(
+        &mut self,
+        id: InstId,
+        then: RegionId,
+        otherwise: RegionId,
+        out: &mut Block,
+        keep: bool,
+    ) -> Result {
         let inst = &self.function.insts[id];
         let touched = &self.facts.arm_uses[id.index()];
         // A constant used here and elsewhere is pushed once before the `if` rather than in each
@@ -153,7 +198,7 @@ impl Scheduler<'_> {
         // Opposite an arm that only yields, the other keeps what dies in it and writes its
         // results in place, as a variable updated in one arm.
         let empty = |arm: RegionId| self.function.regions[arm].insts.is_empty();
-        let keeps = empty(then) != empty(otherwise);
+        let keeps = keep && empty(then) != empty(otherwise);
         for arm in [then, otherwise] {
             self.stack = entry.clone();
             for (k, uses) in touched.iter().enumerate() {
