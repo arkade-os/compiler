@@ -886,3 +886,31 @@ fn a_require_on_hashes_and_byte_operations_of_constants_folds() {
         assert_ne!(asm(&source(fails)), asm(&source("")), "{fails}");
     }
 }
+
+#[test]
+fn a_comparison_of_a_value_with_itself_folds_once_numbering_shows_it() {
+    let source = |body: &str| {
+        format!("contract C() {{ function spend(int x, bytes b) {{ require(x > 0); require(b != 0x01); {body} }} }}")
+    };
+    assert_eq!(asm(&source("require(b == b);")), asm(&source("")));
+    let count = |body: &str, opcode: &str| {
+        let tokens = asm(&source(body));
+        tokens
+            .iter()
+            .filter(|token| token.starts_with(opcode))
+            .count()
+    };
+    for (holds, opcode) in [
+        ("require(sha256(b) == sha256(b));", "OP_EQUAL"),
+        (
+            "require(tx.outputs[0].value == tx.outputs[0].value);",
+            "OP_NUMEQUAL",
+        ),
+        ("require((x + 1) == (x + 1));", "OP_NUMEQUAL"),
+        ("require((x + 1) - (x + 1) == 0);", "OP_SUB"),
+    ] {
+        assert_eq!(count(holds, opcode), count("", opcode), "{holds}");
+    }
+    // A witness number is checked by the comparison that takes it.
+    assert_ne!(asm(&source("require(x == x);")), asm(&source("")));
+}
