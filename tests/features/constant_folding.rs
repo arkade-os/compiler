@@ -961,3 +961,13 @@ fn branches_that_compute_the_same_leave_no_branch() {
         "{common:?}"
     );
 }
+
+#[test]
+fn a_branch_on_a_boolean_ifs_swap_many_times_compiles() {
+    let swaps: String = (1..=40)
+        .map(|k| format!("if (z > {k}) {{ p = q; }} else {{ q = p; }} "))
+        .collect();
+    asm(&format!(
+        "contract C() {{ function spend(int x, int y, int z) {{ bool p = x > 0; bool q = y > 0; {swaps}if (p) {{ }} require(q); }} }}"
+    ));
+}
