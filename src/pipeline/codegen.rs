@@ -13,7 +13,7 @@ use crate::front::program::{self, DefId, DefKind};
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{Parameter, Path, StructDefinition};
 use crate::front::tapscript::CheckedLeaf;
-use crate::language::types::ArkType;
+use crate::language::types::{ArkType, TypeName};
 use crate::middle::{ir, lowering};
 use crate::products::artifact::abi::function_inputs;
 use crate::products::artifact::cost::most_executions;
@@ -22,8 +22,8 @@ use crate::products::artifact::invariants;
 use crate::products::artifact::source_map::{require_messages, source_map, test_source_map};
 use crate::products::artifact::spend_groups;
 use crate::products::artifact::{
-    ArkadeScript, CompilerInfo, ContractJson, Cost, SourceBundle, TestArtifact, TestCase,
-    TestCheck, ARTIFACT_FORMAT_VERSION,
+    ArkadeScript, CompilerInfo, ContractJson, Cost, FunctionInput, SourceBundle, TestArtifact,
+    TestCase, TestCheck, ARTIFACT_FORMAT_VERSION,
 };
 use crate::vm::assembly::{Op, SpannedOp};
 use crate::vm::limits::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
@@ -298,11 +298,17 @@ pub(crate) fn build_tests(
                 Some(TestCheck { at, message })
             })
             .collect();
+        let inputs = function_inputs(program, entry, function);
+        let cases = program.cases.get(&function).into_iter().flatten();
+        let cases = cases
+            .map(|case| case_tokens(program, case, &inputs, &structs))
+            .collect::<Result<_>>()?;
         tests.push(TestCase {
             name: ir.name.clone(),
             fails,
+            cases,
             arkade: ArkadeScript {
-                inputs: function_inputs(program, entry, function),
+                inputs,
                 asm,
                 source_map: Vec::new(),
                 costs,
@@ -482,6 +488,35 @@ fn arkade_script_for(
         costs.push(cost(opcode.name(), count));
     }
     Ok((script.block, costs))
+}
+
+/// The push token of each leaf of `inputs`, as `case` gives it, in ABI order.
+fn case_tokens(
+    program: &program::Program,
+    case: &program::Case,
+    inputs: &[FunctionInput],
+    structs: &[StructDefinition],
+) -> Result<Vec<String>> {
+    let unchecked = || InternalError::Codegen {
+        message: "an unchecked @case".to_string(),
+    };
+    let mut tokens = Vec::new();
+    for (input, (body, _)) in inputs.iter().zip(&case.values) {
+        let program::body::Root::Value(value) = body.root else {
+            return Err(unchecked().into());
+        };
+        let literal = program.literal(body, value).map_err(|_| unchecked())?;
+        let ty = TypeName::parse(&input.param_type);
+        for leaf in ast::flatten_value(&Path::new(&input.name), &ty, structs)? {
+            let (part, _) = literal.follow(&leaf.access.segments);
+            tokens.push(match part.scalar().ok_or_else(unchecked)? {
+                "true" => "1".to_string(),
+                "false" => "0".to_string(),
+                value => value.to_string(),
+            });
+        }
+    }
+    Ok(tokens)
 }
 
 fn literal_op(literal: &Literal) -> Op {

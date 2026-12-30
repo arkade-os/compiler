@@ -3,7 +3,7 @@
 // LIMITATION: numbers outside i128 are not folded, though the VM allows 520-byte numbers; widen
 // to a bignum if contracts fold such constants.
 
-use super::assembly::{bytes_push_size, push_min_size};
+use super::assembly::{bytes_push_size, push_min_size, scriptnum};
 use crate::vm::Literal;
 use crate::vm::Opcode;
 
@@ -133,17 +133,7 @@ fn bytes(literal: &Literal) -> Option<Vec<u8>> {
         Literal::Bytes(bytes) => return Some(bytes.clone()),
         Literal::Int(number) => number.parse::<i128>().ok()?,
     };
-    let mut magnitude = n.unsigned_abs().to_le_bytes().to_vec();
-    while magnitude.last() == Some(&0) {
-        magnitude.pop();
-    }
-    let sign = if n < 0 { 0x80 } else { 0 };
-    match magnitude.last_mut() {
-        None => {}
-        Some(last) if *last & 0x80 == 0 => *last |= sign,
-        Some(_) => magnitude.push(sign),
-    }
-    Some(magnitude)
+    Some(scriptnum(n.unsigned_abs().to_le_bytes().to_vec(), n < 0))
 }
 
 /// A minimally encoded number of at most 16 bytes.

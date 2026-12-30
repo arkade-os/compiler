@@ -2,6 +2,13 @@
 
 All notable changes to the Arkade Compiler are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `arkade-compiler` and `@arkade-os/compiler` share one version.
 
+## [Unreleased]
+
+- `@case(value, ...)` on a `test function` gives its parameters one set of values, and a test takes any number of them. A value is written as a base's argument is: a literal, a constant or operators on them, and an array or struct literal of them for a parameter of that type, checked against the parameter's type and reported by its path. The test artifact lists them as `tests[].cases`, each leaf of each input as an `asm` push token, for a runner to run the test once for each. See [docs/language/testing.md](docs/language/testing.md#cases).
+
+- `arkade_compiler::testing` runs the tests of a test artifact on any VM that implements its `Vm` trait: each `@case` or values given by name, with a verdict and the source location of a failure. With the `engine` feature, `testing::Engine` is the emulator's VM linked into the binary, which `arkade-engine` exposes as a `Script` to load once and run with any witness.
+- `arkadec --tests --run`, in an `arkadec` built with `--features engine` (which needs Go), runs each test on the operator's VM linked into it, one line per run, and exits with status 1 when one fails. An `arkadec` built without the engine says so and exits with status 1. Release binaries are built without it.
+
 ## [0.3.1] - 2026-12-23
 
 - An `override` function, `virtual override` included, can call the body it overrides with `super.name(args...)`, where `name` is its own name, as a statement or, when that body returns a value, in an expression. The call runs that body even where a contract extending this one overrides the function again, bypassing virtual dispatch. `super` is an error outside an `override` function, with another function's name, when the overridden base provides no body, such as a bodyless `virtual` declaration, and when `override(A, B)` overrides bodies from more than one base. `symbolAt` resolves `super` to that base and `name` to the body it calls. A contract that calls `super` needs `pragma arkade ^0.3.1;`, since 0.3.0 rejects the call. See [docs/language/modules.md](docs/language/modules.md#declaring-and-overriding).

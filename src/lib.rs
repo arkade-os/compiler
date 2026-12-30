@@ -14,6 +14,7 @@ mod options;
 mod pipeline;
 mod products;
 mod support;
+pub mod testing;
 pub mod vm;
 
 #[cfg(feature = "wasm")]

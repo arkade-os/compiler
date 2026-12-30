@@ -107,8 +107,8 @@ fn data_push_size(len: usize) -> usize {
     }
 }
 
-/// A decimal literal's Script-number length, or `limit + 1` once it exceeds `limit`.
-fn decimal_scriptnum_len(value: &str, limit: usize) -> usize {
+/// A decimal literal's little-endian magnitude, or `None` once it exceeds `limit` bytes.
+fn decimal_magnitude(value: &str, limit: usize) -> Option<Vec<u8>> {
     let mut bytes = vec![0u8];
     for digit in value.trim_start_matches('-').bytes() {
         let mut carry = digit - b'0';
@@ -122,11 +122,45 @@ fn decimal_scriptnum_len(value: &str, limit: usize) -> usize {
         }
         // Stop once the magnitude alone exceeds the limit, bounding conversion memory.
         if bytes.len() > limit {
-            return limit + 1;
+            return None;
         }
     }
+    Some(bytes)
+}
+
+/// A decimal literal's Script-number length, or `limit + 1` once it exceeds `limit`.
+fn decimal_scriptnum_len(value: &str, limit: usize) -> usize {
     // A set top bit needs an extra byte for the sign.
-    bytes.len() + usize::from(bytes.last().is_some_and(|top| top & 0x80 != 0))
+    decimal_magnitude(value, limit).map_or(limit + 1, |bytes| {
+        bytes.len() + usize::from(bytes.last().is_some_and(|top| top & 0x80 != 0))
+    })
+}
+
+/// The item a push of the decimal `value` leaves: minimal sign-magnitude, little-endian. `None`
+/// when it is no decimal or its magnitude exceeds `limit` bytes.
+pub(crate) fn decimal_scriptnum(value: &str, limit: usize) -> Option<Vec<u8>> {
+    let digits = value.strip_prefix('-').unwrap_or(value);
+    if digits.is_empty() || !digits.bytes().all(|digit| digit.is_ascii_digit()) {
+        return None;
+    }
+    Some(scriptnum(
+        decimal_magnitude(digits, limit)?,
+        value.starts_with('-'),
+    ))
+}
+
+/// A little-endian magnitude as a minimal sign-magnitude Script number.
+pub(crate) fn scriptnum(mut magnitude: Vec<u8>, negative: bool) -> Vec<u8> {
+    while magnitude.last() == Some(&0) {
+        magnitude.pop();
+    }
+    let sign = if negative { 0x80 } else { 0 };
+    match magnitude.last_mut() {
+        None => {}
+        Some(last) if *last & 0x80 == 0 => *last |= sign,
+        Some(_) => magnitude.push(sign),
+    }
+    magnitude
 }
 
 fn scriptnum_len(number: i64) -> usize {

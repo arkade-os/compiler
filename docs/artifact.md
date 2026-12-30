@@ -213,13 +213,15 @@ For a concrete contract such as `Vault`, the test artifact contains both `functi
 | `constructorInputs` | The parameters of the test contract, or of the contract whose inline tests these are |
 | `functions[]` | The concrete contract's spend groups, including tapscript leaves, as in a normal compile. Omitted for libraries, abstract contracts and test contracts |
 | `functions[].sourceMap` | For each group with an Arkade Script, the same entry-file ranges as in the [debug file](#debug-file). Standalone tapscript groups omit this field |
-| `tests[]` | The entry file's own tests, in declaration order, not those of the files it imports: `{ name, fails?, arkade, checks, sourceMap }` |
+| `tests[]` | The entry file's own tests, in declaration order, not those of the files it imports: `{ name, fails?, cases?, arkade, checks, sourceMap }` |
 | `fails` | The message of the `require` an [`@fails`](language/testing.md#expected-failures) test expects to fail |
+| `cases[]` | One entry for each [`@case`](language/testing.md#cases), in source order: the value of every input in the order of `arkade.inputs`, an array or struct expanded into its leaves as the [stack ABI](#arkade-script-stack-abi) names them, each as an `asm` push token, a decimal number or `0x` bytes. A `bool` is `1` or `0`, and `0x` alone is the empty push. Absent without cases |
 | `arkade` | `{ inputs, asm }`, as a spend group's, following the [Arkade Script stack ABI](#arkade-script-stack-abi) |
 | `checks[]` | `{ at, message }` for each `OP_VERIFY` of a `require` with a message, in assembly order; `at` is its zero-based index in `asm`. Other `OP_VERIFY`s, such as an index's bounds check, are not listed |
 | `tests[].sourceMap` | Each range also carries `file`, the path of the statement in `source`. Code inlined from another file maps to its own statement there |
 | `compiler.options` | The options used for the concrete contract's spend groups. For entries without spend groups, `optimize` is false. Test scripts always compile unoptimized |
 
 - A runner instantiates a test as a spend group's Arkade Script: it replaces the constructor placeholders, resolves each `<CONTRACT:...>` token with the child artifact whose `codeHash` `contracts` pins, and pushes `inputs` as the witness. Each child is compiled with the options requested for the test compile, which its own artifact's `compiler.options` records.
+- A test with `cases` runs once for each, with the case's values as the witness, and passes when every run does.
 - An `@fails` test passes when the VM fails with its verify error, `ErrVerify` on the Arkade VM, at an `OP_VERIFY` whose `checks` entry has the `fails` message. The VM reports a byte offset: decode the instantiated script up to it and count instructions, each push once whatever its length, to get the index `at` compares with. Use `checks` to match and `sourceMap` to report where a test failed.
 - A contract, library or test contract file with no tests, or an abstract contract, gives an empty `tests`, so tooling can compile each of them alike. A file that declares only structs has no contract to name the artifact after and is an error.

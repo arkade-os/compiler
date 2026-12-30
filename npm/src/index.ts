@@ -165,6 +165,8 @@ export interface TestCheck {
 export interface TestCase {
     name: string;
     fails?: string;
+    /** Each `@case`: the push token of every input leaf, in the order of `arkade.inputs`. */
+    cases?: string[][];
     arkade: ArkadeScript;
     checks: TestCheck[];
     sourceMap: TestSourceRange[];

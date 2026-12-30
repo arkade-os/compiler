@@ -96,6 +96,24 @@ A test contract calls the helpers of the contracts it extends, directly or throu
 
 The test then passes only when the VM fails with a verify error at that statement's `OP_VERIFY`. It fails when the script succeeds, when another `require` fails first, when the VM fails with another error there, or when evaluating the condition fails, as an out-of-range index does.
 
+## Cases
+
+`@case(value, ...)` on a test gives its parameters one set of values, and a test takes any number of them:
+
+```arkade
+@case(100, 5000, 50)
+@case(0, 5000, 0)
+@case(-100, 5000, -50)
+test function calculates(int amount, int bps, int want) {
+    require(Fees.calculate(amount, bps) == want);
+}
+```
+
+- A case has one value for each parameter, in order, written as a base's argument is: a literal, a constant, or operators on them, and for an array or struct parameter a literal of them, as `@case([1, 2], Policy { cap: 5, fee: BASIS / 2 })`. It reads no parameter and nothing of the transaction.
+- Each value has the parameter's type, with a `bytes20` or `bytes32` of exactly that width. One that does not is reported at the part that is wrong, by its path, as `xs[1]` or `policy.cap`.
+- With `@fails`, every case must fail at the named `require`.
+- The cases are data for the runner: the script is compiled once and each case is its witness. A runner runs every case and may still supply values of its own.
+
 ## How a test compiles
 
 A test compiles to an Arkade Script with the usual lowering, inlining and [stack ABI](../artifact.md#arkade-script-stack-abi), its parameters as its inputs. Test scripts are never optimized, so the arithmetic, comparisons and checks a test and its helpers compute run on the VM: `calculate(100, 5000)` executes its `OP_MUL` and `OP_DIV`. Lowering still resolves what it needs at compile time, such as a constant array index, so `values[1 + 1]` reads the element without an `OP_ADD`. Each `require` keeps its own `OP_VERIFY`, the last one included, in source order across helper calls, and the script ends with `OP_1`. Constant declarations, loop bounds, literal-only builtin arguments and known out-of-range indexes are still checked when the test compiles, and so are the VM's element and stack limits. The script size check counts each constructor placeholder at its shortest push, so a runner checks the instantiated script against the VM's size limit.
@@ -104,6 +122,6 @@ A test compiles to an Arkade Script with the usual lowering, inlining and [stack
 
 A test passes when its Arkade Script, run as an input's Arkade Script, succeeds within the default compute limits with a clean stack and a true result, or, with `@fails`, fails as above. The runner supplies:
 
-- the test's inputs as the witness, fixed or fuzzed. A failed `require` never discards a fuzzed input, so write a conditional property as an implication, as `bump_is_monotonic` does, or generate only inputs that meet its precondition;
+- the test's inputs as the witness: each of its [cases](#cases), and values of its own, fixed or fuzzed. A failed `require` never discards a fuzzed input, so write a conditional property as an implication, as `bump_is_monotonic` does, or generate only inputs that meet its precondition;
 - the test contract's constructor values, or the contract's for an inline test, in place of its placeholders, and the output key of each contract a `<CONTRACT:...>` placeholder names, from the child artifact whose `codeHash` `contracts` pins;
 - the transaction the script runs in, which `tx` and `this` read.

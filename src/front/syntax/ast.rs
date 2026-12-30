@@ -194,6 +194,8 @@ pub enum AttributeArg {
     Name(String, Span),
     /// A string literal, such as a reason.
     Text(String, Span),
+    /// A value of `@case`.
+    Value(Expression),
 }
 
 /// A compile-time constant.

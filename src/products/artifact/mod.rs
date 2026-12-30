@@ -247,6 +247,9 @@ pub struct TestCase {
     /// The message of the `require` the test expects to fail.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fails: Option<String>,
+    /// Each `@case`: the push token of every input leaf, in the order of `arkade.inputs`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cases: Vec<Vec<String>>,
     /// The test's inputs and assembly, compiled unoptimized.
     pub arkade: ArkadeScript,
     /// The `OP_VERIFY` of each `require` with a message, in assembly order.

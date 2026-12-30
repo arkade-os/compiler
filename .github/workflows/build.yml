@@ -45,9 +45,17 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: tests/e2e/go.mod
-          cache-dependency-path: tests/e2e/go.sum
+          cache-dependency-path: |
+            tests/e2e/go.sum
+            engine/go/go.sum
       - name: Run emulator E2E tests
         run: ./scripts/e2e.sh -v
+      - name: Run the linked engine's tests
+        run: |
+          (cd engine/go && go test ./...)
+          cargo test -p arkade-engine --features link
+          cargo test --features engine --test engine
+          cargo clippy --workspace --all-targets --features engine -- -D warnings
 
   output-version:
 

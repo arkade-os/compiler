@@ -1,5 +1,5 @@
 [workspace]
-members = ["."]
+members = [".", "engine"]
 resolver = "2"
 
 [workspace.package]
@@ -42,9 +42,13 @@ sha2 = "0.11.1"
 wasm-bindgen = { version = "0.2", optional = true }
 console_error_panic_hook = { version = "0.1", optional = true }
 
+arkade-engine = { version = "0.3.0", path = "engine", optional = true }
+
 [features]
 default = []
 wasm = ["wasm-bindgen", "console_error_panic_hook"]
+# Links the operator's VM from the emulator's Go engine, for `arkadec --tests --run`; needs Go.
+engine = ["dep:arkade-engine", "arkade-engine/link"]
 
 [lib]
 name = "arkade_compiler"

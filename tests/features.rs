@@ -67,6 +67,8 @@ mod tapscript_abi;
 mod tapscript_golden;
 #[path = "features/tapscript_validation.rs"]
 mod tapscript_validation;
+#[path = "features/test_runner.rs"]
+mod test_runner;
 #[path = "features/threshold_multisig.rs"]
 mod threshold_multisig;
 #[path = "features/tx_introspection.rs"]

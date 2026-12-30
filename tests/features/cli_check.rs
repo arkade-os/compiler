@@ -599,3 +599,20 @@ fn tests_flag_writes_the_test_artifact_and_with_out_dir_each_instantiated_contra
         assert_eq!(run(&["grand.t.ark", "--tests", conflicting]).0, 2);
     }
 }
+
+#[cfg(not(feature = "engine"))]
+#[test]
+fn run_without_the_engine_says_how_to_get_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = "contract C() {\n  function f() { require(true); }\n  test function t() { require(true); }\n}";
+    fs::write(dir.path().join("main.ark"), source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_arkadec"))
+        .current_dir(dir.path())
+        .args(["main.ark", "--tests", "--run"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("--features engine"), "{stderr}");
+    assert!(!dir.path().join("C.tests.json").exists());
+}
