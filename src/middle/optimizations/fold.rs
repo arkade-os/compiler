@@ -39,6 +39,10 @@ struct Folder {
     pushed: HashSet<Literal>,
     /// The values some instruction takes, which another takes as a copy.
     used: HashSet<ValueId>,
+    /// The condition each arm being copied runs under, and whether it holds there.
+    arms: HashMap<RegionId, (ValueId, bool)>,
+    /// The conditions decided by the arms being copied.
+    decided: HashMap<ValueId, bool>,
 }
 
 impl Rewrite for Folder {
@@ -46,6 +50,18 @@ impl Rewrite for Folder {
         let results = self.fold(ir, id, into);
         self.used.extend(ir.args(id));
         results
+    }
+
+    fn enter(&mut self, region: RegionId) {
+        if let Some(&(condition, holds)) = self.arms.get(&region) {
+            self.decided.insert(condition, holds);
+        }
+    }
+
+    fn leave(&mut self, region: RegionId) {
+        if let Some((condition, _)) = self.arms.remove(&region) {
+            self.decided.remove(&condition);
+        }
     }
 }
 
@@ -64,11 +80,7 @@ impl Folder {
             .map(|arg| self.constants.get(arg).cloned())
             .collect();
         match (&inst.kind, known) {
-            (InstKind::If { then, otherwise }, Some(condition)) => match as_bool(&condition[0]) {
-                Some(taken) => ir.region(self, if taken { *then } else { *otherwise }, into),
-                None => self.fold_if(ir, id, into),
-            },
-            (InstKind::If { .. }, None) => self.fold_if(ir, id, into),
+            (InstKind::If { .. }, known) => self.fold_if(ir, id, known, into),
             (InstKind::Op(opcode), Some(literals)) if holds(*opcode, &literals) => Vec::new(),
             (InstKind::Op(opcode), Some(literals)) if inst.results.len() == 1 => {
                 match eval(*opcode, &literals) {
@@ -138,8 +150,26 @@ impl Folder {
         self.pushed.insert(literal.clone());
     }
 
-    /// An `if` copied with its arms, a result both arms yield as one constant being that constant.
-    fn fold_if(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId) -> Vec<ValueId> {
+    /// The arm an `if` on a constant or decided condition takes, or the `if` copied with its arms,
+    /// each knowing which way the condition went, and a result both arms yield as one constant
+    /// being that constant.
+    fn fold_if(
+        &mut self,
+        ir: &mut Rebuild,
+        id: InstId,
+        known: Option<Vec<Literal>>,
+        into: RegionId,
+    ) -> Vec<ValueId> {
+        let InstKind::If { then, otherwise } = ir.from.insts[id].kind else {
+            unreachable!("only an if is folded as one");
+        };
+        let condition = ir.args(id)[0];
+        let constant = known.and_then(|literals| as_bool(&literals[0]));
+        if let Some(taken) = constant.or_else(|| self.decided.get(&condition).copied()) {
+            return ir.region(self, if taken { then } else { otherwise }, into);
+        }
+        self.arms.insert(then, (condition, true));
+        self.arms.insert(otherwise, (condition, false));
         let mut results = ir.copy(self, id, into);
         let Some(Def::Result(copy, _)) = results.first().map(|&v| ir.to.values[v].def) else {
             return results;
