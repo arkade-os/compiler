@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::middle::analysis::booleans::is_boolean;
+use crate::middle::analysis::booleans::Booleans;
 use crate::middle::ir::rebuild::{Rebuild, Rewrite};
 use crate::middle::ir::{Def, Function, InstId, InstKind, Module, RegionId, ValueId};
 use crate::vm::eval::as_bool;
@@ -25,6 +25,7 @@ impl Module {
             }
             function.rebuild(&mut Splitter {
                 from: function,
+                booleans: Booleans::new(function),
                 uses,
                 split: HashSet::new(),
             })
@@ -34,6 +35,7 @@ impl Module {
 
 struct Splitter<'a> {
     from: &'a Function,
+    booleans: Booleans,
     uses: HashMap<ValueId, usize>,
     /// Conjunctions whose only use is a check being split, so they are not copied.
     split: HashSet<InstId>,
@@ -74,7 +76,7 @@ impl Splitter<'_> {
         }
         match inst.kind {
             InstKind::Op(Opcode::BoolAnd)
-                if inst.args.iter().all(|&arg| is_boolean(self.from, arg)) =>
+                if inst.args.iter().all(|&arg| self.booleans.holds(arg)) =>
             {
                 Some((def, region))
             }
@@ -99,7 +101,7 @@ impl Splitter<'_> {
         arm.yields.len() == 1
             && false_(arm.yields[0])
             && arm.insts.iter().all(yields_false)
-            && is_boolean(self.from, condition)
+            && self.booleans.holds(condition)
     }
 
     fn mark(&mut self, value: ValueId, region: RegionId) {
