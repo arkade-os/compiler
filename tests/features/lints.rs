@@ -778,6 +778,10 @@ fn comparing_hashes_reports_a_comparison_of_the_data_or_one_that_never_holds() {
             "function f(signature s, bytes a, bytes b) { require(checkSig(s, owner)); require(sha256(a) == hash); require(sha256(a) == hash256(b)); }",
             &[],
         ),
+        (
+            r#"function f(bytes a, bytes b) { require(a != b); @allow(hashed-comparison, "collision bounty") require(sha1(a) == sha1(b)); }"#,
+            &[],
+        ),
     ] {
         assert_eq!(lints(function), expected, "{function}");
     }

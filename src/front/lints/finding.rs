@@ -43,6 +43,14 @@ pub(crate) enum FindingKind {
     },
     DivideBeforeMultiply,
     SelfComparison,
+    /// `other` is the other hash function, or none for the data itself.
+    ImpossibleHashEquality {
+        hash: &'static str,
+        other: Option<&'static str>,
+    },
+    HashedComparison {
+        hash: &'static str,
+    },
     UnusedParameter {
         name: String,
     },
@@ -89,6 +97,8 @@ impl FindingKind {
             FindingKind::OffchainLocktime { .. } => Lint::OffchainLocktime,
             FindingKind::DivideBeforeMultiply => Lint::DivideBeforeMultiply,
             FindingKind::SelfComparison => Lint::SelfComparison,
+            FindingKind::ImpossibleHashEquality { .. } => Lint::ImpossibleHashEquality,
+            FindingKind::HashedComparison { .. } => Lint::HashedComparison,
             FindingKind::UnusedParameter { .. } => Lint::UnusedParameter,
             FindingKind::UnusedVariable { .. } => Lint::UnusedVariable,
             FindingKind::RawSequence { .. } | FindingKind::RawLockTime { .. } => {
@@ -164,6 +174,24 @@ impl fmt::Display for FindingKind {
             ),
             FindingKind::SelfComparison => f.write_str(
                 "both sides of this comparison are the same, so its result never depends on them",
+            ),
+            FindingKind::ImpossibleHashEquality { hash, other: None } => write!(
+                f,
+                "a {hash} hash practically never equals its own data, so this comparison never \
+                 depends on it"
+            ),
+            FindingKind::ImpossibleHashEquality {
+                hash,
+                other: Some(other),
+            } => write!(
+                f,
+                "{hash} and {other} of the same data practically never match, so this comparison \
+                 never depends on it"
+            ),
+            FindingKind::HashedComparison { hash } => write!(
+                f,
+                "both sides are {hash} hashes, which match exactly when their data does; compare \
+                 the data"
             ),
             FindingKind::UnusedParameter { name } => {
                 write!(f, "constructor parameter '{name}' is never used")
