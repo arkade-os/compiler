@@ -3,6 +3,7 @@
 //! Bansal and Aiken, ASPLOS 2006: https://doi.org/10.1145/1168857.1168906
 
 mod assets;
+mod gap;
 mod harvest;
 mod jobs;
 mod prove;
@@ -72,6 +73,18 @@ enum Command {
         /// Append the proven rewrites to FILE, except those whose left side it holds.
         #[arg(long, value_name = "FILE")]
         record: Option<PathBuf>,
+    },
+    /// Compile contracts and report how many bytes each straight-line block of their Arkade
+    /// Script takes beyond the fewest that compute the same.
+    Gap {
+        #[arg(required = true)]
+        contracts: Vec<PathBuf>,
+        /// States to store per block before settling for bounds, which caps its memory.
+        #[arg(long, default_value_t = 200_000)]
+        budget: usize,
+        /// Threads to search on. The output does not depend on it.
+        #[arg(long, default_value_t = 1)]
+        jobs: usize,
     },
     /// Print the rewrites RECORD holds as the compiler's `rules!` table, proving each again; a
     /// rewrite the peephole cannot apply anywhere is printed commented, with why.
@@ -513,21 +526,16 @@ fn optimize(script: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn harvest(contracts: &[PathBuf], max_len: usize, Run { jobs, record }: Run) -> Result<(), String> {
-    let mut record = record.map(Record::open).transpose()?;
-    let mut names = Vec::new();
-    let mut parse = |text: &str| {
-        let spelled = text.starts_with("OP_") || text.starts_with('<') || constant(text).is_some();
-        token(text, &mut names).filter(|_| spelled)
-    };
-    let mut runs: Vec<(String, Vec<Token>)> = Vec::new();
+/// The Arkade Script of each function of `contracts`, by name; a file ending in `.asm` is
+/// read as one script.
+fn scripts(contracts: &[PathBuf]) -> Result<Vec<(String, Vec<String>)>, String> {
+    let mut scripts = Vec::new();
     for path in contracts {
         if path.extension().is_some_and(|extension| extension == "asm") {
             let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
             let tokens: Vec<String> = text.split_whitespace().map(str::to_string).collect();
             let name = path.file_stem().unwrap_or_default().to_string_lossy();
-            let found = harvest::runs(&tokens, &mut parse);
-            runs.extend(found.into_iter().map(|run| (name.to_string(), run)));
+            scripts.push((name.to_string(), tokens));
             continue;
         }
         let contract = match arkade_compiler::compile_file(path) {
@@ -538,13 +546,26 @@ fn harvest(contracts: &[PathBuf], max_len: usize, Run { jobs, record }: Run) -> 
             }
         };
         for function in &contract.functions {
-            let Some(script) = &function.arkade else {
-                continue;
-            };
-            let name = format!("{}.{}", contract.name, function.name);
-            let found = harvest::runs(&script.asm, &mut parse);
-            runs.extend(found.into_iter().map(|run| (name.clone(), run)));
+            if let Some(script) = &function.arkade {
+                let name = format!("{}.{}", contract.name, function.name);
+                scripts.push((name, script.asm.clone()));
+            }
         }
+    }
+    Ok(scripts)
+}
+
+fn harvest(contracts: &[PathBuf], max_len: usize, Run { jobs, record }: Run) -> Result<(), String> {
+    let mut record = record.map(Record::open).transpose()?;
+    let mut names = Vec::new();
+    let mut parse = |text: &str| {
+        let spelled = text.starts_with("OP_") || text.starts_with('<') || constant(text).is_some();
+        token(text, &mut names).filter(|_| spelled)
+    };
+    let mut runs: Vec<(String, Vec<Token>)> = Vec::new();
+    for (name, asm) in scripts(contracts)? {
+        let found = harvest::runs(&asm, &mut parse);
+        runs.extend(found.into_iter().map(|run| (name.clone(), run)));
     }
     let mut alphabet: Vec<Token> = ["-1", "0", "1", "2"]
         .iter()
@@ -759,6 +780,11 @@ fn main() -> ExitCode {
             harvest(&contracts, max_len, Run { jobs, record })
         }
         Command::Optimize { script } => optimize(&script),
+        Command::Gap {
+            contracts,
+            budget,
+            jobs,
+        } => scripts(&contracts).and_then(|scripts| gap::report(scripts, budget, jobs)),
         Command::Emit { record } => emit(&record).map(|table| print!("{table}")),
         Command::Vectors => {
             vectors();
