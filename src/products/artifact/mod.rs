@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use serde::{de, Deserialize, Deserializer, Serialize};
 
-use crate::front::syntax::ast::{Parameter, StructDefinition};
+use crate::language::declarations::{Parameter, StructDefinition};
 
 fn is_false(value: &bool) -> bool {
     !*value

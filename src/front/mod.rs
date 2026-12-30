@@ -12,3 +12,4 @@ pub(crate) mod tapscript;
 pub(crate) mod types;
 
 pub(crate) use error::{Error, ErrorKind};
+pub(crate) use syntax::parser::{ParseError, Selection};

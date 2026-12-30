@@ -1,8 +1,8 @@
 //! L1 tapscript leaves: spells the assembly of a leaf `crate::front::tapscript` checked.
 
 use crate::front::program::body::Operator;
-use crate::front::syntax::ast::TimeUnit;
 use crate::front::tapscript::{CheckedLeaf, LeafScript, LockValue, Pushed, Timelock, TimelockKind};
+use crate::language::builtins::TimeUnit;
 use crate::vm::{
     OP_CHECKLOCKTIMEVERIFY, OP_CHECKSEQUENCEVERIFY, OP_CHECKSIG, OP_CHECKSIGVERIFY, OP_DROP,
     OP_EQUAL, OP_EQUALVERIFY, OP_SIZE, OP_VERIFY,

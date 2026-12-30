@@ -2,6 +2,7 @@
 
 pub(crate) mod builtins;
 pub(crate) mod constants;
+pub(crate) mod declarations;
 pub(crate) mod limits;
 pub(crate) mod operators;
 pub(crate) mod properties;

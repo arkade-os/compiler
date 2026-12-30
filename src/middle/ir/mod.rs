@@ -10,7 +10,7 @@ mod tests;
 mod verify;
 
 use crate::diagnostics::Span;
-use crate::front::program::FileId;
+use crate::front::program::{DefId, FileId};
 use crate::language::properties::GroupIoProperty;
 use crate::support::arena::{Arena, Idx};
 use crate::vm::{Literal, Opcode};
@@ -30,6 +30,8 @@ pub(crate) struct Module {
 
 pub(crate) struct Function {
     pub(crate) name: String,
+    /// The definition lowered into this function, if a program's.
+    pub(crate) def: Option<DefId>,
     pub(crate) result_types: Vec<Ty>,
     pub(crate) values: Arena<Value>,
     pub(crate) insts: Arena<Inst>,
@@ -76,9 +78,11 @@ pub(crate) struct Inst {
     pub(crate) results: Vec<ValueId>,
     pub(crate) region: RegionId,
     pub(crate) origin: Origin,
+    /// The call that inlined this instruction from another file, as that call's file sees it.
+    pub(crate) site: Origin,
     /// The source check a `WITHIN` makes, which is an error where it fails on constants.
     pub(crate) check: Option<Check>,
-    /// In a test, the `require` at this statement whose own check this `OP_VERIFY` is.
+    /// The `require` at this statement whose own check this `OP_VERIFY` is.
     pub(crate) asserts: Origin,
 }
 
@@ -132,6 +136,7 @@ impl Function {
         let body = regions.alloc(Region::default());
         let mut function = Function {
             name: name.to_string(),
+            def: None,
             result_types: results,
             values: Arena::default(),
             insts: Arena::default(),
@@ -164,6 +169,7 @@ impl Function {
             results: Vec::new(),
             region,
             origin: None,
+            site: None,
             check: None,
             asserts: None,
         });
@@ -221,15 +227,6 @@ impl Ty {
             Ty::Bytes32 => "bytes32",
             Ty::Pubkey => "pubkey",
             Ty::Signature => "signature",
-        }
-    }
-
-    /// The type values of `self` and of `other` both fit: the same type, or else bytes.
-    pub(crate) fn join(self, other: Ty) -> Ty {
-        if self == other {
-            self
-        } else {
-            Ty::Bytes
         }
     }
 }

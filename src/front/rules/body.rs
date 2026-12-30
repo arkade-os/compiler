@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::mem;
 
-use super::error::ValueContext;
+use super::error::{LoopRangeError, ValueContext};
 use super::{default_span, operands, ValidationError, ValidationIssue};
 use crate::diagnostics::{self, Span};
 use crate::front::constants;
@@ -19,12 +19,12 @@ use crate::front::program::body::{
 use crate::front::program::ty::Ty;
 use crate::front::program::{self, DefId, DefKind, Derived, FileId, Program};
 use crate::front::syntax::ast;
-use crate::front::syntax::ast::{group_io_source, GroupIOSource, Path, Segment};
+use crate::front::syntax::ast::{Path, Segment};
 use crate::front::types::typeck::{self, Types};
 use crate::language::builtins;
 use crate::language::constants::ConstantError;
 use crate::language::operators::{BinaryOperator, OperatorClass, UnaryOperator};
-use crate::language::properties::{GroupIoProperty, GroupProperty};
+use crate::language::properties::{group_io_source, GroupIOSource, GroupIoProperty, GroupProperty};
 use crate::language::types::TypeName;
 use crate::language::types::{is_resolved, ArkType};
 use crate::vm::assembly::Op;
@@ -459,9 +459,9 @@ impl<'a> Checker<'a> {
                     {
                         None
                     }
-                    None => Some(ast::LoopRangeError::NotConstant),
+                    None => Some(LoopRangeError::NotConstant),
                     Some((start, end)) if start > end => {
-                        Some(ast::LoopRangeError::Reversed { start, end })
+                        Some(LoopRangeError::Reversed { start, end })
                     }
                     Some(_) => None,
                 };

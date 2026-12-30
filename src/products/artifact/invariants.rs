@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 
 use crate::front::rules::ValidationError;
-use crate::front::syntax::ast;
-use crate::front::syntax::ast::Path;
+use crate::language::declarations::flatten_value;
+use crate::language::types::Path;
 use crate::products::artifact::ContractJson;
 
 pub(crate) fn violations(output: &ContractJson) -> Vec<ValidationError> {
@@ -20,7 +20,7 @@ pub(crate) fn violations(output: &ContractJson) -> Vec<ValidationError> {
     let placeholders: Result<HashSet<_>, _> = output
         .parameters
         .iter()
-        .map(|p| ast::flatten_value(&Path::new(&p.name), &p.param_type, &output.structs))
+        .map(|p| flatten_value(&Path::new(&p.name), &p.param_type, &output.structs))
         .flat_map(|leaves| match leaves {
             Ok(leaves) => leaves
                 .into_iter()
@@ -107,7 +107,7 @@ pub(crate) fn violations(output: &ContractJson) -> Vec<ValidationError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::front::syntax::ast::Parameter;
+    use crate::language::declarations::Parameter;
     use crate::products::artifact::{
         AbiFunctionGroup, AbiLeaf, WitnessElement, ARTIFACT_FORMAT_VERSION,
     };

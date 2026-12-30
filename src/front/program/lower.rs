@@ -12,8 +12,9 @@ use crate::diagnostics::Span;
 use crate::front::syntax::ast;
 use crate::front::syntax::ast::{
     AssignmentTarget, ExprKind, Expression, Function, LocatedStatement, NamedTapscript, Parameter,
-    Path, Segment, Statement, TapKey, OPERATOR, OPERATOR_EXIT_DELAY,
+    Path, Segment, Statement, TapKey,
 };
+use crate::language::builtins::{OPERATOR, OPERATOR_EXIT_DELAY};
 use crate::language::types::{ArraySize, TypeName};
 use crate::support::arena::Arena;
 

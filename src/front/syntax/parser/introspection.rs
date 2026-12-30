@@ -9,10 +9,11 @@ use super::error::{ParseError, Result};
 use super::expr::{self, Suffix};
 use super::Rule;
 use crate::diagnostics::Span;
-use crate::front::syntax::ast::{group_io_source, AssetLookupSource, ExprKind, Expression, Path};
+use crate::front::syntax::ast::{AssetLookupSource, ExprKind, Expression, Path};
 use crate::front::Error;
 use crate::language::builtins;
 use crate::language::operators::BinaryOperator;
+use crate::language::properties::group_io_source;
 use crate::language::properties::{
     AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
     TxProperty,

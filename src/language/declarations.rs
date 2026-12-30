@@ -1,14 +1,12 @@
-//! Declarations the syntax tree and the artifact share, and the flattening of a typed value into
-//! its scalar leaves.
+//! Declarations the syntax tree, the program and the artifact share, and the flattening of a typed
+//! value into its scalar leaves.
+
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::ast::{LayoutError, Path};
 use crate::diagnostics::Span;
-
-pub use crate::language::types::{
-    builtin_struct_fields, is_builtin_struct, is_builtin_type, ArraySize, TypeName,
-};
+use crate::language::types::{builtin_struct_fields, Path, TypeName};
 
 /// Parameter in a contract or function
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -136,6 +134,26 @@ fn flatten_type(
     }
     stack.pop();
     Ok(())
+}
+
+/// Why a type has no stack layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LayoutError {
+    UnknownType { declared_type: TypeName },
+    RecursiveStruct { declared_type: TypeName },
+}
+
+impl fmt::Display for LayoutError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LayoutError::UnknownType { declared_type } => {
+                write!(f, "unknown type '{declared_type}'")
+            }
+            LayoutError::RecursiveStruct { declared_type } => {
+                write!(f, "recursive struct layout: {declared_type}")
+            }
+        }
+    }
 }
 
 #[cfg(test)]

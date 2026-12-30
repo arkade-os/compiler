@@ -296,3 +296,98 @@ pub(crate) fn bytes_of_width(width: Option<usize>) -> ArkType {
         _ => ArkType::Bytes,
     }
 }
+
+/// One step into a value: a struct field or a constant array index.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Segment {
+    Field(String),
+    Index(usize),
+}
+
+/// A binding and the struct fields and constant array elements read through it,
+/// as in `s.inner.x` or `ps[0].x`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Path {
+    pub root: String,
+    pub segments: Vec<Segment>,
+}
+
+impl Path {
+    pub fn new(root: impl Into<String>) -> Self {
+        Self {
+            root: root.into(),
+            segments: Vec::new(),
+        }
+    }
+
+    /// The path a dotted name spells, field by field.
+    pub fn from_key(key: &str) -> Self {
+        let mut parts = key.split('.');
+        Self {
+            root: parts.next().unwrap_or_default().to_string(),
+            segments: parts
+                .map(|field| Segment::Field(field.to_string()))
+                .collect(),
+        }
+    }
+
+    /// The scope key and source spelling, such as `ps[0].x`.
+    pub fn key(&self) -> String {
+        let mut key = self.root.clone();
+        for segment in &self.segments {
+            match segment {
+                Segment::Field(field) => {
+                    key.push('.');
+                    key.push_str(field);
+                }
+                Segment::Index(index) => key.push_str(&format!("[{index}]")),
+            }
+        }
+        key
+    }
+
+    pub fn field(mut self, field: impl Into<String>) -> Self {
+        self.segments.push(Segment::Field(field.into()));
+        self
+    }
+
+    pub fn index(mut self, index: usize) -> Self {
+        self.segments.push(Segment::Index(index));
+        self
+    }
+
+    /// The path without its last field, and that field.
+    pub fn split_last(&self) -> Option<(Path, &str)> {
+        let (Segment::Field(last), segments) = self.segments.split_last()? else {
+            return None;
+        };
+        Some((
+            Path {
+                root: self.root.clone(),
+                segments: segments.to_vec(),
+            },
+            last,
+        ))
+    }
+}
+
+impl fmt::Display for Path {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.key())
+    }
+}
+
+impl From<&str> for Path {
+    fn from(name: &str) -> Self {
+        Self::new(name)
+    }
+}
+
+/// A path equals a name when it is that bare binding.
+impl PartialEq<str> for Path {
+    fn eq(&self, name: &str) -> bool {
+        self.segments.is_empty() && self.root == name
+    }
+}

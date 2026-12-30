@@ -46,6 +46,10 @@ Source and tests are authoritative when README examples or generated output disa
 
 Language changes commonly cross the grammar, parser, models, types or validator, compiler emission, and tests. Trace the actual flow and change only the layers the behavior needs.
 
+Keep each phase to its own job; `tests/layers.rs` checks the imports between them. The front end checks the program and never rewrites it for size: optimizations belong in `src/middle/` and `src/back/`. Only `src/front/types/` computes types, and code that builds a body after typing types it with `typeck`. Each opcode, operator, property and builtin is described once, in `src/vm/` or `src/language/`, and code reads that description instead of matching names.
+
+Each phase has one error enum with data in named fields. Text comes only from `Display`, a later phase wraps an earlier phase's error through `From`, and a broken compiler invariant is an `InternalError`, never a user-facing error.
+
 PEG alternative order changes parsing behavior. Review nearby alternatives and add focused parser coverage when editing `src/front/syntax/parser/grammar.pest`.
 
 Treat public artifact shapes in `src/products/artifact/`, assembly generation in `src/back/`, dependencies in `Cargo.toml`, and deployment workflows as high-risk interfaces. Check downstream consumers and compatibility before changing them.

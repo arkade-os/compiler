@@ -109,3 +109,41 @@ properties!(
         Amount => ("amount", "int", "Asset amount."),
     }
 );
+
+/// Source of an asset lookup (input or output)
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum AssetLookupSource {
+    /// tx.inputs[i]
+    Input,
+    /// tx.outputs[o]
+    Output,
+}
+
+/// Source for per-group input/output access
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum GroupIOSource {
+    /// inputs (source=0)
+    Inputs,
+    /// outputs (source=1)
+    Outputs,
+}
+
+impl GroupIOSource {
+    /// The native struct of a record read without a property.
+    pub fn record_type(&self) -> &'static str {
+        match self {
+            GroupIOSource::Inputs => "AssetGroupInput",
+            GroupIOSource::Outputs => "AssetGroupOutput",
+        }
+    }
+}
+
+pub(crate) fn group_io_source(name: &str) -> Option<GroupIOSource> {
+    match name {
+        "inputs" => Some(GroupIOSource::Inputs),
+        "outputs" => Some(GroupIOSource::Outputs),
+        _ => None,
+    }
+}

@@ -4,7 +4,7 @@ use std::{error, fmt};
 
 use crate::diagnostics::codes::ErrorCode;
 use crate::diagnostics::Span;
-use crate::front::syntax::ast::{LayoutError, LoopRangeError, OperandDomainError, Path};
+use crate::front::syntax::ast::{LayoutError, OperandDomainError, Path};
 use crate::language::constants::ConstantError;
 use crate::language::limits::{
     BRACKET_COST, MAX_CALL_DEPTH, MAX_EXPANDED_EXPRESSIONS, MAX_LOOP_ITERATIONS, MAX_NESTING_COST,
@@ -1177,6 +1177,25 @@ impl fmt::Display for ValueContext {
             ValueContext::Literal { name } => write!(f, "{name} literal"),
             ValueContext::Element { of, index } => write!(f, "{of}, element {index}"),
             ValueContext::Field { of, name } => write!(f, "{of}, field '{name}'"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LoopRangeError {
+    NotConstant,
+    Reversed { start: usize, end: usize },
+}
+
+impl fmt::Display for LoopRangeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LoopRangeError::NotConstant => {
+                f.write_str("loop range bounds must be non-negative integer compile-time constants")
+            }
+            LoopRangeError::Reversed { start, end } => {
+                write!(f, "loop range start {start} exceeds its end {end}")
+            }
         }
     }
 }

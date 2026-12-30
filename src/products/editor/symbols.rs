@@ -6,8 +6,8 @@ use std::collections::{HashMap, HashSet};
 use crate::diagnostics::Span;
 use crate::front::program;
 use crate::front::program::body::{Body, BodySourceMap, ExprId, Local, LocalId, Stmt, StmtId};
-use crate::front::syntax::parser;
 use crate::front::types::typeck::Types;
+use crate::front::Selection;
 use crate::language::types::ArkType;
 use crate::language::types::TypeName;
 use crate::support::arena::Arena;
@@ -145,7 +145,7 @@ impl Symbols {
         &mut self,
         program: &program::Program,
         file: program::FileId,
-        imports: &[(String, Span, parser::Selection)],
+        imports: &[(String, Span, Selection)],
     ) {
         let path = program.files[file].path.as_str();
         let mut names = Names::default();

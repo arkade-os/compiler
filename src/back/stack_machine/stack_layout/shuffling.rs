@@ -126,7 +126,7 @@ impl Scheduler<'_> {
                     out.push(Item::Push(push));
                     self.stack.push(Slot::Value(index));
                 }
-                (None, None) => return Err("a row's index is not on the stack".to_string()),
+                (None, None) => return Err("a row's index is not on the stack".into()),
             }
         }
         let from = match in_place {
@@ -199,7 +199,7 @@ impl Scheduler<'_> {
                 .ok_or("a use was not counted")? -= 1;
         }
         if !select && elements.iter().any(|&element| self.left(element) > 0) {
-            return Err("an element written in place is used later".to_string());
+            return Err("an element written in place is used later".into());
         }
         for (brought, &arg) in taken.iter().rev().enumerate() {
             self.bring(arg, brought, out)?;
@@ -334,7 +334,7 @@ impl Scheduler<'_> {
         }
         let top = self.stack[self.stack.len() - args.len()..].iter().copied();
         if !top.eq(args.iter().map(|&arg| Slot::Value(arg))) {
-            return Err(format!("the operands {args:?} are not on top"));
+            return Err(format!("the operands {args:?} are not on top").into());
         }
         Ok(())
     }

@@ -8,7 +8,8 @@ use std::fmt;
 
 use crate::diagnostics::Span;
 use crate::front::program;
-use crate::front::syntax::ast::{group_io_source, RESERVED_PLACEHOLDERS};
+use crate::language::builtins::RESERVED_PLACEHOLDERS;
+use crate::language::properties::group_io_source;
 use crate::language::types::ArkType;
 
 mod assets;

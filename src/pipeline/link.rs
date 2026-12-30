@@ -13,7 +13,7 @@ use crate::front::program::body::{Expr, Res};
 use crate::front::program::{DefKind, FileId, Program};
 use crate::front::rules;
 use crate::front::sources::{import_path, rename_type, LoadError, LoadedFile, ModuleGraph};
-use crate::front::syntax::ast::StructDefinition;
+use crate::language::declarations::StructDefinition;
 use crate::products::artifact::hash;
 use crate::products::artifact::{
     ArkadeScript, ContractJson, SourceBundle, TestArtifact, TestFunctionGroup,

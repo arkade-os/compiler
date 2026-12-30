@@ -12,8 +12,8 @@ use crate::front::program::body::{
 };
 use crate::front::program::{DefId, DefKind, FileId, Program};
 use crate::front::syntax::ast;
-use crate::front::syntax::ast::{RESERVED_NAMES, RESERVED_PLACEHOLDERS};
 use crate::front::syntax::parser;
+use crate::language::builtins::{RESERVED_NAMES, RESERVED_PLACEHOLDERS};
 use crate::language::constants::ConstantError;
 use crate::language::types::TypeName;
 use crate::support::arena::Arena;

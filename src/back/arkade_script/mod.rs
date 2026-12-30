@@ -8,7 +8,7 @@ mod tests;
 use std::sync::LazyLock;
 
 use crate::back::stack_machine::{peephole, stack_layout, validation};
-use crate::back::stack_machine::{Block, Item, OVERFLOW};
+use crate::back::stack_machine::{Block, Error, Item};
 use crate::middle::ir::Function;
 use crate::vm::limits::{DEFAULT_SIGNATURE_CHECKS, MAX_STACK_ITEMS};
 use crate::vm::Opcode;
@@ -27,10 +27,10 @@ pub(crate) fn size_after_peephole(block: &[Item]) -> usize {
 
 /// The Arkade Script for `function`, checked against it: the shortest order after peephole, or
 /// without `optimize` the one order that follows the source.
-pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Script, String> {
+pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Script, Error> {
     let block = match options.optimize {
         true => match cheapest(function, false) {
-            Err(error) if error == OVERFLOW => cheapest(function, true),
+            Err(Error::Overflow) => cheapest(function, true),
             block => block,
         }?,
         false => stack_layout::schedule(
@@ -42,7 +42,7 @@ pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Sc
     let peak = validation::checked_peak(function, &block)?;
     if options.optimize && peak > MAX_STACK_ITEMS {
         let block = match cheapest(function, true) {
-            Err(error) if error == OVERFLOW => return Ok(Script { block, peak }),
+            Err(Error::Overflow) => return Ok(Script { block, peak }),
             repushed => repushed?,
         };
         let repushed = validation::checked_peak(function, &block)?;
@@ -58,16 +58,16 @@ pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Sc
 
 /// A test's Arkade Script, checked against `function`: the order that follows the source, each
 /// `require` with its own `OP_VERIFY` and `OP_1` at the end.
-pub(crate) fn compile_test(function: &Function) -> Result<Script, String> {
+pub(crate) fn compile_test(function: &Function) -> Result<Script, Error> {
     let block =
         stack_layout::schedule(function, stack_layout::Strategy::TEST, &size_after_peephole)?;
     let peak = validation::checked_peak(function, &block)?;
     Ok(Script { block, peak })
 }
 
-/// The shortest block after peephole that the validator accepts, peepholed, or [`OVERFLOW`] if
+/// The shortest block after peephole that the validator accepts, peepholed, or [`Error::Overflow`] if
 /// every order overflows.
-pub(crate) fn cheapest(function: &Function, repush: bool) -> Result<Block, String> {
+pub(crate) fn cheapest(function: &Function, repush: bool) -> Result<Block, Error> {
     let facts = stack_layout::Facts::new(function);
     let mut rejected = None;
     for block in shortest_first(&facts, repush, false)? {
@@ -78,7 +78,7 @@ pub(crate) fn cheapest(function: &Function, repush: bool) -> Result<Block, Strin
             Err(error) => _ = rejected.get_or_insert(error),
         }
     }
-    Err(rejected.unwrap_or_else(|| OVERFLOW.to_string()))
+    Err(rejected.map_or(Error::Overflow, Error::Internal))
 }
 
 /// A block shorter than `than` that an order keeping each variable in its slot gives and the
@@ -109,13 +109,14 @@ fn shortest_first(
     facts: &stack_layout::Facts,
     repush: bool,
     slots: bool,
-) -> Result<Vec<Block>, String> {
+) -> Result<Vec<Block>, Error> {
     let choice = stack_layout::greedy_applies(facts);
     let strategies = stack_layout::strategies(repush);
     let mut blocks = Vec::new();
     for strategy in strategies.filter(|s| s.slots == slots && (choice || !s.greedy)) {
         match facts.schedule(strategy, &size_after_peephole) {
-            Err(error) if error == OVERFLOW || slots => continue,
+            Err(Error::Overflow) => continue,
+            Err(_) if slots => continue,
             block => blocks.push(spread_signature_checks(peephole::peephole(
                 block?,
                 rules::TABLES,
