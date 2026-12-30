@@ -854,3 +854,32 @@ fn an_identity_on_a_computed_number_leaves_the_number() {
         );
     }
 }
+
+#[test]
+fn a_require_on_hashes_and_byte_operations_of_constants_folds() {
+    let source = |body: &str| {
+        format!("contract C() {{ function spend(int x) {{ {body} require(x == 7); }} }}")
+    };
+    for holds in [
+        "require(sha256(0x01) != sha256(0x02));",
+        "require(hash256(0x01) != sha256(0x01));",
+        "require(sha256(sha256(0x01)) == hash256(0x01));",
+        "require(substr(0x010203, 1, 1) == 0x02);",
+        "require(left(0x0102, 1) == 0x01);",
+        "require(right(0x0102, 1) == 0x02);",
+        "require(bytes2int(0x0100) == 1);",
+        "require(reverseBytes(0x0102) == 0x0201);",
+        "require((0x0f & 0x3c) == 0x0c);",
+        "require((0x0f | 0x3c) == 0x3f);",
+        "require((0x0f ^ 0x3c) == 0x33);",
+        "require(~0x0f == 0xf0);",
+    ] {
+        assert_eq!(asm(&source(holds)), asm(&source("")), "{holds}");
+    }
+    for fails in [
+        "require(left(0x0102, 3) == 0x01);",
+        "require(substr(0x0102, 1, 2) == 0x02);",
+    ] {
+        assert_ne!(asm(&source(fails)), asm(&source("")), "{fails}");
+    }
+}
