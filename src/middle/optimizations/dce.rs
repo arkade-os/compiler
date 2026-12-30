@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::middle::analysis::booleans::is_boolean;
+use crate::middle::analysis::booleans::Booleans;
 use crate::middle::ir::rebuild::{Rebuild, Rewrite};
 use crate::middle::ir::{Function, InstId, InstKind, Module, RegionId, ValueId};
 use crate::vm::eval::eval;
@@ -27,17 +27,27 @@ impl Module {
             let mut constants = HashMap::new();
             evaluate(function, function.body, &mut constants);
             let mut dead = Dead::default();
-            mark_dead(function, function.body, &constants, &mut uses, &mut dead);
+            let known = Known {
+                constants,
+                booleans: Booleans::new(function),
+            };
+            mark_dead(function, function.body, &known, &mut uses, &mut dead);
             function.rebuild(&mut dead)
         })
     }
 }
 
 /// Marks `region`'s dead instructions, last first, so each is judged after all its uses.
+/// What the function's values are known to be before anything is marked dead.
+struct Known {
+    constants: HashMap<ValueId, Literal>,
+    booleans: Booleans,
+}
+
 fn mark_dead(
     function: &Function,
     region: RegionId,
-    constants: &HashMap<ValueId, Literal>,
+    known: &Known,
     uses: &mut HashMap<ValueId, usize>,
     dead: &mut Dead,
 ) {
@@ -56,8 +66,8 @@ fn mark_dead(
                 }
                 dead.live_results.insert(id, kept);
             }
-            mark_dead(function, otherwise, constants, uses, dead);
-            mark_dead(function, then, constants, uses, dead);
+            mark_dead(function, otherwise, known, uses, dead);
+            mark_dead(function, then, known, uses, dead);
             let empty = |arm: RegionId| {
                 function.regions[arm]
                     .insts
@@ -65,7 +75,7 @@ fn mark_dead(
                     .all(|i| dead.insts.contains(i))
             };
             // `OP_IF` fails on a condition other than 0 or 1, so only such a condition's branch goes.
-            if unread && empty(then) && empty(otherwise) && is_boolean(function, inst.args[0]) {
+            if unread && empty(then) && empty(otherwise) && known.booleans.holds(inst.args[0]) {
                 dead.insts.insert(id);
                 *uses.get_mut(&inst.args[0]).expect("a condition is a use") -= 1;
             }
@@ -75,7 +85,8 @@ fn mark_dead(
             .results
             .iter()
             .all(|value| uses.get(value).is_none_or(|&n| n == 0));
-        let constant = || matches!(&inst.results[..], [value] if constants.contains_key(value));
+        let constant =
+            || matches!(&inst.results[..], [value] if known.constants.contains_key(value));
         let read = |value: &ValueId| uses.get(value).is_some_and(|&n| n > 0);
         if inst.kind == InstKind::Select && !unused && !inst.results.iter().all(read) {
             let kept: Vec<bool> = inst.results.iter().map(read).collect();
