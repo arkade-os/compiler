@@ -742,12 +742,11 @@ fn an_unused_result_is_dropped_in_an_arm_that_took_from_its_stack() {
         if (c > 0) { require(a == b); require(tx.inputs[0].outpoint.txid == x); }
     } }";
     let module = module(source);
-    for bits in 0..16 {
+    for bits in 0..8 {
         let strategy = Strategy {
             dfs: bits & 1 != 0,
             nested: bits & 2 != 0,
-            hold_dying: bits & 4 != 0,
-            repush: bits & 8 != 0,
+            repush: bits & 4 != 0,
             greedy: false,
             slots: true,
             verify_last: false,
