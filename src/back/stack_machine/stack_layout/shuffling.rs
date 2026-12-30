@@ -7,6 +7,11 @@ use crate::back::stack_machine::{Block, Item, Push};
 use crate::middle::ir::{Def, InstId, InstKind, ValueId};
 use crate::vm::Opcode;
 
+/// The longest push made again at each use rather than copied: a copy costs up to 2 bytes, and
+/// the slot it holds deepens every reach past it. On the corpus 2 is 0.37% longer and 4 no
+/// shorter; trying both 2 and 3 saves 0.03% more at twice the strategies.
+const REPUSHED_BYTES: usize = 3;
+
 impl Scheduler<'_> {
     /// A select or insert where its elements lie, if they lie in order, or on copies gathered on
     /// top, whichever is shorter.
@@ -272,7 +277,7 @@ impl Scheduler<'_> {
     pub(super) fn reusable_push(&self, value: ValueId) -> Option<Push> {
         let push = self.push_of(value)?;
         let repushed = self.repush && !matches!(push, Push::Constructor(_));
-        (!repushed && push_bytes(&push) > 2).then_some(push)
+        (!repushed && push_bytes(&push) > REPUSHED_BYTES).then_some(push)
     }
 
     /// The push that makes `value`, if a constant defines it.
@@ -412,7 +417,8 @@ impl Scheduler<'_> {
     pub(super) fn bring(&mut self, value: ValueId, taken: usize, out: &mut Block) -> Result {
         let last = self.spend(value)? == 0;
         let cheap = |push: &Push| {
-            push_bytes(push) <= 2 || self.repush && !matches!(push, Push::Constructor(_))
+            push_bytes(push) <= REPUSHED_BYTES
+                || self.repush && !matches!(push, Push::Constructor(_))
         };
         let push = match self.push_of(value) {
             Some(push) if cheap(&push) => {
