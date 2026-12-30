@@ -382,6 +382,11 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             Stmt::Require { condition, .. } => {
                 let condition = self.scalar(region, *condition)?;
                 self.check(region, Opcode::Verify, &[condition]);
+                let verify = *self.function.regions[region]
+                    .insts
+                    .last()
+                    .expect("just pushed");
+                self.function.insts[verify].check = Some(ir::Check::Require);
                 self.assert_last(region);
             }
             Stmt::Let { local, value, .. } => {

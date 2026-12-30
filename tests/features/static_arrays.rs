@@ -525,7 +525,7 @@ fn length_emits_the_same_assembly_as_its_equivalent() {
         ("require(data.length == 3);", "require(size(data) == 3);"),
         ("require(policy.key.length == 33);", "require(size(policy.key) == 33);"),
         ("require(sig.length == 64);", "require(size(sig) == 64);"),
-        ("require(TAG.length == 0x00.length);", "require(size(TAG) == size(0x00));"),
+        ("require(TAG.length == 0x0000.length);", "require(size(TAG) == size(0x0000));"),
         ("require(sha256(data).length == 32);", "require(size(sha256(data)) == 32);"),
         ("require(tagged(data).length == 5);", "require(size(tagged(data)) == 5);"),
         (

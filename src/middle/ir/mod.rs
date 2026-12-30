@@ -105,6 +105,8 @@ pub(crate) enum Check {
         at: (FileId, Span),
     },
     Threshold,
+    /// A `require` of the function body, which fails on every spend when it does.
+    Require,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

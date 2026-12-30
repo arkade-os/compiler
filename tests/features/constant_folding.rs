@@ -277,7 +277,11 @@ fn invalid_or_unrepresentable_arithmetic_and_encoding_stays_at_runtime() {
     }
     for condition in ["1 + 1 == 3", "int2bytes(1, 1) == 0x02"] {
         let source = format!("contract C() {{ function spend() {{ require({condition}); }} }}");
-        assert_eq!(asm(&source), ["OP_0"], "false requirement must still fail");
+        let error = compile(&source).expect_err(condition).to_string();
+        assert!(
+            error.contains("require always fails"),
+            "{condition}: {error}"
+        );
     }
 }
 
@@ -496,7 +500,7 @@ fn short_circuit_folding_preserves_executed_helpers() {
         ("verify(input) && false && verify(input + 1)", true),
     ] {
         for statement in [
-            format!("require({condition});"),
+            format!("require(({condition}) || input == 7);"),
             format!("if ({condition}) {{ require(input != 0); }} else {{ require(input != 1); }}"),
         ] {
             let source = format!("contract C() {{ private function verify(int input) bool {{ require(input > 0); return true; }} function spend(int input) {{ {statement} }} }}");

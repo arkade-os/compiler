@@ -20,6 +20,7 @@ pub(crate) enum CompileErrorKind {
     MultisigThresholdRange { value: String },
     Operand(OperandError),
     IndexOutOfRange { index: String, array: String },
+    RequireAlwaysFails,
     StackLimit { function: String, peak: usize },
     StackOverflow { function: String },
     ScriptSizeLimit { function: String, size: usize },
@@ -50,6 +51,12 @@ impl fmt::Display for CompileErrorKind {
             CompileErrorKind::Operand(error) => error.fmt(f),
             CompileErrorKind::IndexOutOfRange { index, array } => {
                 write!(f, "array index '{index}' is out of range for '{array}'")
+            }
+            CompileErrorKind::RequireAlwaysFails => {
+                write!(
+                    f,
+                    "this require always fails, so the function can never be spent"
+                )
             }
             CompileErrorKind::StackOverflow { function } => write!(
                 f,

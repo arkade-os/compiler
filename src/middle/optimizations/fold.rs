@@ -28,6 +28,15 @@ impl Module {
         })
     }
 
+    /// The first `require` of a function's body that fails on every spend.
+    pub(crate) fn failed_require(&self) -> Option<Origin> {
+        self.functions.iter().find_map(|(_, function)| {
+            let mut folder = Folder::default();
+            function.rebuild(&mut folder);
+            folder.always_fails
+        })
+    }
+
     /// The first builtin operand that may take a value its domain rejects in code that runs,
     /// with where the operand is written.
     pub(crate) fn failed_operand(&self) -> Option<(OperandError, Origin)> {
@@ -57,6 +66,8 @@ struct Folder {
     /// The copy's values known to be constants.
     constants: HashMap<ValueId, Literal>,
     failed: Option<(Check, Literal, Origin)>,
+    /// The first `require` of the body that fails on constants.
+    always_fails: Option<Origin>,
     /// The bytes producing each constant takes: its push, or its computation if it stays one.
     produce_bytes: HashMap<ValueId, usize>,
     /// The constants pushed so far; another push of one is about a one-byte copy.
@@ -80,6 +91,14 @@ impl Rewrite for Folder {
                 None => self.fold_if(ir, id, into),
             },
             (InstKind::If { .. }, None) => self.fold_if(ir, id, into),
+            (InstKind::Op(Opcode::Verify), Some(literals))
+                if inst.check == Some(Check::Require)
+                    && into == ir.to.body
+                    && as_bool(&literals[0]) == Some(false) =>
+            {
+                self.always_fails.get_or_insert(inst.origin);
+                ir.copy(self, id, into)
+            }
             (InstKind::Op(opcode), Some(literals)) if holds(*opcode, &literals) => Vec::new(),
             (InstKind::Op(opcode), Some(literals)) if inst.results.len() == 1 => {
                 match eval(*opcode, &literals) {
