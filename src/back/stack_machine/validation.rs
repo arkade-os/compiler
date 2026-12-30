@@ -698,6 +698,27 @@ fn undominated(applied: &[(Path, TermId)]) -> BTreeSet<(Vec<(usize, bool)>, usiz
             (path, term.index())
         })
         .collect();
+    // A check on both arms of a branch applies wherever the branch is reached.
+    loop {
+        let joined = set.iter().find_map(|(path, term)| {
+            let (&(condition, arm), rest) = path.split_last()?;
+            let mut other = rest.to_vec();
+            other.push((condition, !arm));
+            set.contains(&(other.clone(), *term)).then(|| {
+                (
+                    (path.clone(), *term),
+                    (other, *term),
+                    (rest.to_vec(), *term),
+                )
+            })
+        });
+        let Some((one, other, both)) = joined else {
+            break;
+        };
+        set.remove(&one);
+        set.remove(&other);
+        set.insert(both);
+    }
     let covered: Vec<_> = set
         .iter()
         .filter(|(path, term)| {
