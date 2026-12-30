@@ -42,9 +42,8 @@ struct Args {
     #[arg(long, conflicts_with_all = ["check", "debug", "report"])]
     tests: bool,
 
-    /// With --tests, run each test on the operator's VM instead of writing the artifact; exits
-    /// with status 1 when a test fails
-    #[cfg(feature = "engine")]
+    /// With --tests, run each test on the operator's VM, which `--features engine` links, instead
+    /// of writing the artifact; exits with status 1 when a test fails
     #[arg(long, requires = "tests", conflicts_with_all = ["output", "out_dir"])]
     run: bool,
 
@@ -204,9 +203,17 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Ok(output) => output,
                 Err(errors) => return failed(errors),
             };
-            #[cfg(feature = "engine")]
             if args.run {
+                #[cfg(feature = "engine")]
                 process::exit(run_tests(&output));
+                #[cfg(not(feature = "engine"))]
+                {
+                    eprintln!(
+                        "error: this arkadec was built without the engine; --run needs \
+                         `cargo install arkade-compiler --features engine`, which builds it with Go"
+                    );
+                    process::exit(1);
+                }
             }
             let file = format!("{}.tests.json", output.name);
             let artifact = serde_json::to_string_pretty(&output)?;

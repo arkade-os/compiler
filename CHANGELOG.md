@@ -7,6 +7,7 @@ All notable changes to the Arkade Compiler are documented here. The format follo
 - `@case(value, ...)` on a `test function` gives its parameters one set of values, and a test takes any number of them. A value is written as a base's argument is: a literal, a constant or operators on them, and an array or struct literal of them for a parameter of that type, checked against the parameter's type and reported by its path. The test artifact lists them as `tests[].cases`, each leaf of each input as an `asm` push token, for a runner to run the test once for each. See [docs/language/testing.md](docs/language/testing.md#cases).
 
 - `arkade_compiler::testing` runs the tests of a test artifact on any VM that implements its `Vm` trait: each `@case` or values given by name, with a verdict and the source location of a failure. With the `engine` feature, `testing::Engine` is the emulator's VM linked into the binary, which `arkade-engine` exposes as a `Script` to load once and run with any witness.
+- `arkadec --tests --run`, in an `arkadec` built with `--features engine` (which needs Go), runs each test on the operator's VM linked into it, one line per run, and exits with status 1 when one fails. An `arkadec` built without the engine says so and exits with status 1. Release binaries are built without it.
 
 ## [0.3.1] - 2026-12-23
 
