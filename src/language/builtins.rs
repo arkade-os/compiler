@@ -4,8 +4,8 @@
 use serde_json::{json, Map, Value};
 
 use crate::language::properties::{
-    AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
-    TxProperty,
+    AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ProofProperty,
+    ThisProperty, TxProperty, PROOF_MESSAGE_TYPES,
 };
 use crate::vm::Opcode;
 
@@ -562,70 +562,6 @@ const SPECIAL_FORMS: &[SpecialForm] = &[
         "Whether this transaction carries an extension packet of packetType. A packetType outside \
          0 to 255 or a packet over 520 bytes fails the spend.",
     ),
-    property(
-        "tx.proof.present",
-        "bool",
-        "Whether the operator is checking a proof, the same as tx.proof.has(\"type\"). False \
-         outside a proof.",
-    ),
-    property(
-        "tx.proof.type",
-        "bytes",
-        "The proof message type, the same as tx.proof.field(\"type\"). Fails the spend outside a \
-         proof.",
-    ),
-    property(
-        "tx.proof.hasOnchainOutputs",
-        "bool",
-        "Whether the proof message lists any onchain output, the same as \
-         tx.proof.has(\"onchain_output_indexes.0\"). False outside a proof, on message types \
-         without onchain_output_indexes, or when the list is empty or null.",
-    ),
-    property(
-        "tx.proof.expireAt",
-        "int",
-        "Expiry timestamp of the proof message in seconds, the same as \
-         bytes2int(tx.proof.field(\"expire_at\")). 0 means no expiry, so expireAt <= limit \
-         accepts a proof that never expires. Present on all six message types; fails the spend \
-         outside a proof or when absent.",
-    ),
-    property(
-        "tx.proof.validAt",
-        "int",
-        "Start timestamp of the proof message in seconds, the same as \
-         bytes2int(tx.proof.field(\"valid_at\")). 0 means no lower bound. Present on register and \
-         estimate-intent-fee messages; fails the spend outside a proof or when absent.",
-    ),
-    property(
-        "tx.proof.REGISTER",
-        "bytes",
-        "Proof message type \"register\"; a constant bytes value.",
-    ),
-    property(
-        "tx.proof.DELETE",
-        "bytes",
-        "Proof message type \"delete\"; a constant bytes value.",
-    ),
-    property(
-        "tx.proof.GET_PENDING_TX",
-        "bytes",
-        "Proof message type \"get-pending-tx\"; a constant bytes value.",
-    ),
-    property(
-        "tx.proof.ESTIMATE_INTENT_FEE",
-        "bytes",
-        "Proof message type \"estimate-intent-fee\"; a constant bytes value.",
-    ),
-    property(
-        "tx.proof.GET_INTENT",
-        "bytes",
-        "Proof message type \"get-intent\"; a constant bytes value.",
-    ),
-    property(
-        "tx.proof.GET_DATA",
-        "bytes",
-        "Proof message type \"get-data\"; a constant bytes value.",
-    ),
     method(
         "tx.proof.field",
         &["bytes path"],
@@ -825,6 +761,13 @@ fn docs_json() -> Value {
     }
     for &p in ThisProperty::ALL {
         property("this", p.describe());
+    }
+    for &p in ProofProperty::ALL {
+        property("tx.proof", p.describe());
+    }
+    for (name, value) in PROOF_MESSAGE_TYPES {
+        let doc = format!("Proof message type \"{value}\"; a constant bytes value.");
+        property("tx.proof", (name, "bytes", &doc));
     }
     for &p in GroupProperty::ALL {
         property("tx.assetGroups[]", p.describe());

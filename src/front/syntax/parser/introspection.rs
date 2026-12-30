@@ -14,8 +14,8 @@ use crate::front::Error;
 use crate::language::builtins;
 use crate::language::operators::BinaryOperator;
 use crate::language::properties::{
-    AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
-    TxProperty,
+    self, AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty,
+    ProofProperty, ThisProperty, TxProperty,
 };
 
 use Suffix::{Call, Field, Index};
@@ -339,50 +339,29 @@ fn operand(pair: &Pair<Rule>) -> Result<Box<Expression>> {
     expr::parse_expression(pair.clone()).map(Box::new)
 }
 
-enum ProofMember {
-    Inspect(&'static str, bool),
-    IntField(&'static str),
-    Constant(&'static str),
-}
-
-fn proof_member_spec(name: &str) -> Option<ProofMember> {
-    Some(match name {
-        "present" => ProofMember::Inspect("type", true),
-        "type" => ProofMember::Inspect("type", false),
-        "hasOnchainOutputs" => ProofMember::Inspect("onchain_output_indexes.0", true),
-        "expireAt" => ProofMember::IntField("expire_at"),
-        "validAt" => ProofMember::IntField("valid_at"),
-        "REGISTER" => ProofMember::Constant("register"),
-        "DELETE" => ProofMember::Constant("delete"),
-        "GET_PENDING_TX" => ProofMember::Constant("get-pending-tx"),
-        "ESTIMATE_INTENT_FEE" => ProofMember::Constant("estimate-intent-fee"),
-        "GET_INTENT" => ProofMember::Constant("get-intent"),
-        "GET_DATA" => ProofMember::Constant("get-data"),
-        _ => return None,
-    })
-}
-
 /// Whether `name` is a named `tx.proof` member or message type constant.
 pub(super) fn is_proof_member(name: &str) -> bool {
-    proof_member_spec(name).is_some()
+    ProofProperty::from_name(name).is_some() || properties::proof_message_type(name).is_some()
 }
 
 /// The long form of a named `tx.proof.<name>` member or message type constant.
 fn proof_member(name: &str, span: Span) -> Option<ExprKind> {
-    let inspect = |path: &str, presence_only| ExprKind::IntentInspect {
-        path: Box::new(Expression::new(
-            ExprKind::Literal(expr::bytes_literal(path)),
-            span,
-        )),
+    if let Some(value) = properties::proof_message_type(name) {
+        return Some(ExprKind::Literal(expr::bytes_literal(value)));
+    }
+    let property = ProofProperty::from_name(name)?;
+    let (path, presence_only) = property.field();
+    let path = Expression::new(ExprKind::Literal(expr::bytes_literal(path)), span);
+    let inspect = ExprKind::IntentInspect {
+        path: Box::new(path),
         presence_only,
     };
-    Some(match proof_member_spec(name)? {
-        ProofMember::Inspect(path, presence_only) => inspect(path, presence_only),
-        ProofMember::IntField(path) => ExprKind::Builtin {
+    Some(match property.value_type() {
+        "int" => ExprKind::Builtin {
             builtin: builtins::BuiltinId::Bytes2Int.builtin(),
-            args: vec![Expression::new(inspect(path, false), span)],
+            args: vec![Expression::new(inspect, span)],
         },
-        ProofMember::Constant(text) => ExprKind::Literal(expr::bytes_literal(text)),
+        _ => inspect,
     })
 }
 

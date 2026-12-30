@@ -109,3 +109,45 @@ properties!(
         Amount => ("amount", "int", "Asset amount."),
     }
 );
+
+properties!(
+    /// `tx.proof.<property>`, a field of the message a proof signs
+    ProofProperty {
+        Present => ("present", "bool", "Whether the operator is checking a proof, the same as tx.proof.has(\"type\"). False outside a proof."),
+        Type => ("type", "bytes", "The proof message type, the same as tx.proof.field(\"type\"). Fails the spend outside a proof."),
+        HasOnchainOutputs => ("hasOnchainOutputs", "bool", "Whether the proof message lists any onchain output, the same as tx.proof.has(\"onchain_output_indexes.0\"). False outside a proof, on message types without onchain_output_indexes, or when the list is empty or null."),
+        ExpireAt => ("expireAt", "int", "Expiry timestamp of the proof message in seconds, the same as bytes2int(tx.proof.field(\"expire_at\")). 0 means no expiry, so expireAt <= limit accepts a proof that never expires. Present on all six message types; fails the spend outside a proof or when absent."),
+        ValidAt => ("validAt", "int", "Start timestamp of the proof message in seconds, the same as bytes2int(tx.proof.field(\"valid_at\")). 0 means no lower bound. Present on register and estimate-intent-fee messages; fails the spend outside a proof or when absent."),
+    }
+);
+
+impl ProofProperty {
+    /// The message path the property reads, and whether it reads only the path's presence.
+    pub(crate) fn field(self) -> (&'static str, bool) {
+        match self {
+            Self::Present => ("type", true),
+            Self::Type => ("type", false),
+            Self::HasOnchainOutputs => ("onchain_output_indexes.0", true),
+            Self::ExpireAt => ("expire_at", false),
+            Self::ValidAt => ("valid_at", false),
+        }
+    }
+}
+
+/// `tx.proof.<TYPE>`: each proof message type and the bytes it spells.
+pub(crate) const PROOF_MESSAGE_TYPES: &[(&str, &str)] = &[
+    ("REGISTER", "register"),
+    ("DELETE", "delete"),
+    ("GET_PENDING_TX", "get-pending-tx"),
+    ("ESTIMATE_INTENT_FEE", "estimate-intent-fee"),
+    ("GET_INTENT", "get-intent"),
+    ("GET_DATA", "get-data"),
+];
+
+/// The bytes the proof message type constant `name` spells.
+pub(crate) fn proof_message_type(name: &str) -> Option<&'static str> {
+    PROOF_MESSAGE_TYPES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, value)| *value)
+}
