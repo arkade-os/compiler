@@ -274,12 +274,14 @@ opcodes! {
     Tunnel = OP_TUNNEL => Operand,
     InspectInputOutpoint = OP_INSPECTINPUTOUTPOINT => fixed(1, 2),
     InspectInputScriptPubKey = OP_INSPECTINPUTSCRIPTPUBKEY => fixed(1, 2),
+    // The VM pushes an amount as a minimal number (`pushSatoshiValue` uses `PushBigNum`).
     InspectInputValue = OP_INSPECTINPUTVALUE [number] => fixed(1, 1),
     InspectInputSequence = OP_INSPECTINPUTSEQUENCE => fixed(1, 1),
     InspectInputArkadeScriptHash = OP_INSPECTINPUTARKADESCRIPTHASH => fixed(1, 1),
     InspectInputArkadeWitnessHash = OP_INSPECTINPUTARKADEWITNESSHASH => fixed(1, 1),
 
     // Introspection (output metadata)
+    // Pushed as `OP_INSPECTINPUTVALUE` pushes it.
     InspectOutputValue = OP_INSPECTOUTPUTVALUE [number] => fixed(1, 1),
     InspectOutputScriptPubKey = OP_INSPECTOUTPUTSCRIPTPUBKEY => fixed(1, 2),
 
