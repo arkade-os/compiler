@@ -125,7 +125,8 @@ fn bytes_op(opcode: Opcode, args: &[Literal]) -> Option<Option<Vec<u8>>> {
     Some(result)
 }
 
-/// `data` as a minimally encoded number, or `None` past the 520-byte limit.
+/// `data` as a minimally encoded number, as `OP_BIN2NUM` leaves it, or `None` past the 520-byte
+/// limit.
 fn minimal(mut data: Vec<u8>) -> Option<Vec<u8>> {
     if data.len() > MAX_ELEMENT {
         return None;
