@@ -22,6 +22,8 @@ Lints report code that compiles but is likely unsafe or wrong. Each lint has:
 | `outputs-shared-across-inputs` | security | warn | An unsigned function whose outputs are constrained at fixed indexes without bounding `tx.numInputs`, comparing `this.activeInputIndex`, or reading an outpoint, so two inputs locked by the contract can be satisfied by the same outputs |
 | `divide-before-multiply` | correctness | warn | `(a / b) * c`, which drops the remainder before it scales |
 | `self-comparison` | correctness | warn | A comparison, `&&` or `\|\|` with the same operand on both sides |
+| `impossible-hash-equality` | correctness | warn | A hash compared with its own data or with another hash function's result of it, which practically never match |
+| `hashed-comparison` | performance | warn | Two results of one hash function compared, which match exactly when their data does |
 | `unused-parameter` | correctness | warn | A constructor parameter no function reads |
 | `unused-variable` | correctness | deny | A local variable nothing reads; an unread function parameter or tapscript input is an error, since anyone relaying the spend could replace it |
 | `timelock-without-unit` | style | warn | `older(n)` or `after(n)` with a raw number |

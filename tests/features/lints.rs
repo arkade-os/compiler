@@ -754,3 +754,35 @@ fn a_negated_constant_compared_with_itself_is_a_literal() {
     assert!(!compared("K").contains(&"self-comparison".to_string()));
     assert!(compared("a").contains(&"self-comparison".to_string()));
 }
+
+#[test]
+fn comparing_hashes_reports_a_comparison_of_the_data_or_one_that_never_holds() {
+    for (function, expected) in [
+        (
+            "function f(signature s, bytes a, bytes b) { require(checkSig(s, owner)); require(sha256(a) == sha256(b)); require(hash160(a) != hash160(b)); }",
+            &["hashed-comparison", "hashed-comparison"][..],
+        ),
+        (
+            "function f(signature s, bytes a) { require(checkSig(s, owner)); require(sha256(a) == hash256(a)); require(hash160(a) != ripemd160(a)); }",
+            &["impossible-hash-equality", "impossible-hash-equality"],
+        ),
+        (
+            "function f(signature s, bytes32 a) { require(checkSig(s, owner)); require(sha256(a) == a); require(a != hash256(a)); }",
+            &["impossible-hash-equality", "impossible-hash-equality"],
+        ),
+        (
+            "function f(signature s, bytes a) { require(checkSig(s, owner)); require(sha256(a) == sha256(a)); }",
+            &["self-comparison"],
+        ),
+        (
+            "function f(signature s, bytes a, bytes b) { require(checkSig(s, owner)); require(sha256(a) == hash); require(sha256(a) == hash256(b)); }",
+            &[],
+        ),
+        (
+            r#"function f(bytes a, bytes b) { require(a != b); @allow(hashed-comparison, "collision bounty") require(sha1(a) == sha1(b)); }"#,
+            &[],
+        ),
+    ] {
+        assert_eq!(lints(function), expected, "{function}");
+    }
+}

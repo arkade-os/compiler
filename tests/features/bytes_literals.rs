@@ -268,8 +268,11 @@ fn bytes_literals_compound_hash_comparisons() {
             if rhs.contains("suffix") { "bytes suffix" } else { "" }
         ))
             .unwrap_or_else(|error| panic!("{rhs}: {error}"));
+        let hashed = common::feature_warnings(&out)
+            .iter()
+            .all(|warning| warning.starts_with("warning[hashed-comparison]"));
         assert!(
-            common::feature_warnings(&out).is_empty(),
+            hashed && common::feature_warnings(&out).is_empty() != rhs.starts_with("sha256"),
             "{:?}",
             out.warnings
         );

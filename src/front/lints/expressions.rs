@@ -58,6 +58,10 @@ impl Visitor for Expressions<'_> {
                 {
                     self.findings
                         .push(Finding::new(span, FindingKind::SelfComparison));
+                } else if matches!(op, BinaryOperator::Eq | BinaryOperator::Ne) {
+                    if let Some(kind) = hash_comparison(at, *left, *right) {
+                        self.findings.push(Finding::new(span, kind));
+                    }
                 }
                 // `(a / b) * b` rounds down to a multiple of b on purpose.
                 let divides = |side: ExprId, scale: ExprId| {
@@ -146,6 +150,38 @@ fn variable_length(at: &Checker, expr: ExprId) -> bool {
             }
             Res::Operator(_) | Res::Err => false,
         }
+}
+
+/// What comparing `left` with `right` reports when either is a hash: of the same function, the
+/// data could be compared instead; of one data, a hash never practically matches the data or
+/// another function's hash of it.
+fn hash_comparison(at: &Checker, left: ExprId, right: ExprId) -> Option<FindingKind> {
+    let hashed = |expr: ExprId| match at.node(expr) {
+        Expr::Builtin { builtin, args }
+            if args.len() == 1
+                && matches!(
+                    builtin.id,
+                    BuiltinId::Sha1
+                        | BuiltinId::Sha256
+                        | BuiltinId::Hash256
+                        | BuiltinId::Hash160
+                        | BuiltinId::Ripemd160
+                ) =>
+        {
+            Some((builtin.id, builtin.name, args[0]))
+        }
+        _ => None,
+    };
+    let impossible = |hash, other| FindingKind::ImpossibleHashEquality { hash, other };
+    match (hashed(left), hashed(right)) {
+        (Some((l, hash, _)), Some((r, ..))) if l == r => {
+            Some(FindingKind::HashedComparison { hash })
+        }
+        (Some((_, l, a)), Some((_, r, b))) => same(at, a, b).then(|| impossible(l, Some(r))),
+        (Some((_, hash, data)), None) => same(at, data, right).then(|| impossible(hash, None)),
+        (None, Some((_, hash, data))) => same(at, data, left).then(|| impossible(hash, None)),
+        (None, None) => None,
+    }
 }
 
 /// Two operands that are the same name or access, so the result never depends on them.
