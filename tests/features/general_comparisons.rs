@@ -1,10 +1,10 @@
 use crate::common;
 use crate::common::compile_unoptimized as compile;
 use arkade_compiler::vm::{
-    OP_0, OP_1, OP_BOOLAND, OP_CHECKSIG, OP_CHECKSIGFROMSTACK, OP_EQUAL, OP_EQUALVERIFY,
-    OP_GREATERTHAN, OP_GREATERTHANOREQUAL, OP_IF, OP_LESSTHAN, OP_LESSTHANOREQUAL, OP_NOT,
-    OP_NUMEQUAL, OP_NUMEQUALVERIFY, OP_NUMNOTEQUAL, OP_PICK, OP_PUSHCURRENTINPUTINDEX, OP_ROLL,
-    OP_VERIFY,
+    OP_0, OP_1, OP_BOOLAND, OP_CHECKSIG, OP_CHECKSIGFROMSTACK, OP_ELSE, OP_ENDIF, OP_EQUAL,
+    OP_EQUALVERIFY, OP_GREATERTHAN, OP_GREATERTHANOREQUAL, OP_IF, OP_LESSTHAN, OP_LESSTHANOREQUAL,
+    OP_NOT, OP_NUMEQUAL, OP_NUMEQUALVERIFY, OP_NUMNOTEQUAL, OP_PICK, OP_PUSHCURRENTINPUTINDEX,
+    OP_ROLL, OP_VERIFY,
 };
 
 fn compile_asm(source: &str) -> Vec<String> {
@@ -875,7 +875,16 @@ fn a_require_of_a_conjunction_checks_each_part() {
     let checked_else =
         "contract C() { private function fail(int a) int { require(false); return a; }
         function spend(int x, bool skip) { require(skip || fail(x) == 1); } }";
-    arkade_asm_tokens_of(checked_else);
+    let tokens = arkade_asm_tokens_of(checked_else);
+    assert!(
+        contains_tokens(&tokens, &[OP_ELSE, OP_0, OP_VERIFY]),
+        "{tokens:?}"
+    );
+    assert_eq!(
+        tokens.last().map(String::as_str),
+        Some(OP_ENDIF),
+        "{tokens:?}"
+    );
 }
 
 fn arkade_asm_tokens_of(source: &str) -> Vec<String> {
