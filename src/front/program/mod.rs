@@ -22,7 +22,7 @@ use crate::language::constants::ConstantError;
 use crate::language::types::TypeName;
 use crate::support::arena::{Arena, Idx};
 use body::{Body, BodySourceMap, Key, Res, Root, StmtId, TapBody, TapCheck, TypeRef};
-pub(crate) use inherit::{Base, Binding, Derived, Literal};
+pub(crate) use inherit::{Base, Binding, Derived, Literal, SuperTarget};
 
 pub(crate) type FileId = Idx<File>;
 pub(crate) type DefId = Idx<Def>;
@@ -134,15 +134,20 @@ pub(crate) struct Program {
 }
 
 impl Program {
-    /// Whether `function` compiles to an Arkade Script of its own: always without a modifier, and
-    /// as a private function that returns no value once a tapscript that `derived`, or else its
-    /// own contract, keeps tweaks a key to a function that runs `function`.
+    /// Whether `function` compiles to an Arkade Script of its own: for a function without a
+    /// modifier, when `derived` is `None` or keeps it (declaring or inheriting it, not reaching an
+    /// overridden parent body only via `super.`); and for a private function that returns no value,
+    /// once a tapscript that `derived`, or else its own contract, keeps tweaks a key to a function
+    /// that runs `function`.
     pub(crate) fn has_own_script(&self, derived: Option<&Derived>, function: DefId) -> bool {
         if self.tests.contains(&function) {
             return false;
         }
         if !self.private.contains(&function) {
-            return true;
+            // `inherits` reads `inherited_members`, which excludes overridden ancestors.
+            return derived.is_none_or(|d| {
+                self.owner(function) == d.contract || self.inherits(d.contract, function)
+            });
         }
         if self.statics.contains(&function) || self.declared_types.contains_key(&function) {
             return false;
@@ -263,7 +268,7 @@ impl Program {
         };
         let ast = &source.ast;
         let functions = self.functions(owner, ast);
-        let functions = functions.map(|(def, f)| (def, lower::function(self, file, owner, f)));
+        let functions = functions.map(|(def, f)| (def, lower::function(self, file, owner, def, f)));
         let constants = self.children(owner, DefKind::Constant).zip(&ast.constants);
         let constants =
             constants.map(|(def, c)| (def, lower::value(self, file, owner, &c.value, false)));

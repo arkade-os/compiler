@@ -130,6 +130,23 @@ pub(crate) enum LoadError {
         name: String,
         member: String,
     },
+    SuperOutsideOverride {
+        name: String,
+    },
+    SuperWrongMember {
+        name: String,
+        expected: String,
+    },
+    SuperWithoutBody {
+        name: String,
+        member: String,
+        bases: Vec<String>,
+    },
+    SuperAmbiguous {
+        name: String,
+        member: String,
+        bases: String,
+    },
     PrivateLibraryFunction {
         name: String,
     },
@@ -308,6 +325,39 @@ impl fmt::Display for LoadError {
                 f,
                 "'{name}' names a virtual function of this contract, which a contract extending it \
                  may replace; call it as '{member}(...)'"
+            ),
+            LoadError::SuperOutsideOverride { name } => {
+                write!(f, "cannot call '{name}' outside an `override` function")
+            }
+            LoadError::SuperWrongMember { name, expected } => write!(
+                f,
+                "cannot call '{name}' inside '{expected}'; `super` can only call '{expected}'"
+            ),
+            LoadError::SuperWithoutBody {
+                name,
+                member,
+                bases,
+            } => match bases.as_slice() {
+                [] => write!(
+                    f,
+                    "cannot call '{name}': '{member}' overrides no parent function body"
+                ),
+                [base] => write!(f, "cannot call '{name}': '{member}' in '{base}' has no body"),
+                many => write!(
+                    f,
+                    "cannot call '{name}': none of the overridden bases ({}) has a body for \
+                     '{member}'",
+                    many.join(", ")
+                ),
+            },
+            LoadError::SuperAmbiguous {
+                name,
+                member,
+                bases,
+            } => write!(
+                f,
+                "cannot call '{name}': '{member}' has a body in more than one overridden base \
+                 ({bases})"
             ),
             LoadError::PrivateLibraryFunction { name } => {
                 write!(f, "library function '{name}' is private")
@@ -919,7 +969,7 @@ fn declare(
 ) -> Result<(), Error> {
     if ast::is_builtin_type(&contract.name)
         || ast::is_builtin_struct(&contract.name)
-        || matches!(contract.name.as_str(), "tx" | "this")
+        || matches!(contract.name.as_str(), "tx" | "this" | "super")
     {
         let name = contract.name.clone();
         let error = LoadError::ReservedContractName { name };
