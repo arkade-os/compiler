@@ -61,7 +61,9 @@ fn run(asm: &[String], inputs: &[i64]) -> Option<Vec<i64>> {
             | "OP_NUMEQUAL"
             | "OP_EQUALVERIFY"
             | "OP_GREATERTHAN"
-            | "OP_GREATERTHANOREQUAL" => {
+            | "OP_GREATERTHANOREQUAL"
+            | "OP_LESSTHAN"
+            | "OP_LESSTHANOREQUAL" => {
                 let (right, left) = (stack.pop()?, stack.pop()?);
                 match token.as_str() {
                     "OP_ADD" => stack.push(left + right),
@@ -70,6 +72,8 @@ fn run(asm: &[String], inputs: &[i64]) -> Option<Vec<i64>> {
                     "OP_NUMEQUAL" => stack.push(i64::from(left == right)),
                     "OP_GREATERTHAN" => stack.push(i64::from(left > right)),
                     "OP_GREATERTHANOREQUAL" => stack.push(i64::from(left >= right)),
+                    "OP_LESSTHAN" => stack.push(i64::from(left < right)),
+                    "OP_LESSTHANOREQUAL" => stack.push(i64::from(left <= right)),
                     _ => (left == right).then_some(())?,
                 }
             }
@@ -181,7 +185,10 @@ contract Nested() {
     );
 
     assert!(script.asm.iter().any(|token| token == OP_MUL));
-    assert!(script.asm.iter().any(|token| token == OP_GREATERTHAN));
+    assert!(script
+        .asm
+        .iter()
+        .any(|token| token == OP_GREATERTHAN || token == "OP_LESSTHAN"));
     assert!(
         script
             .asm

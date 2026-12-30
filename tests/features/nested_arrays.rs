@@ -3,7 +3,7 @@ use crate::common::{
     opcode_count_in_arkade, witness_names,
 };
 use arkade_compiler::ast::Parameter;
-use arkade_compiler::vm::{OP_GREATERTHAN, OP_PUT};
+use arkade_compiler::vm::{OP_GREATERTHAN, OP_LESSTHAN, OP_PUT};
 
 fn contains_tokens(asm: &[String], expected: &[&str]) -> bool {
     asm.windows(expected.len()).any(|window| {
@@ -163,7 +163,9 @@ contract C() {
         group(&output, "spend").arkade.as_ref().unwrap().inputs[1].param_type,
         "int[2][3]"
     );
-    assert_eq!(opcode_count_in_arkade(&output, "spend", OP_GREATERTHAN), 8);
+    let comparisons =
+        [OP_GREATERTHAN, OP_LESSTHAN].map(|op| opcode_count_in_arkade(&output, "spend", op));
+    assert_eq!(comparisons.iter().sum::<usize>(), 8);
 }
 
 #[test]

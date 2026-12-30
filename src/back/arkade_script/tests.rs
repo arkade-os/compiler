@@ -698,8 +698,8 @@ fn an_arm_writes_variables_updated_in_it_in_place() {
         .unwrap()
         .block;
     let expected =
-        "OP_2OVER OP_SWAP OP_LESSTHAN OP_IF OP_DUP OP_3 OP_MUL OP_2 OP_PICK OP_5 OP_PICK OP_ADD \
-        OP_2 OP_PUT OP_NIP OP_ENDIF OP_SWAP OP_GREATERTHAN OP_VERIFY OP_0 OP_GREATERTHAN OP_NIP";
+        "OP_2OVER OP_GREATERTHAN OP_IF OP_DUP OP_3 OP_MUL OP_2 OP_PICK OP_5 OP_PICK OP_ADD OP_2 \
+        OP_PUT OP_NIP OP_ENDIF OP_LESSTHAN OP_VERIFY OP_0 OP_GREATERTHAN OP_NIP";
     assert_eq!(print(&script), expected);
 }
 
@@ -779,8 +779,8 @@ fn an_arm_writes_constants_into_the_variables_it_sets() {
         .unwrap()
         .block;
     let expected =
-        "OP_2OVER OP_SWAP OP_LESSTHAN OP_IF OP_9 OP_7 OP_1 OP_PUT OP_1 OP_PUT OP_ENDIF OP_SWAP \
-        OP_GREATERTHAN OP_VERIFY OP_SWAP OP_GREATERTHAN";
+        "OP_2OVER OP_GREATERTHAN OP_IF OP_9 OP_7 OP_1 OP_PUT OP_1 OP_PUT OP_ENDIF OP_LESSTHAN \
+        OP_VERIFY OP_LESSTHAN";
     assert_eq!(print(&script), expected);
 }
 

@@ -839,3 +839,33 @@ fn two_compared_literals_need_a_declared_type() {
         "{error}"
     );
 }
+
+#[test]
+fn a_comparison_takes_its_operands_in_the_cheaper_order_by_its_mirror() {
+    for (written, emitted) in [
+        ("<", OP_GREATERTHAN),
+        ("<=", OP_GREATERTHANOREQUAL),
+        (">", OP_LESSTHAN),
+        (">=", OP_LESSTHANOREQUAL),
+    ] {
+        let source = format!(
+            "contract C() {{ function compare(int a, int b, int c) {{ require(c * 2 {written} a + b); require(b > 0); }} }}"
+        );
+        let output = arkade_compiler::compile(&source).unwrap();
+        assert_eq!(
+            common::arkade_asm_tokens(&output, "compare"),
+            [
+                "OP_OVER",
+                "OP_ADD",
+                "OP_ROT",
+                "OP_2",
+                "OP_MUL",
+                emitted,
+                "OP_VERIFY",
+                "OP_0",
+                "OP_GREATERTHAN"
+            ],
+            "{written}"
+        );
+    }
+}
