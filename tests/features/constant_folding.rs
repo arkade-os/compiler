@@ -936,3 +936,28 @@ fn a_branch_on_a_condition_an_enclosing_branch_decided_takes_its_arm() {
         assert_eq!(asm(nested), asm(flat), "{nested}");
     }
 }
+
+#[test]
+fn branches_that_compute_the_same_leave_no_branch() {
+    let asm = |body: &str| {
+        let source = format!("contract C() {{ function spend(int x, int y) {{ require(x != y); int r = 0; {body} require(r == 9); }} }}");
+        arkade_asm_tokens(&compile(&source).unwrap(), "spend")
+    };
+    for same in [
+        "if (x > 0) { r = y; } else { r = y; }",
+        "if (x > 0) { r = y + 1; } else { r = y + 1; }",
+        "if (x > 0) { require(y > 1); r = y; } else { require(y > 1); r = y; }",
+    ] {
+        let tokens = asm(same);
+        assert!(
+            !tokens.iter().any(|token| token == "OP_IF"),
+            "{same}: {tokens:?}"
+        );
+    }
+    let common = asm("if (x > 0) { r = y * 3; require(x > 7); } else { r = y * 3; }");
+    assert_eq!(
+        common.iter().filter(|token| *token == "OP_MUL").count(),
+        1,
+        "{common:?}"
+    );
+}
