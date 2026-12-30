@@ -22,8 +22,8 @@ fn run(asm: &[String], inputs: &[i64]) -> Option<Vec<i64>> {
     let mut active = true;
     for token in asm {
         match token.as_str() {
-            "OP_IF" => {
-                let taken = active && stack.pop()? != 0;
+            "OP_IF" | "OP_NOTIF" => {
+                let taken = active && (stack.pop()? != 0) == (token == OP_IF);
                 branches.push((active, taken));
                 active = taken;
             }
@@ -899,5 +899,26 @@ fn else_if_compiles_as_the_nested_else_block() {
         let asm = |source: &str| common::arkade_asm(&compile(source).unwrap(), "spend");
         assert_eq!(asm(&chained), asm(&nested));
         assert_eq!(asm(&chained).matches(OP_IF).count(), 2, "{}", asm(&chained));
+    }
+}
+
+#[test]
+fn an_if_that_only_runs_its_else_arm_is_a_notif() {
+    let script = arkade_script(
+        "contract C() { function spend(int a, int b) { int r = a; if (a > b) { } else { r = b * 3; } require(r > 0); } }",
+        "spend",
+    );
+    assert!(
+        script.asm.iter().any(|token| token == "OP_NOTIF"),
+        "{:?}",
+        script.asm
+    );
+    assert!(
+        !script.asm.iter().any(|token| token == OP_ELSE),
+        "{:?}",
+        script.asm
+    );
+    for (a, b, holds) in [(5, 1, 1), (-5, 1, 1), (-5, -9, 0), (-9, -5, 0)] {
+        assert_eq!(run(&script.asm, &[a, b]), Some(vec![holds]), "{a} {b}");
     }
 }
