@@ -835,12 +835,22 @@ fn an_identity_on_a_computed_number_leaves_the_number() {
     ] {
         assert_eq!(asm(&source(identity)), asm(&source(number)), "{identity}");
     }
-    for (zero, opcode) in [("(x + 1) * 0 == y", "OP_MUL"), ("(x + 1) - (x + 1) == y", "OP_SUB")] {
-        let tokens = asm(&source(zero));
-        assert!(!tokens.iter().any(|token| token == opcode), "{zero}: {tokens:?}");
+    for (zero, opcode) in [
+        ("require((x + 1) * 0 == y);", "OP_MUL"),
+        ("int a = x + 1; require(a - a == y);", "OP_SUB"),
+    ] {
+        let source = format!("contract C() {{ function spend(int x, int y) {{ {zero} }} }}");
+        let tokens = asm(&source);
+        assert!(
+            !tokens.iter().any(|token| token == opcode),
+            "{zero}: {tokens:?}"
+        );
     }
     // A witness number is checked by the opcode that takes it, so the opcode stays.
     for kept in ["x + 0 == y", "x * 1 == y", "x * 0 == y", "x - x == y"] {
-        assert!(asm(&source(kept)).len() > asm(&source("x == y")).len(), "{kept}");
+        assert!(
+            asm(&source(kept)).len() > asm(&source("x == y")).len(),
+            "{kept}"
+        );
     }
 }

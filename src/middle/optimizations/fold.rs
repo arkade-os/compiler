@@ -46,6 +46,9 @@ impl Rewrite for Folder {
         if let Some(element) = self.fold_index(&inst.kind, &args, inst.results.len()) {
             return element;
         }
+        if let Some(results) = self.identity(ir, id, &args, into) {
+            return results;
+        }
         let known: Option<Vec<Literal>> = args
             .iter()
             .map(|arg| self.constants.get(arg).cloned())
@@ -144,6 +147,51 @@ impl Folder {
             }
         }
         results
+    }
+
+    /// The operand an arithmetic identity leaves, or its zero. Only an operand that an opcode
+    /// computed is certain to be a minimal number: dropping the opcode that takes a witness item
+    /// would drop the check that the item is one.
+    fn identity(
+        &mut self,
+        ir: &mut Rebuild,
+        id: InstId,
+        args: &[ValueId],
+        into: RegionId,
+    ) -> Option<Vec<ValueId>> {
+        let InstKind::Op(opcode) = ir.from.insts[id].kind else {
+            return None;
+        };
+        let int = |value: &ValueId| match self.constants.get(value) {
+            Some(Literal::Int(number)) => number.parse::<i128>().ok(),
+            _ => None,
+        };
+        let computed = |value: ValueId| match ir.to.values[value].def {
+            Def::Result(inst, _) => match ir.to.insts[inst].kind {
+                InstKind::Op(opcode) => opcode.pushes_number(),
+                _ => false,
+            },
+            Def::Param(..) => false,
+        };
+        let (&a, &b) = (args.first()?, args.get(1)?);
+        let left = match (opcode, int(&a), int(&b)) {
+            (Opcode::Add, _, Some(0)) | (Opcode::Sub, _, Some(0)) => Some(a),
+            (Opcode::Mul | Opcode::Div, _, Some(1)) => Some(a),
+            (Opcode::Add, Some(0), _) => Some(b),
+            (Opcode::Mul, Some(1), _) => Some(b),
+            (Opcode::Mul, _, Some(0)) if computed(a) => None,
+            (Opcode::Mul, Some(0), _) if computed(b) => None,
+            (Opcode::Sub, _, _) if a == b && computed(a) => None,
+            _ => return None,
+        };
+        if let Some(value) = left {
+            return computed(value).then(|| vec![value]);
+        }
+        let zero = Literal::Int("0".to_string());
+        let results = ir.push(id, InstKind::Const(zero.clone()), Vec::new(), into);
+        self.record_push(results[0], &zero);
+        self.constants.insert(results[0], zero);
+        Some(results)
     }
 
     /// What a select or insert at a constant index gives.
