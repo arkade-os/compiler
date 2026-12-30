@@ -839,3 +839,45 @@ fn two_compared_literals_need_a_declared_type() {
         "{error}"
     );
 }
+
+#[test]
+fn a_require_of_a_conjunction_checks_each_part() {
+    let asm = |body: &str| {
+        let source = format!(
+            "contract C() {{ function spend(int x, int y, int z) {{ {body} require(z == 3); }} }}"
+        );
+        common::arkade_asm_tokens(&arkade_compiler::compile(&source).unwrap(), "spend")
+    };
+    for (conjunction, parts) in [
+        (
+            "require(x > 0 && y > 0);",
+            "require(x > 0); require(y > 0);",
+        ),
+        (
+            "require(x > 0 && y > 0 && z > 1);",
+            "require(x > 0); require(y > 0); require(z > 1);",
+        ),
+        (
+            "require(x > 0 && (y > 0 && z > 1));",
+            "require(x > 0); require(y > 0); require(z > 1);",
+        ),
+        (
+            "require(x > 0 && tx.outputs[x].value == y);",
+            "require(x > 0); require(tx.outputs[x].value == y);",
+        ),
+        (
+            "if (z > 0) { require(x > 0 && y > 0); }",
+            "if (z > 0) { require(x > 0); require(y > 0); }",
+        ),
+    ] {
+        assert_eq!(asm(conjunction), asm(parts), "{conjunction}");
+    }
+    let checked_else =
+        "contract C() { private function fail(int a) int { require(false); return a; }
+        function spend(int x, bool skip) { require(skip || fail(x) == 1); } }";
+    arkade_asm_tokens_of(checked_else);
+}
+
+fn arkade_asm_tokens_of(source: &str) -> Vec<String> {
+    common::arkade_asm_tokens(&arkade_compiler::compile(source).unwrap(), "spend")
+}
