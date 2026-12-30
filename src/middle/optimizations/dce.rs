@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::middle::analysis::booleans::is_boolean;
 use crate::middle::ir::rebuild::{Rebuild, Rewrite};
 use crate::middle::ir::{Function, InstId, InstKind, Module, RegionId, ValueId};
 use crate::vm::eval::eval;
@@ -45,6 +46,7 @@ fn mark_dead(
         if let InstKind::If { then, otherwise } = inst.kind {
             let read = |value: &ValueId| uses.get(value).is_some_and(|&n| n > 0);
             let kept: Vec<bool> = inst.results.iter().map(read).collect();
+            let unread = !kept.contains(&true);
             if kept.contains(&false) {
                 for arm in [then, otherwise] {
                     let yields = function.regions[arm].yields.iter().zip(&kept);
@@ -56,6 +58,17 @@ fn mark_dead(
             }
             mark_dead(function, otherwise, constants, uses, dead);
             mark_dead(function, then, constants, uses, dead);
+            let empty = |arm: RegionId| {
+                function.regions[arm]
+                    .insts
+                    .iter()
+                    .all(|i| dead.insts.contains(i))
+            };
+            // `OP_IF` fails on a condition other than 0 or 1, so only such a condition's branch goes.
+            if unread && empty(then) && empty(otherwise) && is_boolean(function, inst.args[0]) {
+                dead.insts.insert(id);
+                *uses.get_mut(&inst.args[0]).expect("a condition is a use") -= 1;
+            }
             continue;
         }
         let unused = inst

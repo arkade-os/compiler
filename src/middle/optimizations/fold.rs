@@ -149,7 +149,7 @@ impl Folder {
     }
 
     /// The arm an `if` on a constant or decided condition takes, or the `if` copied with its arms
-    /// and a result both arms yield as one constant being that constant.
+    /// and a result both arms yield as one value or constant being that one.
     fn fold_if(
         &mut self,
         ir: &mut Rebuild,
@@ -175,6 +175,10 @@ impl Folder {
         };
         for (at, result) in results.iter_mut().enumerate() {
             let arms = [then, otherwise].map(|arm| ir.to.regions[arm].yields[at]);
+            if arms[0] == arms[1] {
+                *result = arms[0];
+                continue;
+            }
             let [Some(a), Some(b)] = arms.map(|value| self.constants.get(&value)) else {
                 continue;
             };
