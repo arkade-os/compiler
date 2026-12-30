@@ -10,7 +10,7 @@ use crate::middle::analysis::booleans::Booleans;
 use crate::middle::ir::rebuild::{Rebuild, Rewrite};
 use crate::middle::ir::{Function, InstId, InstKind, Module, RegionId, ValueId};
 use crate::vm::eval::eval;
-use crate::vm::Literal;
+use crate::vm::{Literal, Opcode};
 
 impl Module {
     pub(crate) fn dce(&self) -> Module {
@@ -96,7 +96,7 @@ fn mark_dead(
             }
             dead.live_results.insert(id, kept);
         }
-        if unused && (cannot_fail(&inst.kind) || constant()) {
+        if unused && (cannot_fail(known, &inst.kind, &inst.args) || constant()) {
             dead.insts.insert(id);
             for arg in &inst.args {
                 *uses.get_mut(arg).expect("an argument is a use") -= 1;
@@ -131,16 +131,22 @@ fn evaluate(function: &Function, region: RegionId, constants: &mut HashMap<Value
     }
 }
 
-fn cannot_fail(kind: &InstKind) -> bool {
-    matches!(
+/// Logic on values that are 0 or 1 cannot fail: each is a minimal number.
+fn cannot_fail(known: &Known, kind: &InstKind, args: &[ValueId]) -> bool {
+    let logic = matches!(
         kind,
-        InstKind::Const(_)
-            | InstKind::Constructor(_)
-            | InstKind::Contract { .. }
-            | InstKind::Cast
-            | InstKind::Select
-            | InstKind::Insert
-    )
+        InstKind::Op(Opcode::Not | Opcode::NotEqual0 | Opcode::BoolAnd | Opcode::BoolOr)
+    );
+    logic && args.iter().all(|&arg| known.booleans.holds(arg))
+        || matches!(
+            kind,
+            InstKind::Const(_)
+                | InstKind::Constructor(_)
+                | InstKind::Contract { .. }
+                | InstKind::Cast
+                | InstKind::Select
+                | InstKind::Insert
+        )
 }
 
 #[derive(Default)]
