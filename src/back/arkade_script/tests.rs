@@ -687,7 +687,7 @@ fn an_if_on_a_constant_runs_only_the_arm_it_takes() {
 }
 
 #[test]
-fn an_arm_writes_variables_updated_in_it_in_place() {
+fn variables_updated_in_one_arm_join_on_the_stack_when_that_is_shorter() {
     let source = "contract C() { function spend(int a, int b, int c, int d) {
         int r = a; int s = b;
         if (c < d) { r = a * 3; s = b + d; }
@@ -698,8 +698,27 @@ fn an_arm_writes_variables_updated_in_it_in_place() {
         .unwrap()
         .block;
     let expected =
-        "OP_2OVER OP_SWAP OP_LESSTHAN OP_IF OP_DUP OP_3 OP_MUL OP_2 OP_PICK OP_5 OP_PICK OP_ADD \
-        OP_2 OP_PUT OP_NIP OP_ENDIF OP_SWAP OP_GREATERTHAN OP_VERIFY OP_0 OP_GREATERTHAN OP_NIP";
+        "OP_2 OP_PICK OP_0 OP_GREATERTHAN OP_VERIFY OP_ROT OP_3 OP_PICK OP_LESSTHAN OP_IF \
+        OP_3 OP_MUL OP_SWAP OP_ROT OP_ADD OP_ELSE OP_1 OP_PUT OP_ENDIF OP_GREATERTHAN";
+    assert_eq!(print(&script), expected);
+}
+
+#[test]
+fn a_variable_updated_in_one_arm_is_written_in_place_when_that_is_shorter() {
+    let source = "contract C() { function spend(int x, int y, int z, int a, int b) {
+        int g = x * y; int a = x - g; int next = 1;
+        if (a != 0) { require(tx.outputs[next].value == a); next = next + 1; }
+        if (g != 0) { require(tx.outputs[next].value == g); next = next + 1; }
+        require(tx.numOutputs == next);
+    } }";
+    let module = module(source);
+    let script = compile(spend(&module), CompileOptions::default())
+        .unwrap()
+        .block;
+    let expected = "OP_DUP OP_ROT OP_MUL OP_SWAP OP_OVER OP_SUB OP_DUP OP_0 OP_NUMNOTEQUAL OP_IF \
+        OP_1 OP_INSPECTOUTPUTVALUE OP_NUMEQUALVERIFY OP_2 OP_ELSE OP_1 OP_NIP OP_ENDIF OP_OVER \
+        OP_0 OP_NUMNOTEQUAL OP_IF OP_DUP OP_INSPECTOUTPUTVALUE OP_ROT OP_NUMEQUALVERIFY OP_DUP \
+        OP_1ADD OP_ENDIF OP_INSPECTNUMOUTPUTS OP_NUMEQUALVERIFY OP_2DROP OP_2DROP OP_1";
     assert_eq!(print(&script), expected);
 }
 
