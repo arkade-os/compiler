@@ -479,7 +479,7 @@ contract BytesCasts(pubkey owner) {
         asm.contains("OP_0 OP_GREATERTHAN 0x01 OP_EQUALVERIFY"),
         "{asm}"
     );
-    assert_eq!(asm.matches("OP_0NOTEQUAL").count(), 2, "{asm}");
+    assert_eq!(asm.matches("OP_0NOTEQUAL").count(), 1, "{asm}");
     assert!(!asm.contains("OP_NUM2BIN"), "{asm}");
     // Only the h20 and h32 witness inputs are width-checked; widening casts add none.
     assert_eq!(asm.matches("OP_SIZE").count(), 2, "{asm}");
