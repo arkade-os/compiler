@@ -64,6 +64,7 @@ const arkadeCompletions = [
     S('abstract', 'Keyword', 'abstract contract ${1:Name}(${2:params}) {\n\t$0\n}', 'A contract that other contracts extend with `is`'),
     S('virtual', 'Keyword', 'virtual function ${1:name}(${2:params}) {\n\t$0\n}', 'A body a contract extending this abstract one may replace'),
     S('override', 'Keyword', 'override function ${1:name}(${2:params}) {\n\t$0\n}', 'Implement an inherited declaration or replace an inherited virtual body'),
+    S('super', 'Keyword', 'super.${1:name}(${2:args})', 'Call the parent implementation in an overridden function'),
     S('library', 'Keyword', 'library ${1:Name} {\n\t$0\n}'),
     S('struct', 'Keyword', 'struct ${1:Name} {\n\t${2:int} ${3:field};\n}'),
     S('function', 'Keyword', 'function ${1:name}(${2:params}) {\n\t$0\n}'),

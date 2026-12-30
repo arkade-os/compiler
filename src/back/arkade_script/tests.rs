@@ -109,6 +109,33 @@ fn a_script_that_differs_on_any_path_is_rejected() {
 }
 
 #[test]
+fn an_if_fails_on_a_condition_other_than_0_or_1() {
+    let module = module(SUM);
+    let branch = |then: &[Opcode], otherwise: &[Opcode]| Item::If {
+        then: ops(then),
+        otherwise: ops(otherwise),
+    };
+    let checked = [ops(&[Add, NumEqual, Dup]), vec![branch(&[], &[])]].concat();
+    assert_eq!(
+        validate(spend(&module), &checked),
+        Ok(()),
+        "{}",
+        print(&checked)
+    );
+    let dropped = [
+        ops(&[Dup]),
+        vec![branch(&[Int1], &[Int1])],
+        ops(&[Drop, Add, NumEqual]),
+    ];
+    let dropped = dropped.concat();
+    assert!(
+        validate(spend(&module), &dropped).is_err(),
+        "{}",
+        print(&dropped)
+    );
+}
+
+#[test]
 fn every_shuffle_moves_items_as_bitcoin_script_specifies() {
     let depth = |n: &str| vec![int(n)];
     let cases: [(Block, &str); 16] = [
