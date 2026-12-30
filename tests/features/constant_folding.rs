@@ -148,7 +148,7 @@ fn literal_locals_and_helper_arguments_fold_like_inline_code() {
 }
 
 #[test]
-fn a_literal_of_two_bytes_is_pushed_at_each_use() {
+fn a_literal_of_up_to_three_bytes_is_pushed_at_each_use() {
     let tokens = asm("contract C() { function spend(int a, int b) { require(a + b > 1000); require(b - a < 1000); } }");
     assert_eq!(
         tokens.join(" "),
