@@ -224,7 +224,7 @@ fn library_tests_run_the_helper_arithmetic_and_verify_each_require() {
     assert_eq!(tokens[tokens.len() - 2..], ["OP_VERIFY", "OP_1"]);
     assert_eq!(
         checks(half),
-        [(5, "negative rate"), (10, "rate above basis")]
+        [(3, "negative rate"), (7, "rate above basis")]
     );
     for check in &half.checks {
         assert_eq!(tokens[check.at], "OP_VERIFY");
