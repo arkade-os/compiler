@@ -247,6 +247,12 @@ fn the_syntax_scan_sees_every_import_form() {
         "use arkade_compiler::ast::Contract;",
         "use arkade_compiler::{diagnostics::Span, Contract};",
         "const Q: char = '\"'; use crate::ast::Contract;",
+        "use crate::ast as syntax_tree;",
+        "const _: Option<crate::Contract> = None;",
+        "fn f() { let _ = vec![None::<crate::Contract>; 1]; }",
+        "macro_rules! m { () => { crate::ast::Contract }; }",
+        "use crate as c; use c::ast::Contract;",
+        "extern crate arkade_compiler as ac; fn f(_: ac::ast::Contract) {}",
     ] {
         assert!(reads_syntax(reader), "{reader}");
     }
@@ -256,6 +262,8 @@ fn the_syntax_scan_sees_every_import_form() {
         "const P: u8 = 1; // use crate::ast::Contract;",
         "const S: &str = \"crate::ast::Contract\";",
         "const S: &str = r#\"a \"crate::ast::Contract\" b\"#;",
+        "#[cfg(test)] const _: Option<crate::Contract> = None;",
+        "impl S { #[cfg(test)] fn f(_: crate::Contract) {} }",
     ] {
         assert!(!reads_syntax(other), "{other}");
     }
@@ -373,4 +381,17 @@ fn paths_resolve_from_the_crate_root() {
         found,
         expected.map(|p| p.iter().map(|s| s.to_string()).collect::<Vec<_>>())
     );
+    let nested = "mod nested { use super::super::super::types::typeck; }";
+    let typeck = ["front", "types", "typeck"].map(String::from).to_vec();
+    assert!(resolved(nested, &module).contains(&typeck));
+    let script = ["back", "arkade_script"].map(String::from);
+    let probe = "use crate::back; fn probe() { let _ = back::tapscript::leaf(); }";
+    let leaf = ["back", "tapscript", "leaf"].map(String::from).to_vec();
+    assert!(resolved(probe, &script).contains(&leaf));
+}
+
+#[test]
+fn a_facade_export_is_owned_by_the_module_it_renames() {
+    let facade = "pub use front::Program as CheckedProgram;";
+    assert_eq!(owner_of("CheckedProgram", facade), "front");
 }
