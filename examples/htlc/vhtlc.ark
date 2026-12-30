@@ -24,9 +24,9 @@ contract VHTLC(
 ) {
   private function pay(bytes32 program, int minValue, int minAsset) {
     int o = this.activeInputIndex;
-    if (tx.proof.has("type")) {
-      require(tx.proof.field("type") == "register", "proof does not register for a batch");
-      require(!tx.proof.has("onchain_output_indexes.0"), "batch payout cannot be an onchain output");
+    if (tx.proof.present) {
+      require(tx.proof.type == tx.proof.REGISTER, "proof does not register for a batch");
+      require(!tx.proof.hasOnchainOutputs, "batch payout cannot be an onchain output");
       require(o == 1, "HTLC is not the proof's first input");
       o = 0;
     }

@@ -14,8 +14,8 @@ use crate::front::Error;
 use crate::language::builtins;
 use crate::language::operators::BinaryOperator;
 use crate::language::properties::{
-    AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
-    TxProperty,
+    self, AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty,
+    ProofProperty, ThisProperty, TxProperty,
 };
 
 use Suffix::{Call, Field, Index};
@@ -72,6 +72,13 @@ pub(crate) fn parse_tx_chain(
                 *end,
                 rest,
             )
+        }
+        [Field("proof", _), Field(member, end), rest @ ..] => {
+            let span = Span { start, end: *end };
+            match proof_member(member, span) {
+                Some(kind) => (kind, *end, rest),
+                None => return Ok(member_path(text, start)),
+            }
         }
         // `.packet.has(type)` reads the presence flag instead of the bytes.
         [Field("packet", _), Call(method @ "has", args, end, _), rest @ ..]
@@ -330,6 +337,32 @@ fn member_path(text: &str, start: usize) -> Expression {
 
 fn operand(pair: &Pair<Rule>) -> Result<Box<Expression>> {
     expr::parse_expression(pair.clone()).map(Box::new)
+}
+
+/// Whether `name` is a named `tx.proof` member or message type constant.
+pub(super) fn is_proof_member(name: &str) -> bool {
+    ProofProperty::from_name(name).is_some() || properties::proof_message_type(name).is_some()
+}
+
+/// The long form of a named `tx.proof.<name>` member or message type constant.
+fn proof_member(name: &str, span: Span) -> Option<ExprKind> {
+    if let Some(value) = properties::proof_message_type(name) {
+        return Some(ExprKind::Literal(expr::bytes_literal(value)));
+    }
+    let property = ProofProperty::from_name(name)?;
+    let (path, presence_only) = property.field();
+    let path = Expression::new(ExprKind::Literal(expr::bytes_literal(path)), span);
+    let inspect = ExprKind::IntentInspect {
+        path: Box::new(path),
+        presence_only,
+    };
+    Some(match property.value_type() {
+        "int" => ExprKind::Builtin {
+            builtin: builtins::BuiltinId::Bytes2Int.builtin(),
+            args: vec![Expression::new(inspect, span)],
+        },
+        _ => inspect,
+    })
 }
 
 /// A proof message path operand; a lone string literal is checked at compile time, any other

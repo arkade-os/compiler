@@ -4,8 +4,8 @@
 use serde_json::{json, Map, Value};
 
 use crate::language::properties::{
-    AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ThisProperty,
-    TxProperty,
+    AssetProperty, GroupIoProperty, GroupProperty, InputProperty, OutputProperty, ProofProperty,
+    ThisProperty, TxProperty, PROOF_MESSAGE_TYPES,
 };
 use crate::vm::Opcode;
 
@@ -545,8 +545,8 @@ const SPECIAL_FORMS: &[SpecialForm] = &[
         ty: None,
         index: None,
         tapscript: false,
-        doc: "Fields of the message a proof signs, set only while the operator checks a proof, \
-              such as one that registers for a batch.",
+        doc: "Fields and message type constants of the proof message; the fields are set only \
+              while the operator checks a proof, such as one that registers for a batch.",
     },
     method(
         "tx.packet",
@@ -567,17 +567,18 @@ const SPECIAL_FORMS: &[SpecialForm] = &[
         &["bytes path"],
         "bytes",
         "The proof message field at a dot-separated path of lowercase keys and indexes such as \
-         \"cosigners.0\": a string's bytes, an integer as a Script number, true as 0x01, false as \
-         empty, an object or array as JSON. Fails the spend outside a proof, and inside \
-         one when the path is malformed or the field is missing, null, fractional or over 520 \
-         bytes.",
+         \"cosigners_public_keys.0\": a string's bytes, an integer as a Script number, true as \
+         0x01, false as empty, an object or array as JSON. Fails the spend outside a proof, and \
+         inside one when the path is malformed or the field is missing, null, fractional or over \
+         520 bytes.",
     ),
     method(
         "tx.proof.has",
         &["bytes path"],
         "bool",
-        "Whether tx.proof.field(path) has a value; false outside a proof. Inside one, a \
-         malformed path or a value over 520 bytes fails the spend.",
+        "Whether tx.proof.field(path) has a value; false outside a proof or when the field is \
+         missing or null. Inside a proof, a malformed path or a value over 520 bytes fails the \
+         spend.",
     ),
     property(
         "tx.inputs[].assets",
@@ -760,6 +761,13 @@ fn docs_json() -> Value {
     }
     for &p in ThisProperty::ALL {
         property("this", p.describe());
+    }
+    for &p in ProofProperty::ALL {
+        property("tx.proof", p.describe());
+    }
+    for (name, value) in PROOF_MESSAGE_TYPES {
+        let doc = format!("Proof message type \"{value}\"; a constant bytes value.");
+        property("tx.proof", (name, "bytes", &doc));
     }
     for &p in GroupProperty::ALL {
         property("tx.assetGroups[]", p.describe());
