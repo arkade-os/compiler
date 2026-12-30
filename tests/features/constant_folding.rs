@@ -819,3 +819,28 @@ fn bytes_kept_computed_go_once_their_use_folds() {
     let tokens = arkade_asm_tokens(&compile(source).unwrap(), "spend");
     assert!(!tokens.iter().any(|token| token == "OP_CAT"), "{tokens:?}");
 }
+
+#[test]
+fn an_identity_on_a_computed_number_leaves_the_number() {
+    let source = |condition: &str| {
+        format!("contract C() {{ function spend(int x, int y) {{ require({condition}); }} }}")
+    };
+    for (identity, number) in [
+        ("(x + 1) + 0 == y", "x + 1 == y"),
+        ("0 + (x + 1) == y", "x + 1 == y"),
+        ("(x + 1) - 0 == y", "x + 1 == y"),
+        ("(x + 1) * 1 == y", "x + 1 == y"),
+        ("1 * (x + 1) == y", "x + 1 == y"),
+        ("(x + 1) / 1 == y", "x + 1 == y"),
+    ] {
+        assert_eq!(asm(&source(identity)), asm(&source(number)), "{identity}");
+    }
+    for (zero, opcode) in [("(x + 1) * 0 == y", "OP_MUL"), ("(x + 1) - (x + 1) == y", "OP_SUB")] {
+        let tokens = asm(&source(zero));
+        assert!(!tokens.iter().any(|token| token == opcode), "{zero}: {tokens:?}");
+    }
+    // A witness number is checked by the opcode that takes it, so the opcode stays.
+    for kept in ["x + 0 == y", "x * 1 == y", "x * 0 == y", "x - x == y"] {
+        assert!(asm(&source(kept)).len() > asm(&source("x == y")).len(), "{kept}");
+    }
+}
