@@ -723,6 +723,20 @@ fn a_variable_updated_in_one_arm_is_written_in_place_when_that_is_shorter() {
 }
 
 #[test]
+fn deeply_nested_ifs_updating_a_variable_compile() {
+    let ifs: String = (0..40)
+        .map(|k| format!("if (a > {k}) {{ r = r + b; "))
+        .collect();
+    let source = format!(
+        "contract C() {{ function spend(int a, int b, int c) {{ int r = c; {ifs}{} \
+         require(r > a); require(b > 0); }} }}",
+        "}".repeat(40)
+    );
+    let module = module(&source);
+    assert!(compile(spend(&module), CompileOptions::default()).is_ok());
+}
+
+#[test]
 fn an_unused_result_is_dropped_in_an_arm_that_took_from_its_stack() {
     let source = "contract C() { function spend(int a, int b, int c, bytes32 x) {
         if (c > 0) { require(a == b); require(tx.inputs[0].outpoint.txid == x); }
