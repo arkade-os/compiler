@@ -1,7 +1,9 @@
 //! Turns an inlined IR function into a stack machine `Block`: each instruction's operands are
 //! copied or moved to the top of the stack, and the arms of each `if` meet on one layout.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::result;
 
 use super::{Block, Item, Push, OVERFLOW};
@@ -22,6 +24,9 @@ use ordering::{count_uses, dependencies, nestable, postorder};
 pub(crate) use ordering::{slots_apply, strategies, Strategy};
 
 pub(super) type Result<T = ()> = result::Result<T, String>;
+
+/// Whether each `if` keeps what one arm updates.
+type Joins = Rc<RefCell<HashMap<InstId, bool>>>;
 
 /// What a schedule costs; the scheduler keeps the cheapest.
 pub(crate) type SizeFn<'a> = &'a dyn Fn(&[Item]) -> usize;
@@ -152,6 +157,7 @@ impl<'a> Facts<'a> {
             floor: 0,
             at: None,
             cost,
+            joins: Rc::default(),
         };
         let mut out = Block::new();
         let insts = match strategy.greedy {
@@ -212,6 +218,10 @@ pub(super) struct Scheduler<'a> {
     /// for it.
     at: Origin,
     cost: SizeFn<'a>,
+    /// Whether each `if` kept what one arm updates, decided where it is first scheduled and shared
+    /// by the trials of the `if`s around it: trying both at every level is exponential in the
+    /// nesting.
+    joins: Joins,
 }
 
 impl<'a> Scheduler<'a> {

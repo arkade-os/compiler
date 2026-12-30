@@ -3,6 +3,7 @@
 //! https://github.com/argotorg/solidity/blob/develop/libyul/backends/evm/StackLayoutGenerator.h
 
 use std::mem;
+use std::rc::Rc;
 
 use super::{push_bytes, push_int, size, ArmUses, Result, Scheduler, Slot};
 use crate::back::stack_machine::{Block, Item};
@@ -106,22 +107,40 @@ impl Scheduler<'_> {
         if !self.keeping_may_pay(then, otherwise) {
             return self.schedule_if_keeping(id, then, otherwise, out, false);
         }
+        let chosen = self.joins.borrow().get(&id).copied();
+        if let Some(keep) = chosen {
+            let mut keeping = self.clone();
+            let mut block = Block::new();
+            if keeping
+                .schedule_if_keeping(id, then, otherwise, &mut block, keep)
+                .is_ok()
+            {
+                *self = keeping;
+                out.extend(block);
+                return Ok(());
+            }
+        }
         let mut keeping = self.clone();
         let mut kept = Block::new();
         let tried = keeping.schedule_if_keeping(id, then, otherwise, &mut kept, true);
         let mut plain = Block::new();
         let scheduled = self.schedule_if_keeping(id, then, otherwise, &mut plain, false);
-        match (tried, scheduled) {
-            (Ok(()), Err(_)) => {}
-            (Ok(()), Ok(())) if (self.cost)(&kept) < (self.cost)(&plain) => {}
+        let keep = match (tried, scheduled) {
+            (Ok(()), Err(_)) => true,
+            (Ok(()), Ok(())) => (self.cost)(&kept) < (self.cost)(&plain),
             (_, scheduled) => {
                 scheduled?;
-                out.extend(plain);
-                return Ok(());
+                false
             }
+        };
+        self.joins.borrow_mut().insert(id, keep);
+        match keep {
+            true => {
+                *self = keeping;
+                out.extend(kept);
+            }
+            false => out.extend(plain),
         }
-        *self = keeping;
-        out.extend(kept);
         Ok(())
     }
 
@@ -371,6 +390,7 @@ impl Scheduler<'_> {
             floor: 0,
             at: None,
             cost: self.cost,
+            joins: Rc::default(),
         };
         let mut out = Block::new();
         let rest = &wanted[prefix..];
