@@ -3,6 +3,8 @@
 // LIMITATION: numbers outside i128 are not folded, though the VM allows 520-byte numbers; widen
 // to a bignum if contracts fold such constants.
 
+use ripemd::Ripemd160;
+use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
 use super::assembly::{bytes_push_size, push_min_size};
@@ -80,10 +82,18 @@ const MAX_ELEMENT: usize = 520;
 /// What an opcode on byte strings leaves, `Some(None)` when it may fail, or `None` for another
 /// opcode.
 fn bytes_op(opcode: Opcode, args: &[Literal]) -> Option<Option<Vec<u8>>> {
-    use Opcode::{And, Hash256, Invert, Left, Or, ReverseBytes, Right, Sha256 as Sha, Substr, Xor};
+    use Opcode::{
+        And, Hash160, Hash256, Invert, Left, Or, ReverseBytes, Right, Ripemd160 as Ripemd,
+        Sha1 as Sha1Op, Sha256 as Sha, Substr, Xor,
+    };
     let index = |literal: &Literal| usize::try_from(number(literal)?).ok();
     let result = match (opcode, args) {
         (Sha, [data]) => bytes(data).map(|data| Sha256::digest(data).to_vec()),
+        (Sha1Op, [data]) => bytes(data).map(|data| Sha1::digest(data).to_vec()),
+        (Ripemd, [data]) => bytes(data).map(|data| Ripemd160::digest(data).to_vec()),
+        (Hash160, [data]) => {
+            bytes(data).map(|data| Ripemd160::digest(Sha256::digest(data)).to_vec())
+        }
         (Hash256, [data]) => bytes(data).map(|data| Sha256::digest(Sha256::digest(data)).to_vec()),
         (ReverseBytes, [data]) => bytes(data).map(|data| data.into_iter().rev().collect()),
         (Invert, [data]) => bytes(data).map(|data| data.iter().map(|byte| !byte).collect()),
