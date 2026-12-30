@@ -223,7 +223,7 @@ Both forms still fail the spend for a type outside `0..255`, an input index out 
 
 ## Proof messages
 
-While the operator checks a proof, such as one that registers for a batch, an Arkade Script function can read the message the proof signs:
+While the operator checks a proof, such as one that registers for a batch, an Arkade Script function can read the [proof message](https://github.com/arkade-os/arkd/blob/master/pkg/ark-lib/intent/message.go) the proof signs:
 
 | Member | Type | Value |
 |---|---|---|
