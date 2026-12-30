@@ -237,7 +237,7 @@ impl<'a> Scheduler<'a> {
             let InstKind::Op(fused) = inst.kind else {
                 unreachable!("matched above");
             };
-            let args = self.cheaper_order(fused, &inst.args)?;
+            let (_, args) = self.cheaper_order(fused, &inst.args)?;
             out.push(Item::Loc(inst.origin));
             self.at = inst.origin;
             self.operands(&args, out)?;
@@ -312,7 +312,8 @@ impl<'a> Scheduler<'a> {
                 Ok(())
             }
             InstKind::Op(opcode) => {
-                let args = self.cheaper_order(*opcode, &inst.args)?;
+                let (opcode, args) = self.cheaper_order(*opcode, &inst.args)?;
+                let opcode = &opcode;
                 if *opcode == Opcode::Size {
                     self.bring_for_size(args[0], out)?;
                 } else {

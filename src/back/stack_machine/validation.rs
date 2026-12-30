@@ -69,8 +69,13 @@ impl Terms {
         self.intern(Term::Push(Push::Literal(Literal::Int("1".to_string()))))
     }
 
-    /// One application of `opcode`, with commutative operands in one order.
+    /// One application of `opcode`, with commutative operands in one order and `>` as `<`.
     fn apply(&mut self, opcode: Opcode, mut args: Vec<TermId>) -> TermId {
+        if matches!(opcode, Opcode::GreaterThan | Opcode::GreaterThanOrEqual) {
+            let mirror = opcode.swapped().expect("a comparison has a mirror");
+            args.reverse();
+            return self.apply(mirror, args);
+        }
         let stepped = match opcode {
             Opcode::Add1 => Some(Opcode::Add),
             Opcode::Sub1 => Some(Opcode::Sub),

@@ -87,6 +87,18 @@ macro_rules! opcodes {
                     $(Self::$variant => opcodes!(@commutative $($($fact)+)?)),*
                 }
             }
+
+            /// The opcode that gives the same result on the operands swapped.
+            pub(crate) const fn swapped(self) -> Option<Opcode> {
+                match self {
+                    Self::LessThan => Some(Self::GreaterThan),
+                    Self::GreaterThan => Some(Self::LessThan),
+                    Self::LessThanOrEqual => Some(Self::GreaterThanOrEqual),
+                    Self::GreaterThanOrEqual => Some(Self::LessThanOrEqual),
+                    _ if self.is_commutative() => Some(self),
+                    _ => None,
+                }
+            }
         }
 
         impl std::fmt::Display for Opcode {
