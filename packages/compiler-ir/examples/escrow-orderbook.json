@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "assets": [
+    {
+      "id": "offered-asset",
+      "txid": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "gidx": 0
+    },
+    {
+      "id": "bid-asset",
+      "txid": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+      "gidx": 1
+    }
+  ],
+  "actors": [
+    {
+      "id": "escrow",
+      "name": "Escrow",
+      "state": [
+        { "name": "maker", "type": "pubkey" },
+        { "name": "settlementKey", "type": "pubkey" },
+        { "name": "swapDigest", "type": "bytes32" }
+      ],
+      "assetBindings": ["offered-asset"],
+      "exit": { "id": "escrow-refund", "key": "maker", "delay": { "kind": "operator" } }
+    },
+    {
+      "id": "order-book",
+      "name": "OrderBook",
+      "state": [
+        { "name": "taker", "type": "pubkey" },
+        { "name": "settlementKey", "type": "pubkey" }
+      ],
+      "assetBindings": ["bid-asset"],
+      "exit": { "id": "order-refund", "key": "taker", "delay": { "kind": "seconds", "seconds": 1024 } }
+    },
+    {
+      "id": "filled-escrow",
+      "name": "FilledEscrow",
+      "state": [{ "name": "owner", "type": "pubkey" }],
+      "assetBindings": ["bid-asset"],
+      "exit": { "id": "filled-recovery", "key": "owner", "delay": { "kind": "operator" } }
+    }
+  ],
+  "destinations": [
+    {
+      "id": "taker-payout",
+      "outputKey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "atomic-fill",
+      "name": "fill",
+      "inputs": [
+        {
+          "actor": "escrow",
+          "sats": "1200",
+          "assets": [{ "asset": "offered-asset", "amount": "12" }],
+          "peer": { "kind": "asset", "asset": "offered-asset" },
+          "witness": [{ "name": "makerSig", "type": "signature" }, { "name": "preimage", "type": "bytes" }],
+          "authorization": { "signature": "makerSig", "key": "maker" },
+          "hashlock": { "preimage": "preimage", "digest": "swapDigest" }
+        },
+        {
+          "actor": "order-book",
+          "sats": "4000",
+          "assets": [{ "asset": "bid-asset", "amount": "9" }],
+          "peer": { "kind": "asset", "asset": "bid-asset" },
+          "witness": [{ "name": "takerSig", "type": "signature" }],
+          "authorization": { "signature": "takerSig", "key": "taker" }
+        }
+      ],
+      "outputs": [
+        {
+          "target": { "kind": "actor", "id": "filled-escrow", "arguments": [{ "kind": "state", "field": "settlementKey" }] },
+          "sats": "4000",
+          "assets": [{ "asset": "bid-asset", "amount": "9" }]
+        },
+        {
+          "target": { "kind": "destination", "id": "taker-payout" },
+          "sats": "1200",
+          "assets": [{ "asset": "offered-asset", "amount": "12" }]
+        }
+      ]
+    }
+  ]
+}

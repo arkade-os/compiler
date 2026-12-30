@@ -1,0 +1,8 @@
+// Graph actor: filled-escrow
+contract FilledEscrow(pubkey owner) {
+  // Graph exit: filled-recovery
+  function unilateralExit(signature exitSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(exitSig, owner));
+  }
+}

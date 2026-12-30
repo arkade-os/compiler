@@ -14,7 +14,7 @@ echo "Generating contracts.js from examples/*.ark..."
 node -e "
 const fs = require('fs');
 const path = require('path');
-const root = '$EXAMPLES_DIR';
+const [, root, output] = process.argv;
 
 function walk(dir) {
   const out = [];
@@ -33,6 +33,6 @@ for (const full of files) {
   const code = fs.readFileSync(full, 'utf-8');
   out += 'export const ' + name + ' = ' + JSON.stringify(code) + ';\n\n';
 }
-fs.writeFileSync('$OUTPUT', out);
+fs.writeFileSync(output, out);
 console.log('  Written ' + files.length + ' contracts to contracts.js');
-"
+" "$EXAMPLES_DIR" "$OUTPUT"

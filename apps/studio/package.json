@@ -1,0 +1,33 @@
+{
+  "name": "@arkade-os/studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "test": "node --experimental-strip-types --test test/engine.test.ts test/journeys.engine.test.ts",
+    "test:playground": "node --test --test-concurrency=1 test/journeys.test.mjs test/workspace.test.mjs"
+  },
+  "dependencies": {
+    "@arkade-os/compiler": "0.1.1",
+    "@arkade-os/compiler-ir": "file:../../packages/compiler-ir",
+    "@xyflow/react": "13.0.3",
+    "fflate": "0.8.3",
+    "lucide-react": "0.577.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "playwright": "1.65.1",
+    "tailwindcss": "4.3.5",
+    "typescript": "7.0.2",
+    "vite": "8.4.0"
+  }
+}
