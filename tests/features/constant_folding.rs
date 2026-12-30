@@ -819,3 +819,32 @@ fn bytes_kept_computed_go_once_their_use_folds() {
     let tokens = arkade_asm_tokens(&compile(source).unwrap(), "spend");
     assert!(!tokens.iter().any(|token| token == "OP_CAT"), "{tokens:?}");
 }
+
+#[test]
+fn a_require_that_fails_on_every_spend_is_rejected() {
+    let source = |body: &str| {
+        format!(
+            "contract C(pubkey o) {{ const int K = 3;
+             private function three() int {{ return 3; }}
+             function spend(int x, signature s) {{ {body} require(x != three()); require(checkSig(s, o)); }} }}"
+        )
+    };
+    for body in [
+        "require(1 > 2);",
+        "require(false);",
+        "require(K > 5);",
+        "int a = 2; int b = a + 1; require(b == 4);",
+        "require(three() == 4);",
+        "if (K == 3) { require(x > 0); require(K == 4); }",
+    ] {
+        let error = compile(&source(body)).expect_err(body).to_string();
+        assert!(error.contains("require always fails"), "{body}: {error}");
+    }
+    for body in [
+        "require(1 < 2);",
+        "if (x > 0) { require(false); }",
+        "if (x > 0) { require(x > 1); } else { require(false); }",
+    ] {
+        assert!(compile(&source(body)).is_ok(), "{body}");
+    }
+}
