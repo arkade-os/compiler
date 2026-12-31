@@ -219,8 +219,7 @@ fn test_variable_index_input() {
     let output = result.unwrap();
     let asm_str = common::arkade_asm(&output, "checkInput");
     assert!(
-        asm_str.contains("OP_VERIFY OP_INSPECTINPUTVALUE")
-            && asm_str.ends_with("OP_LESSTHANOREQUAL"),
+        asm_str.contains("OP_VERIFY OP_INSPECTINPUTVALUE OP_1 OP_ROLL OP_GREATERTHANOREQUAL"),
         "{asm_str}"
     );
     assert!(
@@ -254,8 +253,7 @@ fn test_variable_index_output() {
     let output = result.unwrap();
     let asm_str = common::arkade_asm(&output, "checkOutput");
     assert!(
-        asm_str.contains("OP_VERIFY OP_INSPECTOUTPUTVALUE")
-            && asm_str.ends_with("OP_LESSTHANOREQUAL"),
+        asm_str.contains("OP_VERIFY OP_INSPECTOUTPUTVALUE OP_1 OP_ROLL OP_GREATERTHANOREQUAL"),
         "{asm_str}"
     );
     assert!(
