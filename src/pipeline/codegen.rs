@@ -87,7 +87,11 @@ pub(crate) fn build_artifact(
         .checked("lowering", false)
         .inline()
         .checked("inlining", true);
-    if let Some((error, at, origin)) = failed_check(&module) {
+    let failed_require = || {
+        let origin = module.failed_require()?;
+        Some((CompileErrorKind::RequireAlwaysFails.into(), origin, origin))
+    };
+    if let Some((error, at, origin)) = failed_check(&module).or_else(failed_require) {
         // Spans of an imported helper index another file: its call's statement stands in.
         let span = match (at, origin) {
             (Some((file, span)), _) if file == entry => Some(span),
@@ -363,7 +367,10 @@ fn children<'a>(scripts: impl Iterator<Item = &'a ArkadeScript>) -> BTreeSet<Str
 /// The error of the first check of `module` that fails on constants, such as an index out of
 /// range, with what it checks where it knows that, and its statement.
 fn failed_check(module: &ir::Module) -> Option<(CompileError, ir::Origin, ir::Origin)> {
-    let (check, value, origin) = module.failed_check()?;
+    let Some((check, value, origin)) = module.failed_check() else {
+        let (error, at) = module.failed_operand()?;
+        return Some((CompileErrorKind::Operand(error).into(), at, at));
+    };
     let value = match value {
         Literal::Int(number) => number,
         Literal::Bytes(_) => unreachable!("a check compares numbers"),
@@ -377,7 +384,8 @@ fn failed_check(module: &ir::Module) -> Option<(CompileError, ir::Origin, ir::Or
             };
             (error, Some(at))
         }
-        ir::Check::Threshold => (CompileErrorKind::MultisigThresholdRange, None),
+        ir::Check::Threshold => (CompileErrorKind::MultisigThresholdRange { value }, None),
+        ir::Check::Require => unreachable!("a require is reported by failed_require"),
     };
     Some((error.into(), at, origin))
 }

@@ -77,7 +77,7 @@ for (const [project, file] of selections.filter(([, file]) => file !== 'single_s
 context.bundle = {
     entry: 'vault/main.ark',
     files: {
-        'vault/main.ark': 'import "../shared/fees.ark"; contract Vault() { function spend() { require(Fees.value() == 7); } }',
+        'vault/main.ark': 'import "../shared/fees.ark"; contract Vault() { function spend(int expected) { require(Fees.value() == expected); } }',
         'shared/fees.ark': 'library Fees { const int VALUE = 7; function value() int { return hidden(); } private function hidden() int { return VALUE; } }',
     },
 };

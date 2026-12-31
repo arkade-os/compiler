@@ -4,6 +4,12 @@ All notable changes to the Arkade Compiler are documented here. The format follo
 
 ## [Unreleased]
 
+**Breaking**
+
+- A builtin's operand is checked wherever its value is known, not only where it is written as a constant: a helper's argument or return value, a local, an array element, a loop index, a library helper's, and each value either arm of an `if` may give it. Code that never runs, such as an arm of an `if` on a constant or the right side of a `||` whose left side is true, is not checked. A contract that passes an out-of-range value on a path that runs no longer compiles. A value that may take more than 8 constants goes unchecked. A `checkMultisig` threshold out of range is reported with its value.
+
+**Fixed**
+
 - A contract whose every optimized order pushed a constructor value twice, reading it in an operand computed among others already taken, failed with `Arkade Script has an invalid constructor placeholder`. Such a value is now pushed once, before those operands, which also shortens the Arkade Script of some functions that compiled and so changes their `codeHash`.
 
 ## [0.3.1] - 2026-12-23

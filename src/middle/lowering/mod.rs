@@ -382,6 +382,11 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             Stmt::Require { condition, message } => {
                 let condition = self.scalar(region, *condition)?;
                 self.check(region, Opcode::Verify, &[condition]);
+                let verify = *self.function.regions[region]
+                    .insts
+                    .last()
+                    .expect("just pushed");
+                self.function.insts[verify].check = Some(ir::Check::Require);
                 self.assert_last(region, message.is_some());
             }
             Stmt::Let { local, value, .. } => {
@@ -1232,6 +1237,31 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         self.tag_check(within, ir::Check::Index { len, array, at });
         self.check(region, Opcode::Verify, &[within]);
         Ok(value)
+    }
+
+    /// Records `value`, read in `region`, as operand `index` of `builtin`, written as `expr`.
+    pub(super) fn operand(
+        &mut self,
+        region: RegionId,
+        value: ValueId,
+        (builtin, index): (&'static str, usize),
+        expr: ExprId,
+    ) {
+        let span = self
+            .source_map
+            .exprs
+            .get(&expr)
+            .copied()
+            .unwrap_or_default();
+        let at = Some((self.file, span));
+        let operand = ir::Operand {
+            value,
+            region,
+            builtin,
+            index,
+            at,
+        };
+        self.function.operands.push(operand);
     }
 
     /// Marks the `WITHIN` that defines `within` as `check`.

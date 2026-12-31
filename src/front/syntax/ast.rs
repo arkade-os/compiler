@@ -331,31 +331,6 @@ pub enum AssignmentTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OperandDomainError {
-    pub(crate) builtin: &'static str,
-    pub(crate) operand: &'static str,
-    pub(crate) ranges: &'static [(i128, i128)],
-    pub(crate) value: String,
-}
-
-impl fmt::Display for OperandDomainError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {} must be ", self.builtin, self.operand)?;
-        for (index, range) in self.ranges.iter().enumerate() {
-            if index > 0 {
-                f.write_str(" or ")?;
-            }
-            match *range {
-                (low, i128::MAX) => write!(f, "at least {low}")?,
-                (low, high) if low == high => write!(f, "{low}")?,
-                (low, high) => write!(f, "{low} to {high}")?,
-            }
-        }
-        write!(f, ", got {}", self.value)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LoopRangeError {
     NotConstant,
     Reversed { start: usize, end: usize },

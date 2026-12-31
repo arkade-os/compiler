@@ -1,0 +1,5 @@
+error[require-always-fails]: this require always fails, so the function can never be spent
+  --> 3:5
+3 |     require(1 + 1 == 3);
+  |     ^^^^^^^^^^^^^^^^^^^^
+

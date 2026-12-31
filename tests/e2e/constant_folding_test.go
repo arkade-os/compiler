@@ -37,7 +37,6 @@ func TestConstantFolding(t *testing.T) {
                 require(i < 2 || values[i + 2] == input);
                 require(!(i >= 2 && values[i + 2] == input));
             }`, "", map[string][]byte{"values.0": nil, "values.1": nil, "input": nil}, ""},
-		{"false requirement", "", "require(1 + 1 == 3);", "", nil, "false stack entry"},
 		{"division failure after unrolling", "int[1] rounds, int expected", `
             for (i, unused) in rounds { require(1 / (i - i) == expected); }`, "",
 			map[string][]byte{"rounds.0": nil, "expected": nil}, "division by zero"},

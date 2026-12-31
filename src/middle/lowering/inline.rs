@@ -1,6 +1,6 @@
 //! Replaces each call with a copy of its callee's body.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::middle::ir::rebuild::{Rebuild, Rewrite};
 use crate::middle::ir::{Function, InstId, InstKind, Module, RegionId, ValueId};
@@ -60,11 +60,15 @@ impl Rewrite for Inliner<'_> {
             from: callee,
             to: &mut *ir.to,
             values,
+            regions: HashMap::new(),
             site: ir
                 .site
                 .or(ir.from.insts[id].origin)
                 .filter(|_| self.at_site),
         };
-        body.region(self, callee.body, into)
+        let yields = body.region(self, callee.body, into);
+        let operands = body.operands(callee);
+        ir.to.operands.extend(operands);
+        yields
     }
 }

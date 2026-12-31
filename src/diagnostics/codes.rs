@@ -41,6 +41,8 @@ macro_rules! error_codes {
 error_codes! {
     UnknownName: "unknown-name", "a name no binding in scope declares";
     UnknownFunction: "unknown-function", "a call to no builtin and no function of the contract";
+    RequireAlwaysFails: "require-always-fails", "a require that no spend can pass";
+    OperandDomain: "operand-domain", "a builtin operand that may take a value the builtin rejects";
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

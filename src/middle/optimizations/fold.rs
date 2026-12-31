@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::language::domains::{self, OperandError};
 use crate::middle::analysis::booleans::Booleans;
 use crate::middle::analysis::conditions::Conditions;
 use crate::middle::ir::rebuild::{Rebuild, Rewrite};
@@ -30,12 +31,46 @@ impl Module {
             folder.failed
         })
     }
+
+    /// The first `require` of a function's body that fails on every spend.
+    pub(crate) fn failed_require(&self) -> Option<Origin> {
+        self.functions.iter().find_map(|(_, function)| {
+            let mut folder = Folder::new(function);
+            function.rebuild(&mut folder);
+            folder.always_fails
+        })
+    }
+
+    /// The first builtin operand that may take a value its domain rejects in code that runs,
+    /// with where the operand is written.
+    pub(crate) fn failed_operand(&self) -> Option<(OperandError, Origin)> {
+        self.functions.iter().find_map(|(_, function)| {
+            let folded = function.rebuild(&mut Folder::new(function));
+            let possible = folded.possible_values();
+            folded.operands.iter().find_map(|operand| {
+                let (builtin, index) = (operand.builtin, operand.index);
+                let error = possible
+                    .get(&operand.value)?
+                    .iter()
+                    .find_map(|value| match value {
+                        Literal::Int(number) => {
+                            domains::domain_error(builtin, index, number.clone())
+                                .or_else(|| domains::size_error(builtin, index, number))
+                        }
+                        Literal::Bytes(bytes) => domains::width_error(builtin, index, bytes.len()),
+                    })?;
+                Some((error, operand.at))
+            })
+        })
+    }
 }
 
 struct Folder {
     /// The copy's values known to be constants.
     constants: HashMap<ValueId, Literal>,
     failed: Option<(Check, Literal, Origin)>,
+    /// The first `require` of the body that fails on constants.
+    always_fails: Option<Origin>,
     /// The bytes producing each constant takes: its push, or its computation if it stays one.
     produce_bytes: HashMap<ValueId, usize>,
     /// The constants pushed so far; another push of one is about a one-byte copy.
@@ -59,6 +94,7 @@ impl Folder {
         Folder {
             constants: HashMap::new(),
             failed: None,
+            always_fails: None,
             produce_bytes: HashMap::new(),
             pushed: HashSet::new(),
             used: HashSet::new(),
@@ -82,6 +118,14 @@ impl Folder {
             .collect();
         match (&inst.kind, known) {
             (InstKind::If { .. }, known) => self.fold_if(ir, id, known, into),
+            (InstKind::Op(Opcode::Verify), Some(literals))
+                if inst.check == Some(Check::Require)
+                    && into == ir.to.body
+                    && as_bool(&literals[0]) == Some(false) =>
+            {
+                self.always_fails.get_or_insert(inst.origin);
+                ir.copy(self, id, into)
+            }
             (InstKind::Op(opcode), Some(literals)) if holds(*opcode, &literals) => Vec::new(),
             (InstKind::Op(opcode), Some(literals)) if inst.results.len() == 1 => {
                 match eval(*opcode, &literals) {

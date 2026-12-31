@@ -2,6 +2,7 @@
 
 use std::{error, fmt};
 
+use crate::diagnostics::codes::ErrorCode;
 use crate::diagnostics::{Diagnostic, Located};
 use crate::front;
 use crate::front::rules::ValidationError;
@@ -9,6 +10,7 @@ use crate::front::sources::LoadError;
 use crate::front::syntax::ast::{LayoutError, LoopRangeError};
 use crate::front::syntax::parser::ParseError;
 use crate::language::constants::ConstantError;
+use crate::language::domains::OperandError;
 use crate::products::artifact;
 use crate::vm::limits::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
 
@@ -16,8 +18,10 @@ use crate::vm::limits::{MAX_ELEMENT_SIZE, MAX_SCRIPT_SIZE, MAX_STACK_ITEMS};
 pub(crate) enum CompileErrorKind {
     Front(front::ErrorKind),
     Internal(InternalError),
-    MultisigThresholdRange,
+    MultisigThresholdRange { value: String },
+    Operand(OperandError),
     IndexOutOfRange { index: String, array: String },
+    RequireAlwaysFails,
     StackLimit { function: String, peak: usize },
     StackOverflow { function: String },
     ScriptSizeLimit { function: String, size: usize },
@@ -40,11 +44,20 @@ impl fmt::Display for CompileErrorKind {
         match self {
             CompileErrorKind::Front(error) => error.fmt(f),
             CompileErrorKind::Internal(error) => write!(f, "internal compiler error: {error}"),
-            CompileErrorKind::MultisigThresholdRange => f.write_str(
-                "checkMultisig threshold must be between 1 and the number of public keys",
+            CompileErrorKind::MultisigThresholdRange { value } => write!(
+                f,
+                "checkMultisig threshold must be between 1 and the number of public keys, got \
+                 {value}"
             ),
+            CompileErrorKind::Operand(error) => error.fmt(f),
             CompileErrorKind::IndexOutOfRange { index, array } => {
                 write!(f, "array index '{index}' is out of range for '{array}'")
+            }
+            CompileErrorKind::RequireAlwaysFails => {
+                write!(
+                    f,
+                    "this require always fails, so the function can never be spent"
+                )
             }
             CompileErrorKind::StackOverflow { function } => write!(
                 f,
@@ -107,6 +120,16 @@ impl fmt::Display for InternalError {
     }
 }
 
+impl CompileErrorKind {
+    fn code(&self) -> Option<ErrorCode> {
+        match self {
+            CompileErrorKind::RequireAlwaysFails => Some(ErrorCode::RequireAlwaysFails),
+            CompileErrorKind::Operand(_) => Some(ErrorCode::OperandDomain),
+            _ => None,
+        }
+    }
+}
+
 impl error::Error for CompileErrorKind {}
 
 impl error::Error for InternalError {}
@@ -120,10 +143,10 @@ impl CompileError {
 
     pub(crate) fn diagnostic(&self, file: &str) -> Diagnostic {
         Diagnostic::error(self.file.as_deref().unwrap_or(file), self.to_string())
-            .with_code(if self.is_internal() {
-                "internal"
-            } else {
-                "emission"
+            .with_code(match self.kind.code() {
+                Some(code) => code.id(),
+                None if self.is_internal() => "internal",
+                None => "emission",
             })
             .with_span(self.span)
     }
@@ -210,9 +233,10 @@ mod tests {
     #[test]
     fn compile_errors_keep_the_narrowest_span_and_mark_internal_ones() {
         let narrow = Span { start: 4, end: 9 };
-        let error = CompileError::from(CompileErrorKind::MultisigThresholdRange)
-            .at(narrow)
-            .at(Span { start: 0, end: 20 });
+        let error =
+            CompileError::from(CompileErrorKind::MultisigThresholdRange { value: "0".into() })
+                .at(narrow)
+                .at(Span { start: 0, end: 20 });
         assert_eq!(error.span, Some(narrow));
         assert_eq!(
             error.diagnostic("main.ark").code.as_deref(),

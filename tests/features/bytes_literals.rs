@@ -110,7 +110,7 @@ fn bytes_literals_work_through_expressions_and_named_operands() {
         contract Demo(pubkey key, bytes32 hash) {
             const bytes MESSAGE = "hello";
             private function echo(bytes data) bytes { return data; }
-            function spend(signature sig) {
+            function spend(signature sig, bytes other) {
                 bytes x = "hello";
                 x = 0xDEADBEEF;
                 let y = "he" + 0x6c6c6f;
@@ -126,11 +126,11 @@ fn bytes_literals_work_through_expressions_and_named_operands() {
                 require(bytes2int(0x01) == 1);
                 require(reverseBytes(0x0001) == 0x0100);
                 require(sha256("hello") == hash);
-                require(sha256(y) == 0x00);
+                require(sha256(y) == other);
                 require(sha256(y + "!") == hash);
-                require(hash160("hello") == 0x00);
-                require(hash256(MESSAGE) == 0x00);
-                require(ripemd160("hello") == "digest");
+                require(hash160("hello") == other);
+                require(hash256(MESSAGE) == other);
+                require(ripemd160("hello") == other);
                 let ctx = sha256Initialize("he");
                 ctx = sha256Update(ctx, "ll");
                 require(sha256Finalize(ctx, 0x6f) == hash);

@@ -286,7 +286,11 @@ fn invalid_or_unrepresentable_arithmetic_and_encoding_stays_at_runtime() {
     }
     for condition in ["1 + 1 == 3", "int2bytes(1, 1) == 0x02"] {
         let source = format!("contract C() {{ function spend() {{ require({condition}); }} }}");
-        assert_eq!(asm(&source), ["OP_0"], "false requirement must still fail");
+        let error = compile(&source).expect_err(condition).to_string();
+        assert!(
+            error.contains("require always fails"),
+            "{condition}: {error}"
+        );
     }
 }
 
@@ -505,7 +509,7 @@ fn short_circuit_folding_preserves_executed_helpers() {
         ("verify(input) && false && verify(input + 1)", true),
     ] {
         for statement in [
-            format!("require({condition});"),
+            format!("require(({condition}) || input == 7);"),
             format!("if ({condition}) {{ require(input != 0); }} else {{ require(input != 1); }}"),
         ] {
             let source = format!("contract C() {{ private function verify(int input) bool {{ require(input > 0); return true; }} function spend(int input) {{ {statement} }} }}");
@@ -827,6 +831,40 @@ fn bytes_kept_computed_go_once_their_use_folds() {
         function spend(int a) { require(FREE + FREE + FREE + FREE == FREE + FREE + FREE + FREE); require(a == 1); } }";
     let tokens = arkade_asm_tokens(&compile(source).unwrap(), "spend");
     assert!(!tokens.iter().any(|token| token == "OP_CAT"), "{tokens:?}");
+}
+
+#[test]
+fn a_require_that_fails_on_every_spend_is_rejected() {
+    let source = |body: &str| {
+        format!(
+            "contract C(pubkey o) {{ const int K = 3;
+             private function three() int {{ return 3; }}
+             function spend(int x, signature s) {{ {body} require(x != three()); require(checkSig(s, o)); }} }}"
+        )
+    };
+    for body in [
+        "require(1 > 2);",
+        "require(false);",
+        "require(K > 5);",
+        "int a = 2; int b = a + 1; require(b == 4);",
+        "require(three() == 4);",
+        "if (K == 3) { require(x > 0); require(K == 4); }",
+        "require(sha256(0x01) == sha256(0x02));",
+        "require(hash160(0x01) == ripemd160(0x01));",
+        "require(sha256(0x01) != sha256(0x01));",
+    ] {
+        for compile in [compile, compile_unoptimized] {
+            let error = compile(&source(body)).expect_err(body).to_string();
+            assert!(error.contains("require always fails"), "{body}: {error}");
+        }
+    }
+    for body in [
+        "require(1 < 2);",
+        "if (x > 0) { require(false); }",
+        "if (x > 0) { require(x > 1); } else { require(false); }",
+    ] {
+        assert!(compile(&source(body)).is_ok(), "{body}");
+    }
 }
 
 #[test]

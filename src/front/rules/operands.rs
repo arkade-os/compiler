@@ -1,8 +1,6 @@
-//! Positional parameter types of builtins and the VM's accepted values for constant operands.
-//! Types use source syntax; `T[]` is an array of `T` whose length every `[]` operand of a call
+//! Positional parameter types of builtins. Types use source syntax; `T[]` is an array of `T` whose length every `[]` operand of a call
 //! shares. Builtins with a non-positional check (`cast`, `tunnel`) are validated by hand.
 
-use crate::front::syntax::ast::OperandDomainError;
 use crate::language::builtins;
 
 pub(crate) const BUILTIN_SIGNATURES: &[(&str, &[&str])] = &[
@@ -22,50 +20,6 @@ pub(crate) const BUILTIN_SIGNATURES: &[(&str, &[&str])] = &[
     ("tx.inputs[].assets.tryLookup", &["int"]),
     ("requireRenewal", &["int"]),
 ];
-
-/// Builtin, operand index, operand name, and the inclusive ranges the VM accepts.
-type Domain = (&'static str, usize, &'static str, &'static [(i128, i128)]);
-
-/// The values the VM accepts for an operand, checked when the operand is a constant.
-pub(crate) const CONSTANT_DOMAINS: &[Domain] = &[
-    ("digest", 1, "hashType", &[(1, 5)]),
-    ("sighash", 0, "hashType", &[(0, 3), (0x81, 0x83)]),
-    ("ecAdd", 2, "curveId", &[(0, 2)]),
-    ("ecMul", 2, "curveId", &[(0, 2)]),
-    ("ecPairing", 2, "curveId", &[(2, 2)]),
-    ("int2bytes", 1, "size", &[(0, 520)]),
-    ("checkTime", 0, "timestamp", &[(0, i128::MAX)]),
-    ("modExp", 1, "exponent", &[(0, i128::MAX)]),
-    ("modExp", 2, "modulus", &[(1, i128::MAX)]),
-    ("tx.packet", 0, "packet type", &[(0, 255)]),
-    ("tx.inputs[].packet", 1, "packet type", &[(0, 255)]),
-    // The VM takes any window, but one below 1 never opens before expiry.
-    ("requireRenewal", 0, "window", &[(1, i128::MAX)]),
-];
-
-/// The error of the constant `value` as operand `index` of `name`, if outside its domain.
-pub(crate) fn domain_error(name: &str, index: usize, value: String) -> Option<OperandDomainError> {
-    let &(builtin, _, operand_name, ranges) = CONSTANT_DOMAINS
-        .iter()
-        .find(|(builtin, at, ..)| *builtin == name && *at == index)?;
-    let accepted = value.parse::<i128>().map_or_else(
-        |_| {
-            // An i128::MAX upper bound denotes an unbounded domain.
-            !value.starts_with('-') && ranges.iter().any(|(_, high)| *high == i128::MAX)
-        },
-        |value| {
-            ranges
-                .iter()
-                .any(|(low, high)| (*low..=*high).contains(&value))
-        },
-    );
-    (!accepted).then_some(OperandDomainError {
-        builtin,
-        operand: operand_name,
-        ranges,
-        value,
-    })
-}
 
 pub(crate) fn param_types(name: &str) -> Option<Vec<&'static str>> {
     if let Some(builtin) = builtins::find(name) {

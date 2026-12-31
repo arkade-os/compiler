@@ -1,0 +1,7 @@
+contract C() {
+  function spend(int x) {
+    int p = -5;
+    require(checkTime(p));
+    require(x == 7);
+  }
+}

@@ -1,0 +1,6 @@
+contract C() {
+  function spend(int x) {
+    require(1 + 1 == 3);
+    require(x == 7);
+  }
+}

@@ -1160,7 +1160,7 @@ fn constructors_require_visible_contracts_and_matching_signatures() {
 fn instantiated_contracts_must_compile_as_entries() {
     let main = r#"import "other.ark"; contract Main(pubkey owner) { function spend(signature s) { require(checkSig(s, owner)); require(tx.outputs[0].script == new Other(owner)); } }"#;
     let push = format!(
-        "contract Other(pubkey owner) {{ function spend(signature s) {{ require(checkSig(s, owner)); require(sha256(0x{}) == 0x00); }} }}",
+        "contract Other(pubkey owner) {{ function spend(signature s, bytes32 h) {{ require(checkSig(s, owner)); require(sha256(0x{}) == h); }} }}",
         "ab".repeat(521)
     );
     for (other, expected) in [
