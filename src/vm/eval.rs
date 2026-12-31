@@ -3,15 +3,19 @@
 // LIMITATION: numbers outside i128 are not folded, though the VM allows 520-byte numbers; widen
 // to a bignum if contracts fold such constants.
 
+use ripemd::Ripemd160;
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+
 use super::assembly::{bytes_push_size, push_min_size};
 use crate::vm::Literal;
 use crate::vm::Opcode;
 
 pub(crate) fn eval(opcode: Opcode, args: &[Literal]) -> Option<Literal> {
     use Opcode::{
-        Abs, Add, Add1, BoolAnd, BoolOr, Cat, Div, Equal, GreaterThan, GreaterThanOrEqual, LShift,
-        LessThan, LessThanOrEqual, Max, Min, Mod, Mul, Negate, Not, NotEqual0, Num2Bin, NumEqual,
-        NumNotEqual, RShift, Size, Sub, Sub1, Within,
+        Abs, Add, Add1, Bin2Num, BoolAnd, BoolOr, Cat, Div, Equal, GreaterThan, GreaterThanOrEqual,
+        LShift, LessThan, LessThanOrEqual, Max, Min, Mod, Mul, Negate, Not, NotEqual0, Num2Bin,
+        NumEqual, NumNotEqual, RShift, Size, Sub, Sub1, Within,
     };
     if let ([left, right], Equal) = (args, opcode) {
         return Some(boolean(bytes(left)? == bytes(right)?));
@@ -25,6 +29,13 @@ pub(crate) fn eval(opcode: Opcode, args: &[Literal]) -> Option<Literal> {
     }
     if let ([value, size], Num2Bin) = (args, opcode) {
         return num2bin(number(value)?, usize::try_from(number(size)?).ok()?);
+    }
+    if let ([data], Bin2Num) = (args, opcode) {
+        let number = decode(&minimal(bytes(data)?)?)?;
+        return Some(Literal::Int(number.to_string()));
+    }
+    if let Some(item) = bytes_op(opcode, args) {
+        return Some(Literal::Bytes(item?));
     }
     let numbers = args.iter().map(number).collect::<Option<Vec<i128>>>()?;
     let result = match (opcode, &numbers[..]) {
@@ -67,6 +78,73 @@ pub(crate) fn eval(opcode: Opcode, args: &[Literal]) -> Option<Literal> {
 }
 
 const MAX_ELEMENT: usize = 520;
+
+/// What an opcode on byte strings leaves, `Some(None)` when it may fail, or `None` for another
+/// opcode.
+fn bytes_op(opcode: Opcode, args: &[Literal]) -> Option<Option<Vec<u8>>> {
+    use Opcode::{
+        And, Hash160, Hash256, Invert, Left, Or, ReverseBytes, Right, Ripemd160 as Ripemd,
+        Sha1 as Sha1Op, Sha256 as Sha, Substr, Xor,
+    };
+    let index = |literal: &Literal| usize::try_from(number(literal)?).ok();
+    let result = match (opcode, args) {
+        (Sha, [data]) => bytes(data).map(|data| Sha256::digest(data).to_vec()),
+        (Sha1Op, [data]) => bytes(data).map(|data| Sha1::digest(data).to_vec()),
+        (Ripemd, [data]) => bytes(data).map(|data| Ripemd160::digest(data).to_vec()),
+        (Hash160, [data]) => {
+            bytes(data).map(|data| Ripemd160::digest(Sha256::digest(data)).to_vec())
+        }
+        (Hash256, [data]) => bytes(data).map(|data| Sha256::digest(Sha256::digest(data)).to_vec()),
+        (ReverseBytes, [data]) => bytes(data).map(|data| data.into_iter().rev().collect()),
+        (Invert, [data]) => bytes(data).map(|data| data.iter().map(|byte| !byte).collect()),
+        (Substr, [data, begin, size]) => (|| {
+            let (data, begin) = (bytes(data)?, index(begin)?);
+            Some(data.get(begin..begin.checked_add(index(size)?)?)?.to_vec())
+        })(),
+        (Left, [data, count]) => (|| Some(bytes(data)?.get(..index(count)?)?.to_vec()))(),
+        (Right, [data, count]) => (|| {
+            let data = bytes(data)?;
+            Some(data.get(data.len().checked_sub(index(count)?)?..)?.to_vec())
+        })(),
+        (And | Or | Xor, [left, right]) => (|| {
+            let (left, right) = (bytes(left)?, bytes(right)?);
+            let combine = match opcode {
+                And => |a: &u8, b: &u8| a & b,
+                Or => |a: &u8, b: &u8| a | b,
+                _ => |a: &u8, b: &u8| a ^ b,
+            };
+            (left.len() == right.len()).then(|| {
+                left.iter()
+                    .zip(&right)
+                    .map(|(a, b)| combine(a, b))
+                    .collect()
+            })
+        })(),
+        _ => return None,
+    };
+    Some(result)
+}
+
+/// `data` as a minimally encoded number, as `OP_BIN2NUM` leaves it, or `None` past the 520-byte
+/// limit.
+fn minimal(mut data: Vec<u8>) -> Option<Vec<u8>> {
+    if data.len() > MAX_ELEMENT {
+        return None;
+    }
+    let sign = data.last().map_or(0, |last| last & 0x80);
+    if let Some(last) = data.last_mut() {
+        *last &= 0x7f;
+    }
+    while data.last() == Some(&0) {
+        data.pop();
+    }
+    match data.last_mut() {
+        None => {}
+        Some(last) if *last & 0x80 == 0 => *last |= sign,
+        Some(_) => data.push(sign),
+    }
+    Some(data)
+}
 
 /// `n` padded to `size` bytes with its sign moved to the last.
 fn num2bin(n: i128, size: usize) -> Option<Literal> {
