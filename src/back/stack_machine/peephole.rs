@@ -249,10 +249,10 @@ fn common_tail(then: &[Item], otherwise: &[Item]) -> (usize, usize) {
         let before = arm[..kept].iter().rev().find(code);
         before.is_some_and(|item| matches!(item, Item::Assert(_)))
     };
-    while then[kept..].iter().find(code).is_some_and(reads_depth)
-        || marks(then, kept)
-        || marks(otherwise, kept_otherwise)
-    {
+    while let Some(first) = then[kept..].iter().find(code) {
+        if !(reads_depth(first) || marks(then, kept) || marks(otherwise, kept_otherwise)) {
+            break;
+        }
         let next = |arm: &[Item], from: usize| {
             from + 1 + arm[from..].iter().position(|item| code(&item)).unwrap_or(0)
         };
