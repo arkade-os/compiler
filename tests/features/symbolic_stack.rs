@@ -2,8 +2,8 @@ use crate::common;
 use crate::common::compile_unoptimized as compile;
 use arkade_compiler::artifact::ArkadeScript;
 use arkade_compiler::vm::{
-    OP_ADD, OP_ELSE, OP_ENDIF, OP_GREATERTHAN, OP_GREATERTHANOREQUAL, OP_IF, OP_MUL, OP_PICK,
-    OP_PUT, OP_ROLL, OP_VERIFY, OP_WITHIN,
+    OP_ADD, OP_ELSE, OP_ENDIF, OP_GREATERTHAN, OP_GREATERTHANOREQUAL, OP_IF, OP_MUL, OP_NOTIF,
+    OP_PICK, OP_PUT, OP_ROLL, OP_VERIFY, OP_WITHIN,
 };
 
 fn arkade_script(source: &str, function: &str) -> ArkadeScript {
@@ -22,8 +22,8 @@ fn run(asm: &[String], inputs: &[i64]) -> Option<Vec<i64>> {
     let mut active = true;
     for token in asm {
         match token.as_str() {
-            "OP_IF" => {
-                let taken = active && stack.pop()? != 0;
+            "OP_IF" | "OP_NOTIF" => {
+                let taken = active && (stack.pop()? != 0) == (token == OP_IF);
                 branches.push((active, taken));
                 active = taken;
             }
@@ -44,6 +44,14 @@ fn run(asm: &[String], inputs: &[i64]) -> Option<Vec<i64>> {
                 stack.push(value);
             }
             "OP_DUP" => stack.push(*stack.last()?),
+            "OP_2DUP" => {
+                let pair = stack.get(stack.len().checked_sub(2)?..)?.to_vec();
+                stack.extend(pair);
+            }
+            "OP_SWAP" => {
+                let len = stack.len();
+                stack.swap(len.checked_sub(1)?, len.checked_sub(2)?);
+            }
             "OP_DROP" => drop(stack.pop()?),
             "OP_NIP" => drop(stack.remove(stack.len().checked_sub(2)?)),
             "OP_VERIFY" => (stack.pop()? != 0).then_some(())?,
@@ -61,7 +69,9 @@ fn run(asm: &[String], inputs: &[i64]) -> Option<Vec<i64>> {
             | "OP_NUMEQUAL"
             | "OP_EQUALVERIFY"
             | "OP_GREATERTHAN"
-            | "OP_GREATERTHANOREQUAL" => {
+            | "OP_GREATERTHANOREQUAL"
+            | "OP_LESSTHAN"
+            | "OP_LESSTHANOREQUAL" => {
                 let (right, left) = (stack.pop()?, stack.pop()?);
                 match token.as_str() {
                     "OP_ADD" => stack.push(left + right),
@@ -70,6 +80,8 @@ fn run(asm: &[String], inputs: &[i64]) -> Option<Vec<i64>> {
                     "OP_NUMEQUAL" => stack.push(i64::from(left == right)),
                     "OP_GREATERTHAN" => stack.push(i64::from(left > right)),
                     "OP_GREATERTHANOREQUAL" => stack.push(i64::from(left >= right)),
+                    "OP_LESSTHAN" => stack.push(i64::from(left < right)),
+                    "OP_LESSTHANOREQUAL" => stack.push(i64::from(left <= right)),
                     _ => (left == right).then_some(())?,
                 }
             }
@@ -160,9 +172,9 @@ contract Frame(int left, int right) {
     );
     assert_eq!(
         script.asm.join(" "),
-        "<left> OP_ADD <right> OP_2 OP_ROLL OP_ADD OP_1 OP_ROLL OP_1 OP_ROLL OP_NUMEQUAL \
-         OP_VERIFY <left> <right> OP_NUMNOTEQUAL",
-        "x is read from the top and y by depth; constructor leaves are pushed at their reads"
+        "<left> OP_1 OP_ROLL OP_ADD <right> OP_2 OP_ROLL OP_ADD OP_1 OP_ROLL OP_1 OP_ROLL \
+         OP_NUMEQUAL OP_VERIFY <left> <right> OP_NUMNOTEQUAL",
+        "x and y are read by depth; constructor leaves are pushed at their reads"
     );
 }
 
@@ -181,7 +193,10 @@ contract Nested() {
     );
 
     assert!(script.asm.iter().any(|token| token == OP_MUL));
-    assert!(script.asm.iter().any(|token| token == OP_GREATERTHAN));
+    assert!(script
+        .asm
+        .iter()
+        .any(|token| token == OP_GREATERTHAN || token == "OP_LESSTHAN"));
     assert!(
         script
             .asm
@@ -309,7 +324,7 @@ contract GroupIndices() {
             .iter()
             .filter(|token| token.as_str() == OP_ROLL)
             .count(),
-        6,
+        7,
         "each unrolled group value must read its flattened input binding: {:?}",
         script.asm
     );
@@ -461,7 +476,7 @@ fn single_read_constructor_leaves_are_pushed_at_their_read() {
     for (source, expected) in [
         (
             "contract C(int k, int j) { function spend(bool c) { if (c) { require(k > 1); } else { require(k > 2); } require(j > 0); } }",
-            "OP_0 OP_PICK OP_0NOTEQUAL OP_1 OP_PICK OP_EQUALVERIFY OP_IF <k> OP_1 OP_GREATERTHAN OP_VERIFY OP_ELSE <k> OP_2 OP_GREATERTHAN OP_VERIFY OP_ENDIF <j> OP_0 OP_GREATERTHAN",
+            "OP_0 OP_PICK OP_0NOTEQUAL OP_1 OP_PICK OP_1 OP_ROLL OP_EQUALVERIFY OP_IF <k> OP_1 OP_GREATERTHAN OP_VERIFY OP_ELSE <k> OP_2 OP_GREATERTHAN OP_VERIFY OP_ENDIF <j> OP_0 OP_GREATERTHAN",
         ),
         (
             "contract C(int k) { function spend(int a, int b) { require(over(a)); require(over(b)); } private function over(int v) bool { return v > k; } }",
@@ -595,15 +610,15 @@ fn final_use_liveness_keeps_repeated_reads_and_assignment_targets() {
     for (body, expected) in [
         (
             "require(x + x == y);",
-            "OP_0 OP_PICK OP_1 OP_ROLL OP_ADD OP_1 OP_ROLL OP_1 OP_ROLL OP_NUMEQUAL",
+            "OP_0 OP_PICK OP_1 OP_ROLL OP_ADD OP_1 OP_ROLL OP_NUMEQUAL",
         ),
         (
             "require(x == y); x = 7; require(true);",
-            "OP_1 OP_ROLL OP_1 OP_ROLL OP_NUMEQUAL OP_VERIFY OP_1",
+            "OP_1 OP_ROLL OP_NUMEQUAL OP_VERIFY OP_1",
         ),
         (
             "x = x + 1; require(x == y);",
-            "OP_1 OP_ADD OP_1 OP_ROLL OP_1 OP_ROLL OP_NUMEQUAL",
+            "OP_1 OP_ADD OP_1 OP_ROLL OP_NUMEQUAL",
         ),
     ] {
         let source = format!("contract FinalUse() {{ function spend(int x, int y) {{ {body} }} }}");
@@ -620,11 +635,11 @@ fn short_circuit_operands_are_read_inside_their_branch() {
     for (body, expected) in [
         (
             "require(x == y || z > 0);",
-            "OP_1 OP_ROLL OP_1 OP_ROLL OP_NUMEQUAL OP_IF OP_1 OP_ELSE OP_0 OP_PICK OP_0 OP_GREATERTHAN OP_ENDIF OP_NIP",
+            "OP_1 OP_ROLL OP_NUMEQUAL OP_IF OP_1 OP_ELSE OP_0 OP_GREATERTHAN OP_0 OP_1 OP_ROLL OP_ENDIF OP_NIP",
         ),
         (
             "require(z > 0 || z < x); require(y == 1);",
-            "OP_2 OP_PICK OP_0 OP_GREATERTHAN OP_IF OP_1 OP_ELSE OP_2 OP_PICK OP_1 OP_PICK OP_LESSTHAN OP_ENDIF OP_NIP OP_VERIFY OP_1 OP_NUMEQUAL OP_NIP",
+            "OP_2 OP_PICK OP_0 OP_GREATERTHAN OP_IF OP_1 OP_ELSE OP_2 OP_ROLL OP_1 OP_ROLL OP_LESSTHAN OP_0 OP_2 OP_ROLL OP_0 OP_3 OP_ROLL OP_ENDIF OP_VERIFY OP_DROP OP_1 OP_NUMEQUAL OP_NIP",
         ),
     ] {
         let source =
@@ -662,16 +677,10 @@ contract BranchReplace() {
         .iter()
         .position(|token| token == OP_ENDIF)
         .unwrap();
-    assert!(contains_tokens(
-        &script.asm[if_index..else_index],
-        &["OP_0", OP_PICK, "OP_1", OP_ADD]
-    ));
-    assert_eq!(&script.asm[else_index + 1..end_index], ["OP_7"]);
+    assert_eq!(&script.asm[if_index + 1..else_index], ["OP_1", OP_ADD]);
+    assert_eq!(&script.asm[else_index + 1..end_index], ["OP_7", "OP_NIP"]);
     assert!(!script.asm.iter().any(|token| token == OP_PUT));
-    assert_eq!(
-        &script.asm[end_index + 1..],
-        ["OP_NIP", "OP_0", OP_GREATERTHAN]
-    );
+    assert_eq!(&script.asm[end_index + 1..], ["OP_0", OP_GREATERTHAN]);
     for (x, choose, expected) in [(-1, 1, 0), (0, 1, 1), (-9, 0, 1)] {
         assert_eq!(run(&script.asm, &[x, choose]), Some(vec![expected]));
     }
@@ -872,7 +881,7 @@ contract C() {
 
     assert!(contains_tokens(
         &script.asm,
-        &[OP_IF, "OP_0", OP_PICK, "OP_0", OP_GREATERTHAN, OP_VERIFY]
+        &[OP_IF, "OP_0", OP_GREATERTHAN, OP_VERIFY, OP_ELSE, "OP_DROP"]
     ));
     let end = script
         .asm
@@ -899,5 +908,41 @@ fn else_if_compiles_as_the_nested_else_block() {
         let asm = |source: &str| common::arkade_asm(&compile(source).unwrap(), "spend");
         assert_eq!(asm(&chained), asm(&nested));
         assert_eq!(asm(&chained).matches(OP_IF).count(), 2, "{}", asm(&chained));
+    }
+}
+
+#[test]
+fn an_if_that_only_runs_its_else_arm_is_a_notif() {
+    let script = arkade_script(
+        "contract C() { function spend(int a, int b) { int r = a; if (a > b) { } else { r = b * 3; } require(r > 0); } }",
+        "spend",
+    );
+    assert!(
+        script.asm.iter().any(|token| token == OP_NOTIF),
+        "{:?}",
+        script.asm
+    );
+    assert!(
+        !script.asm.iter().any(|token| token == OP_ELSE),
+        "{:?}",
+        script.asm
+    );
+    for (a, b, holds) in [(5, 1, 1), (-5, 1, 1), (-5, -9, 0), (-9, -5, 0)] {
+        assert_eq!(run(&script.asm, &[a, b]), Some(vec![holds]), "{a} {b}");
+    }
+}
+
+#[test]
+fn the_code_both_arms_of_an_if_end_on_runs_once_after_it() {
+    let source = "contract C() { function spend(int a, int b) { int r = 0; if (a > b) { r = a * 3; } else { r = b * 5; } require(r > 7); } }";
+    let output = arkade_compiler::compile(source).expect("compiles");
+    let script = common::group(&output, "spend")
+        .arkade
+        .clone()
+        .expect("spend");
+    let muls = script.asm.iter().filter(|token| *token == OP_MUL).count();
+    assert_eq!(muls, 1, "{:?}", script.asm);
+    for (a, b, holds) in [(3, 1, 1), (2, 1, 0), (1, 2, 1), (-1, 1, 0)] {
+        assert_eq!(run(&script.asm, &[a, b]), Some(vec![holds]), "{a} {b}");
     }
 }

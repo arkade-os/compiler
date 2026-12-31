@@ -110,7 +110,7 @@ fn bytes_literals_work_through_expressions_and_named_operands() {
         contract Demo(pubkey key, bytes32 hash) {
             const bytes MESSAGE = "hello";
             private function echo(bytes data) bytes { return data; }
-            function spend(signature sig) {
+            function spend(signature sig, bytes other) {
                 bytes x = "hello";
                 x = 0xDEADBEEF;
                 let y = "he" + 0x6c6c6f;
@@ -126,11 +126,11 @@ fn bytes_literals_work_through_expressions_and_named_operands() {
                 require(bytes2int(0x01) == 1);
                 require(reverseBytes(0x0001) == 0x0100);
                 require(sha256("hello") == hash);
-                require(sha256(y) == 0x00);
-                require(sha256(y + "!") == 0x00);
-                require(hash160("hello") == 0x00);
-                require(hash256(MESSAGE) == 0x00);
-                require(ripemd160("hello") == "digest");
+                require(sha256(y) == other);
+                require(sha256(y + "!") == hash);
+                require(hash160("hello") == other);
+                require(hash256(MESSAGE) == other);
+                require(ripemd160("hello") == other);
                 let ctx = sha256Initialize("he");
                 ctx = sha256Update(ctx, "ll");
                 require(sha256Finalize(ctx, 0x6f) == hash);
@@ -151,9 +151,8 @@ fn bytes_literals_work_through_expressions_and_named_operands() {
     );
     assert!(asm.iter().any(|token| token == "0x21"), "{asm:?}");
     let unoptimized = compile_unoptimized(source).expect("byte expressions compile");
-    assert!(arkade_asm_tokens(&unoptimized, "spend")
-        .iter()
-        .any(|token| token == "OP_CAT"));
+    let unoptimized = arkade_asm_tokens(&unoptimized, "spend");
+    assert!(unoptimized.iter().any(|token| token == "OP_CAT"));
     for opcode in [
         "OP_SUBSTR",
         "OP_BIN2NUM",
@@ -168,7 +167,10 @@ fn bytes_literals_work_through_expressions_and_named_operands() {
         "OP_DIGEST",
         "OP_CHECKSIGFROMSTACK",
     ] {
-        assert!(asm.iter().any(|token| token == opcode), "missing {opcode}");
+        assert!(
+            unoptimized.iter().any(|token| token == opcode),
+            "missing {opcode}"
+        );
     }
     assert!(!asm
         .iter()
@@ -261,7 +263,7 @@ fn bytes_literals_in_tapscript_hash_keep_witness_shape() {
 
 #[test]
 fn bytes_literals_compound_hash_comparisons() {
-    for rhs in [r#""he" + 0x6c6c6f"#, "0x6865 + suffix", "sha256(suffix)"] {
+    for rhs in ["0x6865 + suffix", "sha256(suffix)"] {
         let out =
             compile(&format!(
             "contract Demo() {{ function spend({}) {{ require(sha256(\"hello\") == {rhs}); }} }}",

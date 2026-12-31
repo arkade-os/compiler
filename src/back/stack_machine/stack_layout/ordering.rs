@@ -13,9 +13,6 @@ pub(crate) struct Strategy {
     pub(crate) dfs: bool,
     /// A value one opcode uses once is computed when that opcode takes its operands.
     pub(crate) nested: bool,
-    /// A value that dies in an `if` stays until the join rather than moving out in one arm, so
-    /// the arms leave the stack below their results alike.
-    pub(crate) hold_dying: bool,
     /// Every constant but a constructor value is pushed at each use, which no copy of it then
     /// holds the stack for.
     pub(crate) repush: bool,
@@ -31,11 +28,10 @@ pub(crate) struct Strategy {
 }
 
 impl Strategy {
-    /// Source order, keeping what dies in an `if` until the join.
+    /// Source order.
     pub(crate) const UNOPTIMIZED: Strategy = Strategy {
         dfs: false,
         nested: false,
-        hold_dying: true,
         repush: false,
         greedy: false,
         slots: false,
@@ -50,19 +46,17 @@ impl Strategy {
 }
 
 pub(crate) fn strategies(repush: bool) -> impl Iterator<Item = Strategy> {
-    let fixed = (0..8).map(move |bits| Strategy {
+    let fixed = (0..4).map(move |bits| Strategy {
         dfs: bits & 1 != 0,
         nested: bits & 2 != 0,
-        hold_dying: bits & 4 != 0,
         repush,
         greedy: false,
         slots: false,
         verify_last: false,
     });
-    let greedy = (0..4).map(move |bits| Strategy {
+    let greedy = (0..2).map(move |bits| Strategy {
         dfs: true,
         nested: bits & 1 != 0,
-        hold_dying: bits & 2 != 0,
         repush,
         greedy: true,
         slots: false,
@@ -72,7 +66,6 @@ pub(crate) fn strategies(repush: bool) -> impl Iterator<Item = Strategy> {
     // others rarely save more. Add them if compile time allows.
     let slotted = Strategy {
         nested: true,
-        hold_dying: true,
         repush,
         slots: true,
         ..Strategy::default()

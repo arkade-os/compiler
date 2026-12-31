@@ -1,5 +1,6 @@
 //! A block as the artifact's assembly: its tokens, and the statement each run of them comes from.
 
+use super::stack_layout::size;
 use super::{expand_group_input, Item, Push};
 use crate::diagnostics::Span;
 use crate::front::program::FileId;
@@ -82,6 +83,13 @@ impl Asm {
                 Item::Loc(origin) => self.at = *origin,
                 Item::Assert(statement) => self.asserts.push((self.ops.len(), *statement)),
                 Item::GroupInput { field } => self.block(&expand_group_input(*field)),
+                Item::If { then, otherwise } if size(then) == 0 && !otherwise.is_empty() => {
+                    let at = self.at;
+                    self.op(Opcode::NotIf);
+                    self.block(otherwise);
+                    self.at = at;
+                    self.op(Opcode::EndIf);
+                }
                 Item::If { then, otherwise } => {
                     let at = self.at;
                     self.op(Opcode::If);

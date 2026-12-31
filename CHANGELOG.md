@@ -8,6 +8,10 @@ All notable changes to the Arkade Compiler are documented here. The format follo
 
 - A builtin's operand is checked wherever its value is known, not only where it is written as a constant: a helper's argument or return value, a local, an array element, a loop index, a library helper's, and each value either arm of an `if` may give it. Code that never runs, such as an arm of an `if` on a constant or the right side of a `||` whose left side is true, is not checked. A contract that passes an out-of-range value on a path that runs no longer compiles. A value that may take more than 8 constants goes unchecked. A `checkMultisig` threshold out of range is reported with its value.
 
+**Fixed**
+
+- A contract whose every optimized order pushed a constructor value twice, reading it in an operand computed among others already taken, failed with `Arkade Script has an invalid constructor placeholder`. Such a value is now pushed once, before those operands, which also shortens the Arkade Script of some functions that compiled and so changes their `codeHash`.
+
 ## [0.3.1] - 2026-12-23
 
 - An `override` function, `virtual override` included, can call the body it overrides with `super.name(args...)`, where `name` is its own name, as a statement or, when that body returns a value, in an expression. The call runs that body even where a contract extending this one overrides the function again, bypassing virtual dispatch. `super` is an error outside an `override` function, with another function's name, when the overridden base provides no body, such as a bodyless `virtual` declaration, and when `override(A, B)` overrides bodies from more than one base. `symbolAt` resolves `super` to that base and `name` to the body it calls. A contract that calls `super` needs `pragma arkade ^0.3.1;`, since 0.3.0 rejects the call. See [docs/language/modules.md](docs/language/modules.md#declaring-and-overriding).

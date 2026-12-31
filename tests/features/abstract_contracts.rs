@@ -3023,9 +3023,8 @@ contract Child(pubkey o) is Base(o) {
     let multi_out = compile(&[("child.ark", multi_child), ("base.ark", multi_base)]).unwrap();
     let multi_asm = arkade_asm(&multi_out, "spend");
     assert!(
-        multi_asm.contains("<o>")
-            && multi_asm.contains("OP_IF OP_CHECKSIGVERIFY OP_3 OP_ADD OP_3 OP_ADD")
-            && multi_asm.contains("OP_ELSE OP_CHECKSIGVERIFY OP_NEGATE OP_3 OP_ADD OP_3 OP_ADD"),
+        multi_asm.contains("<o> OP_CHECKSIGVERIFY")
+            && multi_asm.contains("OP_NOTIF OP_NEGATE OP_ENDIF OP_3 OP_ADD OP_3 OP_ADD"),
         "{multi_asm}"
     );
 

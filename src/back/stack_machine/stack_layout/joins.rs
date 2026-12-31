@@ -3,8 +3,9 @@
 //! https://github.com/argotorg/solidity/blob/develop/libyul/backends/evm/StackLayoutGenerator.h
 
 use std::mem;
+use std::rc::Rc;
 
-use super::{push_bytes, push_int, size, ArmUses, Result, Scheduler, Slot};
+use super::{push_bytes, push_int, size, ArmUses, Join, Result, Scheduler, Slot};
 use crate::back::stack_machine::{Block, Item};
 use crate::middle::ir::{Def, InstId, InstKind, RegionId, ValueId};
 use crate::vm::Opcode;
@@ -95,6 +96,10 @@ pub(super) fn slotted_layout(
     layout
 }
 
+/// Deeper in `if`s being tried, an `if` takes the join it chose last: each level multiplies the
+/// trials by up to four, and on the corpus a fourth saves 2 bytes.
+const FRESH_DEPTH: usize = 3;
+
 impl Scheduler<'_> {
     pub(super) fn schedule_if(
         &mut self,
@@ -102,6 +107,89 @@ impl Scheduler<'_> {
         then: RegionId,
         otherwise: RegionId,
         out: &mut Block,
+    ) -> Result {
+        let key = (id, self.stack.clone());
+        let memo = self.joins.borrow();
+        let reused = (self.trials >= FRESH_DEPTH)
+            .then(|| memo.last.get(&id))
+            .flatten();
+        let chosen = memo.exact.get(&key).or(reused).copied();
+        drop(memo);
+        if let Some(join) = chosen {
+            let mut tried = self.clone();
+            let mut block = Block::new();
+            if tried
+                .schedule_if_as(id, then, otherwise, &mut block, join)
+                .is_ok()
+            {
+                *self = tried;
+                out.extend(block);
+                return Ok(());
+            }
+        }
+        let keeps = [false, self.keeping_may_pay(then, otherwise)];
+        let holds = [false, self.holding_may_pay(id)];
+        let joins = keeps
+            .iter()
+            .flat_map(|&keep| holds.iter().map(move |&hold| Join { keep, hold }));
+        let mut ways = Vec::new();
+        let mut failed = None;
+        for join in joins
+            .filter(|join| !join.keep || keeps[1])
+            .filter(|join| !join.hold || holds[1])
+        {
+            let mut tried = self.clone();
+            tried.trials += 1;
+            let mut block = Block::new();
+            match tried.schedule_if_as(id, then, otherwise, &mut block, join) {
+                Ok(()) => ways.push((join, tried, block)),
+                Err(error) => failed = failed.or(Some(error)),
+            }
+        }
+        let picked = (self.choice).pick(ways, |cost, (_, _, block)| cost(block));
+        let (join, tried, block) = picked.ok_or_else(|| failed.expect("one join was tried"))?;
+        let mut memo = self.joins.borrow_mut();
+        memo.exact.insert(key, join);
+        memo.last.insert(id, join);
+        drop(memo);
+        let trials = self.trials;
+        *self = tried;
+        self.trials = trials;
+        out.extend(block);
+        Ok(())
+    }
+
+    /// Whether a value on the stack dies in the `if`, so holding it may differ.
+    fn holding_may_pay(&self, id: InstId) -> bool {
+        let touched = &self.facts.arm_uses[id.index()];
+        touched.iter().any(|uses| {
+            self.left(uses.value) == uses.then + uses.otherwise
+                && self.stack.contains(&Slot::Value(uses.value))
+        })
+    }
+
+    /// Whether keeping, opposite an arm that only yields, what that arm yields from the stack may
+    /// save bytes: not when the only such value is on top, where it costs a copy and a `NIP`.
+    fn keeping_may_pay(&self, then: RegionId, otherwise: RegionId) -> bool {
+        let regions = &self.function.regions;
+        let empty = |arm: RegionId| regions[arm].insts.is_empty();
+        if empty(then) == empty(otherwise) {
+            return false;
+        }
+        let only_yields = if empty(then) { then } else { otherwise };
+        let top = self.stack.last().copied();
+        (regions[only_yields].yields.iter()).any(|&value| {
+            self.stack.contains(&Slot::Value(value)) && top != Some(Slot::Value(value))
+        })
+    }
+
+    fn schedule_if_as(
+        &mut self,
+        id: InstId,
+        then: RegionId,
+        otherwise: RegionId,
+        out: &mut Block,
+        join: Join,
     ) -> Result {
         let inst = &self.function.insts[id];
         let touched = &self.facts.arm_uses[id.index()];
@@ -153,7 +241,7 @@ impl Scheduler<'_> {
         // Opposite an arm that only yields, the other keeps what dies in it and writes its
         // results in place, as a variable updated in one arm.
         let empty = |arm: RegionId| self.function.regions[arm].insts.is_empty();
-        let keeps = empty(then) != empty(otherwise);
+        let keeps = join.keep && empty(then) != empty(otherwise);
         for arm in [then, otherwise] {
             self.stack = entry.clone();
             for (k, uses) in touched.iter().enumerate() {
@@ -164,7 +252,7 @@ impl Scheduler<'_> {
                 };
                 self.remaining[uses.value.index()] = before[k] - other;
             }
-            if self.hold_dying {
+            if join.hold {
                 // With slots, an element an insert in the arm writes over is written in place.
                 let function = self.function;
                 let insts = function.regions[arm]
@@ -240,18 +328,17 @@ impl Scheduler<'_> {
                 }
             }
         }
-        let mut best: Option<(usize, Vec<Joined>, Vec<Block>)> = None;
+        let mut ways = Vec::new();
         for target in candidates {
             let mut fits = Vec::new();
             for (_, stack, yields) in &arms {
                 fits.push(self.fit(stack, yields, &target)?);
             }
-            let cost = fits.iter().map(|fit| size(fit)).sum::<usize>();
-            if best.as_ref().is_none_or(|(least, ..)| cost < *least) {
-                best = Some((cost, target, fits));
-            }
+            ways.push((target, fits));
         }
-        let (_, target, fits) = best.expect("two candidates");
+        let (target, fits) = (self.choice)
+            .pick(ways, |_, (_, fits)| fits.iter().map(|fit| size(fit)).sum())
+            .expect("two candidates");
         let mut blocks = arms.into_iter().zip(fits).map(|((mut block, ..), fit)| {
             block.push(Item::Loc(None));
             block.extend(fit);
@@ -270,7 +357,10 @@ impl Scheduler<'_> {
                 Joined::Junk => Slot::Junk,
             })
             .collect();
-        self.drop_dead_under(out);
+        self.drop_dead(out);
+        if join.hold {
+            self.drop_dead_under(out);
+        }
         Ok(())
     }
 
@@ -284,10 +374,10 @@ impl Scheduler<'_> {
     ) -> Result<Block> {
         let wanted = wanted(yields, target);
         let rebuilt = self.rebuild(stack, &wanted)?;
-        Ok(match self.put_in_place(stack, &wanted) {
-            Some(put) if size(&put) < size(&rebuilt) => put,
-            _ => rebuilt,
-        })
+        let ways = [Some(rebuilt), self.put_in_place(stack, &wanted)];
+        Ok((self.choice)
+            .pick(ways.into_iter().flatten(), |_, block| size(block))
+            .expect("rebuilding applies"))
     }
 
     /// Builds `wanted` on top of `stack` from its items and pushes, then removes the rest.
@@ -319,13 +409,14 @@ impl Scheduler<'_> {
             protected: 0,
             estimating: false,
             spent: Vec::new(),
-            hold_dying: false,
             repush: self.repush,
             greedy: false,
             slots: false,
             floor: 0,
             at: None,
-            cost: self.cost,
+            choice: self.choice,
+            joins: Rc::default(),
+            trials: 0,
         };
         let mut out = Block::new();
         let rest = &wanted[prefix..];

@@ -12,7 +12,7 @@ pub(crate) fn most_executions(ops: &[SpannedOp], position: &mut usize) -> HashMa
     while let Some((op, _)) = ops.get(*position) {
         match op {
             Op::Opcode(Opcode::Else | Opcode::EndIf) => break,
-            Op::Opcode(Opcode::If) => {
+            Op::Opcode(Opcode::If | Opcode::NotIf) => {
                 *position += 1;
                 let mut branch = most_executions(ops, position);
                 if matches!(ops.get(*position), Some((Op::Opcode(Opcode::Else), _))) {

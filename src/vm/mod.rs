@@ -31,13 +31,18 @@ const fn fixed(pops: usize, pushes: usize) -> Effect {
 }
 
 /// An entry's optional facts: `bool`, it leaves a minimal 0 or 1, which `OP_0NOTEQUAL` returns
-/// unchanged; `commutative`, its result does not depend on the order of its operands.
+/// unchanged; `number`, it leaves a minimal number; `commutative`, its result does not depend on
+/// the order of its operands.
 macro_rules! opcodes {
     (@known bool) => {};
+    (@known number) => {};
     (@known commutative) => {};
     (@bool) => { false };
     (@bool bool $($rest:ident)*) => { true };
     (@bool $other:ident $($rest:ident)*) => { opcodes!(@bool $($rest)*) };
+    (@number) => { false };
+    (@number number $($rest:ident)*) => { true };
+    (@number $other:ident $($rest:ident)*) => { opcodes!(@number $($rest)*) };
     (@commutative) => { false };
     (@commutative commutative $($rest:ident)*) => { true };
     (@commutative $other:ident $($rest:ident)*) => { opcodes!(@commutative $($rest)*) };
@@ -82,9 +87,27 @@ macro_rules! opcodes {
                 }
             }
 
+            pub(crate) const fn pushes_number(self) -> bool {
+                match self {
+                    $(Self::$variant => self.pushes_bool() || opcodes!(@number $($($fact)+)?)),*
+                }
+            }
+
             pub(crate) const fn is_commutative(self) -> bool {
                 match self {
                     $(Self::$variant => opcodes!(@commutative $($($fact)+)?)),*
+                }
+            }
+
+            /// The opcode that gives the same result on the operands swapped.
+            pub(crate) const fn swapped(self) -> Option<Opcode> {
+                match self {
+                    Self::LessThan => Some(Self::GreaterThan),
+                    Self::GreaterThan => Some(Self::LessThan),
+                    Self::LessThanOrEqual => Some(Self::GreaterThanOrEqual),
+                    Self::GreaterThanOrEqual => Some(Self::LessThanOrEqual),
+                    _ if self.is_commutative() => Some(self),
+                    _ => None,
                 }
             }
         }
@@ -169,9 +192,9 @@ opcodes! {
     BoolAnd = OP_BOOLAND [bool, commutative] => fixed(2, 1),
     Not = OP_NOT [bool] => fixed(1, 1),
     False = OP_FALSE => fixed(0, 1),
-    // The only opcode that opens a branch: an `OP_NOTIF` added here must also open one in the
-    // generator's stack model and in `most_executions`.
+    // The opcodes that open a branch; assembly writes an `if` with an empty `then` as `OP_NOTIF`.
     If = OP_IF => Control,
+    NotIf = OP_NOTIF => Control,
     EndIf = OP_ENDIF => Control,
     Else = OP_ELSE => Control,
 
@@ -179,22 +202,22 @@ opcodes! {
     Verify = OP_VERIFY => fixed(1, 0),
 
     // Arithmetic (BigNum)
-    Add1 = OP_1ADD => fixed(1, 1),
-    Sub1 = OP_1SUB => fixed(1, 1),
-    Negate = OP_NEGATE => fixed(1, 1),
-    Abs = OP_ABS => fixed(1, 1),
+    Add1 = OP_1ADD [number] => fixed(1, 1),
+    Sub1 = OP_1SUB [number] => fixed(1, 1),
+    Negate = OP_NEGATE [number] => fixed(1, 1),
+    Abs = OP_ABS [number] => fixed(1, 1),
     NotEqual0 = OP_0NOTEQUAL [bool] => fixed(1, 1),
-    Add = OP_ADD [commutative] => fixed(2, 1),
-    Sub = OP_SUB => fixed(2, 1),
-    Mul = OP_MUL [commutative] => fixed(2, 1),
-    Div = OP_DIV => fixed(2, 1),
-    Mod = OP_MOD => fixed(2, 1),
+    Add = OP_ADD [number, commutative] => fixed(2, 1),
+    Sub = OP_SUB [number] => fixed(2, 1),
+    Mul = OP_MUL [number, commutative] => fixed(2, 1),
+    Div = OP_DIV [number] => fixed(2, 1),
+    Mod = OP_MOD [number] => fixed(2, 1),
     LShift = OP_LSHIFT => fixed(2, 1),
     RShift = OP_RSHIFT => fixed(2, 1),
     Mul2 = OP_2MUL => fixed(1, 1),
     Div2 = OP_2DIV => fixed(1, 1),
-    Min = OP_MIN [commutative] => fixed(2, 1),
-    Max = OP_MAX [commutative] => fixed(2, 1),
+    Min = OP_MIN [number, commutative] => fixed(2, 1),
+    Max = OP_MAX [number, commutative] => fixed(2, 1),
     Within = OP_WITHIN => fixed(3, 1),
     ModExp = OP_MODEXP => fixed(3, 1),
 
@@ -263,13 +286,15 @@ opcodes! {
     Tunnel = OP_TUNNEL => Operand,
     InspectInputOutpoint = OP_INSPECTINPUTOUTPOINT => fixed(1, 2),
     InspectInputScriptPubKey = OP_INSPECTINPUTSCRIPTPUBKEY => fixed(1, 2),
-    InspectInputValue = OP_INSPECTINPUTVALUE => fixed(1, 1),
+    // The VM pushes an amount as a minimal number (`pushSatoshiValue` uses `PushBigNum`).
+    InspectInputValue = OP_INSPECTINPUTVALUE [number] => fixed(1, 1),
     InspectInputSequence = OP_INSPECTINPUTSEQUENCE => fixed(1, 1),
     InspectInputArkadeScriptHash = OP_INSPECTINPUTARKADESCRIPTHASH => fixed(1, 1),
     InspectInputArkadeWitnessHash = OP_INSPECTINPUTARKADEWITNESSHASH => fixed(1, 1),
 
     // Introspection (output metadata)
-    InspectOutputValue = OP_INSPECTOUTPUTVALUE => fixed(1, 1),
+    // Pushed as `OP_INSPECTINPUTVALUE` pushes it.
+    InspectOutputValue = OP_INSPECTOUTPUTVALUE [number] => fixed(1, 1),
     InspectOutputScriptPubKey = OP_INSPECTOUTPUTSCRIPTPUBKEY => fixed(1, 2),
 
     // Introspection (packet)

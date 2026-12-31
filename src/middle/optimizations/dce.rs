@@ -6,10 +6,11 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::middle::analysis::booleans::Booleans;
 use crate::middle::ir::rebuild::{Rebuild, Rewrite};
 use crate::middle::ir::{Function, InstId, InstKind, Module, RegionId, ValueId};
 use crate::vm::eval::eval;
-use crate::vm::Literal;
+use crate::vm::{Literal, Opcode};
 
 impl Module {
     pub(crate) fn dce(&self) -> Module {
@@ -26,17 +27,27 @@ impl Module {
             let mut constants = HashMap::new();
             evaluate(function, function.body, &mut constants);
             let mut dead = Dead::default();
-            mark_dead(function, function.body, &constants, &mut uses, &mut dead);
+            let known = Known {
+                constants,
+                booleans: Booleans::new(function),
+            };
+            mark_dead(function, function.body, &known, &mut uses, &mut dead);
             function.rebuild(&mut dead)
         })
     }
 }
 
 /// Marks `region`'s dead instructions, last first, so each is judged after all its uses.
+/// What the function's values are known to be before anything is marked dead.
+struct Known {
+    constants: HashMap<ValueId, Literal>,
+    booleans: Booleans,
+}
+
 fn mark_dead(
     function: &Function,
     region: RegionId,
-    constants: &HashMap<ValueId, Literal>,
+    known: &Known,
     uses: &mut HashMap<ValueId, usize>,
     dead: &mut Dead,
 ) {
@@ -45,6 +56,7 @@ fn mark_dead(
         if let InstKind::If { then, otherwise } = inst.kind {
             let read = |value: &ValueId| uses.get(value).is_some_and(|&n| n > 0);
             let kept: Vec<bool> = inst.results.iter().map(read).collect();
+            let unread = !kept.contains(&true);
             if kept.contains(&false) {
                 for arm in [then, otherwise] {
                     let yields = function.regions[arm].yields.iter().zip(&kept);
@@ -54,15 +66,27 @@ fn mark_dead(
                 }
                 dead.live_results.insert(id, kept);
             }
-            mark_dead(function, otherwise, constants, uses, dead);
-            mark_dead(function, then, constants, uses, dead);
+            mark_dead(function, otherwise, known, uses, dead);
+            mark_dead(function, then, known, uses, dead);
+            let empty = |arm: RegionId| {
+                function.regions[arm]
+                    .insts
+                    .iter()
+                    .all(|i| dead.insts.contains(i))
+            };
+            // `OP_IF` fails on a condition other than 0 or 1, so only such a condition's branch goes.
+            if unread && empty(then) && empty(otherwise) && known.booleans.holds(inst.args[0]) {
+                dead.insts.insert(id);
+                *uses.get_mut(&inst.args[0]).expect("a condition is a use") -= 1;
+            }
             continue;
         }
         let unused = inst
             .results
             .iter()
             .all(|value| uses.get(value).is_none_or(|&n| n == 0));
-        let constant = || matches!(&inst.results[..], [value] if constants.contains_key(value));
+        let constant =
+            || matches!(&inst.results[..], [value] if known.constants.contains_key(value));
         let read = |value: &ValueId| uses.get(value).is_some_and(|&n| n > 0);
         if inst.kind == InstKind::Select && !unused && !inst.results.iter().all(read) {
             let kept: Vec<bool> = inst.results.iter().map(read).collect();
@@ -72,7 +96,7 @@ fn mark_dead(
             }
             dead.live_results.insert(id, kept);
         }
-        if unused && (cannot_fail(&inst.kind) || constant()) {
+        if unused && (cannot_fail(known, &inst.kind, &inst.args) || constant()) {
             dead.insts.insert(id);
             for arg in &inst.args {
                 *uses.get_mut(arg).expect("an argument is a use") -= 1;
@@ -107,16 +131,22 @@ fn evaluate(function: &Function, region: RegionId, constants: &mut HashMap<Value
     }
 }
 
-fn cannot_fail(kind: &InstKind) -> bool {
-    matches!(
+/// Logic on values that are 0 or 1 cannot fail: each is a minimal number.
+fn cannot_fail(known: &Known, kind: &InstKind, args: &[ValueId]) -> bool {
+    let logic = matches!(
         kind,
-        InstKind::Const(_)
-            | InstKind::Constructor(_)
-            | InstKind::Contract { .. }
-            | InstKind::Cast
-            | InstKind::Select
-            | InstKind::Insert
-    )
+        InstKind::Op(Opcode::Not | Opcode::NotEqual0 | Opcode::BoolAnd | Opcode::BoolOr)
+    );
+    (logic && args.iter().all(|&arg| known.booleans.holds(arg)))
+        || matches!(
+            kind,
+            InstKind::Const(_)
+                | InstKind::Constructor(_)
+                | InstKind::Contract { .. }
+                | InstKind::Cast
+                | InstKind::Select
+                | InstKind::Insert
+        )
 }
 
 #[derive(Default)]

@@ -148,6 +148,15 @@ fn literal_locals_and_helper_arguments_fold_like_inline_code() {
 }
 
 #[test]
+fn a_literal_of_up_to_three_bytes_is_pushed_at_each_use() {
+    let tokens = asm("contract C() { function spend(int a, int b) { require(a + b > 1000); require(b - a < 1000); } }");
+    assert_eq!(
+        tokens.join(" "),
+        "OP_2DUP OP_ADD 1000 OP_GREATERTHAN OP_VERIFY OP_SUB 1000 OP_LESSTHAN"
+    );
+}
+
+#[test]
 fn reassigned_locals_and_parameters_stay_bound() {
     for (body, helper) in [
         ("int row = r + 1; row = row + input; require(substr(b, row * 9 + 2, 1) == expected);", "return r + n;"),
@@ -431,7 +440,7 @@ fn unoptimized_builds_check_unrolled_indexes_past_the_end_of_removed_code_at_run
         if access.contains("xs[i]") {
             let tokens = arkade_asm_tokens(&raw, "branch").join(" ");
             // An index within the array reads its element; the one past the end is checked.
-            assert!(tokens.contains("OP_PICK <xs.0> OP_ADD"), "{tokens}");
+            assert!(tokens.contains("OP_IF <xs.0> OP_ADD"), "{tokens}");
             let read = format!("OP_3 {} <xs.2> <xs.1> <xs.0> OP_3 OP_PICK", check.join(" "));
             assert!(tokens.contains(&read), "{tokens}");
         }
@@ -850,5 +859,178 @@ fn a_require_that_fails_on_every_spend_is_rejected() {
         "if (x > 0) { require(x > 1); } else { require(false); }",
     ] {
         assert!(compile(&source(body)).is_ok(), "{body}");
+    }
+}
+
+#[test]
+fn an_identity_on_a_computed_number_leaves_the_number() {
+    let source = |condition: &str| {
+        format!("contract C() {{ function spend(int x, int y) {{ require({condition}); }} }}")
+    };
+    for (identity, number) in [
+        ("(x + 1) + 0 == y", "x + 1 == y"),
+        ("0 + (x + 1) == y", "x + 1 == y"),
+        ("(x + 1) - 0 == y", "x + 1 == y"),
+        ("(x + 1) * 1 == y", "x + 1 == y"),
+        ("1 * (x + 1) == y", "x + 1 == y"),
+        ("(x + 1) / 1 == y", "x + 1 == y"),
+    ] {
+        assert_eq!(asm(&source(identity)), asm(&source(number)), "{identity}");
+    }
+    for (zero, opcode) in [
+        ("require((x + 1) * 0 == y);", "OP_MUL"),
+        ("int a = x + 1; require(a - a == y);", "OP_SUB"),
+    ] {
+        let source = format!("contract C() {{ function spend(int x, int y) {{ {zero} }} }}");
+        let tokens = asm(&source);
+        assert!(
+            !tokens.iter().any(|token| token == opcode),
+            "{zero}: {tokens:?}"
+        );
+    }
+    // A witness number is checked by the opcode that takes it, so the opcode stays.
+    for kept in ["x + 0 == y", "x * 1 == y", "x * 0 == y", "x - x == y"] {
+        assert!(
+            asm(&source(kept)).len() > asm(&source("x == y")).len(),
+            "{kept}"
+        );
+    }
+}
+
+#[test]
+fn a_require_on_hashes_and_byte_operations_of_constants_folds() {
+    let source = |body: &str| {
+        format!("contract C() {{ function spend(int x) {{ {body} require(x == 7); }} }}")
+    };
+    for holds in [
+        "require(sha256(0x01) != sha256(0x02));",
+        "require(hash256(0x01) != sha256(0x01));",
+        "require(sha256(sha256(0x01)) == hash256(0x01));",
+        "require(sha1(0x01) != sha1(0x02));",
+        "require(ripemd160(sha256(0x01)) == hash160(0x01));",
+        "require(ripemd160(0x01) != hash160(0x01));",
+        "require(substr(0x010203, 1, 1) == 0x02);",
+        "require(left(0x0102, 1) == 0x01);",
+        "require(right(0x0102, 1) == 0x02);",
+        "require(bytes2int(0x0100) == 1);",
+        "require(reverseBytes(0x0102) == 0x0201);",
+        "require((0x0f & 0x3c) == 0x0c);",
+        "require((0x0f | 0x3c) == 0x3f);",
+        "require((0x0f ^ 0x3c) == 0x33);",
+        "require(~0x0f == 0xf0);",
+    ] {
+        assert_eq!(asm(&source(holds)), asm(&source("")), "{holds}");
+    }
+    for fails in [
+        "require(left(0x0102, 3) == 0x01);",
+        "require(substr(0x0102, 1, 2) == 0x02);",
+    ] {
+        assert_ne!(asm(&source(fails)), asm(&source("")), "{fails}");
+    }
+}
+
+#[test]
+fn a_comparison_of_a_value_with_itself_folds_once_numbering_shows_it() {
+    let source = |body: &str| {
+        format!("contract C() {{ function spend(int x, bytes b) {{ require(x > 0); require(b != 0x01); {body} }} }}")
+    };
+    assert_eq!(asm(&source("require(b == b);")), asm(&source("")));
+    let count = |body: &str, opcode: &str| {
+        let tokens = asm(&source(body));
+        tokens
+            .iter()
+            .filter(|token| token.starts_with(opcode))
+            .count()
+    };
+    for (holds, opcode) in [
+        ("require(sha256(b) == sha256(b));", "OP_EQUAL"),
+        (
+            "require(tx.outputs[0].value == tx.outputs[0].value);",
+            "OP_NUMEQUAL",
+        ),
+        ("require((x + 1) == (x + 1));", "OP_NUMEQUAL"),
+        ("require((x + 1) - (x + 1) == 0);", "OP_SUB"),
+    ] {
+        assert_eq!(count(holds, opcode), count("", opcode), "{holds}");
+    }
+    // A witness number is checked by the comparison that takes it.
+    assert_ne!(asm(&source("require(x == x);")), asm(&source("")));
+}
+
+#[test]
+fn a_branch_on_a_condition_an_enclosing_branch_decided_takes_its_arm() {
+    let asm = |body: &str| {
+        let source = format!(
+            "contract C() {{ function spend(int x, int y) {{ require(x != y); {body} }} }}"
+        );
+        arkade_asm_tokens(&compile(&source).unwrap(), "spend")
+    };
+    for (nested, flat) in [
+        (
+            "if (x > 5) { if (x > 5) { require(y > 9); } }",
+            "if (x > 5) { require(y > 9); }",
+        ),
+        (
+            "if (x > 5) { require(y > 1); } else { if (x > 5) { require(y > 9); } else { require(y > 2); } }",
+            "if (x > 5) { require(y > 1); } else { require(y > 2); }",
+        ),
+    ] {
+        assert_eq!(asm(nested), asm(flat), "{nested}");
+    }
+}
+
+#[test]
+fn branches_that_compute_the_same_leave_no_branch() {
+    let asm = |body: &str| {
+        let source = format!("contract C() {{ function spend(int x, int y) {{ require(x != y); int r = 0; {body} require(r == 9); }} }}");
+        arkade_asm_tokens(&compile(&source).unwrap(), "spend")
+    };
+    for same in [
+        "if (x > 0) { r = y; } else { r = y; }",
+        "if (x > 0) { r = y + 1; } else { r = y + 1; }",
+        "if (x > 0) { require(y > 1); r = y; } else { require(y > 1); r = y; }",
+    ] {
+        let tokens = asm(same);
+        assert!(
+            !tokens.iter().any(|token| token == "OP_IF"),
+            "{same}: {tokens:?}"
+        );
+    }
+    let common = asm("if (x > 0) { r = y * 3; require(x > 7); } else { r = y * 3; }");
+    assert_eq!(
+        common.iter().filter(|token| *token == "OP_MUL").count(),
+        1,
+        "{common:?}"
+    );
+}
+
+#[test]
+fn a_branch_on_a_boolean_ifs_swap_many_times_compiles() {
+    let swaps: String = (1..=40)
+        .map(|k| format!("if (z > {k}) {{ p = q; }} else {{ q = p; }} "))
+        .collect();
+    asm(&format!(
+        "contract C() {{ function spend(int x, int y, int z) {{ bool p = x > 0; bool q = y > 0; {swaps}if (p) {{ }} require(q); }} }}"
+    ));
+}
+
+#[test]
+fn a_branch_on_a_negated_boolean_branches_on_the_boolean() {
+    for (params, condition, kept) in [
+        ("int x", "!(x > 0)", "OP_GREATERTHAN"),
+        ("bytes x, bytes y", "x != y", "OP_EQUAL"),
+    ] {
+        let source = format!(
+            "contract C() {{ function spend({params}, int r) {{ int s = r; if ({condition}) {{ s = r * 3; }} else {{ s = r + 7; }} require(s > 9); }} }}"
+        );
+        let tokens = asm(&source);
+        assert!(
+            !tokens.iter().any(|token| token == "OP_NOT"),
+            "{condition}: {tokens:?}"
+        );
+        assert!(
+            tokens.iter().any(|token| token == kept),
+            "{condition}: {tokens:?}"
+        );
     }
 }

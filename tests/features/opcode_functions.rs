@@ -819,7 +819,7 @@ fn verify_builtins_are_true_as_values_and_only_check_in_require() {
             arkade_compiler::compile(&source).unwrap_or_else(|error| panic!("{call}: {error}"));
         let asm = common::arkade_asm_tokens(&optimized, "spend");
         assert!(
-            contains_tokens(&asm, &[check, &["OP_ELSE"]].concat()),
+            contains_tokens(&asm, check) && !contains_tokens(&asm, &[check, &[OP_1]].concat()),
             "{call} inside require pushes nothing: {asm:?}"
         );
         let output = compile(&source).unwrap_or_else(|error| panic!("{call}: {error}"));
@@ -1415,7 +1415,7 @@ contract C(pubkey first, pubkey second) {
         ][..],
         &[
             "OP_2",
-            "OP_PICK",
+            "OP_ROLL",
             "OP_1",
             "OP_ROLL",
             "<second>",

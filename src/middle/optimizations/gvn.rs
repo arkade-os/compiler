@@ -3,7 +3,7 @@
 //! move to the top of the function, so arms share them; the scheduler pushes them only where
 //! they are used.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::middle::ir::rebuild::{Rebuild, Rewrite};
 use crate::middle::ir::{InstId, InstKind, Module, RegionId, Ty, ValueId};
@@ -41,16 +41,15 @@ impl Rewrite for Numbering {
     fn inst(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId) -> Vec<ValueId> {
         let inst = &ir.from.insts[id];
         let kind = &inst.kind;
-        let reread = matches!(kind, InstKind::Op(opcode) if REREAD.contains(opcode));
-        if reread || matches!(kind, InstKind::If { .. }) {
+        if let InstKind::If { then, otherwise } = *kind {
+            self.hoist(ir, then, otherwise, into);
+            return ir.copy(self, id, into);
+        }
+        if rereads(kind) {
             return ir.copy(self, id, into);
         }
         let args = ir.args(id);
-        let mut operands = args.clone();
-        if matches!(kind, InstKind::Op(opcode) if opcode.is_commutative()) {
-            operands.sort_by_key(|value| value.index());
-        }
-        let key = (kind.clone(), operands, ir.from.types(&inst.results));
+        let key = key(ir, id, args.clone());
         if let Some(results) = self.known.get(&key) {
             return results.clone();
         }
@@ -85,4 +84,53 @@ impl Rewrite for Numbering {
             self.known.remove(&key);
         }
     }
+}
+
+impl Numbering {
+    /// Computes before an `if` what both its arms compute from the same values, so each arm
+    /// finds it numbered. A check both arms make runs on every path either way.
+    fn hoist(&mut self, ir: &mut Rebuild, then: RegionId, otherwise: RegionId, into: RegionId) {
+        let resolved = |ir: &Rebuild, id: InstId| {
+            let args = ir.from.insts[id].args.iter();
+            args.map(|arg| ir.values.get(arg).copied())
+                .collect::<Option<Vec<ValueId>>>()
+        };
+        let mut matched = HashSet::new();
+        for &a in &ir.from.regions[then].insts {
+            let kind = &ir.from.insts[a].kind;
+            if matches!(kind, InstKind::If { .. }) || rereads(kind) {
+                continue;
+            }
+            let Some(args) = resolved(ir, a) else {
+                continue;
+            };
+            let wanted = key(ir, a, args);
+            let twin = ir.from.regions[otherwise].insts.iter().copied().find(|&b| {
+                !matched.contains(&b)
+                    && resolved(ir, b).is_some_and(|args| key(ir, b, args) == wanted)
+            });
+            let Some(b) = twin else {
+                continue;
+            };
+            matched.insert(b);
+            let results = self.inst(ir, a, into);
+            for id in [a, b] {
+                let from = ir.from.insts[id].results.iter().copied();
+                ir.values.extend(from.zip(results.iter().copied()));
+            }
+        }
+    }
+}
+
+/// What `id` computes from `args`, the same for every instruction computing it.
+fn key(ir: &Rebuild, id: InstId, mut args: Vec<ValueId>) -> Key {
+    let inst = &ir.from.insts[id];
+    if matches!(inst.kind, InstKind::Op(opcode) if opcode.is_commutative()) {
+        args.sort_by_key(|value| value.index());
+    }
+    (inst.kind.clone(), args, ir.from.types(&inst.results))
+}
+
+fn rereads(kind: &InstKind) -> bool {
+    matches!(kind, InstKind::Op(opcode) if REREAD.contains(opcode))
 }

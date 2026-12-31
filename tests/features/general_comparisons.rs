@@ -1,10 +1,10 @@
 use crate::common;
 use crate::common::compile_unoptimized as compile;
 use arkade_compiler::vm::{
-    OP_0, OP_1, OP_BOOLAND, OP_CHECKSIG, OP_CHECKSIGFROMSTACK, OP_EQUAL, OP_EQUALVERIFY,
-    OP_GREATERTHAN, OP_GREATERTHANOREQUAL, OP_IF, OP_LESSTHAN, OP_LESSTHANOREQUAL, OP_NOT,
-    OP_NUMEQUAL, OP_NUMEQUALVERIFY, OP_NUMNOTEQUAL, OP_PICK, OP_PUSHCURRENTINPUTINDEX, OP_ROLL,
-    OP_VERIFY,
+    OP_0, OP_1, OP_2, OP_BOOLAND, OP_CHECKSIG, OP_CHECKSIGFROMSTACK, OP_ELSE, OP_ENDIF, OP_EQUAL,
+    OP_EQUALVERIFY, OP_GREATERTHAN, OP_GREATERTHANOREQUAL, OP_IF, OP_LESSTHAN, OP_LESSTHANOREQUAL,
+    OP_NOT, OP_NUMEQUAL, OP_NUMEQUALVERIFY, OP_NUMNOTEQUAL, OP_PICK, OP_PUSHCURRENTINPUTINDEX,
+    OP_ROLL, OP_VERIFY,
 };
 
 fn compile_asm(source: &str) -> Vec<String> {
@@ -164,11 +164,11 @@ fn declared_scalar_types_compare_directly() {
             _ => (&[OP_EQUAL], &[OP_EQUAL, OP_NOT]),
         };
         assert!(
-            contains_tokens(&asm, &[&[OP_1, OP_PICK, OP_1, OP_PICK], equal].concat()),
+            contains_tokens(&asm, &[&[OP_PICK], equal].concat()),
             "{scalar_type} equality must emit {equal:?}: {asm:?}"
         );
         assert!(
-            contains_tokens(&asm, &[&[OP_1, OP_ROLL, OP_1, OP_ROLL], not_equal].concat()),
+            contains_tokens(&asm, &[&[OP_ROLL], not_equal].concat()),
             "{scalar_type} inequality must emit {not_equal:?}: {asm:?}"
         );
         assert!(
@@ -196,7 +196,20 @@ fn active_input_index_compares_with_an_operand_on_either_side() {
     assert_eq!(
         asm.windows(3)
             .filter(|window| *window == [OP_PUSHCURRENTINPUTINDEX, "<index>", OP_NUMEQUAL])
-            .count(),
+            .count()
+            + asm
+                .windows(5)
+                .filter(|window| {
+                    *window
+                        == [
+                            OP_PUSHCURRENTINPUTINDEX,
+                            "<index>",
+                            OP_1,
+                            OP_ROLL,
+                            OP_NUMEQUAL,
+                        ]
+                })
+                .count(),
         2,
         "both comparisons must compare the index with the active input index: {asm:?}"
     );
@@ -385,7 +398,10 @@ contract Compare(pubkey owner, ScriptPubKey expectedScript, bytes32 expectedTxid
         "constructor comparison must compare both script leaves: {asm:?}"
     );
     assert!(
-        contains_tokens(&asm, &["OP_TXID", "<expectedTxid>", OP_EQUAL]),
+        contains_tokens(
+            &asm,
+            &["OP_TXID", "<expectedTxid>", OP_1, OP_ROLL, OP_EQUAL]
+        ),
         "introspection comparison must emit its native opcode: {asm:?}"
     );
 }
@@ -836,5 +852,97 @@ fn two_compared_literals_need_a_declared_type() {
         error.contains("is not defined between 'Point'")
             && !error.contains("cannot determine the type"),
         "{error}"
+    );
+}
+
+#[test]
+fn a_comparison_takes_its_operands_in_the_cheaper_order_by_its_mirror() {
+    for (written, emitted) in [
+        ("<", OP_GREATERTHAN),
+        ("<=", OP_GREATERTHANOREQUAL),
+        (">", OP_LESSTHAN),
+        (">=", OP_LESSTHANOREQUAL),
+    ] {
+        let source = format!(
+            "contract C() {{ function compare(int a, int b, int c) {{ require(c * 2 {written} a + b); require(b > 0); }} }}"
+        );
+        let output = arkade_compiler::compile(&source).unwrap();
+        assert_eq!(
+            common::arkade_asm_tokens(&output, "compare"),
+            [
+                "OP_OVER",
+                "OP_ADD",
+                "OP_ROT",
+                "OP_2",
+                "OP_MUL",
+                emitted,
+                "OP_VERIFY",
+                "OP_0",
+                "OP_GREATERTHAN"
+            ],
+            "{written}"
+        );
+    }
+}
+
+#[test]
+fn a_require_of_a_conjunction_checks_each_part() {
+    let asm = |body: &str| {
+        let source = format!(
+            "contract C() {{ function spend(int x, int y, int z) {{ {body} require(z == 3); }} }}"
+        );
+        common::arkade_asm_tokens(&arkade_compiler::compile(&source).unwrap(), "spend")
+    };
+    for (conjunction, parts) in [
+        (
+            "require(x > 0 && y > 0);",
+            "require(x > 0); require(y > 0);",
+        ),
+        (
+            "require(x > 0 && y > 0 && z > 1);",
+            "require(x > 0); require(y > 0); require(z > 1);",
+        ),
+        (
+            "require(x > 0 && (y > 0 && z > 1));",
+            "require(x > 0); require(y > 0); require(z > 1);",
+        ),
+        (
+            "require(x > 0 && tx.outputs[x].value == y);",
+            "require(x > 0); require(tx.outputs[x].value == y);",
+        ),
+        (
+            "if (z > 0) { require(x > 0 && y > 0); }",
+            "if (z > 0) { require(x > 0); require(y > 0); }",
+        ),
+    ] {
+        assert_eq!(asm(conjunction), asm(parts), "{conjunction}");
+    }
+    let checked_else =
+        "contract C() { private function fail(int a) int { require(false); return a; }
+        function spend(int x, bool skip) { require(skip || fail(x) == 1); } }";
+    let tokens = arkade_asm_tokens_of(checked_else);
+    assert!(
+        contains_tokens(&tokens, &[OP_ELSE, OP_0, OP_VERIFY]),
+        "{tokens:?}"
+    );
+    assert_eq!(
+        tokens.last().map(String::as_str),
+        Some(OP_ENDIF),
+        "{tokens:?}"
+    );
+}
+
+fn arkade_asm_tokens_of(source: &str) -> Vec<String> {
+    common::arkade_asm_tokens(&arkade_compiler::compile(source).unwrap(), "spend")
+}
+
+#[test]
+fn unoptimized_takes_a_commutative_opcodes_operands_in_source_order() {
+    let asm = compile_asm(
+        "contract Compare() { function compare(pubkey left, pubkey right) { require(left == right); require(left != right); } }",
+    );
+    assert!(
+        contains_tokens(&asm, &[OP_0, OP_PICK, OP_2, OP_PICK, OP_EQUAL]),
+        "{asm:?}"
     );
 }
