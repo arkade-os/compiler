@@ -41,6 +41,8 @@ pub(crate) struct Terms {
     ids: HashMap<Term, TermId>,
     /// The terms certain to be a minimal 0 or 1, decided once as each is built.
     booleans: HashSet<TermId>,
+    /// Each term rebuilt on a path, kept for the next term rebuilt there.
+    on_paths: HashMap<Path, HashMap<TermId, TermId>>,
 }
 
 impl Terms {
@@ -310,17 +312,65 @@ impl Terms {
     /// `term` rebuilt bottom up with each select's choices past its index's bound cut; a loop
     /// rather than recursion, since terms nest as deep as the script is long.
     fn cut_selects(&mut self, term: TermId, bounded: &HashMap<TermId, usize>) -> TermId {
-        if bounded.is_empty() {
-            return term;
+        self.rebuilt(&[term], bounded, &[])[0]
+    }
+
+    /// `terms` on `path`, each `if` that decides taking its arm.
+    fn on_path(&mut self, terms: &[TermId], path: &[(TermId, bool)]) -> Vec<TermId> {
+        let known = self.on_paths.remove(path).unwrap_or_default();
+        let (rebuilt, known) = self.rebuilt_from(known, terms, &HashMap::new(), path);
+        self.on_paths.insert(path.to_vec(), known);
+        rebuilt
+    }
+
+    fn rebuilt(
+        &mut self,
+        terms: &[TermId],
+        bounded: &HashMap<TermId, usize>,
+        path: &[(TermId, bool)],
+    ) -> Vec<TermId> {
+        self.rebuilt_from(HashMap::new(), terms, bounded, path).0
+    }
+
+    /// `rebuilt`, starting from the terms `cut` already holds rebuilt.
+    fn rebuilt_from(
+        &mut self,
+        mut cut: HashMap<TermId, TermId>,
+        terms: &[TermId],
+        bounded: &HashMap<TermId, usize>,
+        path: &[(TermId, bool)],
+    ) -> (Vec<TermId>, HashMap<TermId, TermId>) {
+        if bounded.is_empty() && path.is_empty() {
+            return (terms.to_vec(), cut);
         }
-        let mut cut: HashMap<TermId, TermId> = HashMap::new();
-        let mut work = vec![term];
+        let decided = |terms: &Terms, condition: TermId| {
+            path.iter().find_map(|&(c, arm)| match terms.negated(c) {
+                _ if c == condition => Some(arm),
+                Some(negated) if negated == condition => Some(!arm),
+                _ => None,
+            })
+        };
+        let flags = [
+            self.intern(Term::Push(Push::Literal(Literal::Int("0".into())))),
+            self.one(),
+        ];
+        for &(condition, arm) in path.iter().filter(|&&(c, _)| self.boolean(c)) {
+            cut.insert(condition, flags[usize::from(arm)]);
+        }
+        let mut work = terms.to_vec();
         while let Some(&next) = work.last() {
+            if cut.contains_key(&next) {
+                work.pop();
+                continue;
+            }
             let inner = match &self.terms[next] {
                 Term::Param(_) | Term::Push(_) => vec![],
                 Term::Apply(_, args) => args.clone(),
                 Term::Result(applied, _) => vec![*applied],
-                Term::Phi(condition, then, otherwise) => vec![*condition, *then, *otherwise],
+                Term::Phi(condition, then, otherwise) => match decided(self, *condition) {
+                    Some(arm) => vec![[*otherwise, *then][usize::from(arm)]],
+                    None => vec![*condition, *then, *otherwise],
+                },
                 Term::Select(index, choices) => [&[*index][..], choices].concat(),
             };
             let pending: Vec<_> = inner.into_iter().filter(|t| !cut.contains_key(t)).collect();
@@ -336,9 +386,10 @@ impl Terms {
                     self.apply(opcode, args)
                 }
                 Term::Result(applied, index) => self.out(cut[&applied], index),
-                Term::Phi(condition, then, otherwise) => {
-                    self.phi(cut[&condition], cut[&then], cut[&otherwise])
-                }
+                Term::Phi(condition, then, otherwise) => match decided(self, condition) {
+                    Some(arm) => cut[&[otherwise, then][usize::from(arm)]],
+                    None => self.phi(cut[&condition], cut[&then], cut[&otherwise]),
+                },
                 Term::Select(index, choices) => {
                     let reach = bounded.get(&index).map_or(choices.len(), |&length| length);
                     let choices = choices[..reach.min(choices.len())].iter();
@@ -348,7 +399,7 @@ impl Terms {
             };
             cut.insert(next, rebuilt);
         }
-        cut[&term]
+        (terms.iter().map(|term| cut[term]).collect(), cut)
     }
 
     /// Whether `term` is the 0-or-1 flag a packet read leaves on top.
@@ -569,6 +620,9 @@ impl Terms {
         if then == otherwise {
             return then;
         }
+        if let Some(factored) = self.factored(condition, then, otherwise) {
+            return factored;
+        }
         let one = self.one();
         let zero = self.intern(Term::Push(Push::Literal(Literal::Int("0".into()))));
         if (then, otherwise) == (one, zero) && self.boolean(condition) {
@@ -579,7 +633,33 @@ impl Terms {
         }
         self.intern(Term::Phi(condition, then, otherwise))
     }
+
+    /// One opcode's result on each arm as that opcode on the operands the `if` picks, the
+    /// form code both arms end on takes once it runs after the `if`.
+    fn factored(&mut self, condition: TermId, then: TermId, otherwise: TermId) -> Option<TermId> {
+        let (Term::Result(a, index), Term::Result(b, other)) =
+            (self.terms[then].clone(), self.terms[otherwise].clone())
+        else {
+            return None;
+        };
+        let (Term::Apply(opcode, xs), Term::Apply(same, ys)) =
+            (self.terms[a].clone(), self.terms[b].clone())
+        else {
+            return None;
+        };
+        if index != other || opcode != same || xs.len() != ys.len() {
+            return None;
+        }
+        let args = (xs.into_iter().zip(ys))
+            .map(|(x, y)| self.phi(condition, x, y))
+            .collect();
+        let application = self.apply(opcode, args);
+        Some(self.out(application, index))
+    }
 }
+
+/// The ways to a point `covered` tries before it gives up and rejects the script.
+const COVERING_STEPS: usize = 64;
 
 /// The conditions an operation runs under, each with the arm taken.
 type Path = Vec<(TermId, bool)>;
@@ -653,7 +733,21 @@ fn same_applications(
         terms.with_bounded_selects(&actual),
     );
     let (expected_set, actual_set) = (undominated(&expected), undominated(&actual));
-    if expected_set != actual_set {
+    let key = |(path, term): &(Path, TermId)| {
+        let path: Vec<_> = path.iter().map(|&(c, arm)| (c.index(), arm)).collect();
+        (path, term.index())
+    };
+    let mut uncovered = |events: &[(Path, TermId)], own: &BTreeSet<_>, other: &BTreeSet<_>, by| {
+        let left = events
+            .iter()
+            .filter(|e| own.contains(&key(e)) && !other.contains(&key(e)));
+        let left: Vec<_> = left.cloned().collect();
+        left.into_iter()
+            .any(|(path, term)| !terms.covered(&path, term, by))
+    };
+    let mismatch = uncovered(&actual, &actual_set, &expected_set, &expected)
+        || uncovered(&expected, &expected_set, &actual_set, &actual);
+    if mismatch {
         let show = |events: &[(Path, TermId)], other: &BTreeSet<_>| {
             let mut seen = BTreeSet::new();
             let only = events.iter().filter(|(path, term)| {
@@ -693,6 +787,58 @@ fn same_applications(
     Ok(())
 }
 
+impl Terms {
+    /// Whether `by` applies on every way to `path` what `term` applies there: on a prefix, as
+    /// a term that is `term` once the rest of `path` decides its `if`s, or on both arms of an
+    /// `if` below, as code both arms end on does once it runs after the `if`.
+    fn covered(&mut self, path: &Path, term: TermId, by: &[(Path, TermId)]) -> bool {
+        self.covered_within(path, term, by, &mut COVERING_STEPS.clone())
+    }
+
+    fn covered_within(
+        &mut self,
+        path: &Path,
+        term: TermId,
+        by: &[(Path, TermId)],
+        steps: &mut usize,
+    ) -> bool {
+        let Some(left) = steps.checked_sub(1) else {
+            return false;
+        };
+        *steps = left;
+        let opcode = |terms: &Terms, term: TermId| match &terms.terms[term] {
+            Term::Apply(opcode, args) => Some((*opcode, args.len())),
+            _ => None,
+        };
+        let candidates = (by.iter())
+            .filter(|(at, other)| {
+                path.starts_with(at) && opcode(self, *other) == opcode(self, term)
+            })
+            .map(|&(_, other)| other);
+        let roots: Vec<_> = [term].into_iter().chain(candidates).collect();
+        let rebuilt = self.on_path(&roots, path);
+        let here = rebuilt[0];
+        if rebuilt[1..].contains(&here) {
+            return true;
+        }
+        let mut below: Vec<TermId> = (by.iter())
+            .filter(|(at, other)| {
+                at.len() == path.len() + 1
+                    && at.starts_with(path)
+                    && opcode(self, *other) == opcode(self, term)
+            })
+            .map(|(at, _)| at[path.len()].0)
+            .collect();
+        below.dedup();
+        below.into_iter().any(|condition| {
+            [true, false].into_iter().all(|arm| {
+                let arm_path = [&path[..], &[(condition, arm)]].concat();
+                self.covered_within(&arm_path, here, by, steps)
+            })
+        })
+    }
+}
+
 /// The applications not already applied on a prefix of their path. Operations are pure, so
 /// one that ran on every way to a point need not run again there.
 fn undominated(applied: &[(Path, TermId)]) -> BTreeSet<(Vec<(usize, bool)>, usize)> {
@@ -703,6 +849,27 @@ fn undominated(applied: &[(Path, TermId)]) -> BTreeSet<(Vec<(usize, bool)>, usiz
             (path, term.index())
         })
         .collect();
+    // A check on both arms of a branch applies wherever the branch is reached.
+    loop {
+        let joined = set.iter().find_map(|(path, term)| {
+            let (&(condition, arm), rest) = path.split_last()?;
+            let mut other = rest.to_vec();
+            other.push((condition, !arm));
+            set.contains(&(other.clone(), *term)).then(|| {
+                (
+                    (path.clone(), *term),
+                    (other, *term),
+                    (rest.to_vec(), *term),
+                )
+            })
+        });
+        let Some((one, other, both)) = joined else {
+            break;
+        };
+        set.remove(&one);
+        set.remove(&other);
+        set.insert(both);
+    }
     let covered: Vec<_> = set
         .iter()
         .filter(|(path, term)| {

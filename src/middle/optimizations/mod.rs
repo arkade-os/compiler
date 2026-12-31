@@ -23,6 +23,10 @@ impl Module {
                 .checked("dce", true)
                 .gvn()
                 .checked("gvn", true)
+                .fold()
+                .checked("fold", true)
+                .dce()
+                .checked("dce", true)
                 .split_checks()
                 .checked("split_checks", true),
             false => self.split_checks().checked("split_checks", true),

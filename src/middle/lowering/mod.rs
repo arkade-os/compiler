@@ -373,16 +373,16 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     fn statement(&mut self, region: RegionId, statement: StmtId) -> Result<()> {
         match &self.body.stmts[statement] {
             // A lookup verifies that the group exists; its index, which may be 0, is no condition.
-            Stmt::Require { condition, .. }
+            Stmt::Require { condition, message }
                 if matches!(self.body.exprs[*condition], Expr::GroupLookup { .. }) =>
             {
                 self.scalar(region, *condition)?;
-                self.assert_last(region);
+                self.assert_last(region, message.is_some());
             }
-            Stmt::Require { condition, .. } => {
+            Stmt::Require { condition, message } => {
                 let condition = self.scalar(region, *condition)?;
                 self.check(region, Opcode::Verify, &[condition]);
-                self.assert_last(region);
+                self.assert_last(region, message.is_some());
             }
             Stmt::Let { local, value, .. } => {
                 let value = self.expr(region, *value)?;
@@ -1393,10 +1393,11 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         self.push(region, InstKind::Op(opcode), args.to_vec(), &[]);
     }
 
-    /// In a test, marks the `OP_VERIFY` a `require` just added to `region` as its own check.
-    fn assert_last(&mut self, region: RegionId) {
+    /// In a test, or for a `require` with a message, marks the `OP_VERIFY` it just added to
+    /// `region` as its own check.
+    fn assert_last(&mut self, region: RegionId, message: bool) {
         let last = self.function.regions[region].insts.last();
-        if let Some(&inst) = last.filter(|_| self.context.test) {
+        if let Some(&inst) = last.filter(|_| self.context.test || message) {
             self.function.insts[inst].asserts = self.origin;
         }
     }

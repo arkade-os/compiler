@@ -74,7 +74,12 @@ impl Rebuild<'_> {
     }
 
     /// Appends `region`'s instructions to `into`.
-    fn insts<P: Rewrite + ?Sized>(&mut self, pass: &mut P, region: RegionId, into: RegionId) {
+    pub(crate) fn insts<P: Rewrite + ?Sized>(
+        &mut self,
+        pass: &mut P,
+        region: RegionId,
+        into: RegionId,
+    ) {
         pass.enter(region);
         for &id in &self.from.regions[region].insts {
             let results = pass.inst(self, id, into);
