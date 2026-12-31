@@ -344,19 +344,20 @@ impl Scheduler<'_> {
         Ok(())
     }
 
-    /// `args`, or for a commutative `opcode` the reverse if bringing it to the top is cheaper.
+    /// `opcode` on `args`, or the opcode that swaps them on the reverse if bringing it to the
+    /// top is cheaper.
     pub(super) fn cheaper_order(
         &mut self,
         opcode: Opcode,
         args: &[ValueId],
-    ) -> Result<Vec<ValueId>> {
-        if !opcode.is_commutative() || self.estimating {
-            return Ok(args.to_vec());
-        }
+    ) -> Result<(Opcode, Vec<ValueId>)> {
+        let Some(swapped) = opcode.swapped().filter(|_| !self.estimating) else {
+            return Ok((opcode, args.to_vec()));
+        };
         let reversed: Vec<ValueId> = args.iter().rev().copied().collect();
         Ok(match self.estimate(&reversed)? < self.estimate(args)? {
-            true => reversed,
-            false => args.to_vec(),
+            true => (swapped, reversed),
+            false => (opcode, args.to_vec()),
         })
     }
 

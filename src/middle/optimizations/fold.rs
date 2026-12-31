@@ -6,29 +6,32 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::middle::analysis::booleans::Booleans;
+use crate::middle::analysis::conditions::Conditions;
 use crate::middle::ir::rebuild::{Rebuild, Rewrite};
-use crate::middle::ir::{Check, Def, InstId, InstKind, Module, Origin, RegionId, ValueId};
+use crate::middle::ir::{
+    Check, Def, Function, InstId, InstKind, Module, Origin, RegionId, ValueId,
+};
 use crate::vm::eval::{as_bool, eval, push_size};
 use crate::vm::Literal;
 use crate::vm::Opcode;
 
 impl Module {
     pub(crate) fn fold(&self) -> Module {
-        self.map(|function| function.rebuild(&mut Folder::default()))
+        self.map(|function| function.rebuild(&mut Folder::new(function)))
     }
 
     /// The first source check that fails on constants in code that runs, with its value and the
     /// statement it is in.
     pub(crate) fn failed_check(&self) -> Option<(Check, Literal, Origin)> {
         self.functions.iter().find_map(|(_, function)| {
-            let mut folder = Folder::default();
+            let mut folder = Folder::new(function);
             function.rebuild(&mut folder);
             folder.failed
         })
     }
 }
 
-#[derive(Default)]
 struct Folder {
     /// The copy's values known to be constants.
     constants: HashMap<ValueId, Literal>,
@@ -37,25 +40,48 @@ struct Folder {
     produce_bytes: HashMap<ValueId, usize>,
     /// The constants pushed so far; another push of one is about a one-byte copy.
     pushed: HashSet<Literal>,
+    /// The values some instruction takes, which another takes as a copy.
+    used: HashSet<ValueId>,
+    conditions: Conditions,
+    booleans: Booleans,
 }
 
 impl Rewrite for Folder {
     fn inst(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId) -> Vec<ValueId> {
+        let results = self.fold(ir, id, into);
+        self.used.extend(ir.args(id));
+        results
+    }
+}
+
+impl Folder {
+    fn new(function: &Function) -> Folder {
+        Folder {
+            constants: HashMap::new(),
+            failed: None,
+            produce_bytes: HashMap::new(),
+            pushed: HashSet::new(),
+            used: HashSet::new(),
+            conditions: Conditions::new(function),
+            booleans: Booleans::new(function),
+        }
+    }
+
+    fn fold(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId) -> Vec<ValueId> {
         let inst = &ir.from.insts[id];
         let args = ir.args(id);
         if let Some(element) = self.fold_index(&inst.kind, &args, inst.results.len()) {
             return element;
+        }
+        if let Some(results) = self.identity(ir, id, &args, into) {
+            return results;
         }
         let known: Option<Vec<Literal>> = args
             .iter()
             .map(|arg| self.constants.get(arg).cloned())
             .collect();
         match (&inst.kind, known) {
-            (InstKind::If { then, otherwise }, Some(condition)) => match as_bool(&condition[0]) {
-                Some(taken) => ir.region(self, if taken { *then } else { *otherwise }, into),
-                None => self.fold_if(ir, id, into),
-            },
-            (InstKind::If { .. }, None) => self.fold_if(ir, id, into),
+            (InstKind::If { .. }, known) => self.fold_if(ir, id, known, into),
             (InstKind::Op(opcode), Some(literals)) if holds(*opcode, &literals) => Vec::new(),
             (InstKind::Op(opcode), Some(literals)) if inst.results.len() == 1 => {
                 match eval(*opcode, &literals) {
@@ -64,11 +90,17 @@ impl Rewrite for Folder {
                             let failed = (check.clone(), literals[0].clone(), inst.origin);
                             self.failed.get_or_insert(failed);
                         }
-                        let cost = |(value, literal)| match self.produce_bytes.get(value) {
-                            Some(&cost) => cost,
-                            None => push_size(literal),
-                        };
-                        let computed = 1 + args.iter().zip(&literals).map(cost).sum::<usize>();
+                        let cost =
+                            |(at, (value, literal)): (usize, (&ValueId, &Literal))| match self
+                                .produce_bytes
+                                .get(value)
+                            {
+                                _ if self.used.contains(value) || args[..at].contains(value) => 1,
+                                Some(&cost) => cost,
+                                None => push_size(literal),
+                            };
+                        let operands = args.iter().zip(&literals).enumerate();
+                        let computed = 1 + operands.map(cost).sum::<usize>();
                         let results = match self.push_cost(&literal) <= computed {
                             true => {
                                 let constant = InstKind::Const(literal.clone());
@@ -106,9 +138,7 @@ impl Rewrite for Folder {
             _ => ir.copy(self, id, into),
         }
     }
-}
 
-impl Folder {
     fn push_cost(&self, literal: &Literal) -> usize {
         match self.pushed.contains(literal) {
             true => 1,
@@ -121,8 +151,24 @@ impl Folder {
         self.pushed.insert(literal.clone());
     }
 
-    /// An `if` copied with its arms, a result both arms yield as one constant being that constant.
-    fn fold_if(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId) -> Vec<ValueId> {
+    /// The arm an `if` on a constant or decided condition takes, or the `if` copied with its arms
+    /// and a result both arms yield as one value or constant being that one.
+    fn fold_if(
+        &mut self,
+        ir: &mut Rebuild,
+        id: InstId,
+        known: Option<Vec<Literal>>,
+        into: RegionId,
+    ) -> Vec<ValueId> {
+        let InstKind::If { then, otherwise } = ir.from.insts[id].kind else {
+            unreachable!("only an if is folded as one");
+        };
+        let inst = &ir.from.insts[id];
+        let decided = || self.conditions.holds(inst.region, inst.args[0]);
+        let constant = known.and_then(|literals| as_bool(&literals[0]));
+        if let Some(taken) = constant.or_else(decided) {
+            return ir.region(self, if taken { then } else { otherwise }, into);
+        }
         let mut results = ir.copy(self, id, into);
         let Some(Def::Result(copy, _)) = results.first().map(|&v| ir.to.values[v].def) else {
             return results;
@@ -130,8 +176,22 @@ impl Folder {
         let InstKind::If { then, otherwise } = ir.to.insts[copy].kind else {
             unreachable!("an if copies as an if");
         };
+        let condition = ir.from.insts[id].args[0];
+        if let Some(negated) = negated_boolean(ir.from, &self.booleans, condition) {
+            let negated = ir.values[&negated];
+            let inst = &mut ir.to.insts[copy];
+            inst.kind = InstKind::If {
+                then: otherwise,
+                otherwise: then,
+            };
+            inst.args[0] = negated;
+        }
         for (at, result) in results.iter_mut().enumerate() {
             let arms = [then, otherwise].map(|arm| ir.to.regions[arm].yields[at]);
+            if arms[0] == arms[1] {
+                *result = arms[0];
+                continue;
+            }
             let [Some(a), Some(b)] = arms.map(|value| self.constants.get(&value)) else {
                 continue;
             };
@@ -143,6 +203,59 @@ impl Folder {
                 self.constants.insert(*result, literal);
             }
         }
+        results
+    }
+
+    /// The operand an arithmetic identity leaves, or its zero. Only an operand that an opcode
+    /// computed is certain to be a minimal number: dropping the opcode that takes a witness item
+    /// would drop the check that the item is one.
+    fn identity(
+        &mut self,
+        ir: &mut Rebuild,
+        id: InstId,
+        args: &[ValueId],
+        into: RegionId,
+    ) -> Option<Vec<ValueId>> {
+        let InstKind::Op(opcode) = ir.from.insts[id].kind else {
+            return None;
+        };
+        let int = |value: &ValueId| match self.constants.get(value) {
+            Some(Literal::Int(number)) => number.parse::<i128>().ok(),
+            _ => None,
+        };
+        let computed = |value: ValueId| match ir.to.values[value].def {
+            Def::Result(inst, _) => match ir.to.insts[inst].kind {
+                InstKind::Op(opcode) => opcode.pushes_number(),
+                _ => false,
+            },
+            Def::Param(..) => false,
+        };
+        let (&a, &b) = (args.first()?, args.get(1)?);
+        let same = a == b && computed(a);
+        let left = match (opcode, int(&a), int(&b)) {
+            (Opcode::Equal, _, _) if a == b => return Some(self.constant(ir, id, into, 1)),
+            (Opcode::NumEqual, _, _) if same => return Some(self.constant(ir, id, into, 1)),
+            (Opcode::NumNotEqual, _, _) if same => return Some(self.constant(ir, id, into, 0)),
+            (Opcode::Add, _, Some(0)) | (Opcode::Sub, _, Some(0)) => Some(a),
+            (Opcode::Mul | Opcode::Div, _, Some(1)) => Some(a),
+            (Opcode::Add, Some(0), _) => Some(b),
+            (Opcode::Mul, Some(1), _) => Some(b),
+            (Opcode::Mul, _, Some(0)) if computed(a) => None,
+            (Opcode::Mul, Some(0), _) if computed(b) => None,
+            (Opcode::Sub, _, _) if same => None,
+            _ => return None,
+        };
+        match left {
+            Some(value) => computed(value).then(|| vec![value]),
+            None => Some(self.constant(ir, id, into, 0)),
+        }
+    }
+
+    fn constant(&mut self, ir: &mut Rebuild, id: InstId, into: RegionId, n: u8) -> Vec<ValueId> {
+        let literal = Literal::Int(n.to_string());
+        let results = ir.push(id, InstKind::Const(literal.clone()), Vec::new(), into);
+        self.record_push(results[0], &literal);
+        self.constants.insert(results[0], literal);
         results
     }
 
@@ -177,4 +290,19 @@ fn holds(opcode: Opcode, literals: &[Literal]) -> bool {
         _ => return false,
     };
     eval(compared, literals).and_then(|result| as_bool(&result)) == Some(true)
+}
+
+/// The operand of the `OP_NOT` that computes `condition`, if it is 0 or 1: `OP_IF` would fail on
+/// any other value, where `OP_NOT` turned it into one.
+fn negated_boolean(
+    function: &Function,
+    booleans: &Booleans,
+    condition: ValueId,
+) -> Option<ValueId> {
+    let Def::Result(def, 0) = function.values[condition].def else {
+        return None;
+    };
+    let inst = &function.insts[def];
+    let operand = *inst.args.first()?;
+    (inst.kind == InstKind::Op(Opcode::Not) && booleans.holds(operand)).then_some(operand)
 }

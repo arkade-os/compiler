@@ -227,21 +227,17 @@ impl<'a> Scheduler<'a> {
             let Some(inst) = last.map(|last| &self.function.insts[last]) else {
                 return Ok(false);
             };
-            let unverified = match inst.kind {
-                InstKind::Op(Opcode::Verify) => None,
-                InstKind::Op(Opcode::EqualVerify) => Some(Opcode::Equal),
-                InstKind::Op(Opcode::NumEqualVerify) => Some(Opcode::NumEqual),
-                InstKind::Op(Opcode::CheckSigVerify) => Some(Opcode::CheckSig),
-                _ => return Ok(false),
-            };
             let InstKind::Op(fused) = inst.kind else {
-                unreachable!("matched above");
+                return Ok(false);
             };
-            let args = self.cheaper_order(fused, &inst.args)?;
+            if fused != Opcode::Verify && fused.without_verify().is_none() {
+                return Ok(false);
+            }
+            let (fused, args) = self.cheaper_order(fused, &inst.args)?;
             out.push(Item::Loc(inst.origin));
             self.at = inst.origin;
             self.operands(&args, out)?;
-            if let Some(opcode) = unverified {
+            if let Some(opcode) = fused.without_verify() {
                 out.push(Item::Op(opcode));
             }
             out.push(Item::Loc(None));
@@ -312,14 +308,14 @@ impl<'a> Scheduler<'a> {
                 Ok(())
             }
             InstKind::Op(opcode) => {
-                let args = self.cheaper_order(*opcode, &inst.args)?;
-                if *opcode == Opcode::Size {
+                let (opcode, args) = self.cheaper_order(*opcode, &inst.args)?;
+                if opcode == Opcode::Size {
                     self.bring_for_size(args[0], out)?;
                 } else {
                     self.operands(&args, out)?;
                 }
                 out.extend(inst.asserts.map(Item::Assert));
-                out.push(Item::Op(*opcode));
+                out.push(Item::Op(opcode));
                 let operand = self.stack.len() - inst.args.len();
                 let kept = match opcode {
                     // `OP_SIZE` leaves its operand under the size.
@@ -432,11 +428,12 @@ pub(crate) fn size(block: &[Item]) -> usize {
             Item::Loc(_) | Item::Assert(_) => 0,
             Item::GroupInput { field } => size(&super::expand_group_input(*field)),
             Item::If { then, otherwise } => {
+                let then = size(then);
                 let otherwise = match otherwise.is_empty() {
                     true => 0,
-                    false => 1 + size(otherwise),
+                    false => usize::from(then > 0) + size(otherwise),
                 };
-                2 + size(then) + otherwise
+                2 + then + otherwise
             }
         })
         .sum()

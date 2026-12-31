@@ -464,7 +464,8 @@ fn arkade_script_for(
     let mut executions = most_executions(&ops, &mut 0);
     // Conditional opcodes execute even inside skipped branches.
     for (op, _) in &ops {
-        if let Op::Opcode(opcode @ (Opcode::If | Opcode::Else | Opcode::EndIf)) = op {
+        if let Op::Opcode(opcode @ (Opcode::If | Opcode::NotIf | Opcode::Else | Opcode::EndIf)) = op
+        {
             *executions.entry(*opcode).or_default() += 1;
         }
     }
