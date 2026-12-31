@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::middle::analysis::booleans::Booleans;
 use crate::middle::analysis::conditions::Conditions;
 use crate::middle::ir::rebuild::{Rebuild, Rewrite};
 use crate::middle::ir::{
@@ -42,6 +43,7 @@ struct Folder {
     /// The values some instruction takes, which another takes as a copy.
     used: HashSet<ValueId>,
     conditions: Conditions,
+    booleans: Booleans,
 }
 
 impl Rewrite for Folder {
@@ -61,6 +63,7 @@ impl Folder {
             pushed: HashSet::new(),
             used: HashSet::new(),
             conditions: Conditions::new(function),
+            booleans: Booleans::new(function),
         }
     }
 
@@ -173,6 +176,16 @@ impl Folder {
         let InstKind::If { then, otherwise } = ir.to.insts[copy].kind else {
             unreachable!("an if copies as an if");
         };
+        let condition = ir.from.insts[id].args[0];
+        if let Some(negated) = negated_boolean(ir.from, &self.booleans, condition) {
+            let negated = ir.values[&negated];
+            let inst = &mut ir.to.insts[copy];
+            inst.kind = InstKind::If {
+                then: otherwise,
+                otherwise: then,
+            };
+            inst.args[0] = negated;
+        }
         for (at, result) in results.iter_mut().enumerate() {
             let arms = [then, otherwise].map(|arm| ir.to.regions[arm].yields[at]);
             if arms[0] == arms[1] {
@@ -277,4 +290,19 @@ fn holds(opcode: Opcode, literals: &[Literal]) -> bool {
         _ => return false,
     };
     eval(compared, literals).and_then(|result| as_bool(&result)) == Some(true)
+}
+
+/// The operand of the `OP_NOT` that computes `condition`, if it is 0 or 1: `OP_IF` would fail on
+/// any other value, where `OP_NOT` turned it into one.
+fn negated_boolean(
+    function: &Function,
+    booleans: &Booleans,
+    condition: ValueId,
+) -> Option<ValueId> {
+    let Def::Result(def, 0) = function.values[condition].def else {
+        return None;
+    };
+    let inst = &function.insts[def];
+    let operand = *inst.args.first()?;
+    (inst.kind == InstKind::Op(Opcode::Not) && booleans.holds(operand)).then_some(operand)
 }

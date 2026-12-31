@@ -971,3 +971,24 @@ fn a_branch_on_a_boolean_ifs_swap_many_times_compiles() {
         "contract C() {{ function spend(int x, int y, int z) {{ bool p = x > 0; bool q = y > 0; {swaps}if (p) {{ }} require(q); }} }}"
     ));
 }
+
+#[test]
+fn a_branch_on_a_negated_boolean_branches_on_the_boolean() {
+    for (params, condition, kept) in [
+        ("int x", "!(x > 0)", "OP_GREATERTHAN"),
+        ("bytes x, bytes y", "x != y", "OP_EQUAL"),
+    ] {
+        let source = format!(
+            "contract C() {{ function spend({params}, int r) {{ int s = r; if ({condition}) {{ s = r * 3; }} else {{ s = r + 7; }} require(s > 9); }} }}"
+        );
+        let tokens = asm(&source);
+        assert!(
+            !tokens.iter().any(|token| token == "OP_NOT"),
+            "{condition}: {tokens:?}"
+        );
+        assert!(
+            tokens.iter().any(|token| token == kept),
+            "{condition}: {tokens:?}"
+        );
+    }
+}

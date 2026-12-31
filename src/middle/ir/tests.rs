@@ -771,6 +771,119 @@ fn the_evaluator_reads_items_as_the_vm_does() {
 }
 
 #[test]
+fn the_evaluator_hashes_items_as_the_vm_does() {
+    use crate::vm::eval::eval;
+    let int = |n: &str| Literal::Int(n.to_string());
+    let bytes = |b: &[u8]| Literal::Bytes(b.to_vec());
+    let hex = |h: &str| {
+        let digits = (0..h.len()).step_by(2);
+        bytes(
+            &digits
+                .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+                .collect::<Vec<_>>(),
+        )
+    };
+    let opcodes = [
+        Opcode::Sha256,
+        Opcode::Sha1,
+        Opcode::Ripemd160,
+        Opcode::Hash160,
+        Opcode::Hash256,
+    ];
+    // Digests from Go's crypto/sha256, crypto/sha1 and x/crypto/ripemd160, which the emulator runs.
+    for (item, digests) in [
+        (
+            int("0"),
+            [
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+                "9c1185a5c5e9fc54612808977ee8f548b2258d31",
+                "b472a266d0bd89c13706a4132ccfb16f7c3b9fcb",
+                "5df6e0e2761359d30a8275058e299fcc0381534545f55cf43e41983f5d4c9456",
+            ],
+        ),
+        (
+            int("-1"),
+            [
+                "591b7cc95037822dec5a4d593a2e2e8b19c07ddd2570e5699003d17f14c440a6",
+                "a3f294235fe5422005ae9bc3a0d1bffe12cfe353",
+                "ddb4083cdb9ead8075fa00a71a27e51134fd2249",
+                "19e672940307de32037c538ad37578ab38f2b83e",
+                "4877513190c15b1d16b9e26318a79023dde2ad894ec4fd08992770b3d204227b",
+            ],
+        ),
+        (
+            int("128"),
+            [
+                "8509b81230019d2ad970d970f791dfbdc8caf54f5c594fcd327cef9feed206c1",
+                "62439f3a4ecafdb281b9fcbfeda62bcb70d11b1e",
+                "8ea14c10473de83f7053b66fbd39a5afc5067df0",
+                "821d569ad5984389654a527446d57bf2edb0a7e8",
+                "a6b207438d0e162c8bbfc9837c0a74477d074a6bb7d0dec51d2acabc97f4175c",
+            ],
+        ),
+        (
+            int("-128"),
+            [
+                "af472cf2977dbfccc45851e12525627fc9ecc03f274f108a865b18a672f38ba6",
+                "df254daba2299f3ff2367e284efc53a3296d136b",
+                "f2873e89fd6fa1dbc5784acdad961e8b25419232",
+                "9aa24af0890b1ab03ebc17d7f63a1be550de8737",
+                "fe0d5647c866417e445b37abe5e7ec3d5cc90e1dc57e562a67ce6e4e69f2d3ba",
+            ],
+        ),
+        (
+            bytes(&[b'a'; 55]),
+            [
+                "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318",
+                "c1c8bbdc22796e28c0e15163d20899b65621d65a",
+                "0d8a8c9063a48576a7c97e9f95253a6e53ff6765",
+                "e23716d6140e7f616ed0784636820792fc66e0ba",
+                "566dbb7f0f129482d449b7a4b971b1302f13a1a5e1faee904a0a270b2b6f5a7d",
+            ],
+        ),
+        (
+            bytes(&[b'a'; 56]),
+            [
+                "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a",
+                "c2db330f6083854c99d4b5bfb6e8f29f201be699",
+                "e72334b46c83cc70bef979e15453706c95b888be",
+                "e1dcb0b473950f27c45e65c0cdbe2ce6e80f7794",
+                "122cf0fa8f81dae14842491eedeab26374370514f6c4413bcc32352ae586b39e",
+            ],
+        ),
+        (
+            bytes(&[b'a'; 64]),
+            [
+                "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb",
+                "0098ba824b5c16427bd7a1122a5a442a25ec644d",
+                "9dfb7d374ad924f3f88de96291c33e9abed53e32",
+                "57591c6b8f00df7d36a642cc94021dda9ccd43fc",
+                "64d28424725a6f219efb17d6f8e4036719bf9e1a8ec2388c22cfb5fc412d46bc",
+            ],
+        ),
+        (
+            bytes(&[b'a'; 119]),
+            [
+                "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb",
+                "ee971065aaa017e0632a8ca6c77bb3bf8b1dfc56",
+                "23e398ff2bac815aa1bbb57ca2a669c841872919",
+                "6c34b9e5f634dcdf42c6841102f786169b088b06",
+                "3ae6a2ecf88f87d2ba38220c7208d58559daf7aaef7aa800ec118eac805567c6",
+            ],
+        ),
+    ] {
+        for (opcode, digest) in opcodes.into_iter().zip(digests) {
+            assert_eq!(
+                eval(opcode, slice::from_ref(&item)),
+                Some(hex(digest)),
+                "{opcode:?} {item:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn constants_fold_and_a_branch_on_a_constant_keeps_its_arm() {
     let source = "contract C() { function spend(int n) {
         require(n > (3 - 3));
@@ -998,4 +1111,18 @@ fn dce_keeps_a_check_on_constants_and_drops_an_unused_opcode_on_them() {
     let optimized = parse(source).inline().fold().dce().print();
     assert_eq!(optimized.matches("OP_VERIFY").count(), 1, "{optimized}");
     assert_eq!(optimized.matches("OP_CAT").count(), 0, "{optimized}");
+}
+
+#[test]
+fn dce_drops_unused_logic_on_booleans_and_keeps_it_on_other_numbers() {
+    let mut f = Function::new("f", &[Ty::Bool, Ty::Bool, Ty::Int], Vec::new());
+    let (body, [p, q, n]) = (f.body, [f.params()[0], f.params()[1], f.params()[2]]);
+    op(&mut f, body, Opcode::BoolAnd, &[p, q]);
+    op(&mut f, body, Opcode::BoolOr, &[p, q]);
+    op(&mut f, body, Opcode::BoolOr, &[p, n]);
+    let mut module = Module::default();
+    module.functions.alloc(f);
+    let live = module.dce().print();
+    assert!(!live.contains("OP_BOOLAND"), "{live}");
+    assert_eq!(live.matches("OP_BOOLOR").count(), 1, "{live}");
 }
