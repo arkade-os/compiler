@@ -116,10 +116,15 @@ fn shortest_first(
     for strategy in strategies.filter(|s| s.slots == slots && (choice || !s.greedy)) {
         match facts.schedule(strategy, &size_after_peephole) {
             Err(error) if error == OVERFLOW || slots => continue,
-            block => blocks.push(spread_signature_checks(peephole::peephole(
-                block?,
-                rules::TABLES,
-            ))),
+            block => {
+                let block = block?;
+                let merged = peephole::merge_tails(block.clone());
+                let unmerged = (merged != block).then_some(block);
+                for block in [Some(merged), unmerged].into_iter().flatten() {
+                    let block = peephole::peephole(block, rules::TABLES);
+                    blocks.push(spread_signature_checks(block));
+                }
+            }
         }
     }
     blocks.sort_by_key(|block| stack_layout::size(block));
