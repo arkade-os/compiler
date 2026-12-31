@@ -44,6 +44,14 @@ fn run(asm: &[String], inputs: &[i64]) -> Option<Vec<i64>> {
                 stack.push(value);
             }
             "OP_DUP" => stack.push(*stack.last()?),
+            "OP_2DUP" => {
+                let pair = stack.get(stack.len().checked_sub(2)?..)?.to_vec();
+                stack.extend(pair);
+            }
+            "OP_SWAP" => {
+                let len = stack.len();
+                stack.swap(len.checked_sub(1)?, len.checked_sub(2)?);
+            }
             "OP_DROP" => drop(stack.pop()?),
             "OP_NIP" => drop(stack.remove(stack.len().checked_sub(2)?)),
             "OP_VERIFY" => (stack.pop()? != 0).then_some(())?,
@@ -899,5 +907,20 @@ fn else_if_compiles_as_the_nested_else_block() {
         let asm = |source: &str| common::arkade_asm(&compile(source).unwrap(), "spend");
         assert_eq!(asm(&chained), asm(&nested));
         assert_eq!(asm(&chained).matches(OP_IF).count(), 2, "{}", asm(&chained));
+    }
+}
+
+#[test]
+fn the_code_both_arms_of_an_if_end_on_runs_once_after_it() {
+    let source = "contract C() { function spend(int a, int b) { int r = 0; if (a > b) { r = a * 3; } else { r = b * 5; } require(r > 7); } }";
+    let output = arkade_compiler::compile(source).expect("compiles");
+    let script = common::group(&output, "spend")
+        .arkade
+        .clone()
+        .expect("spend");
+    let muls = script.asm.iter().filter(|token| *token == OP_MUL).count();
+    assert_eq!(muls, 1, "{:?}", script.asm);
+    for (a, b, holds) in [(3, 1, 1), (2, 1, 0), (1, 2, 1), (-1, 1, 0)] {
+        assert_eq!(run(&script.asm, &[a, b]), Some(vec![holds]), "{a} {b}");
     }
 }
