@@ -849,9 +849,14 @@ fn a_require_that_fails_on_every_spend_is_rejected() {
         "int a = 2; int b = a + 1; require(b == 4);",
         "require(three() == 4);",
         "if (K == 3) { require(x > 0); require(K == 4); }",
+        "require(sha256(0x01) == sha256(0x02));",
+        "require(hash160(0x01) == ripemd160(0x01));",
+        "require(sha256(0x01) != sha256(0x01));",
     ] {
-        let error = compile(&source(body)).expect_err(body).to_string();
-        assert!(error.contains("require always fails"), "{body}: {error}");
+        for compile in [compile, compile_unoptimized] {
+            let error = compile(&source(body)).expect_err(body).to_string();
+            assert!(error.contains("require always fails"), "{body}: {error}");
+        }
     }
     for body in [
         "require(1 < 2);",
