@@ -2,6 +2,7 @@
 
 use std::{error, fmt};
 
+use crate::diagnostics::codes::ErrorCode;
 use crate::diagnostics::{Diagnostic, Located};
 use crate::front;
 use crate::front::rules::ValidationError;
@@ -119,6 +120,16 @@ impl fmt::Display for InternalError {
     }
 }
 
+impl CompileErrorKind {
+    fn code(&self) -> Option<ErrorCode> {
+        match self {
+            CompileErrorKind::RequireAlwaysFails => Some(ErrorCode::RequireAlwaysFails),
+            CompileErrorKind::Operand(_) => Some(ErrorCode::OperandDomain),
+            _ => None,
+        }
+    }
+}
+
 impl error::Error for CompileErrorKind {}
 
 impl error::Error for InternalError {}
@@ -132,10 +143,10 @@ impl CompileError {
 
     pub(crate) fn diagnostic(&self, file: &str) -> Diagnostic {
         Diagnostic::error(self.file.as_deref().unwrap_or(file), self.to_string())
-            .with_code(if self.is_internal() {
-                "internal"
-            } else {
-                "emission"
+            .with_code(match self.kind.code() {
+                Some(code) => code.id(),
+                None if self.is_internal() => "internal",
+                None => "emission",
             })
             .with_span(self.span)
     }
