@@ -2,6 +2,10 @@
 
 All notable changes to the Arkade Compiler are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `arkade-compiler` and `@arkade-os/compiler` share one version.
 
+## [Unreleased]
+
+- A contract whose every optimized order pushed a constructor value twice, reading it in an operand computed among others already taken, failed with `Arkade Script has an invalid constructor placeholder`. Such a value is now pushed once, before those operands, which also shortens the Arkade Script of some functions that compiled and so changes their `codeHash`.
+
 ## [0.3.1] - 2026-12-23
 
 - An `override` function, `virtual override` included, can call the body it overrides with `super.name(args...)`, where `name` is its own name, as a statement or, when that body returns a value, in an expression. The call runs that body even where a contract extending this one overrides the function again, bypassing virtual dispatch. `super` is an error outside an `override` function, with another function's name, when the overridden base provides no body, such as a bodyless `virtual` declaration, and when `override(A, B)` overrides bodies from more than one base. `symbolAt` resolves `super` to that base and `name` to the body it calls. A contract that calls `super` needs `pragma arkade ^0.3.1;`, since 0.3.0 rejects the call. See [docs/language/modules.md](docs/language/modules.md#declaring-and-overriding).

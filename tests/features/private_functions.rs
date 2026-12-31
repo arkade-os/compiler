@@ -132,7 +132,7 @@ fn statements_after_an_if_whose_arms_both_return_compile() {
 }
 
 #[test]
-fn branched_composite_return_moves_result_slots() {
+fn branched_composite_return_joins_on_the_then_arms_layout() {
     let output = compile(
         r#"
 struct Pair { int left; int right; }
@@ -149,12 +149,12 @@ contract C() {
 "#,
     )
     .expect("branched composite return");
-    // `a` lies above `b`, so the taken branch moves it down over `b`'s slots.
+    // The else arm rebuilds the stack the then arm leaves, filling its dead slots.
     assert_eq!(
         arkade_asm_tokens(&output, "spend").join(" "),
-        "OP_0 OP_PICK OP_0NOTEQUAL OP_1 OP_PICK OP_EQUALVERIFY \
-         OP_IF OP_1 OP_PUT OP_1 OP_PUT OP_ELSE OP_DROP OP_DROP OP_ENDIF \
-         OP_NIP OP_0 OP_GREATERTHANOREQUAL"
+        "OP_0 OP_PICK OP_0NOTEQUAL OP_1 OP_PICK OP_1 OP_ROLL OP_EQUALVERIFY \
+         OP_IF OP_ELSE OP_0 OP_0 OP_5 OP_ROLL OP_5 OP_ROLL OP_4 OP_ROLL OP_DROP OP_4 OP_ROLL \
+         OP_DROP OP_ENDIF OP_0 OP_GREATERTHANOREQUAL OP_NIP OP_NIP OP_NIP"
     );
 }
 

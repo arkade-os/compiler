@@ -14,12 +14,17 @@ impl Scheduler<'_> {
         let mut gathered = (self.clone(), Block::new());
         gathered.0.gather(id, &mut gathered.1)?;
         let mut placed = (self.clone(), Block::new());
-        let cost = |block: &Block| (self.cost)(block);
-        if placed.0.in_place(id, &mut placed.1).is_ok() && cost(&placed.1) <= cost(&gathered.1) {
-            gathered = placed;
-        }
-        *self = gathered.0;
-        out.extend(gathered.1);
+        let placed = placed
+            .0
+            .in_place(id, &mut placed.1)
+            .is_ok()
+            .then_some(placed);
+        let ways = placed.into_iter().chain([gathered]);
+        let (scheduler, block) = (self.choice)
+            .pick(ways, |cost, (_, block)| cost(block))
+            .expect("gathering applies");
+        *self = scheduler;
+        out.extend(block);
         Ok(())
     }
 
@@ -81,16 +86,16 @@ impl Scheduler<'_> {
                 &mut gathered.1,
             )?;
             let mut placed = (self.clone(), Block::new());
-            let cost = |block: &Block| (self.cost)(block);
             let lies =
                 placed
                     .0
                     .column(*index, &column, inst.results[at], last, true, &mut placed.1);
-            if lies.is_ok() && cost(&placed.1) <= cost(&gathered.1) {
-                gathered = placed;
-            }
-            *self = gathered.0;
-            out.extend(gathered.1);
+            let ways = lies.is_ok().then_some(placed).into_iter().chain([gathered]);
+            let (scheduler, block) = (self.choice)
+                .pick(ways, |cost, (_, block)| cost(block))
+                .expect("gathering applies");
+            *self = scheduler;
+            out.extend(block);
         }
         Ok(())
     }
@@ -300,6 +305,14 @@ impl Scheduler<'_> {
     /// Puts `args` on top in order. A large constant used again later is pushed first, so its
     /// copies come from below the operands.
     pub(super) fn operands(&mut self, args: &[ValueId], out: &mut Block) -> Result {
+        if self.protected == 0 {
+            let mut kept = Vec::new();
+            self.nested_constructors(args, false, &mut kept);
+            for (value, name) in kept {
+                out.push(Item::Push(Push::Constructor(name)));
+                self.stack.push(Slot::Value(value));
+            }
+        }
         for (at, &arg) in args.iter().enumerate() {
             // Kept past these operands, cheapest check first: each use here is not.
             let kept = |taken: usize| self.left(arg) > taken;
@@ -339,6 +352,35 @@ impl Scheduler<'_> {
         Ok(())
     }
 
+    /// The constructor values read again later that the operands nested under `args` read: among
+    /// operands already taken no copy of one can be kept, so each is pushed before the operands
+    /// are taken.
+    fn nested_constructors(
+        &self,
+        args: &[ValueId],
+        nested: bool,
+        kept: &mut Vec<(ValueId, String)>,
+    ) {
+        for &arg in args {
+            let Def::Result(def, _) = self.function.values[arg].def else {
+                continue;
+            };
+            match &self.function.insts[def].kind {
+                InstKind::Constructor(name) => {
+                    let absent = self.depth(arg, self.stack.len()).is_none();
+                    let new = !kept.iter().any(|&(value, _)| value == arg);
+                    if nested && self.left(arg) > 1 && absent && new {
+                        kept.push((arg, name.clone()));
+                    }
+                }
+                _ if self.nested(def) => {
+                    self.nested_constructors(&self.function.insts[def].args, true, kept)
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// `args`, or for a commutative `opcode` the reverse if bringing it to the top is cheaper.
     pub(super) fn cheaper_order(
         &mut self,
@@ -348,16 +390,18 @@ impl Scheduler<'_> {
         if !opcode.is_commutative() || self.estimating {
             return Ok(args.to_vec());
         }
-        let reversed: Vec<ValueId> = args.iter().rev().copied().collect();
-        Ok(match self.estimate(&reversed)? < self.estimate(args)? {
-            true => reversed,
-            false => args.to_vec(),
-        })
+        let orders = [args.to_vec(), args.iter().rev().copied().collect()];
+        let trials = [self.estimate(&orders[0])?, self.estimate(&orders[1])?];
+        let ways = orders.into_iter().zip(trials);
+        let (order, _) = (self.choice)
+            .pick(ways, |cost, (_, block)| cost(block))
+            .expect("two orders");
+        Ok(order)
     }
 
-    /// The bytes that put `args` on top take, leaving the scheduler as it was. Undoing the
-    /// trial rather than running it on a clone keeps a long chain of operands linear.
-    pub(super) fn estimate(&mut self, args: &[ValueId]) -> Result<usize> {
+    /// What puts `args` on top, leaving the scheduler as it was. Undoing the trial rather than
+    /// running it on a clone keeps a long chain of operands linear.
+    pub(super) fn estimate(&mut self, args: &[ValueId]) -> Result<Block> {
         let (stack, protected) = (self.stack.clone(), self.protected);
         self.estimating = true;
         let mut block = Block::new();
@@ -369,7 +413,7 @@ impl Scheduler<'_> {
         // Restored into its own buffer, which keeps the room it grew.
         self.stack.clone_from(&stack);
         self.protected = protected;
-        fetched.map(|()| (self.cost)(&block))
+        fetched.map(|()| block)
     }
 
     /// Takes one use of `value`, returning the uses left.

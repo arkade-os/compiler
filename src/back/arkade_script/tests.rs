@@ -1,6 +1,6 @@
-use super::{cheapest, compile, rules, size_after_peephole};
+use super::{cheapest, compile, rules, size_after_peephole, CHEAPEST};
 use crate::back::stack_machine::assembly::{print, tokens_and_runs};
-use crate::back::stack_machine::stack_layout::{schedule, size, strategies, Strategy};
+use crate::back::stack_machine::stack_layout::{schedule, size, strategies, Choice, Strategy};
 use crate::back::stack_machine::validation::{checked_peak, trace_script, validate, Term, Terms};
 use crate::back::stack_machine::{peephole::peephole, stack_layout, Block, Item, Push};
 use crate::front::program::{Program, SourceFile};
@@ -38,7 +38,7 @@ fn spend(module: &Module) -> &Function {
 fn fixed_order(function: &Function) -> Block {
     let fixed = strategies(false).filter(|strategy| !strategy.greedy);
     let blocks = fixed.map(|strategy| {
-        let block = schedule(function, strategy, &size_after_peephole).expect("schedules");
+        let block = schedule(function, strategy, CHEAPEST).expect("schedules");
         peephole(block, rules::TABLES)
     });
     blocks
@@ -292,7 +292,8 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
                         super::rules::TABLES,
                     ))
                 };
-                let costs = strategies(false).map(|strategy| schedule(function, strategy, &cost));
+                let costs = strategies(false)
+                    .map(|strategy| schedule(function, strategy, Choice::Cheapest(&cost)));
                 let costs = costs.map(|block| cost(&block.expect("an order fails")));
                 assert_eq!(cost(&script), costs.min().unwrap());
                 scheduled += 1;
@@ -313,7 +314,7 @@ fn source_order_wins_where_dfs_moves_a_read_before_another() {
             dfs,
             ..Strategy::default()
         };
-        size_after_peephole(&schedule(spend(&module), strategy, &size_after_peephole).unwrap())
+        size_after_peephole(&schedule(spend(&module), strategy, CHEAPEST).unwrap())
     };
     assert!(size(false) < size(true), "{} {}", size(false), size(true));
 }
@@ -687,7 +688,7 @@ fn an_if_on_a_constant_runs_only_the_arm_it_takes() {
 }
 
 #[test]
-fn an_arm_writes_variables_updated_in_it_in_place() {
+fn variables_updated_in_one_arm_join_on_the_stack_when_that_is_shorter() {
     let source = "contract C() { function spend(int a, int b, int c, int d) {
         int r = a; int s = b;
         if (c < d) { r = a * 3; s = b + d; }
@@ -698,9 +699,42 @@ fn an_arm_writes_variables_updated_in_it_in_place() {
         .unwrap()
         .block;
     let expected =
-        "OP_2OVER OP_SWAP OP_LESSTHAN OP_IF OP_DUP OP_3 OP_MUL OP_2 OP_PICK OP_5 OP_PICK OP_ADD \
-        OP_2 OP_PUT OP_NIP OP_ENDIF OP_SWAP OP_GREATERTHAN OP_VERIFY OP_0 OP_GREATERTHAN OP_NIP";
+        "OP_2 OP_PICK OP_0 OP_GREATERTHAN OP_VERIFY OP_ROT OP_3 OP_PICK OP_LESSTHAN OP_IF \
+        OP_3 OP_MUL OP_SWAP OP_ROT OP_ADD OP_ELSE OP_1 OP_PUT OP_ENDIF OP_GREATERTHAN";
     assert_eq!(print(&script), expected);
+}
+
+#[test]
+fn a_variable_updated_in_one_arm_is_written_in_place_when_that_is_shorter() {
+    let source = "contract C() { function spend(int x, int y, int z, int a, int b) {
+        int g = x * y; int a = x - g; int next = 1;
+        if (a != 0) { require(tx.outputs[next].value == a); next = next + 1; }
+        if (g != 0) { require(tx.outputs[next].value == g); next = next + 1; }
+        require(tx.numOutputs == next);
+    } }";
+    let module = module(source);
+    let script = compile(spend(&module), CompileOptions::default())
+        .unwrap()
+        .block;
+    let expected = "OP_DUP OP_ROT OP_MUL OP_SWAP OP_OVER OP_SUB OP_DUP OP_0 OP_NUMNOTEQUAL OP_IF \
+        OP_1 OP_INSPECTOUTPUTVALUE OP_NUMEQUALVERIFY OP_2 OP_ELSE OP_1 OP_NIP OP_ENDIF OP_OVER \
+        OP_0 OP_NUMNOTEQUAL OP_IF OP_DUP OP_INSPECTOUTPUTVALUE OP_ROT OP_NUMEQUALVERIFY OP_DUP \
+        OP_1ADD OP_ENDIF OP_INSPECTNUMOUTPUTS OP_NUMEQUALVERIFY OP_2DROP OP_2DROP OP_1";
+    assert_eq!(print(&script), expected);
+}
+
+#[test]
+fn deeply_nested_ifs_updating_a_variable_compile() {
+    let ifs: String = (0..40)
+        .map(|k| format!("if (a > {k}) {{ r = r + b; "))
+        .collect();
+    let source = format!(
+        "contract C() {{ function spend(int a, int b, int c) {{ int r = c; {ifs}{} \
+         require(r > a); require(b > 0); }} }}",
+        "}".repeat(40)
+    );
+    let module = module(&source);
+    assert!(compile(spend(&module), CompileOptions::default()).is_ok());
 }
 
 #[test]
@@ -709,17 +743,16 @@ fn an_unused_result_is_dropped_in_an_arm_that_took_from_its_stack() {
         if (c > 0) { require(a == b); require(tx.inputs[0].outpoint.txid == x); }
     } }";
     let module = module(source);
-    for bits in 0..16 {
+    for bits in 0..8 {
         let strategy = Strategy {
             dfs: bits & 1 != 0,
             nested: bits & 2 != 0,
-            hold_dying: bits & 4 != 0,
-            repush: bits & 8 != 0,
+            repush: bits & 4 != 0,
             greedy: false,
             slots: true,
             verify_last: false,
         };
-        let block = schedule(spend(&module), strategy, &size_after_peephole).expect("schedules");
+        let block = schedule(spend(&module), strategy, CHEAPEST).expect("schedules");
         validate(spend(&module), &block).expect("validates");
     }
 }
@@ -739,9 +772,9 @@ fn the_arms_of_an_if_meet_with_each_variable_in_its_slot() {
     let expected = "OP_DUP OP_1ADD OP_OVER OP_2 OP_ADD OP_2 OP_PICK OP_3 OP_ADD OP_3 OP_PICK OP_0 \
         OP_GREATERTHAN OP_IF OP_OVER OP_5 OP_PICK OP_ADD OP_DUP OP_2 OP_MUL OP_2 OP_PUT OP_2 OP_PUT \
         OP_ELSE OP_2 OP_PICK OP_5 OP_PICK OP_SUB OP_NIP OP_ENDIF OP_3 OP_ROLL OP_1 OP_GREATERTHAN \
-        OP_IF OP_DUP OP_4 OP_PICK OP_ADD OP_DUP OP_2 OP_MUL OP_1 OP_PUT OP_1 OP_PUT OP_ELSE OP_OVER \
-        OP_4 OP_PICK OP_SUB OP_2 OP_PUT OP_ENDIF OP_ROT OP_1 OP_NUMNOTEQUAL OP_VERIFY OP_SWAP OP_2 \
-        OP_NUMNOTEQUAL OP_VERIFY OP_3 OP_NUMNOTEQUAL OP_NIP";
+        OP_IF OP_3 OP_ROLL OP_ADD OP_DUP OP_2 OP_MUL OP_ROT OP_DROP OP_ELSE OP_OVER OP_4 OP_ROLL \
+        OP_SUB OP_2 OP_PUT OP_ENDIF OP_ROT OP_1 OP_NUMNOTEQUAL OP_VERIFY OP_SWAP OP_2 \
+        OP_NUMNOTEQUAL OP_VERIFY OP_3 OP_NUMNOTEQUAL";
     assert_eq!(print(&script), expected);
 }
 
@@ -1032,7 +1065,7 @@ fn an_opcode_maps_to_its_statement_after_an_operand_computed_for_it() {
     let module = module(source);
     let require = source.find("require").unwrap();
     for strategy in strategies(false) {
-        let block = schedule(spend(&module), strategy, &size_after_peephole).unwrap();
+        let block = schedule(spend(&module), strategy, CHEAPEST).unwrap();
         let (tokens, runs) = tokens_and_runs(&peephole(block, rules::TABLES));
         let at = tokens.iter().position(|token| token == "OP_LESSTHAN");
         let run = runs
@@ -1048,6 +1081,22 @@ fn an_opcode_maps_to_its_statement_after_an_operand_computed_for_it() {
 }
 
 #[test]
+fn a_constructor_value_read_twice_in_nested_operands_is_pushed_once() {
+    let module = module(
+        "contract C(int factor) { function spend(int median) {
+            require(median * (1000 - factor) < median * (1000 + factor));
+        } }",
+    );
+    for strategy in strategies(false) {
+        let block = schedule(spend(&module), strategy, CHEAPEST).unwrap();
+        let (tokens, _) = tokens_and_runs(&peephole(block, rules::TABLES));
+        let pushes = tokens.iter().filter(|token| *token == "<factor>").count();
+        let nested = strategy.nested;
+        assert_eq!(pushes, 1, "nested {nested}: {tokens:?}");
+    }
+}
+
+#[test]
 fn the_size_of_a_value_computed_once_schedules_in_every_order() {
     let module = module(
         "contract C() { function spend(bytes d, int n) {
@@ -1056,7 +1105,7 @@ fn the_size_of_a_value_computed_once_schedules_in_every_order() {
         } }",
     );
     for strategy in strategies(false) {
-        let script = schedule(spend(&module), strategy, &size_after_peephole).expect("schedules");
+        let script = schedule(spend(&module), strategy, CHEAPEST).expect("schedules");
         assert_eq!(validate(spend(&module), &script), Ok(()));
     }
 }
@@ -1279,7 +1328,7 @@ fn a_select_validates_when_a_tighter_check_on_its_index_runs_first() {
     } }";
     let module = module(source);
     for strategy in strategies(false) {
-        let block = schedule(spend(&module), strategy, &size_after_peephole).expect("schedules");
+        let block = schedule(spend(&module), strategy, CHEAPEST).expect("schedules");
         assert_eq!(
             validate(spend(&module), &block),
             Ok(()),
@@ -1333,7 +1382,7 @@ fn a_struct_at_a_runtime_index_validates_in_every_order_wherever_its_rows_lie() 
         } }";
     let module = module(source);
     for strategy in strategies(false) {
-        let block = schedule(spend(&module), strategy, &size_after_peephole).expect("schedules");
+        let block = schedule(spend(&module), strategy, CHEAPEST).expect("schedules");
         assert_eq!(
             validate(spend(&module), &block),
             Ok(()),
@@ -1386,7 +1435,7 @@ fn sequential_ifs_keep_the_stack_bounded_in_every_order() {
         format!("contract C() {{ function spend(int x) {{ int y = 0; {ifs}require(y > 0); }} }}");
     let module = module(&source);
     for strategy in strategies(false) {
-        let script = schedule(spend(&module), strategy, &size_after_peephole).expect("schedules");
+        let script = schedule(spend(&module), strategy, CHEAPEST).expect("schedules");
         let peak = checked_peak(spend(&module), &script).expect("validates");
         assert!(peak < 16, "{peak}");
     }
