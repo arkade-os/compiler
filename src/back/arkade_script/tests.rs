@@ -6,6 +6,7 @@ use crate::back::stack_machine::{
     peephole::{merge_tails, peephole},
     stack_layout, Block, Item, Push,
 };
+use crate::diagnostics::Span;
 use crate::front::program::{Program, SourceFile};
 use crate::front::syntax::parser;
 use crate::middle::ir::{Function, InstKind, Module};
@@ -1524,7 +1525,7 @@ fn arms_that_end_on_different_checks_keep_them() {
     let check = |start| {
         Item::Assert((
             file,
-            crate::diagnostics::Span {
+            Span {
                 start,
                 end: start + 1,
             },
