@@ -23,8 +23,31 @@ pub(crate) use ordering::{slots_apply, strategies, Strategy};
 
 pub(super) type Result<T = ()> = result::Result<T, String>;
 
-/// What a schedule costs; the scheduler keeps the cheapest.
+/// What a schedule costs.
 pub(crate) type SizeFn<'a> = &'a dyn Fn(&[Item]) -> usize;
+
+/// How the scheduler takes one of the ways to do one thing, which it lists most preferred first.
+#[derive(Clone, Copy)]
+pub(crate) enum Choice<'a> {
+    /// The first way that applies, so the script follows the source without weighing.
+    First,
+    /// The way that costs least, the earliest of those that tie.
+    Cheapest(SizeFn<'a>),
+}
+
+impl Choice<'_> {
+    fn pick<T>(
+        self,
+        ways: impl IntoIterator<Item = T>,
+        measure: impl Fn(SizeFn, &T) -> usize,
+    ) -> Option<T> {
+        let mut ways = ways.into_iter();
+        match self {
+            Choice::First => ways.next(),
+            Choice::Cheapest(cost) => ways.min_by_key(|way| measure(cost, way)),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Slot {
@@ -33,8 +56,8 @@ pub(super) enum Slot {
 }
 
 /// Schedules `function` in `strategy`; [`Facts::schedule`] schedules one in several.
-pub(crate) fn schedule(function: &Function, strategy: Strategy, cost: SizeFn) -> Result<Block> {
-    Facts::new(function).schedule(strategy, cost)
+pub(crate) fn schedule(function: &Function, strategy: Strategy, choice: Choice) -> Result<Block> {
+    Facts::new(function).schedule(strategy, choice)
 }
 
 /// What scheduling a function looks up, worked out once for every strategy rather than at each
@@ -127,7 +150,7 @@ impl<'a> Facts<'a> {
     }
 
     /// Schedules the function in `strategy`.
-    pub(crate) fn schedule(&self, strategy: Strategy, cost: SizeFn) -> Result<Block> {
+    pub(crate) fn schedule(&self, strategy: Strategy, choice: Choice) -> Result<Block> {
         let function = self.function;
         let params = function
             .params()
@@ -151,7 +174,7 @@ impl<'a> Facts<'a> {
             slots: strategy.slots,
             floor: 0,
             at: None,
-            cost,
+            choice,
         };
         let mut out = Block::new();
         let insts = match strategy.greedy {
@@ -175,7 +198,7 @@ impl<'a> Facts<'a> {
                 endings.push(block);
             }
         }
-        let ending = endings.into_iter().min_by_key(|block| cost(block));
+        let ending = choice.pick(endings, |cost, block| cost(block));
         out.extend(ending.expect("the ending that verifies always applies"));
         Ok(out)
     }
@@ -211,7 +234,7 @@ pub(super) struct Scheduler<'a> {
     /// The statement of the instruction taking its operands, marked again after one computed
     /// for it.
     at: Origin,
-    cost: SizeFn<'a>,
+    choice: Choice<'a>,
 }
 
 impl<'a> Scheduler<'a> {

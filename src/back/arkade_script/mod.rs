@@ -7,6 +7,7 @@ mod tests;
 
 use std::sync::LazyLock;
 
+use crate::back::stack_machine::stack_layout::{Choice, Strategy};
 use crate::back::stack_machine::{peephole, stack_layout, validation};
 use crate::back::stack_machine::{Block, Item, OVERFLOW};
 use crate::middle::ir::Function;
@@ -25,6 +26,9 @@ pub(crate) fn size_after_peephole(block: &[Item]) -> usize {
     peephole::size_after(block, &RULES)
 }
 
+/// The choice of the optimized orders: whatever is shortest after peephole.
+pub(crate) const CHEAPEST: Choice = Choice::Cheapest(&size_after_peephole);
+
 /// The Arkade Script for `function`, checked against it: the shortest order after peephole, or
 /// without `optimize` the one order that follows the source.
 pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Script, String> {
@@ -33,11 +37,7 @@ pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Sc
             Err(error) if error == OVERFLOW => cheapest(function, true),
             block => block,
         }?,
-        false => stack_layout::schedule(
-            function,
-            stack_layout::Strategy::UNOPTIMIZED,
-            &size_after_peephole,
-        )?,
+        false => stack_layout::schedule(function, Strategy::UNOPTIMIZED, Choice::First)?,
     };
     let peak = validation::checked_peak(function, &block)?;
     if options.optimize && peak > MAX_STACK_ITEMS {
@@ -59,8 +59,7 @@ pub(crate) fn compile(function: &Function, options: CompileOptions) -> Result<Sc
 /// A test's Arkade Script, checked against `function`: the order that follows the source, each
 /// `require` with its own `OP_VERIFY` and `OP_1` at the end.
 pub(crate) fn compile_test(function: &Function) -> Result<Script, String> {
-    let block =
-        stack_layout::schedule(function, stack_layout::Strategy::TEST, &size_after_peephole)?;
+    let block = stack_layout::schedule(function, Strategy::TEST, Choice::First)?;
     let peak = validation::checked_peak(function, &block)?;
     Ok(Script { block, peak })
 }
@@ -114,7 +113,7 @@ fn shortest_first(
     let strategies = stack_layout::strategies(repush);
     let mut blocks = Vec::new();
     for strategy in strategies.filter(|s| s.slots == slots && (choice || !s.greedy)) {
-        match facts.schedule(strategy, &size_after_peephole) {
+        match facts.schedule(strategy, CHEAPEST) {
             Err(error) if error == OVERFLOW || slots => continue,
             block => {
                 let block = block?;
