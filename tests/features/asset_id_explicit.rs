@@ -476,7 +476,7 @@ fn control_is_compares_a_computed_asset_id_evaluated_once() {
     );
     assert_eq!(asm.matches("OP_INSPECTINASSETAT").count(), 1, "{asm}");
     assert!(
-        asm.contains("OP_INSPECTASSETGROUPCTRL OP_DROP OP_0 OP_1 OP_INSPECTINASSETAT OP_DROP OP_2 OP_ROLL OP_NUMEQUAL OP_2 OP_ROLL OP_2 OP_ROLL OP_EQUAL"),
+        asm.contains("OP_INSPECTASSETGROUPCTRL OP_DROP OP_0 OP_1 OP_INSPECTINASSETAT OP_DROP OP_2 OP_ROLL OP_1 OP_ROLL OP_NUMEQUAL OP_2 OP_ROLL OP_2 OP_ROLL OP_EQUAL"),
         "{asm}"
     );
 }
