@@ -1,7 +1,7 @@
 use crate::common;
 use crate::common::compile_unoptimized as compile;
 use arkade_compiler::vm::{
-    OP_0, OP_1, OP_BOOLAND, OP_CHECKSIG, OP_CHECKSIGFROMSTACK, OP_EQUAL, OP_EQUALVERIFY,
+    OP_0, OP_1, OP_2, OP_BOOLAND, OP_CHECKSIG, OP_CHECKSIGFROMSTACK, OP_EQUAL, OP_EQUALVERIFY,
     OP_GREATERTHAN, OP_GREATERTHANOREQUAL, OP_IF, OP_LESSTHAN, OP_LESSTHANOREQUAL, OP_NOT,
     OP_NUMEQUAL, OP_NUMEQUALVERIFY, OP_NUMNOTEQUAL, OP_PICK, OP_PUSHCURRENTINPUTINDEX, OP_ROLL,
     OP_VERIFY,
@@ -837,5 +837,16 @@ fn two_compared_literals_need_a_declared_type() {
         error.contains("is not defined between 'Point'")
             && !error.contains("cannot determine the type"),
         "{error}"
+    );
+}
+
+#[test]
+fn unoptimized_takes_a_commutative_opcodes_operands_in_source_order() {
+    let asm = compile_asm(
+        "contract Compare() { function compare(pubkey left, pubkey right) { require(left == right); require(left != right); } }",
+    );
+    assert!(
+        contains_tokens(&asm, &[OP_0, OP_PICK, OP_2, OP_PICK, OP_EQUAL]),
+        "{asm:?}"
     );
 }
