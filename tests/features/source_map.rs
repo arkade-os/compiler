@@ -122,6 +122,29 @@ fn every_statement_maps_its_tokens_and_requires_carry_their_messages() {
 }
 
 #[test]
+fn a_check_both_arms_end_on_runs_once_and_keeps_its_message() {
+    let source = "contract C() {
+    function spend(int a, int b) {
+        if (a > b) { pay(a + 1); } else { pay(b + 1); }
+    }
+    private function pay(int x) { require(tx.outputs[0].value == x, \"paid\"); }
+}";
+    let files = BTreeMap::from([("main.ark".to_string(), source.to_string())]);
+    let output = compile_sources_with_options("main.ark", &files, common::options(true)).unwrap();
+    let script = output.functions[0].arkade.as_ref().unwrap();
+    let checks = script.asm.iter().filter(|op| *op == "OP_NUMEQUALVERIFY");
+    assert_eq!(checks.count(), 1, "{:?}", script.asm);
+    let lines = lines(source, &output);
+    assert!(
+        lines
+            .iter()
+            .any(|(_, tokens, message)| tokens.contains("OP_NUMEQUALVERIFY")
+                && message.as_deref() == Some("paid")),
+        "{lines:?}"
+    );
+}
+
+#[test]
 fn rewritten_instructions_keep_their_statement() {
     let output = compiled(true);
     let lines = lines(MAIN, &output);

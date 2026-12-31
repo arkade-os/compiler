@@ -2,7 +2,11 @@ use super::{cheapest, compile, rules, size_after_peephole, CHEAPEST};
 use crate::back::stack_machine::assembly::{print, tokens_and_runs};
 use crate::back::stack_machine::stack_layout::{schedule, size, strategies, Choice, Strategy};
 use crate::back::stack_machine::validation::{checked_peak, trace_script, validate, Term, Terms};
-use crate::back::stack_machine::{peephole::peephole, stack_layout, Block, Item, Push};
+use crate::back::stack_machine::{
+    peephole::{merge_tails, peephole},
+    stack_layout, Block, Item, Push,
+};
+use crate::diagnostics::Span;
 use crate::front::program::{Program, SourceFile};
 use crate::front::syntax::parser;
 use crate::middle::ir::{Function, InstKind, Module};
@@ -287,15 +291,17 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
                 let without = super::peephole::peephole(unmarked(&script), super::rules::TABLES);
                 assert_eq!(unmarked(&optimized), without, "{}", function.name);
                 let cost = |script: &[Item]| {
-                    size(&super::peephole::peephole(
-                        script.to_vec(),
-                        super::rules::TABLES,
-                    ))
+                    let merged = super::peephole::merge_tails(script.to_vec());
+                    [merged, script.to_vec()]
+                        .map(|block| size(&super::peephole::peephole(block, super::rules::TABLES)))
+                        .into_iter()
+                        .min()
+                        .unwrap()
                 };
                 let costs = strategies(false)
                     .map(|strategy| schedule(function, strategy, Choice::Cheapest(&cost)));
                 let costs = costs.map(|block| cost(&block.expect("an order fails")));
-                assert_eq!(cost(&script), costs.min().unwrap());
+                assert_eq!(size(&script), costs.min().unwrap());
                 scheduled += 1;
             }
         }
@@ -451,7 +457,7 @@ fn a_block_is_priced_at_the_bytes_its_peephole_leaves() {
     let mut state = 0x2545_f491_4f6c_dd1d;
     for _ in 0..20_000 {
         let block = block(&mut state, 0);
-        let peepholed = peephole(block.clone(), rules::TABLES);
+        let peepholed = peephole(merge_tails(block.clone()), rules::TABLES);
         assert_eq!(size_after_peephole(&block), size(&peepholed), "{block:?}");
     }
 }
@@ -699,8 +705,8 @@ fn variables_updated_in_one_arm_join_on_the_stack_when_that_is_shorter() {
         .unwrap()
         .block;
     let expected =
-        "OP_2 OP_PICK OP_0 OP_GREATERTHAN OP_VERIFY OP_ROT OP_3 OP_PICK OP_LESSTHAN OP_IF \
-        OP_3 OP_MUL OP_SWAP OP_ROT OP_ADD OP_ELSE OP_1 OP_PUT OP_ENDIF OP_GREATERTHAN";
+        "OP_2OVER OP_GREATERTHAN OP_IF OP_3 OP_MUL OP_SWAP OP_3 OP_ROLL OP_ADD OP_SWAP OP_ELSE \
+        OP_3 OP_ROLL OP_DROP OP_ENDIF OP_LESSTHAN OP_VERIFY OP_0 OP_GREATERTHAN";
     assert_eq!(print(&script), expected);
 }
 
@@ -812,8 +818,8 @@ fn an_arm_writes_constants_into_the_variables_it_sets() {
         .unwrap()
         .block;
     let expected =
-        "OP_2OVER OP_SWAP OP_LESSTHAN OP_IF OP_9 OP_7 OP_1 OP_PUT OP_1 OP_PUT OP_ENDIF OP_SWAP \
-        OP_GREATERTHAN OP_VERIFY OP_SWAP OP_GREATERTHAN";
+        "OP_2OVER OP_GREATERTHAN OP_IF OP_9 OP_7 OP_1 OP_PUT OP_1 OP_PUT OP_ENDIF OP_LESSTHAN \
+        OP_VERIFY OP_LESSTHAN";
     assert_eq!(print(&script), expected);
 }
 
@@ -1556,4 +1562,27 @@ mod timed {
         compile(spend(&module), CompileOptions::default()).unwrap();
         assert!(started.elapsed() < Duration::from_secs(20));
     }
+}
+
+#[test]
+fn arms_that_end_on_different_checks_keep_them() {
+    let file = Program::default().add(&SourceFile {
+        path: "main.ark".to_string(),
+        ast: parser::parse("contract C() { function f() {} }").expect("source parses"),
+        imports: Vec::new(),
+    });
+    let check = |start| {
+        Item::Assert((
+            file,
+            Span {
+                start,
+                end: start + 1,
+            },
+        ))
+    };
+    let arms = Item::If {
+        then: vec![Item::Op(CheckSigVerify), check(0)],
+        otherwise: vec![Item::Op(NumEqualVerify), check(1)],
+    };
+    assert_eq!(merge_tails(vec![arms.clone()]), vec![arms]);
 }

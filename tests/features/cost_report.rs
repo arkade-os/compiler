@@ -60,8 +60,9 @@ fn nested_branches_report_each_opcodes_maximum() {
     let costs = &output.functions[0].arkade.as_ref().unwrap().costs;
     for (opcode, expected) in [
         ("OP_CHECKSIGVERIFY", 5),
-        ("OP_IF", 2),
-        ("OP_ELSE", 2),
+        ("OP_IF", 1),
+        ("OP_NOTIF", 1),
+        ("OP_ELSE", 1),
         ("OP_ENDIF", 2),
     ] {
         assert_eq!(

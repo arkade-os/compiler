@@ -98,6 +98,18 @@ macro_rules! opcodes {
                     $(Self::$variant => opcodes!(@commutative $($($fact)+)?)),*
                 }
             }
+
+            /// The opcode that gives the same result on the operands swapped.
+            pub(crate) const fn swapped(self) -> Option<Opcode> {
+                match self {
+                    Self::LessThan => Some(Self::GreaterThan),
+                    Self::GreaterThan => Some(Self::LessThan),
+                    Self::LessThanOrEqual => Some(Self::GreaterThanOrEqual),
+                    Self::GreaterThanOrEqual => Some(Self::LessThanOrEqual),
+                    _ if self.is_commutative() => Some(self),
+                    _ => None,
+                }
+            }
         }
 
         impl std::fmt::Display for Opcode {
@@ -180,9 +192,9 @@ opcodes! {
     BoolAnd = OP_BOOLAND [bool, commutative] => fixed(2, 1),
     Not = OP_NOT [bool] => fixed(1, 1),
     False = OP_FALSE => fixed(0, 1),
-    // The only opcode that opens a branch: an `OP_NOTIF` added here must also open one in the
-    // generator's stack model and in `most_executions`.
+    // The opcodes that open a branch; assembly writes an `if` with an empty `then` as `OP_NOTIF`.
     If = OP_IF => Control,
+    NotIf = OP_NOTIF => Control,
     EndIf = OP_ENDIF => Control,
     Else = OP_ELSE => Control,
 
