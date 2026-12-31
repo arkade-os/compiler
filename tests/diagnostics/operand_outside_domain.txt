@@ -1,0 +1,5 @@
+error[operand-domain]: checkTime timestamp must be at least 0, got -5
+  --> 4:23
+4 |     require(checkTime(p));
+  |                       ^
+
