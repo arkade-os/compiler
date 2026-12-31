@@ -557,10 +557,10 @@ fn bool_witness_inputs_must_be_canonical_at_entry() {
     let asm = common::arkade_asm(&common::compile_unoptimized(source).unwrap(), "spend");
     assert!(
         asm.starts_with(
-            "OP_0 OP_PICK OP_0NOTEQUAL OP_1 OP_PICK OP_EQUALVERIFY \
-             OP_1 OP_PICK OP_0NOTEQUAL OP_2 OP_PICK OP_EQUALVERIFY \
-             OP_2 OP_PICK OP_0NOTEQUAL OP_3 OP_PICK OP_EQUALVERIFY \
-             OP_3 OP_PICK OP_0NOTEQUAL OP_4 OP_PICK OP_EQUALVERIFY "
+            "OP_0 OP_PICK OP_0NOTEQUAL OP_1 OP_PICK OP_1 OP_ROLL OP_EQUALVERIFY \
+             OP_1 OP_PICK OP_0NOTEQUAL OP_2 OP_PICK OP_1 OP_ROLL OP_EQUALVERIFY \
+             OP_2 OP_PICK OP_0NOTEQUAL OP_3 OP_PICK OP_1 OP_ROLL OP_EQUALVERIFY \
+             OP_3 OP_PICK OP_0NOTEQUAL OP_4 OP_PICK OP_1 OP_ROLL OP_EQUALVERIFY "
         ),
         "{asm}"
     );
