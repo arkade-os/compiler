@@ -1,6 +1,6 @@
-use super::{cheapest, compile, rules, size_after_peephole};
+use super::{cheapest, compile, rules, size_after_peephole, CHEAPEST};
 use crate::back::stack_machine::assembly::{print, tokens_and_runs};
-use crate::back::stack_machine::stack_layout::{schedule, size, strategies, Strategy};
+use crate::back::stack_machine::stack_layout::{schedule, size, strategies, Choice, Strategy};
 use crate::back::stack_machine::validation::{checked_peak, trace_script, validate, Term, Terms};
 use crate::back::stack_machine::{peephole::peephole, stack_layout, Block, Item, Push};
 use crate::front::program::{Program, SourceFile};
@@ -38,7 +38,7 @@ fn spend(module: &Module) -> &Function {
 fn fixed_order(function: &Function) -> Block {
     let fixed = strategies(false).filter(|strategy| !strategy.greedy);
     let blocks = fixed.map(|strategy| {
-        let block = schedule(function, strategy, &size_after_peephole).expect("schedules");
+        let block = schedule(function, strategy, CHEAPEST).expect("schedules");
         peephole(block, rules::TABLES)
     });
     blocks
@@ -292,7 +292,8 @@ fn every_scheduled_example_validates_in_its_shorter_order() {
                         super::rules::TABLES,
                     ))
                 };
-                let costs = strategies(false).map(|strategy| schedule(function, strategy, &cost));
+                let costs = strategies(false)
+                    .map(|strategy| schedule(function, strategy, Choice::Cheapest(&cost)));
                 let costs = costs.map(|block| cost(&block.expect("an order fails")));
                 assert_eq!(cost(&script), costs.min().unwrap());
                 scheduled += 1;
@@ -313,7 +314,7 @@ fn source_order_wins_where_dfs_moves_a_read_before_another() {
             dfs,
             ..Strategy::default()
         };
-        size_after_peephole(&schedule(spend(&module), strategy, &size_after_peephole).unwrap())
+        size_after_peephole(&schedule(spend(&module), strategy, CHEAPEST).unwrap())
     };
     assert!(size(false) < size(true), "{} {}", size(false), size(true));
 }
@@ -719,7 +720,7 @@ fn an_unused_result_is_dropped_in_an_arm_that_took_from_its_stack() {
             slots: true,
             verify_last: false,
         };
-        let block = schedule(spend(&module), strategy, &size_after_peephole).expect("schedules");
+        let block = schedule(spend(&module), strategy, CHEAPEST).expect("schedules");
         validate(spend(&module), &block).expect("validates");
     }
 }
@@ -1032,7 +1033,7 @@ fn an_opcode_maps_to_its_statement_after_an_operand_computed_for_it() {
     let module = module(source);
     let require = source.find("require").unwrap();
     for strategy in strategies(false) {
-        let block = schedule(spend(&module), strategy, &size_after_peephole).unwrap();
+        let block = schedule(spend(&module), strategy, CHEAPEST).unwrap();
         let (tokens, runs) = tokens_and_runs(&peephole(block, rules::TABLES));
         let at = tokens.iter().position(|token| token == "OP_LESSTHAN");
         let run = runs
@@ -1056,7 +1057,7 @@ fn the_size_of_a_value_computed_once_schedules_in_every_order() {
         } }",
     );
     for strategy in strategies(false) {
-        let script = schedule(spend(&module), strategy, &size_after_peephole).expect("schedules");
+        let script = schedule(spend(&module), strategy, CHEAPEST).expect("schedules");
         assert_eq!(validate(spend(&module), &script), Ok(()));
     }
 }
@@ -1279,7 +1280,7 @@ fn a_select_validates_when_a_tighter_check_on_its_index_runs_first() {
     } }";
     let module = module(source);
     for strategy in strategies(false) {
-        let block = schedule(spend(&module), strategy, &size_after_peephole).expect("schedules");
+        let block = schedule(spend(&module), strategy, CHEAPEST).expect("schedules");
         assert_eq!(
             validate(spend(&module), &block),
             Ok(()),
@@ -1333,7 +1334,7 @@ fn a_struct_at_a_runtime_index_validates_in_every_order_wherever_its_rows_lie() 
         } }";
     let module = module(source);
     for strategy in strategies(false) {
-        let block = schedule(spend(&module), strategy, &size_after_peephole).expect("schedules");
+        let block = schedule(spend(&module), strategy, CHEAPEST).expect("schedules");
         assert_eq!(
             validate(spend(&module), &block),
             Ok(()),
@@ -1386,7 +1387,7 @@ fn sequential_ifs_keep_the_stack_bounded_in_every_order() {
         format!("contract C() {{ function spend(int x) {{ int y = 0; {ifs}require(y > 0); }} }}");
     let module = module(&source);
     for strategy in strategies(false) {
-        let script = schedule(spend(&module), strategy, &size_after_peephole).expect("schedules");
+        let script = schedule(spend(&module), strategy, CHEAPEST).expect("schedules");
         let peak = checked_peak(spend(&module), &script).expect("validates");
         assert!(peak < 16, "{peak}");
     }

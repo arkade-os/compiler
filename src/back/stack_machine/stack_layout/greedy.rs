@@ -49,7 +49,7 @@ impl Scheduler<'_> {
                 postorder(first, needs, &mut visited, &mut rest);
                 break;
             }
-            let mut best: Option<(usize, usize, Scheduler, Block, Vec<InstId>)> = None;
+            let mut ways = Vec::new();
             let mut failure = None;
             let mut segments: Vec<(usize, Vec<InstId>)> = Vec::new();
             for (at, &root) in pending.iter().take(WINDOW).enumerate() {
@@ -76,12 +76,10 @@ impl Scheduler<'_> {
                     failure.get_or_insert(error);
                     continue;
                 }
-                let cost = (self.cost)(&block);
-                if best.as_ref().is_none_or(|(least, ..)| cost < *least) {
-                    best = Some((cost, at, trial, block, segment));
-                }
+                ways.push((at, trial, block, segment));
             }
-            let Some((_, at, trial, block, segment)) = best else {
+            let picked = (self.choice).pick(ways, |cost, (_, _, block, _)| cost(block));
+            let Some((at, trial, block, segment)) = picked else {
                 return Err(failure.expect("a root was tried"));
             };
             pending.remove(at);

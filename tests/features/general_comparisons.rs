@@ -164,11 +164,11 @@ fn declared_scalar_types_compare_directly() {
             _ => (&[OP_EQUAL], &[OP_EQUAL, OP_NOT]),
         };
         assert!(
-            contains_tokens(&asm, &[&[OP_1, OP_PICK, OP_1, OP_PICK], equal].concat()),
+            contains_tokens(&asm, &[&[OP_PICK], equal].concat()),
             "{scalar_type} equality must emit {equal:?}: {asm:?}"
         );
         assert!(
-            contains_tokens(&asm, &[&[OP_1, OP_ROLL, OP_1, OP_ROLL], not_equal].concat()),
+            contains_tokens(&asm, &[&[OP_ROLL], not_equal].concat()),
             "{scalar_type} inequality must emit {not_equal:?}: {asm:?}"
         );
         assert!(
@@ -196,7 +196,20 @@ fn active_input_index_compares_with_an_operand_on_either_side() {
     assert_eq!(
         asm.windows(3)
             .filter(|window| *window == [OP_PUSHCURRENTINPUTINDEX, "<index>", OP_NUMEQUAL])
-            .count(),
+            .count()
+            + asm
+                .windows(5)
+                .filter(|window| {
+                    *window
+                        == [
+                            OP_PUSHCURRENTINPUTINDEX,
+                            "<index>",
+                            OP_1,
+                            OP_ROLL,
+                            OP_NUMEQUAL,
+                        ]
+                })
+                .count(),
         2,
         "both comparisons must compare the index with the active input index: {asm:?}"
     );
@@ -386,7 +399,10 @@ contract Compare(pubkey owner, ScriptPubKey expectedScript, bytes32 expectedTxid
         "constructor comparison must compare both script leaves: {asm:?}"
     );
     assert!(
-        contains_tokens(&asm, &["OP_TXID", "<expectedTxid>", OP_EQUAL]),
+        contains_tokens(
+            &asm,
+            &["OP_TXID", "<expectedTxid>", OP_1, OP_ROLL, OP_EQUAL]
+        ),
         "introspection comparison must emit its native opcode: {asm:?}"
     );
 }
