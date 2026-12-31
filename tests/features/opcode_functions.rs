@@ -1415,7 +1415,7 @@ contract C(pubkey first, pubkey second) {
         ][..],
         &[
             "OP_2",
-            "OP_PICK",
+            "OP_ROLL",
             "OP_1",
             "OP_ROLL",
             "<second>",

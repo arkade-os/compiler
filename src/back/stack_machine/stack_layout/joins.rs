@@ -132,7 +132,7 @@ impl Scheduler<'_> {
         let joins = keeps
             .iter()
             .flat_map(|&keep| holds.iter().map(move |&hold| Join { keep, hold }));
-        let mut best: Option<(usize, Join, Scheduler, Block)> = None;
+        let mut ways = Vec::new();
         let mut failed = None;
         for join in joins
             .filter(|join| !join.keep || keeps[1])
@@ -142,16 +142,12 @@ impl Scheduler<'_> {
             tried.trials += 1;
             let mut block = Block::new();
             match tried.schedule_if_as(id, then, otherwise, &mut block, join) {
-                Ok(()) => {
-                    let cost = (self.cost)(&block);
-                    if best.as_ref().is_none_or(|(least, ..)| cost < *least) {
-                        best = Some((cost, join, tried, block));
-                    }
-                }
+                Ok(()) => ways.push((join, tried, block)),
                 Err(error) => failed = failed.or(Some(error)),
             }
         }
-        let (_, join, tried, block) = best.ok_or_else(|| failed.expect("one join was tried"))?;
+        let picked = (self.choice).pick(ways, |cost, (_, _, block)| cost(block));
+        let (join, tried, block) = picked.ok_or_else(|| failed.expect("one join was tried"))?;
         let mut memo = self.joins.borrow_mut();
         memo.exact.insert(key, join);
         memo.last.insert(id, join);
@@ -332,18 +328,17 @@ impl Scheduler<'_> {
                 }
             }
         }
-        let mut best: Option<(usize, Vec<Joined>, Vec<Block>)> = None;
+        let mut ways = Vec::new();
         for target in candidates {
             let mut fits = Vec::new();
             for (_, stack, yields) in &arms {
                 fits.push(self.fit(stack, yields, &target)?);
             }
-            let cost = fits.iter().map(|fit| size(fit)).sum::<usize>();
-            if best.as_ref().is_none_or(|(least, ..)| cost < *least) {
-                best = Some((cost, target, fits));
-            }
+            ways.push((target, fits));
         }
-        let (_, target, fits) = best.expect("two candidates");
+        let (target, fits) = (self.choice)
+            .pick(ways, |_, (_, fits)| fits.iter().map(|fit| size(fit)).sum())
+            .expect("two candidates");
         let mut blocks = arms.into_iter().zip(fits).map(|((mut block, ..), fit)| {
             block.push(Item::Loc(None));
             block.extend(fit);
@@ -379,10 +374,10 @@ impl Scheduler<'_> {
     ) -> Result<Block> {
         let wanted = wanted(yields, target);
         let rebuilt = self.rebuild(stack, &wanted)?;
-        Ok(match self.put_in_place(stack, &wanted) {
-            Some(put) if size(&put) < size(&rebuilt) => put,
-            _ => rebuilt,
-        })
+        let ways = [Some(rebuilt), self.put_in_place(stack, &wanted)];
+        Ok((self.choice)
+            .pick(ways.into_iter().flatten(), |_, block| size(block))
+            .expect("rebuilding applies"))
     }
 
     /// Builds `wanted` on top of `stack` from its items and pushes, then removes the rest.
@@ -419,7 +414,7 @@ impl Scheduler<'_> {
             slots: false,
             floor: 0,
             at: None,
-            cost: self.cost,
+            choice: self.choice,
             joins: Rc::default(),
             trials: 0,
         };
