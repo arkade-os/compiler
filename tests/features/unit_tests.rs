@@ -199,11 +199,11 @@ fn test_contract_artifact_lists_its_tests_with_checks_and_source_map() {
     let tokens = asm(monotonic);
     let branch = tokens.iter().position(|t| *t == "OP_IF").unwrap();
     let adds = tokens.iter().position(|t| *t == "OP_ADD").unwrap();
-    let compared = ["OP_LESSTHAN", "OP_GREATERTHAN"]
-        .iter()
-        .any(|op| tokens[..branch].contains(op));
-    assert!(compared && adds > branch);
-    assert_eq!(tokens[tokens.len() - 2..], ["OP_VERIFY", "OP_1"]);
+    assert!(tokens[..branch].contains(&"OP_LESSTHAN") && adds > branch);
+    assert_eq!(
+        tokens[tokens.len() - 4..],
+        ["OP_VERIFY", "OP_DROP", "OP_DROP", "OP_1"]
+    );
 }
 
 #[test]

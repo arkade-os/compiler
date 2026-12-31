@@ -635,11 +635,11 @@ fn short_circuit_operands_are_read_inside_their_branch() {
     for (body, expected) in [
         (
             "require(x == y || z > 0);",
-            "OP_1 OP_ROLL OP_NUMEQUAL OP_IF OP_1 OP_ELSE OP_0 OP_PICK OP_0 OP_GREATERTHAN OP_ENDIF OP_NIP",
+            "OP_1 OP_ROLL OP_NUMEQUAL OP_IF OP_1 OP_ELSE OP_0 OP_GREATERTHAN OP_0 OP_1 OP_ROLL OP_ENDIF OP_NIP",
         ),
         (
             "require(z > 0 || z < x); require(y == 1);",
-            "OP_2 OP_PICK OP_0 OP_GREATERTHAN OP_IF OP_1 OP_ELSE OP_2 OP_PICK OP_1 OP_PICK OP_LESSTHAN OP_ENDIF OP_NIP OP_VERIFY OP_1 OP_NUMEQUAL OP_NIP",
+            "OP_2 OP_PICK OP_0 OP_GREATERTHAN OP_IF OP_1 OP_ELSE OP_2 OP_ROLL OP_1 OP_ROLL OP_LESSTHAN OP_0 OP_2 OP_ROLL OP_0 OP_3 OP_ROLL OP_ENDIF OP_VERIFY OP_DROP OP_1 OP_NUMEQUAL OP_NIP",
         ),
     ] {
         let source =
@@ -677,16 +677,10 @@ contract BranchReplace() {
         .iter()
         .position(|token| token == OP_ENDIF)
         .unwrap();
-    assert!(contains_tokens(
-        &script.asm[if_index..else_index],
-        &["OP_0", OP_PICK, "OP_1", OP_ADD]
-    ));
-    assert_eq!(&script.asm[else_index + 1..end_index], ["OP_7"]);
+    assert_eq!(&script.asm[if_index + 1..else_index], ["OP_1", OP_ADD]);
+    assert_eq!(&script.asm[else_index + 1..end_index], ["OP_7", "OP_NIP"]);
     assert!(!script.asm.iter().any(|token| token == OP_PUT));
-    assert_eq!(
-        &script.asm[end_index + 1..],
-        ["OP_NIP", "OP_0", OP_GREATERTHAN]
-    );
+    assert_eq!(&script.asm[end_index + 1..], ["OP_0", OP_GREATERTHAN]);
     for (x, choose, expected) in [(-1, 1, 0), (0, 1, 1), (-9, 0, 1)] {
         assert_eq!(run(&script.asm, &[x, choose]), Some(vec![expected]));
     }
@@ -887,7 +881,7 @@ contract C() {
 
     assert!(contains_tokens(
         &script.asm,
-        &[OP_IF, "OP_0", OP_PICK, "OP_0", OP_GREATERTHAN, OP_VERIFY]
+        &[OP_IF, "OP_0", OP_GREATERTHAN, OP_VERIFY, OP_ELSE, "OP_DROP"]
     ));
     let end = script
         .asm

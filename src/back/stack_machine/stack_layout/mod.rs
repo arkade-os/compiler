@@ -1,7 +1,9 @@
 //! Turns an inlined IR function into a stack machine `Block`: each instruction's operands are
 //! copied or moved to the top of the stack, and the arms of each `if` meet on one layout.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::result;
 
 use super::{Block, Item, Push, OVERFLOW};
@@ -22,6 +24,22 @@ use ordering::{count_uses, dependencies, nestable, postorder};
 pub(crate) use ordering::{slots_apply, strategies, Strategy};
 
 pub(super) type Result<T = ()> = result::Result<T, String>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Join {
+    /// Opposite an arm that only yields, the other keeps what that arm yields.
+    keep: bool,
+    /// A value that dies in the `if` stays until the join rather than moving out in one arm.
+    hold: bool,
+}
+
+#[derive(Default)]
+struct JoinMemo {
+    exact: HashMap<(InstId, Vec<Slot>), Join>,
+    last: HashMap<InstId, Join>,
+}
+
+type Joins = Rc<RefCell<JoinMemo>>;
 
 /// What a schedule costs.
 pub(crate) type SizeFn<'a> = &'a dyn Fn(&[Item]) -> usize;
@@ -168,13 +186,14 @@ impl<'a> Facts<'a> {
             protected: 0,
             estimating: false,
             spent: Vec::new(),
-            hold_dying: strategy.hold_dying,
             repush: strategy.repush,
             greedy: strategy.greedy,
             slots: strategy.slots,
             floor: 0,
             at: None,
             choice,
+            joins: Rc::default(),
+            trials: 0,
         };
         let mut out = Block::new();
         let insts = match strategy.greedy {
@@ -221,7 +240,6 @@ pub(super) struct Scheduler<'a> {
     estimating: bool,
     /// The uses spent while estimating, given back after.
     spent: Vec<ValueId>,
-    hold_dying: bool,
     repush: bool,
     greedy: bool,
     slots: bool,
@@ -235,6 +253,9 @@ pub(super) struct Scheduler<'a> {
     /// for it.
     at: Origin,
     choice: Choice<'a>,
+    /// How each `if` joins, by the stack it meets, shared by the trials of the `if`s around it.
+    joins: Joins,
+    trials: usize,
 }
 
 impl<'a> Scheduler<'a> {
@@ -414,15 +435,10 @@ impl<'a> Scheduler<'a> {
         }
     }
 
-    /// [`Self::drop_dead`], and then each dead item right under the top, which an `if` that
-    /// keeps what dies in it leaves where a value it replaces died, so repeated `if`s do not
-    /// pile them up.
+    /// Each dead item right under the top, which an `if` that holds what dies in it leaves
+    /// where a value it replaces died, so repeated `if`s do not pile them up.
     fn drop_dead_under(&mut self, out: &mut Block) {
-        self.drop_dead(out);
-        while self.hold_dying
-            && self.stack.len() > 1
-            && self.or_junk(self.stack[self.stack.len() - 2]) == Slot::Junk
-        {
+        while self.stack.len() > 1 && self.or_junk(self.stack[self.stack.len() - 2]) == Slot::Junk {
             self.stack.remove(self.stack.len() - 2);
             out.push(Item::Op(Opcode::Nip));
         }
