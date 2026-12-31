@@ -1513,3 +1513,26 @@ mod timed {
         assert!(started.elapsed() < Duration::from_secs(20));
     }
 }
+
+#[test]
+fn arms_that_end_on_different_checks_keep_them() {
+    let file = Program::default().add(&SourceFile {
+        path: "main.ark".to_string(),
+        ast: parser::parse("contract C() { function f() {} }").expect("source parses"),
+        imports: Vec::new(),
+    });
+    let check = |start| {
+        Item::Assert((
+            file,
+            crate::diagnostics::Span {
+                start,
+                end: start + 1,
+            },
+        ))
+    };
+    let arms = Item::If {
+        then: vec![Item::Op(CheckSigVerify), check(0)],
+        otherwise: vec![Item::Op(NumEqualVerify), check(1)],
+    };
+    assert_eq!(merge_tails(vec![arms.clone()]), vec![arms]);
+}
